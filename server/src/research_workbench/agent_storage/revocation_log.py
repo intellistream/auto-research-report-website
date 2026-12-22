@@ -2212,12 +2212,12 @@ def _owner_snapshot_apply(db, spool, cursors, data, owner):
 
 @contextmanager
 def _legacy_snapshot(path, *, owner=None, prefix_bytes=None):
-    """Validate legacy bytes, optionally a checkpointed prefix, into an on-disk snapshot."""
+    """Validate bytes or a checkpointed prefix, spilling larger snapshots to disk."""
     import io
 
     from ..research.journal import records
 
-    with tempfile.TemporaryFile(mode="w+b") as spool:
+    with tempfile.SpooledTemporaryFile(max_size=64 * 1024, mode="w+b") as spool:
         digest, count, size = hashlib.sha256(), 0, 0
         with _directory(path.parent, private=owner is not None) as directory:
             with os.fdopen(_file(directory, path.name, os.O_RDONLY), "rb") as stream:
@@ -2309,6 +2309,16 @@ def _legacy_key(path, owner):
     return PREFIX + "legacy:" + hashlib.sha256(_json([owner, path.name])).hexdigest()
 
 
+def _legacy_current(db, key, cursor, *, private=False):
+    # Send admission locks the private journal inode before its first
+    # append. An empty file does not advance the initial cursor. Never take
+    # a writer just to checkpoint it while a stream is admitting a call.
+    # Keep checking prior markers, even for a now-empty file, and distinguish
+    # whitespace (a real, hashed prefix) from zero bytes.
+    saved = _meta_get(db, key, private=private)
+    return saved == cursor or (saved is None and cursor["bytes"] == 0)
+
+
 def import_legacy_journals(
     data_dir: Pathish,
     *,
@@ -2361,10 +2371,8 @@ def _import_legacy_journals(
             pass
     for path, owner in paths:
         with _legacy_snapshot(path, owner=owner) as (spool, cursor):
-            if (
-                connection is not None
-                and _meta_get(connection, _legacy_key(path, owner), private=private_destination)
-                == cursor
+            if connection is not None and _legacy_current(
+                connection, _legacy_key(path, owner), cursor, private=private_destination
             ):
                 continue
             for raw in spool:
@@ -2407,7 +2415,7 @@ def _legacy_control_apply(
     for path, owner in _legacy_paths(data, research_journal=research_journal):
         with _legacy_snapshot(path) as (spool, cursor):
             key = _legacy_key(path, owner)
-            if _meta_get(db, key) == cursor:
+            if _legacy_current(db, key, cursor):
                 continue
             store = _research_adapter(data, artifacts)
             with writer_transaction(db):
@@ -2567,7 +2575,7 @@ def _replay_control(
             for path, owner in _private_legacy_paths(data_dir):
                 with _legacy_snapshot(path, owner=owner) as (_, cursor):
                     key = _legacy_key(path, owner)
-                    if _meta_get(connection, key) != cursor:
+                    if not _legacy_current(connection, key, cursor):
                         private_legacy_cursors.append((key, cursor))
             _, imported_deployment = _import_legacy_journals(
                 data_dir,
@@ -2721,7 +2729,7 @@ def _ensure_owner_revocations_replayed(
                     continue
                 with _legacy_snapshot(path, owner=owner) as (_, cursor):
                     key = _legacy_key(path, owner)
-                    if _meta_get(connection, key, private=True) != cursor:
+                    if not _legacy_current(connection, key, cursor, private=True):
                         with writer_transaction(connection):
                             _meta_put(connection, key, cursor, private=True)
             return counts
@@ -2998,7 +3006,7 @@ def recovery_ready(
                 pending += sum(heads[key]["seq"] - saved[key]["seq"] for key in heads)
                 for path, owner in _legacy_paths(data):
                     with _legacy_snapshot(path) as (_, cursor):
-                        pending += int(_meta_get(db, _legacy_key(path, owner)) != cursor)
+                        pending += int(not _legacy_current(db, _legacy_key(path, owner), cursor))
                 with _readiness_snapshot(
                     layout, owner_user_id, all_owners=owner_user_id is None
                 ) as (private_spool, _):
@@ -3029,7 +3037,9 @@ def recovery_ready(
                     if who:
                         with _legacy_snapshot(path, owner=who) as (_, cursor):
                             pending += int(
-                                _meta_get(db, _legacy_key(path, who), private=True) != cursor
+                                not _legacy_current(
+                                    db, _legacy_key(path, who), cursor, private=True
+                                )
                             )
         return RecoveryStatus(
             ready=pending == 0,

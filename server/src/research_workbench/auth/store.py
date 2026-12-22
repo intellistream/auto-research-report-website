@@ -3,7 +3,7 @@
 import os
 import secrets
 import sqlite3
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from math import ceil
 from pathlib import Path
@@ -716,13 +716,16 @@ class AuthStore:
             return member, min(session[2], max(session[1], now) + idle_seconds)
 
     def revoke(self, token, *, all_sessions=False):
+        from ..agent_storage.read_fence import read_fence
+
         now = self.clock()
-        with self.transaction() as connection:
+        with ExitStack() as validation, self.transaction() as connection:
             row = connection.execute(
                 "SELECT user_id FROM wb_auth_sessions WHERE token_hash=?", (fingerprint(token),)
             ).fetchone()
             if not row:
                 return
+            validation.enter_context(read_fence(self.database_path.parent, row[0]).writing())
             if all_sessions:
                 if _has_member_authz(connection):
                     connection.execute(
@@ -831,7 +834,12 @@ class AuthStore:
 
     @fenced(lambda store, actor, user_id, *args, **kwargs: user_id)
     def update_member(self, actor, user_id, changes, *, actor_authz_version=None):
-        with self.transaction() as connection:
+        from ..agent_storage.read_fence import read_fence
+
+        with (
+            read_fence(self.database_path.parent, user_id).writing(),
+            self.transaction() as connection,
+        ):
             self._admin(connection, actor, actor_authz_version)
             row = connection.execute(
                 f"SELECT {_managed_member_columns(connection)} FROM wb_auth_members WHERE user_id=?",

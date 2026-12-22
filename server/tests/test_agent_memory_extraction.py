@@ -1,6 +1,7 @@
 """Silent v2 through the real HTTP/lease/source/ledger completion path."""
 
 import asyncio
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -71,9 +72,12 @@ def run_turn(
         app, runtime = app_for(
             env, answer_generator=generator, memory_client=extractor, memory_config=config
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json=session_body or {})).json()[
                 "sessionId"
             ]
@@ -311,9 +315,12 @@ def test_completed_silent_commit_recovers_settlement_without_model_reexecution(e
             raise RuntimeError("simulated settlement outage")
 
         monkeypatch.setattr(runtime.ledger, "settle_turn_if_reconciled", outage)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json={})).json()["sessionId"]
             turn = (
                 await client.post(

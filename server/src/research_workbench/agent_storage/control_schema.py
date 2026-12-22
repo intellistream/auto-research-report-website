@@ -1492,8 +1492,17 @@ class ControlPlaneStore:
             (str(uuid4()), actor, action, owner, self.clock()),
         )
 
+    @contextmanager
+    def _authz_transaction(self, owner):
+        # A worker might already have validated the old epoch but not yet
+        # returned to the loop. Fence this owner through commit or rollback.
+        from .read_fence import read_fence
+
+        with read_fence(self.database_path.parent, owner).writing(), self.transaction() as db:
+            yield db
+
     def _change_authz(self, owner, action, assignments, values, actor):
-        with self.transaction() as db:
+        with self._authz_transaction(owner) as db:
             cursor = db.execute(
                 f"UPDATE wb_auth_members SET {assignments} authz_version=authz_version+1 WHERE user_id=?",
                 (*values, owner),
@@ -1510,7 +1519,7 @@ class ControlPlaneStore:
         if role not in VALID_MEMBER_ROLES:
             raise ValueError("invalid member role")
         # Authorize the actor before changing a possibly identical target.
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             self._audit(db, owner_user_id, "member.role", actor_user_id)
             if role != "admin":
                 self._protect_last_admin(db, owner_user_id)
@@ -1526,7 +1535,7 @@ class ControlPlaneStore:
     def set_member_status(self, owner_user_id, status, *, actor_user_id=None):
         if status not in {"active", "disabled"}:
             raise ValueError("invalid member status")
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             self._audit(db, owner_user_id, "member.status", actor_user_id)
             if status == "disabled":
                 self._protect_last_admin(db, owner_user_id)
@@ -1579,7 +1588,7 @@ class ControlPlaneStore:
 
     def reconcile_authz_version_floor(self, owner_user_id, floor):
         _integer(floor, 1)
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             row = db.execute(
                 "UPDATE wb_auth_members SET authz_version=max(authz_version,?) WHERE user_id=? RETURNING authz_version",
                 (floor, owner_user_id),

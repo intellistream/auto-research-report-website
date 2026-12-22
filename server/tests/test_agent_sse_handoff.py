@@ -900,7 +900,7 @@ def test_cancelled_connection_cannot_hold_a_slot_or_release_its_successor(monkey
 
 
 @pytest.mark.parametrize("disconnect", ["during_read", "during_handoff"])
-def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
+def test_lost_lease_pauses_admission_until_reconnect(tmp_path, monkeypatch, disconnect):
     from research_workbench.agent_runtime import AgentRuntimeService, context_work
 
     async def scenario():
@@ -915,7 +915,11 @@ def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
             state.allow_new_side_effects = False
             paused.set()
 
-        service = SimpleNamespace(clock=lambda: 100, reconcile_disconnect_deadline=reconcile)
+        service = SimpleNamespace(
+            clock=lambda: 100,
+            reconcile_disconnect_deadline=reconcile,
+            control_store=SimpleNamespace(database_path=tmp_path / "control.db"),
+        )
         service.streams = StreamCoordinator(service)
 
         async def read(worker, snapshot, function, **kwargs):

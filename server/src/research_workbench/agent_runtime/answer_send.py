@@ -119,10 +119,6 @@ def authorize_answer_send(service, state, call_id):
     with service.control_store.connection() as control, store.connection(owner) as db:
         timeouts = [conn.execute("PRAGMA busy_timeout").fetchone()[0] for conn in (control, db)]
         try:
-            # A competing writer might already hold a DB and be waiting to append
-            # a revocation. Fail closed instead of waiting while holding authority.
-            for conn in (control, db):
-                conn.execute("PRAGMA busy_timeout=0")
             # Full replay can import compatibility facts and take LOCK_EX on
             # authority. Complete it before acquiring any shared send fence.
             paths = _legacy_paths(service, owner)
@@ -139,6 +135,11 @@ def authorize_answer_send(service, state, call_id):
                 store.data_dir, owner, connection=db, revocation_dir=store.revocation_dir
             )
             layout = resolve_recovery_layout(store.data_dir, revocation_dir=store.revocation_dir)
+            # Only the fenced section must never wait on SQLite: a competing
+            # DB writer may be waiting to append a revocation. During replay
+            # above the normal (or optional, bounded) timeout is still safe.
+            for conn in (control, db):
+                conn.execute("PRAGMA busy_timeout=0")
             with _legacy_send_fence(service, owner, paths), _authority_lock(root, shared=True):
                 with writer_transaction(control), writer_transaction(db):
                     # A revocation appended since replay denies this admission;

@@ -223,12 +223,16 @@ class AgentRuntimeService:
         return lease
 
     async def wait_connected(self, state):
+        from ..agent_storage.read_fence import read_fence
         from .context_work import stream_work
+
+        validation = read_fence(self.control_store.database_path.parent, state.owner_user_id)
 
         while True:
             if state.terminal or state.cancelled or state.cancel_event.is_set():
                 raise asyncio.CancelledError
             owner = (state.connection_id, state.fence)
+            revision = validation.snapshot()
             try:
                 # This is a read-only admission check. A disconnect can land
                 # during any of its reads. Pause on a lost lease without treating
@@ -242,6 +246,8 @@ class AgentRuntimeService:
             else:
                 if state.cancel_event.is_set() or state.cancelled or state.terminal:
                     raise asyncio.CancelledError
+                if not validation.unchanged(revision):
+                    continue
                 if owner == (state.connection_id, state.fence):
                     self.streams._apply_execution_connection(state, lease)
                     if state.allow_new_side_effects:

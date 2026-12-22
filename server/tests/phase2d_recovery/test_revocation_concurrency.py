@@ -956,6 +956,17 @@ def test_replay_rejects_replaced_deployment_even_without_saved_cursors(replay_ga
     assert not db.in_transaction
 
 
+def test_first_empty_send_journal_needs_no_writer(replay_gate):
+    data, db, private, replay = replay_gate
+    write_legacy_journal(data, private=private, nonempty=False)
+    db.execute("PRAGMA query_only=ON")
+    try:
+        assert replay() == ((0, 0) if private else None)
+        assert not db.in_transaction
+    finally:
+        db.execute("PRAGMA query_only=OFF")
+
+
 @pytest.mark.parametrize("recheck", [False, True], ids=["initial-check", "recheck"])
 def test_pre_enrollment_empty_legacy_markers_remain_valid(replay_gate, monkeypatch, recheck):
     data, db, private, replay = replay_gate
