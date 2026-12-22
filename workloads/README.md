@@ -1,12 +1,12 @@
 # 负载分析
 
-主站和 Pages 的入口均为 `#/workloads`。从数据集找负载，或从优化方向、MOD 反查配置。详情页给出机制依据、适用条件和服务器命令。推荐顺序表示建议试验的顺序，不能推断已经加速。
+主站入口为 `/workloads`，Pages 保留 `#/workloads`。从数据集找负载，或从优化方向、MOD 反查配置。详情页给出机制依据、适用条件和服务器命令。推荐顺序表示建议试验的顺序，不能推断已经加速。
 
-主站的 React 页面在 `src/pages/WorkloadAnalysis.tsx`，目录、概览和工具在 `src/features/workloads`。Vite 通过 `scripts/workload-modules.ts` 从校验过的发行包提取轻量索引。首次打开研究详情或实验命令时才加载完整离线数据和渲染器。渲染器在自己的 Shadow DOM 中运行，使用主站路由，未在浏览器全局注册 Studio 或第二套路由监听。匿名流量和导入的结果不写入链接或本地存储。
+主站的 React 页面在 `src/pages/WorkloadAnalysis.tsx`，目录、概览和工具在 `src/features/workloads`。Vite 通过 `scripts/workload-modules.ts` 从校验过的发行包提取轻量索引。打开研究详情时，独立线程按路由读取经过内容校验的数据。演进、构造和结果比较各自只装载相关模块。图表按实验配置和因素取数。渲染器在自己的 Shadow DOM 中运行，使用主站路由，未在浏览器全局注册 Studio 或第二套路由监听。匿名流量和导入的结果不写入链接或本地存储。
 
 ## 验证入口
 
-- `#/workloads/library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。下列短地址均为旧版片段，在主站使用时将开头的 `#` 替换为 `#/workloads/`。
+- `#/workloads/library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。下列短地址均为旧版片段，使用旧书签可将开头的 `#` 替换为 `#/workloads/`。主站会将片段链接规范化为可刷新的路径。实验 ID 中的 `%2F` 对应路径中的 `~2F`，原有的 `~` 转义成 `~~`。
 - `#instances/detail/catalog%2FE02%2Feviction` 查看推荐与仓库，展开「选择实验方案与获取服务器命令」，选择实现后核对两组命令。
 - `#recipe` 生成单来源构造命令，材料核验与构造在授权服务器完成。完整本地工作台提供多源构造与材料预览。
 - `#report` 分析只有 arrival_ms 和 input_tokens 两列的匿名 JSONL。按从零开始的秒窗比较两个高峰。
@@ -18,11 +18,11 @@
 
 在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 workloads/assets 下的三项资源。index.html 同时提供研究详情的 DOM 模板，portal.js 负责把原有书签转到主站，portal.css 保留研究视图的基础样式。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
 
-重新导出后，检查入口仍加载 `portal.js` 并提供 `#overview`、`.studio-mode`、`#toast`。如果发行包更改了启动逻辑或路由接口，同步检查 `studioModule` 和 `studio.ts`。回归测试会将全部目录链接逐条对照原发行包。高级目录通过 `directory-controls.js` 接入筛选、清空和结果计数。切换目录后，核对清空关键词能保留分类，并检查明暗主题是否跟随主站。
+重新导出后，检查入口仍加载 `portal.js` 并提供 `#overview`、`.studio-mode`、`#toast`。如果发行包更改了启动逻辑或路由接口，同步检查 `scripts/workload-compiler.ts`、`scripts/workload-data.ts` 和 `studio.ts`。编译器只解析固定发行包的语法与数据，启动接口不符时构建失败。回归测试会将全部目录链接逐条对照原发行包。高级目录通过 `directory-controls.js` 接入筛选、清空和结果计数。切换目录后，核对清空关键词能保留分类，并检查明暗主题是否跟随主站。
 
 `studio-copy.js` 通过现有视图更新监听器精简离线界面文案。静态说明按原文匹配，动态计数只处理指定字段。发行包升级后检查六个演进主题、切换参数后的组数与样本数，以及优化方向中的同一组证据。原始数据、报告和实验命令保留原文。
 
-执行 `npm run test:unit -- workloads`，分别以根路径和 `VITE_BASE_PATH=/auto-research-report-website/` 构建。检查上述入口在宽屏与手机上的操作和返回链接。历史四批数据与原渲染回归保留，旧页面标记只用于测试。回退时一起还原入口、资产和校验清单。
+执行 `npm run test:unit -- workloads`，分别以根路径和 `VITE_BASE_PATH=/auto-research-report-website/` 构建。检查上述入口在宽屏与手机上的操作和返回链接。四批历史观测及基线保存在 `workloads/history`，归档可由 `scripts/import-workload-bundles.py` 更新，不进入发布目录。回退时一起还原入口、资产和校验清单。
 
 ### 实验方案与比较
 

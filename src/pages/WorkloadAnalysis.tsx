@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { activeSection, pools, sections, workspacePath as path } from "../features/workloads/navigation";
+import { activeSection, pools, sections, workspacePath as path, workspaceRoute } from "../features/workloads/navigation";
 import { Directory } from "../features/workloads/Directory";
 import { Overview, Scene } from "../features/workloads/Overview";
 import { Recipe, Traffic } from "../features/workloads/Tools";
@@ -10,7 +10,7 @@ import "../features/workloads/workspace.css";
 
 export default function WorkloadAnalysis() {
   const location = useLocation();
-  const route = location.pathname.replace(/^\/workloads\/?/, "").replace(/\/$/, "") || "home";
+  const route = workspaceRoute(location.pathname);
   const [key, arg] = route.split("/");
   const selected = activeSection(key);
   const current = sections.find(s => s.key === selected)!;

@@ -241,7 +241,7 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     await mkdir(join(dir, "scripts"));
     for (const file of [
       "freeze-public-pages.mjs", "check-public-pages.mjs", "check-public-reader-notes.mjs",
-      "public-feedback-release.mjs", "local-file-upload-proxy.ts", "workload-modules.ts",
+      "public-feedback-release.mjs", "local-file-upload-proxy.ts", "workload-modules.ts", "workload-data.ts", "workload-compiler.ts",
       "reader-publication.ts", "reader-bootstrap.js", "reader-routes.ts", "reader-renderer.ts",
       "render-reader.tsx", "compile_reader.py",
     ])
