@@ -957,6 +957,47 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it.each(["same", "other-account", "other-thread", "earlier-page"])("guards first thread reads against scope changes (%s)", async scope => {
+    const confirmed = "a".repeat(64);
+    const path = "/api/agent/sessions/" + session.sessionId;
+    const preload = json({ ...session, title: "in-flight", messages: [] }, 200, {
+      "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : confirmed,
+    });
+    const decode = vi.spyOn(preload, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(preload), { path: scope === "other-thread" ? path + "-other" : path });
+    const fresh = fetchMock().mockResolvedValue(json({ ...session, title: "confirmed", messages: [] }));
+    vi.stubGlobal("window", { readerConversation: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
+      const detail = await api.getSession(session.sessionId, undefined, scope === "earlier-page" ? { turnsCursor: "older" } : undefined);
+      expect(detail.title).toBe(scope === "same" ? "in-flight" : "confirmed");
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["same", "other-account", "other-thread", "search"])("uses only the matching read-only workspace preview (%s)", async scope => {
+    const binding = "a".repeat(64);
+    const initial = { projectId: "project", sessionId: "thread" };
+    const data = { projects: [], sessions: [], nextCursor: null };
+    const response = json(data, 200, { "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : binding });
+    const decode = vi.spyOn(response, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(response), { body: JSON.stringify(initial) });
+    const fresh = fetchMock().mockResolvedValue(json(data));
+    vi.stubGlobal("window", { readerWorkspace: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => binding });
+      await api.workspace(scope === "search" ? { search: "term" } :
+        scope === "other-thread" ? { ...initial, sessionId: "unrelated" } : initial);
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("keeps search text out of the URL, sends CSRF and invalidates reads on logout", async () => {
     const pending = deferred<Response>(), { auth, state } = authFixture();
     const fetcher = fetchMock().mockReturnValue(pending.promise);

@@ -668,11 +668,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   // Only the session endpoint can establish deletion. Cards, usage, turns
   // and other sibling reads may independently return 404/410.
-  const readSession = useCallback(async (id: string, version: number, signal?: AbortSignal) => {
+  const readSession = useCallback(async (id: string, version: number, signal?: AbortSignal, turnsLimit?: number) => {
     const currentRead = () => version === readVersions.current.detail && current.current.activeSessionId === id;
     try {
       prepareConversation();
-      const detail = await request(next => agentApi.getSession(id, next), signal);
+      const detail = await request(next => agentApi.getSession(id, next, { turnsLimit }), signal);
       if (!currentRead()) throw abortError();
       finishSessionCheck(detail);
       return detail;
@@ -1044,7 +1044,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         || (left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0);
     };
     return request(async signal => {
-      const detail = await readSession(sessionId, readVersions.current.detail, signal);
+      // Keep already visible history covered on a routine refresh. The first
+      // visit gets only recent turns, later pages have a wider window.
+      const limit = previousTurns.length && current.current.sessionDetail?.turnsNextCursor
+        ? Math.min(100, previousTurns.length) : undefined;
+      const detail = await readSession(sessionId, readVersions.current.detail, signal, limit);
       let messages = detail.messages;
       const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
       for (const turnId of turns.keys()) remainingTurnIds.delete(turnId);

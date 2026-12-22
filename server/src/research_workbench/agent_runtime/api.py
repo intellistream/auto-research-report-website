@@ -337,7 +337,7 @@ def build_agent_runtime_router(
             record("session_count", len(result["sessions"]))
             return result
 
-        return await private_query(request, member, read, bind_login=request.method == "GET")
+        return await private_query(request, member, read, bind_login=True)
 
     @router.get(
         "/sessions",
@@ -443,7 +443,9 @@ def build_agent_runtime_router(
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
                     result["composerFiles"] = composer_files(db, ctl, owner, session_id)
 
-        return await private_query(request, member, read, verify=verify, lane="history")
+        return await private_query(
+            request, member, read, verify=verify, lane="history", bind_login=first_page
+        )
 
     @router.post("/turns", status_code=201)
     async def start_conversation(request: Request, member=Depends(member_dependency)):

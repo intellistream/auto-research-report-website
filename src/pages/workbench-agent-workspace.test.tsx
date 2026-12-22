@@ -4541,8 +4541,13 @@ describe("F2 durable per-request recovery and safe retries", () => {
     const readsBefore = calls("/api/agent/sessions/s1").length;
     fireEvent.click(within(pageCard(300)).getByRole("button", { name: "刷新状态" }));
     await waitFor(() => expect(document.querySelector(`[data-turn-id="${newest.turnId}"]`)).toBeTruthy()); await flush();
-    expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
-      .toEqual([null, "49", "99"]);
+    // The previous window fits a single refresh request. Only the deleted
+    // entry forces one continuation to establish that the boundary was passed.
+    const refresh = calls("/api/agent/sessions/s1").slice(readsBefore)
+      .map(([path]) => new URL(String(path), "https://fixture.test").searchParams);
+    expect(refresh).toHaveLength(2);
+    expect(Number(refresh[0].get("turns_limit"))).toBe(previousIds.length);
+    expect(Number(refresh[1].get("turns_cursor"))).toBe(previousIds.length - 1);
     expect(pageCard(202)).toBeNull(); expect(pageCard(151)).toBeNull();
     for (const id of previousIds.filter(id => id !== "page-202")) expect(document.querySelector(`[data-turn-id="${id}"]`)).toBeTruthy();
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(150);

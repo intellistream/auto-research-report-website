@@ -106,7 +106,9 @@ def turns_query(params):
     values = dict(pairs)
     if len(values) != len(pairs) or values.keys() - {"turns_cursor", "turns_limit"}:
         raise fail("invalid_request")
-    limit = values.get("turns_limit", "50")
+    # A direct open needs only recent context. An explicit history traversal
+    # can amortize subsequent round trips over larger pages.
+    limit = values.get("turns_limit", "50" if "turns_cursor" in values else "12")
     if not re.fullmatch(r"[0-9]{1,7}", limit) or int(limit) < 1:
         raise fail("invalid_request")
     return dict(turns_cursor=values.get("turns_cursor"), turns_limit=min(int(limit), 100))

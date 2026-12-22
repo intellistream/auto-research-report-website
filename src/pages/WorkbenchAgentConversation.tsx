@@ -2,7 +2,7 @@ import LoadingSkeleton from "../shell/LoadingSkeleton";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { createContext, memo, useContext, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen, RefreshCw } from "lucide-react";
-import { useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
+import { revealLatestMessage, useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
@@ -11,7 +11,7 @@ import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRo
 import { isTurnStreaming, liveTurnContentUnavailable, turnSourcesUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
-import { deferredPanel } from "./WorkbenchDeferredPanel";
+import { deferredPanel, DeferredSection } from "./WorkbenchDeferredPanel";
 import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard, ToolStepCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
@@ -45,7 +45,7 @@ const WorkbenchAgentMessage = deferredPanel(() => import("./WorkbenchAgentMessag
 export const prepareConversation = WorkbenchAgentMessage.preload;
 
 // Draft edits, streamed deltas and pane widths do not change authoritative history.
-const HistoricalMessage = memo(WorkbenchAgentMessage);
+const HistoricalMessage = memo(WorkbenchAgentMessage.Content);
 function SourceNotices({ turn }: { turn: AgentTurn }) { return <>{turn.sourceNotices?.map(notice => <p role="status" key={`${notice.fileId}:${notice.sourceState}`}>{notice.sourceState === "deleted" ? "来源已删除" : "当前范围不可用"}</p>)}</>; }
 function AnswerProgress({ turn }: { turn: NonNullable<AgentWorkspaceState["activeTurn"]> }) {
   if (turn.streamState === "reconnecting" || turn.failure || turn.resumeUnavailable || turn.streamingBody || turn.paragraphs?.length) return null;
@@ -104,7 +104,7 @@ type HistoryProps = Pick<WorkbenchAgentConversationProps, "onOpenReport" | "onOp
 const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, settingsKey, onOpenReport, onOpenLocalFile, onLoadTurnSources }: HistoryProps) {
   const attached = new Set<string>();
   const byTurn = new Map(turns.map(turn => [turn.turnId, turn]));
-  return <div className="wb-agent-messages">{messages.map(message => {
+  return <div className="wb-agent-messages" ref={revealLatestMessage}>{messages.map(message => {
     const receipt = byTurn.get(message.turnId);
     const unavailable = turnSourcesUnavailable(receipt);
     const status = message.role === "user" && receipt && !attached.has(receipt.turnId) &&
@@ -156,9 +156,11 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       </div>}
       {props.researchTurns}
       {state.sessionDetail && <TurnActions.Provider value={props}>
-        <HistoricalMessages messages={state.sessionDetail.messages} turns={turns} onOpenReport={props.onOpenReport}
-          onOpenLocalFile={props.onOpenLocalFile} onLoadTurnSources={props.onLoadTurnSources}
-          settingsKey={JSON.stringify(state.projectSettingsById[state.activeProjectId || ""])} />
+        <DeferredSection key={state.sessionDetail.sessionId} label="正在读取对话">
+          <HistoricalMessages messages={state.sessionDetail.messages} turns={turns} onOpenReport={props.onOpenReport}
+            onOpenLocalFile={props.onOpenLocalFile} onLoadTurnSources={props.onLoadTurnSources}
+            settingsKey={JSON.stringify(state.projectSettingsById[state.activeProjectId || ""])} />
+        </DeferredSection>
       </TurnActions.Provider>}
       {turn && <div className="wb-agent-live-turn" aria-label="当前执行" aria-busy={streaming}>
         {streaming && !savedTurn && <AnswerProgress turn={turn} />}

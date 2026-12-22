@@ -185,8 +185,10 @@ export class AgentHttpClient {
               options.onUploadProgress!(loaded, total);
             }) : this.fetchImpl(path, init);
         };
-        const preload = method === "GET" && path === "/api/agent/workspace" && !this.options.fetchImpl
-          && typeof window !== "undefined" && window.readerWorkspace;
+        const preload = !this.options.fetchImpl && typeof window !== "undefined" &&
+          (path === "/api/agent/workspace" && (method === "GET" || (method === "POST" && options.readOnly))
+            && window.readerWorkspace?.body === body ? window.readerWorkspace :
+            method === "GET" && window.readerConversation?.path === path ? window.readerConversation : undefined);
         const fresh = () => share && (path === "/api/agent/workspace" || path.startsWith("/api/agent/sessions"))
           ? fetchRead(send, life.signal) : agentAbortable(send(), life.signal);
         const response = preload

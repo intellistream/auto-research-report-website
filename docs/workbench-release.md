@@ -259,6 +259,23 @@ date and version to the active reports release after sync. A changed snapshot
 invalidates old lookup keys with HTTP 409. Restore the entire previous release
 if activation fails, retaining report data and recovery material.
 
+## Opening a saved conversation
+
+The sealed document starts the session check, the first private conversation
+page and its renderer together on an unambiguous direct link. The workspace
+summary for a selected project or session is a read-only POST with CSRF
+protection. Search strings and pagination tokens never enter the bootstrap.
+Only the matching method, path, request body and confirmed login can consume
+a pending response. A changed login must discard those bytes before decoding.
+Keep both private endpoints outside shared caches.
+
+The initial history window contains up to 12 turns, including an active turn
+even if it would sort outside that window. A continuation defaults to 50.
+Clients follow the returned cursor until it is absent. Refreshing a previously
+expanded window revalidates the visible turns against the current authority.
+Check the latest answer is visible after rendering, scrolling up and typing
+do not snap the reader back down, and prepending history preserves position.
+
 ## Optional HTTP worker scheduling
 
 Leave `WORKBENCH_HTTP_SCHEDULING` unset for system scheduling. On a dedicated,
