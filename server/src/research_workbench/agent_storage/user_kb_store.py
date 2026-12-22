@@ -41,6 +41,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .queries import bind_groups
 from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
@@ -487,23 +488,52 @@ def _source_key(db, identity):
     return rows[0][0]
 
 
+# Keep the frontier outermost so only (target_type, target_id) paths from
+# these roots are visited. UNION terminates cycles independently for each root.
+_ANCESTORS = """WITH RECURSIVE ancestors(root,source_key) AS (
+ SELECT source_key,source_key FROM kb_sources WHERE source_key IN ({slots})
+ UNION SELECT a.root,r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
+ ON r.target_type='source' AND r.target_id=a.source_key
+) """
+
+
 def _source_ancestors(db, source_keys):
-    result = set()
-    for key in source_keys:
-        # Keep the discovered frontier outermost: reordering this join can walk
-        # every source edge instead of seeking (target_type, target_id).
-        result.update(
-            r[0]
-            for r in db.execute(
-                """WITH RECURSIVE ancestors(source_key) AS (
-                 SELECT source_key FROM kb_sources WHERE source_key=?
-                 UNION SELECT r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
-                 ON r.target_type='source' AND r.target_id=a.source_key
-                ) SELECT source_key FROM ancestors""",
-                (key,),
-            )
+    return {
+        row[0]
+        for slots, keys in bind_groups(source_keys)
+        for row in db.execute(
+            _ANCESTORS.format(slots=slots) + "SELECT source_key FROM ancestors", keys
         )
-    return result
+    }
+
+
+_SOURCE_BLOCK = """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
+ AND (source_type='account' OR (source_type={kind}
+ AND source_id IN ({identity},{key},{kind}||':'||{identity})))"""
+
+
+def source_lineages(db, roots):
+    """Yield (root, ancestor, readable) from a single private read snapshot."""
+    blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="a.source_key")
+    for slots, keys in bind_groups(roots):
+        query = (
+            _ANCESTORS.format(slots=slots)
+            + f"""
+            SELECT a.root,a.source_key,s.source_type,s.source_id,s.state,s.readable_until,
+                   EXISTS({blocked}) AS denied
+            FROM ancestors a LEFT JOIN kb_sources s ON s.source_key=a.source_key"""
+        )
+        for row in db.execute(query, keys):
+            try:
+                if row["denied"] or row["source_type"] is None:
+                    raise SourceDeletedError("source lineage unavailable")
+                UserKBStore._check_live_source(
+                    db, row["source_key"], row, row["source_type"], row["source_id"]
+                )
+            except SourceDeletedError:
+                yield row["root"], row, False
+            else:
+                yield row["root"], row, True
 
 
 def _derived_sources(db, source_key):
@@ -1116,12 +1146,14 @@ class UserKBStore:
             }:
                 source_type, source_id = kind, identity
         if db.execute(
-            """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
-            AND (source_type='account' OR (source_type=?
-              AND source_id IN (?,?,?||':'||?)))""",
-            (source_type, source_id, source_key, source_type, source_id),
+            _SOURCE_BLOCK.format(kind="?1", identity="?2", key="?3"),
+            (source_type, source_id, source_key),
         ).fetchone():
             raise SourceDeletedError("source permanently deleted")
+        return UserKBStore._check_live_source(db, source_key, source, source_type, source_id)
+
+    @staticmethod
+    def _check_live_source(db, source_key, source, source_type, source_id):
         if source is not None and source["state"] in {"deleted", "blocked"}:
             raise SourceDeletedError("source unavailable")
         if source_key.startswith("history:") or source_type == "history":
@@ -1158,6 +1190,8 @@ class UserKBStore:
             raise ValueError("source not found")
         archived = _report_unreadable(source, now)
         for key in _source_ancestors(db, [source_id]):
+            if key == source_id:
+                continue
             ancestor = UserKBStore._live_source(db, key)
             if ancestor is None:
                 raise SourceDeletedError("source lineage unavailable")
