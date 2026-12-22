@@ -4,6 +4,19 @@ from contextlib import contextmanager
 from itertools import islice
 
 
+def read_version(db):
+    """Compare on the same handle, outside snapshots, including native restores."""
+    version = []
+    for sql in ("PRAGMA data_version", "PRAGMA schema_version"):
+        cursor = db.execute(sql)
+        try:
+            cursor.row_factory = None
+            version.append(cursor.fetchone()[0])
+        finally:
+            cursor.close()
+    return tuple(version)
+
+
 @contextmanager
 def read_snapshot(db):
     owned = not db.in_transaction

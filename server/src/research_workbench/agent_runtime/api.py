@@ -25,8 +25,8 @@ from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
 from .skill_contract import requested_skill
+from .source_graph import DEFAULT_SETTINGS
 from .sse import (
-    DEFAULT_SETTINGS,
     ERROR_STATUS,
     SSE_HEADERS,
     AgentRuntimeError,
@@ -416,10 +416,21 @@ def build_agent_runtime_router(
         first_page = "turns_cursor" not in request.query_params
 
         def read(worker, owner, detached):
-            return worker.session_detail(owner, session_id, **turns_query(detached.query_params))
+            # private_query authenticates again before verify, which performs
+            # the one complete live-source recheck for the projected page.
+            result, _ = worker.history_candidate(
+                owner, session_id, **turns_query(detached.query_params)
+            )
+            return result
 
         def verify(worker, owner, result):
             worker.revalidate_session_detail(owner, result)
+            # Historical identities carry owner, turn, message and content
+            # digests. Keep their transitive closure inside the authority.
+            for message in result["messages"]:
+                message["sourceRefs"] = [
+                    key for key in message["sourceRefs"] if not key.startswith("history:")
+                ]
             if first_page:
                 # Resolve the initial page's grants on live handles, not an archive.
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:

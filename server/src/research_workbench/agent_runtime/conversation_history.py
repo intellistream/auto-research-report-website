@@ -9,7 +9,7 @@ TRUNCATED = "\n[History truncated]"
 MESSAGE_TOKENS = 4  # Allow for role/message framing as well as estimated body tokens.
 
 
-def message_sources(service, owner, session_id, db, message, *, control=None):
+def message_sources(service, owner, session_id, db, message, *, control=None, graph=None):
     """Validate the body, including retained-summary exceptions, without replaying evidence."""
     if db.execute(
         "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 "
@@ -28,16 +28,16 @@ def message_sources(service, owner, session_id, db, message, *, control=None):
         .get(message["message_id"], [])
     )
     source_ids = json.loads(message["source_refs_json"])
-    refs, _ = service.journal.verify_sources(
+    checked = service.journal.checked_sources(
         owner,
         source_ids,
         retained_source_ids=retained,
         session_id=session_id,
         db=db,
         control=control,
+        graph=graph,
     )
-    excerpts = service.journal.source_closure(db, set(source_ids) - set(retained), excerpt=True)
-    return refs, refs - excerpts
+    return checked.refs, checked.retained
 
 
 def message_bytes(message):
