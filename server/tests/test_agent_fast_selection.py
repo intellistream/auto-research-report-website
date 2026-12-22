@@ -420,13 +420,25 @@ def test_late_version_conflict_aborts_answer(worlds, publication, monkeypatch, r
     world.runtime.answer_generator = answer
     joined = threading.Event()
 
-    def conflict(*args, cancelled, **kwargs):
-        if cancelled.wait(4):
-            joined.set()
-        raise engine.SourceResolutionError("version_mismatch")
+    joined_read = engine._joined_read
 
-    monkeypatch.setattr(engine, "SOURCE_SECONDS", 1.0)
-    monkeypatch.setattr(engine, "search_publications", conflict)
+    async def read(function, *args, **kwargs):
+        if function is not engine.search_publications:
+            return await joined_read(function, *args, **kwargs)
+
+        loop = asyncio.get_running_loop()
+        deadline = engine._source_timeout.get()
+
+        def conflict(*, cancelled):
+            # Expire the actual source deadline only once the reader has started.
+            loop.call_soon_threadsafe(deadline.reschedule, 0)
+            if cancelled.wait(10):
+                joined.set()
+            raise engine.SourceResolutionError("version_mismatch")
+
+        return await joined_read(conflict, cancelled=kwargs["cancelled"])
+
+    monkeypatch.setattr(engine, "_joined_read", read)
     query = "请搜索公开资料 GPU"
     turn = world.reserve(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     response = world.request("GET", turn["eventsUrl"])

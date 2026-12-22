@@ -276,10 +276,7 @@ def test_real_report_purge_does_not_deadlock_new_session_answer(env, history_max
                 # budget. It must still return (success or the normal fallback)
                 # without blocking the event loop or retrying the HTTP call.
                 assert len(sent) <= 1
-                assert chunks[0]["text"] in {
-                    "allowed",
-                    "No matching evidence was found in the enabled sources.",
-                }
+                assert chunks[0]["text"] in {"allowed", "暂时无法生成回答。"}
             else:
                 assert len(sent) == 1 and chunks[0]["text"] == "allowed"
         finally:

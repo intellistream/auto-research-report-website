@@ -827,7 +827,9 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     state, auth_session_hash=runtime_tests.fingerprint(env.tokens[owner])
                 )
                 events = runtime_tests.frames(await runtime_tests.consume(handle))
-                assert events[-1]["payload"]["status"] == expected_state
+                assert events[-1]["payload"]["status"] == expected_state, [
+                    e["payload"]["code"] for e in events if "code" in e["payload"]
+                ]
                 deltas = [
                     e["payload"]
                     for e in events
