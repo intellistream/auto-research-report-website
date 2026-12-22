@@ -119,9 +119,9 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
 
   const fetchAll = useCallback(async (signal?: AbortSignal) => {
     const client = apiRef.current;
-    if (!client || !session) return { items: [] as PrivateNoteItem[], quota: undefined, truncated: false };
-    return loadPublicNotes(client, signal);
-  }, [session?.member.user_id, session?.member.authz_version, Boolean(session)]);
+    if (!client || !session || !identity) return { items: [] as PrivateNoteItem[], quota: undefined, truncated: false };
+    return loadPublicNotes(client, { dailyReportId: identity, includeOtherVersions: true }, signal);
+  }, [identity, session?.member.user_id, session?.member.authz_version, Boolean(session)]);
 
   const load = useCallback(async () => {
     if (!apiRef.current || !session) return;

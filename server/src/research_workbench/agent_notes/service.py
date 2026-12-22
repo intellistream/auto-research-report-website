@@ -39,6 +39,7 @@ from ..agent_storage.note_sync import (
     install_repair_tracking,
     item_key,
     seek_notes,
+    seek_target,
     semantic_digest,
 )
 from ..agent_storage.note_targets import ARCHIVAL_REDACTION_REVISION, sanitize_report_target
@@ -1687,6 +1688,7 @@ class NotesService:
         integration=None,
         session_id=None,
         external_access=False,
+        target_bounds=None,
     ):
         owner = member["user_id"]
         self.current_member(member)
@@ -1700,10 +1702,16 @@ class NotesService:
             context = [owner, source, project, report, tombstones, integration]
             if session_id is not None or external_access:
                 context.extend([session_id, external_access])
+            if target_bounds is not None:
+                require(not (project or report or tombstones or integration or external_access))
+                context.append({"target": list(target_bounds)})
             after = self._read_cursor(db, cursor, context, maximum, pull=integration is not None)
-            entries = seek_notes(
-                db, after, source=source, project=project, report=report, tombstones=tombstones
-            )
+            if target_bounds is None:
+                entries = seek_notes(
+                    db, after, source=source, project=project, report=report, tombstones=tombstones
+                )
+            else:
+                entries = seek_target(db, after, source=source, bounds=target_bounds)
             page = visible_page(
                 self,
                 db,

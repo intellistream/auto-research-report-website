@@ -206,6 +206,50 @@ def public_api(monkeypatch, sealed, api_factory):
     return api, target
 
 
+def test_document_notes_are_filtered_before_paging_and_bound_to_version(public_api):
+    api, target = public_api
+    unrelated = [harness.note_event(f"outside-{i}") for i in range(23)]
+    assert api.batch(unrelated).status_code == 200
+    for name in ("one", "two"):
+        assert (
+            api.put(harness.note_event(name, target=target, highlightText="😀")).status_code == 200
+        )
+
+    identity = target["dailyReportId"]
+    next_version = identity.split("@")[0] + "@" + "1" * 64
+    params = dict(dailyReportId=identity, sourceApp=harness.SOURCE_APP, limit=1)
+
+    def page(**overrides):
+        return api.request("GET", harness.ITEMS_PATH, params=params | overrides)
+
+    first = page().json()
+    assert first["quota"]["used"] == 25
+    assert [n["externalNoteId"] for n in first["items"]] == ["one"]
+    cursor = first["nextCursor"]
+    second = page(cursor=cursor).json()
+    assert [n["externalNoteId"] for n in second["items"]] == ["two"]
+    assert not second["hasMore"] and second["nextCursor"] is None
+    assert not page(dailyReportId=next_version).json()["items"]
+    assert not page(sourceApp="different").json()["items"]
+    assert page(cursor=cursor, dailyReportId=next_version).status_code == 400
+    assert page(cursor=cursor, includeOtherVersions=True).status_code == 400
+    assert page(cursor=cursor, sourceApp="different").status_code == 400
+    assert not api.request("GET", harness.ITEMS_PATH, owner=harness.OTHER, params=params).json()[
+        "items"
+    ]
+    assert api.delete("one").status_code == 200
+    prior = page(dailyReportId=next_version, includeOtherVersions=True).json()
+    assert [n["externalNoteId"] for n in prior["items"]] == ["two"]
+    assert not prior["hasMore"]
+    for invalid in (
+        {"dailyReportId": "topic:bad@*"},
+        {"fileId": harness.REPORT},
+        {"includeOtherVersions": "sometimes"},
+        {"includeTombstones": "true"},
+    ):
+        assert page(**invalid).status_code in (400, 422)
+
+
 def test_real_notes_roundtrip_isolation_and_permanent_delete(public_api):
     api, target = public_api
     event = harness.note_event(target=target, highlightText="😀")

@@ -424,6 +424,17 @@ def test_file_notes_quote_selection_export_and_delete(files, env):
         and hidden.json()["highlightText"] == ""
         and hidden.json()["noteMarkdown"] == ""
     )
+
+    def page(file_id, session=None):
+        params = {"fileId": file_id, "limit": 1}
+        if session:
+            params["sessionId"] = session
+        return client.get("/api/notes/v1/items", params=params).json()["items"]
+
+    assert not page(str(uuid4()), a)
+    assert page(file["fileId"], a) == [read.json()]
+    assert page(file["fileId"], b) == [hidden.json()]
+    assert page(file["fileId"]) == [read.json()]
     current = env.control.get_member_authz(OWNER)
     # Existing external export path skips file-dependent notes entirely.
     assert (
@@ -435,6 +446,7 @@ def test_file_notes_quote_selection_export_and_delete(files, env):
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["sourceState"] == "deleted" and deleted.json()["highlightText"] == ""
     assert deleted.json()["noteMarkdown"] == "my annotation"
+    assert page(file["fileId"]) == [deleted.json()]
     with env.kb.connection(OWNER) as db:
         assert not db.execute(
             "SELECT 1 FROM kb_nodes n JOIN highlight_notes h ON h.note_id=n.note_id WHERE h.external_note_id='local-file-note' AND n.retention_class='source_excerpt'"

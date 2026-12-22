@@ -94,7 +94,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
     if (!api || !hasSession) { clearHighlights(); setViews([]); setMarks([]); return; }
     const controller = new AbortController(); request.current=controller;
     try {
-      const result=await loadPublicNotes(api,controller.signal);
+      const result=await loadPublicNotes(api, { dailyReportId: identity }, controller.signal);
       if (!controller.signal.aborted) setViews(result.items.map(publicNoteView).filter((view): view is PublicNoteView => view !== null && view.dailyReportId === identity));
     } catch { if (!controller.signal.aborted) setViews([]); }
   }, [api, hasSession, userId, authz, identity, clearHighlights]);

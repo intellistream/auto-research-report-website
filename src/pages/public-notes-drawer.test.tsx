@@ -101,7 +101,7 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(await screen.findByText("已有笔记")).toBeTruthy();
-    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web" }), expect.any(AbortSignal));
+    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web", includeOtherVersions: true, dailyReportId: expect.any(String) }), expect.any(AbortSignal));
     expect(screen.getByText("查看原文")).toBeTruthy();
     expect(screen.queryByText(/^版本 \d+$/)).toBeNull();
   });
