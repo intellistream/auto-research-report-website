@@ -375,7 +375,7 @@ export function build(root,selected,quick){
       const config=await configId(spec);
       const cmd=workspace.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
       if(version!==revision||!root.contains(out))return;
-      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装实验工具</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
+      out.innerHTML='<h2>在服务器构造与核验</h2><p><button type="button" class="text-action" data-guide="server">首次使用实验服务器</button> · 在有权读取原件的 Bash 环境中执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
       if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为从分析结果保存的 trace.json 文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');

@@ -1,19 +1,17 @@
 import {setup} from "./install.js";
 import {copyButton,esc} from "./shared.js";
 
-const paths={server:"服务器安装",results:"结果回传",mcp:"安装 MCP"};
+const paths={server:"服务器实验",results:"结果回传",mcp:"安装 MCP"};
 const command=s=>'<div class="instruction"><pre>'+esc(s)+'</pre><button type="button" class="minor">复制命令</button></div>';
 function server(){
   return '<h2>在自己的服务器运行负载</h2>'+
-    '<p>只想查询公开负载、数据集和 MOD，可以直接选择「安装 MCP」。下列步骤供需要实际构造、运行实验的人使用。</p>'+
-    '<h3>1　准备运行环境</h3>'+
-    '<p>网页选材与配置无需安装。实验服务器只需准备一次。组员先用有负载仓读取权限的 GitHub 账号登录 gh，使用新的 Python 3.12 环境。</p>'+
-    '<p>Linux ARM64 可离线安装。已联网的电脑先下载，内网服务器只需复制压缩包并从校验步骤开始。原始数据和模型按各自许可单独准备。</p>'+
-    command('gh release download studio-20261223.1 -R intellistream/llm-workload-mod-evidence -p studio-cp312-linux-aarch64.zip')+
-    command('set -e\necho "7bf6b50fde4f1c19d6fbb1b448e559dac8df5c19d2bcabd2186b8231ad68e81b  studio-cp312-linux-aarch64.zip" | sha256sum -c -\npython3.12 -m venv .studio-env\nsource .studio-env/bin/activate\nmkdir studio-kit\npython -m zipfile -e studio-cp312-linux-aarch64.zip studio-kit\n(cd studio-kit/wheels && echo "d4f8a42c5546f6fd34f0dbb4158b5a370416d5b6ee80883c1f5d905c1cb42efe  requirements.lock" | sha256sum -c - && python -I -m pip install --no-index --require-hashes -r requirements.lock)\npython -I -m pip check')+
-    '<details><summary>其他平台或需要修改源码</summary><p>在有权限的负载仓根目录执行，联网安装当前平台依赖。没有读取权限时请向项目维护者申请。网页查询与公开 MCP 不需要仓库权限。</p>'+
-    command('python3.12 -m venv .studio-env && source .studio-env/bin/activate && python workload-preparation/tools/get_studio.py --install')+'</details>'+
-        '<h3>2　确认安装成功</h3>'+command("python -I -m llm_serving_workloads.studio --help &&\npython -I -m vllm_hust_benchmark.studio_experiment --help")+
+    '<p>选负载、查 MOD、编辑构造方案和查看已回传记录，都在网页完成。只有取用原始数据、构造实际请求或跑模型时才需要实验服务器。</p>'+
+    '<h3>1　首次在服务器执行</h3>'+
+    '<p>在有负载仓读取权限的服务器上打开 Bash，确认 Git 和 Python 3.12 可用。下方命令会取得源码，核验研究资料，自动准备独立的实验环境。不会启动模型、上传请求或修改推理服务环境。</p>'+
+    command('git clone --depth 1 https://github.com/intellistream/llm-workload-mod-evidence.git &&\ncd llm-workload-mod-evidence &&\npython3.12 workload-preparation/tools/prepare_server.py &&\nsource .studio-runtime/env/bin/activate')+
+    '<p>已有最新仓库可跳过前两行。以后在仓库目录只需激活环境。原始数据和模型仍按许可单独准备。</p>'+
+    command('source .studio-runtime/env/bin/activate')+
+    '<h3>2　确认命令可用</h3>'+command("python -I -m llm_serving_workloads.studio --help &&\npython -I -m vllm_hust_benchmark.studio_experiment --help")+
     '<h3>3　选择负载并检查材料</h3>'+
     '<p>已有负载在详情选择实验组、MOD 和对照类型。自定义负载先确认条件。复制当前页面生成的命令，以所选配置为准。下面是只检查 LoCoMo 淘汰对照的例子，不发请求。</p>'+
     command('id=3b1ae1e2e43e43a982957de6f7c67071ebd6c04e4c181b003d6f383a2bc6b453\npython -I -m llm_serving_workloads.studio.registered_plan check "$id"')+
@@ -68,7 +66,7 @@ export function guide(host){
     e.preventDefault();e.stopPropagation();show(b.dataset.guide,b.closest(".guide-page")||dialog);
   },true);
   return (target,tab)=>{
-    target.innerHTML='<section class="portal-form guide-page"><h1>安装与 MCP</h1><section class="instructions"></section></section>';
+    target.innerHTML='<section class="portal-form guide-page"><h1>实验与 MCP</h1><section class="instructions"></section></section>';
     const page=target.firstElementChild;
     page.querySelector("h1").after(dialog.querySelector(".guide-nav").cloneNode(true));
     show(Object.hasOwn(paths,tab)?tab:"mcp",page);
