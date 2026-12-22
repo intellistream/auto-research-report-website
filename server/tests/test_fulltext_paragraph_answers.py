@@ -1070,7 +1070,7 @@ def test_capacity_boundary_keeps_complete_required_input(files, byte_limited):
 
     file = h.ready(files)
     # Use the real turn authorization and published positions without making a supplier call.
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
 
     created = (
         files[0]

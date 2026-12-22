@@ -1,4 +1,4 @@
-import { codePointOffsetToUtf16Offset, utf16OffsetToCodePointOffset } from "./WorkbenchReportSelection";
+import { codePointOffsetToUtf16Offset, utf16OffsetToCodePointOffset } from "./workbench-text-anchors";
 
 export function paragraphAt(node: Node): HTMLElement | null {
   const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;

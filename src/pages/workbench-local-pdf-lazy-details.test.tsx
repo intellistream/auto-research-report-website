@@ -14,7 +14,7 @@ const metadata: LocalFileReaderMetadata = { fileId: file.fileId, filename: file.
 const segment: LocalFileSegment = { fileId: "f1", parseVersion: "v1", locationId: "l17", text: "saved old version text", representation: "native", location: { kind: "pdf", page: 17, bbox: [10, 20, 90, 60], pageWidth: 200, pageHeight: 300 } };
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 function fixture() {
-  const content = vi.fn<WorkbenchLocalFilesApi["content"]>().mockResolvedValue({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, segments: [segment], total: 1 });
+  const content = vi.fn<WorkbenchLocalFilesApi["content"]>().mockResolvedValue({ fileId: "f1", parseVersion: "v1", page: 17, offset: 0, segments: [segment], total: 1 });
   const api = { reader: vi.fn().mockResolvedValue(metadata), detail: vi.fn(), location: vi.fn().mockResolvedValue(segment), content, original: vi.fn(), originalRange: vi.fn() };
   const notes = { listItems: vi.fn().mockResolvedValue({ items: [], nextCursor: null, hasMore: false }), upsertItem: vi.fn(), getItem: vi.fn(), deleteItem: vi.fn() };
   const props = { api: api as unknown as WorkbenchLocalFilesApi, notesApi: notes as unknown as NotesClientLike, fileId: "f1", context: { sessionId: "s1" } as const, canWrite: true, onChanged: vi.fn() };
@@ -35,7 +35,7 @@ it("waits for fresh compact metadata and location authorization, then mounts the
   expect(view.container.querySelector(".wb-local-parsed")).toBeNull();
   toggle(view.container);
   await screen.findByText(segment.text);
-  expect(api.content).toHaveBeenCalledWith("f1", { sessionId: "s1" }, { parseVersion: "v1", limit: 100, offset: 0 }, expect.any(AbortSignal));
+  expect(api.content).toHaveBeenCalledWith("f1", { sessionId: "s1" }, { parseVersion: "v1", page: 17, limit: 100, offset: 0 }, expect.any(AbortSignal));
 });
 it("opens management without an anchor at page one without creating a citation area or fetching parsed text", async () => {
   const { api, props } = fixture(); render(<WorkbenchLocalFileReader {...props} context={{ manage: true }} />);
@@ -63,7 +63,10 @@ it("clears the original and excerpt when expansion discovers revoked permission"
 });
 it("closes old details on a page turn and waits for a new expansion to load the new page", async () => {
   const { api, props } = fixture(), next: LocalFileSegment = { ...segment, locationId: "l18", text: "page eighteen", location: { kind: "pdf", page: 18 } };
-  api.content.mockResolvedValue({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, total: 2, segments: [segment, next] });
+  api.content.mockImplementation(async (_id, _ctx, options) => ({
+    fileId: "f1", parseVersion: "v1", page: options?.page, offset: 0, total: 1,
+    segments: [options?.page === 17 ? segment : next]
+  }));
   const view = render(<WorkbenchLocalFileReader {...props} anchor={segment} />); await screen.findByLabelText("PDF 原页位置"); toggle(view.container); await screen.findByText(segment.text);
   expect(screen.queryByText(next.text)).toBeNull(); fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   expect(JSON.parse(screen.getByLabelText("PDF 原页位置").textContent!)).toEqual({ kind: "pdf", page: 18 });
@@ -76,21 +79,35 @@ it("revalidates a legacy PDF note's saved version and location without loading c
   await waitFor(() => expect(JSON.parse(screen.getByLabelText("PDF 原页位置").textContent!).page).toBe(17));
   expect(api.location).toHaveBeenCalledWith(expect.objectContaining({ parseVersion: "v1", locationId: "l17" }), { sessionId: "s1" }, expect.any(AbortSignal)); expect(api.content).not.toHaveBeenCalled();
 });
-it("finishes a page group across pagination and never renders the other pages", async () => {
-  const { api, props } = fixture(); const earlier = { ...segment, locationId: "l1", location: { kind: "pdf" as const, page: 1 } }, later = { ...segment, locationId: "l18", location: { kind: "pdf" as const, page: 18 } };
-  const data = [...Array.from({ length: 99 }, (_, i) => ({ ...earlier, locationId: "a" + i })), segment, { ...segment, locationId: "l17b" }, later];
-  api.content.mockImplementation(async (_id, _ctx, options) => ({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, total: data.length, segments: data.slice(options?.offset || 0, (options?.offset || 0) + 100) }));
-  const renderSegment = vi.fn((s: LocalFileSegment) => <p key={s.locationId}>{s.locationId}</p>);
-  const view = render(<WorkbenchLocalPdfDetails {...props} parseVersion="v1" page={17} active renderSegment={renderSegment} onUnavailable={vi.fn()} />);
-  expect(api.content).not.toHaveBeenCalled(); expect(renderSegment).not.toHaveBeenCalled(); toggle(view.container);
-  await screen.findByText("l17b"); expect(api.content).toHaveBeenCalledTimes(2); expect([...new Set(renderSegment.mock.calls.map(([s]) => s.locationId))]).toEqual(["l17", "l17b"]);
+it("reads only the requested page even when its segments span batches", async () => {
+  const { api, props } = fixture();
+  const data = Array.from({ length: 101 }, (_, i) => ({ ...segment, locationId: "a" + i }));
+  api.content.mockImplementation(async (_id, _ctx, options) => {
+    const offset = options?.offset ?? 0;
+    return { fileId: "f1", parseVersion: "v1", page: options?.page, offset, total: data.length, segments: data.slice(offset, offset + 100) };
+  });
+  const view = render(<WorkbenchLocalPdfDetails {...props} parseVersion="v1" page={17} active
+    renderSegment={s => <p key={s.locationId}>{s.locationId}</p>} onUnavailable={vi.fn()} />);
+  expect(api.content).not.toHaveBeenCalled(); toggle(view.container);
+  await screen.findByText("a100");
+  expect(api.content.mock.calls.map(([, , options]) => [options?.page, options?.offset])).toEqual([[17, 0], [17, 100]]);
+  expect(screen.getByText("a0")).toBeTruthy();
+});
+it.each([{ page: 1 }, { parseVersion: "v2" }, { fileId: "other" }, { total: 0 }])("discards inconsistent parsed responses %j", async invalid => {
+  const { api, props } = fixture(), onUnavailable = vi.fn();
+  api.content.mockResolvedValueOnce({ fileId: "f1", parseVersion: "v1", page: 17, offset: 0, segments: [segment], total: 1, ...invalid });
+  const view = render(<WorkbenchLocalPdfDetails {...props} parseVersion="v1" page={17} active
+    renderSegment={s => <p key={s.locationId}>{s.text}</p>} onUnavailable={onUnavailable} />);
+  toggle(view.container);
+  await waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
+  expect(screen.queryByText(segment.text)).toBeNull();
 });
 it("aborts a closed expansion, ignores its late result, and reauthorizes when reopened", async () => {
   const { api, props } = fixture(), pending = deferred<Awaited<ReturnType<WorkbenchLocalFilesApi["content"]>>>(); api.content.mockReturnValueOnce(pending.promise);
   const renderSegment = vi.fn((s: LocalFileSegment) => <p key={s.locationId}>{s.text}</p>);
   const view = render(<WorkbenchLocalPdfDetails {...props} parseVersion="v1" page={17} active renderSegment={renderSegment} onUnavailable={vi.fn()} />); toggle(view.container);
   await waitFor(() => expect(api.content).toHaveBeenCalledOnce()); const signal = api.content.mock.calls[0][3]!; toggle(view.container, false);
-  expect(signal.aborted).toBe(true); await act(async () => pending.resolve({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, segments: [segment], total: 1 })); expect(renderSegment).not.toHaveBeenCalled();
+  expect(signal.aborted).toBe(true); await act(async () => pending.resolve({ fileId: "f1", parseVersion: "v1", page: 17, offset: 0, segments: [segment], total: 1 })); expect(renderSegment).not.toHaveBeenCalled();
   toggle(view.container); await screen.findByText(segment.text); expect(api.content).toHaveBeenCalledTimes(2);
 });
 

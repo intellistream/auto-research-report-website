@@ -14,7 +14,7 @@ export function workspaceTools(body, scope) {
   const help = guide(body);
   let quick;
   function show(key, id, step) {
-    if (key === "runs") records(root, id, step);
+    if (key === "runs") records(root, id, step, () => scope.history.replaceState(null, "", "#runs"));
     else if (["recipe", "preview", "local"].includes(key)) build(root, id === "own" ? null : id, quick);
     else if (key === "growth" && id === "self") forecast(root);
     else if (key === "report" && ["sessions", "agent"].includes(id)) inspect(root, id);

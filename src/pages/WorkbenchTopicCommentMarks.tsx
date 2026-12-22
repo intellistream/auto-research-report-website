@@ -6,7 +6,8 @@ import { textNodesRange, type NoteMarkSegment } from "./public-selection-range";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import WorkbenchTopicSelection, { type NoteDrafts } from "./WorkbenchTopicSelection";
 import WorkbenchCommentPanel from "./WorkbenchCommentPanel";
-import { useTopicThreads, type CommentDraft } from "./WorkbenchTopicCommentForm";
+import { useTopicThreads } from "./workbench-topic-discussions";
+import type { CommentDraft } from "./WorkbenchTopicCommentForm";
 import type { PublicNoteView } from "./public-notes-model";
 
 type Props = {
@@ -23,10 +24,10 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   const [discussion, setDiscussion] = useState<PublicSelection>();
   const [sending, setSending] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  const comments = useTopicThreads(identity, panel);
+  const [hidden, setHidden] = useState(false);
+  const comments = useTopicThreads(identity, !hidden);
   const threads = comments.items;
   const drafts = useRef(new Map<string, CommentDraft>()).current;
-  const [hidden, setHidden] = useState(false);
   const [active, setActive] = useState<string>();
   const [savingNote, setSavingNote] = useState(false);
   // PublicNotesMarks keys this instance by document version, user and authz version.
@@ -135,7 +136,10 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   const marks = useMemo(() => {
     if (!layer.current || typeof Range.prototype.getClientRects !== "function") return [];
     const base = layer.current.getBoundingClientRect();
-    const badges: { left: number; top: number; width: number }[] = [];
+    // Only adjacent 16px bands can overlap. Keep dense documents from
+    // re-scanning the entire article for every badge placement.
+    type Badge = { left: number; top: number; width: number };
+    const bands = new Map<number, Badge[]>();
     return annotations.flatMap(thread => {
       try {
         const selection = resolvePublicSelection(source, blocks, {dailyReportId: identity, anchor: thread.anchor});
@@ -158,14 +162,20 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         const maxLeft = Math.min(window.innerWidth - 4, base.right) - base.left - width;
         const end = Math.min(line.right - base.left - 2, maxLeft);
         let left = Math.max(0, end);
+        const band = Math.floor(top / 16);
+        const badges = [band - 1,band,band + 1].flatMap(key => bands.get(key) ?? [])
+          .filter(badge => Math.abs(badge.top - top) < 16);
         const gap = badges.reduce((size, b) => Math.max(size, b.width + 2), Math.max(20, width + 2));
-        for (let step = 1; step <= badges.length * 2; step++) {
-          if (!badges.some(b => Math.abs(b.top - top) < 16 && left < b.left + b.width + 2 && left + width + 2 > b.left)) break;
+        const steps = 2 * Math.min(badges.length, Math.ceil(Math.max(0, maxLeft) / gap));
+        for (let step = 1; step <= steps; step++) {
+          if (!badges.some(b => left < b.left + b.width + 2 && left + width + 2 > b.left)) break;
           const offset = Math.ceil(step / 2) * gap;
           const next = end + (step % 2 ? offset : -offset);
           if (next >= 0 && next <= maxLeft) left = next;
         }
-        badges.push({ left, top, width });
+        const bucket = bands.get(band) ?? [];
+        bucket.push({ left, top, width });
+        bands.set(band, bucket);
         return [{ thread, matching, count, selection, range, block, top, left, width, lines: rects.map(rect => ({
           left: rect.left - base.left, top: rect.top - base.top, width: rect.width, height: rect.height,
         })) }];
@@ -189,8 +199,11 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       if (!window.getSelection()?.isCollapsed) return;
       // A note and a discussion can share a quote. The yellow line opens
       // the public thread, and the separate notebook badge opens the note.
-      const hits = marks.filter(m => [...m.range.getClientRects()].some(r =>
-        event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom + 3));
+      const rect = layer.current?.getBoundingClientRect();
+      if (!rect) return;
+      const x = event.clientX - rect.left, y = event.clientY - rect.top;
+      const hits = marks.filter(m => m.lines.some(r =>
+        x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height + 3));
       const match = hits.find(m => !m.matching) ?? hits[0];
       if (!match || savingNote || sending) return;
       closePanel();

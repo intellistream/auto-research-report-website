@@ -42,13 +42,11 @@ function constraints(text){
   return {rest:text,fields,filters,put,outputCeiling};
 }
 
-export function parseIntent(raw, keys, current=initial("GSM8K")){
-  let text=raw.normalize("NFKC").trim().toUpperCase();
-  if(!text)throw Error("先写一句要求，或选下方的例子。");
-  if(/(?:精确|恰好|固定)?输出(?:长度)?\s*(?:为|恰好|等于|固定为?)?\s*\d/.test(text)&&!text.includes("最大输出"))
-    throw Error("实际输出长度由模型决定。若要限制生成量，请写“输出最多 512 token”。");
+// Both paths extract the same source names, totals and quotas. Only the
+// direct parser requires the rest of the request to be fully understood.
+function requestedConstraints(text,keys){
   const values={}, seen=[];
-  const {rest:remaining,fields,filters,put}=constraints(text);
+  const {rest:remaining,fields,filters,put,outputCeiling}=constraints(text);
   text=remaining;
   const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
   const specific={};
@@ -56,17 +54,27 @@ export function parseIntent(raw, keys, current=initial("GSM8K")){
   take(/共享前缀\s*(\d+)/g,(_,n)=>{put(specific,"width",+n);});
   take(/共享\s*(\d+)\s*对/g,(_,n)=>{put(specific,"pairs",+n);});
   take(/各\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>{put(specific,"each",+n);});
-  const {width,pairs,each}=specific;
   const ids=[...keys].sort((a,b)=>b.length-a.length);
   const names=new Map(ids.map(k=>[k.toUpperCase(),k]));
   const pattern=ids.map(k=>k.toUpperCase().replace(/[^\w~]/g,"\\$&")).join("|");
-  take(new RegExp("("+pattern+")(?:\\s*(?:占)?\\s*(\\d+)\\s*(%|条|次|个))?","g"),(_,id,n,u)=>{
+  take(new RegExp("(?<![A-Z0-9_])("+pattern+")(?![A-Z_~])(?:\\s*(?:占)?\\s*(\\d+)\\s*(%|条|次|个))?","g"),(_,id,n,u)=>{
     const name=names.get(id);
     if(seen.includes(name))throw Error("同一来源请只填写一次。");
     seen.push(name);
     if(n){if(unit&&unit!==(u==="%"?"percent":"count"))throw Error("比例和条数请选择一种。");unit=u==="%"?"percent":"count";values[name]=+n;}
   });
   take(/(?:一共|总共|共|总计|总数|数量|改成)?\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>put(fields,"count",+n));
+  return {text,fields,filters,put,outputCeiling,values,seen,unit,...specific};
+}
+
+export function parseIntent(raw, keys, current=initial("GSM8K")){
+  let text=raw.normalize("NFKC").trim().toUpperCase();
+  if(!text)throw Error("先写一句要求，或选下方的例子。");
+  if(/(?:精确|恰好|固定)?输出(?:长度)?\s*(?:为|恰好|等于|固定为?)?\s*\d/.test(text)&&!text.includes("最大输出"))
+    throw Error("实际输出长度由模型决定。若要限制生成量，请写“输出最多 512 token”。");
+  const request=requestedConstraints(text,keys);
+  const {fields,filters,put,values,seen,unit,width,pairs,each}=request;
+  text=request.text;
   const rest=text.replace(/TOKENS?|一批|帮我|构造|生成|创建|我要|使用|用|数据集|混合|请求|请|到达|发送|负载|改成|改为|和|与|加上|的|[ \n，、,;。.:]/g,"");
   if(rest||(!seen.length&&!Object.keys(fields).length&&!Object.keys(filters).length&&pairs==null&&width==null))
     throw Error("未能完整识别"+(rest?"“"+rest.slice(0,56)+"”":"这句话")+"。原条件未改变。请按例句修改或手动设置。");
@@ -400,36 +408,34 @@ export function build(root,selected,quick){
 // A proposal is never executed. Parse it with the same grammar as the form.
 export function validateSuggestion(raw,suggested,keys){
   const spec=parseIntent(suggested,keys);
-  const normalized=raw.normalize("NFKC").toUpperCase();
+  const explicit=requestedConstraints(raw.normalize("NFKC").toUpperCase(),keys);
   const selected=spec.pool.split("+");
   const reject=()=>{throw Error("建议与原要求不一致，请明确数据集、数量、长度或速率后重试。");};
   if(selected.length>3||spec.count>5000||spec.count<1)reject();
-  const check=(re,value)=>{for(const m of normalized.matchAll(re))if(Number(m[1])!==value)reject();};
-  const explicit=constraints(normalized);
   for(const [key,n] of Object.entries(explicit.fields)){
     if(key==="max_new_tokens"&&explicit.outputCeiling){
       if(!Number.isInteger(spec[key])||spec[key]<1||spec[key]>n)reject();
     }else if(spec[key]!==n)reject();
   }
   for(const [key,n] of Object.entries(explicit.filters))if(spec.filters[key]!==n)reject();
-  check(/(?:共|总数|总计|一共|数量)\s*(\d+)\s*(?:条|个|次)/g,spec.count);
   const allocations=new Map(allocate(spec));
   if(spec.filters.max_input_tokens===0)reject();
   checkSchedule(spec,allocations);
-  if(/(?:图文|图像|图片|视觉)/.test(normalized)&&!selected.some(k=>visual.includes(k)))reject();
-  check(/各\s*(\d+)\s*条/g,[...allocations.values()].every(n=>n===allocations.get(selected[0]))?allocations.get(selected[0]):null);
-  check(/共享前缀\s*(\d+)/g,spec.mix?.sharing?.tokens);
-  check(/共享\s*(\d+)\s*对/g,spec.mix?.sharing?.pairs);
-  check(/种子\s*(\d+)/g,spec.seed);
-  const counts=[...explicit.rest.matchAll(/(\d+)\s*(?:条|次|个请求)/g)].filter(m=>!/各\s*$/.test(explicit.rest.slice(0,m.index)));
-  if(counts.length===1&&!/各\s*\d+/.test(normalized)&&+counts[0][1]!==spec.count)reject();
-  for(const key of keys){
-    const name=key.toUpperCase().replace(/[^\w~]/g,"\\$&");
-    const m=new RegExp("(?<![A-Z0-9_])"+name+"(?![A-Z0-9_~])(?:\\s*占?\\s*(\\d+)\\s*(%|条|次))?").exec(normalized);
-    if(!m)continue;
-    if(!selected.includes(key))reject();
-    if(m[2]==="%"&&(spec.mix?.unit==="percent"?spec.mix.values[key]!==+m[1]:allocations.get(key)*100!==spec.count*+m[1]))reject();
-    if(m[2]&&m[2]!=="%"&&allocations.get(key)!==+m[1])reject();
+  if(/(?:图文|图像|图片|视觉)/.test(raw)&&!selected.some(k=>visual.includes(k)))reject();
+  const {seen,values,each,unit,width,pairs}=explicit;
+  if(width!=null&&spec.mix?.sharing?.tokens!==width)reject();
+  if(pairs!=null&&spec.mix?.sharing?.pairs!==pairs)reject();
+  if(each!=null){
+    if(seen.length&&seen.length!==selected.length)reject();
+    for(const count of allocations.values())if(count!==each)reject();
+  }
+  for(const key of seen){
+    if(!allocations.has(key))reject();
+    if(!Object.hasOwn(values,key))continue;
+    const expected=values[key];
+    if(unit==="percent"){
+      if(spec.mix?.unit==="percent"?spec.mix.values[key]!==expected:allocations.get(key)*100!==spec.count*expected)reject();
+    }else if(allocations.get(key)!==expected)reject();
   }
   return spec;
 }

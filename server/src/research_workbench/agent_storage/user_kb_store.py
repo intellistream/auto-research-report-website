@@ -300,13 +300,15 @@ CREATE TABLE note_write_receipts (
 
 # These indexes have no on-disk data contract. Install them on both new and
 # existing owner stores, in the same one-time transaction as other migrations.
-_SESSION_INDEXES = {
+_LOOKUP_INDEXES = {
     "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
     "session_messages": "agent_messages(session_id,created_at,message_id)",
     "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
     "session_turns": "agent_turns(session_id,created_at,turn_id)",
+    "txt_end_offsets": "local_file_locations(file_id,parse_version,json_extract(location_json,'$.originalEnd')) WHERE page_number IS NULL",
+    "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
 }
-_READ_INDEXES = (*EXPORT_READ_INDEXES, *_SESSION_INDEXES)
+_READ_INDEXES = (*EXPORT_READ_INDEXES, *_LOOKUP_INDEXES)
 
 
 def _execute_schema(db):
@@ -806,7 +808,7 @@ class UserKBConnectionPool:
                                 )
 
                                 install_local_files(db)
-                                for name, spec in _SESSION_INDEXES.items():
+                                for name, spec in _LOOKUP_INDEXES.items():
                                     db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
                                 db.commit()
                             except BaseException:

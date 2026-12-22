@@ -15,12 +15,30 @@ import WorkbenchMemoryPanel from "./WorkbenchMemoryPanel";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
-import { appendJsonPointer, decodeJsonPointer, parseStructuredReport, parseStructuredReportJsonText, sanitizeHttpUrl } from "./workbench-report-model";
+import { appendJsonPointer, decodeJsonPointer } from "./workbench-json-pointer";
+import { parseStructuredReport, parseStructuredReportJsonText, sanitizeHttpUrl } from "./workbench-report-model";
 import * as reportModel from "./workbench-report-model";
 import speculativeReport from "../../public/word-reports/topic-reports/speculative-decoding/e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d/report.json";
-import { ancestorJsonPointers, isJsonPointerWithinScope, noteMatchesSectionScope, buildReportTargetPayload, buildSelectionSelectors, captureDomSelection, codePointOffsetToUtf16Offset,
-  decodeReportSelectionAnchor, encodeReportSelectionAnchor, normalizeReportTargetForWrite, normalizeSelectors, reportLocationForWrite, resolveHighlightInBlock,
-  utf16OffsetToCodePointOffset, type CapturedReportSelection, type HighlightSelector } from "./WorkbenchReportSelection";
+import {
+  buildSelectionSelectors,
+  codePointOffsetToUtf16Offset,
+  decodeReportSelectionAnchor,
+  encodeReportSelectionAnchor,
+  normalizeSelectors,
+  utf16OffsetToCodePointOffset,
+  type HighlightSelector,
+} from "./workbench-text-anchors";
+import {
+  ancestorJsonPointers,
+  isJsonPointerWithinScope,
+  noteMatchesSectionScope,
+  buildReportTargetPayload,
+  captureDomSelection,
+  normalizeReportTargetForWrite,
+  reportLocationForWrite,
+  resolveHighlightInBlock,
+  type CapturedReportSelection,
+} from "./WorkbenchReportSelection";
 
 const NOW = Date.parse("2026-12-01T00:00:00Z"), DEADLINE = new Date(NOW + 30 * 86400000).toISOString();
 const TEXT = "甲📝乙🚀𠀀👩‍💻终点";

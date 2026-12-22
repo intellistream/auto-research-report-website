@@ -4,6 +4,7 @@ import asyncio
 import errno
 import gc
 import os
+from contextlib import contextmanager
 from urllib.parse import urlencode
 
 import pytest
@@ -21,7 +22,7 @@ OWNER = harness.OWNER
 def download(files, env, monkeypatch):
     file = harness.ready(files)
     raw_open, raw_close = os.open, os.close
-    opened, closed = [], []
+    opened = []
 
     def opening(path, *args, **kwargs):
         fd = raw_open(path, *args, **kwargs)
@@ -29,13 +30,7 @@ def download(files, env, monkeypatch):
             opened.append((fd, os.fstat(fd)))
         return fd
 
-    def closing(fd):
-        if any(fd == number for number, _ in opened):
-            closed.append(fd)
-        return raw_close(fd)
-
     monkeypatch.setattr(api.os, "open", opening)
-    monkeypatch.setattr(api.os, "close", closing)
     for group in files[0].app.routes:
         for route in getattr(getattr(group, "original_router", None), "routes", [group]):
             if getattr(route, "name", "") == "original":
@@ -66,7 +61,7 @@ def download(files, env, monkeypatch):
         return await endpoint(file["fileId"], request(range_value), env.members[OWNER])
 
     try:
-        yield make, opened, closed
+        yield make, opened
     finally:
         # A pre-fix failure must not leak the deliberately exposed FD into the
         # rest of the test process, and must never close a reused unrelated FD.
@@ -86,6 +81,25 @@ def assert_closed(opened):
     assert error.value.errno == errno.EBADF
 
 
+@contextmanager
+def reuse_after_close(opened):
+    """An OS descriptor is a reusable number. Late cleanup must not touch its new owner."""
+    assert_closed(opened)
+    wanted = opened[0][0]
+    handles = []
+    try:
+        # Let the kernel assign unused descriptors. Never replace an open fd.
+        while not handles or handles[-1] < wanted:
+            handles.append(os.open(os.devnull, os.O_RDONLY))
+        assert handles[-1] == wanted
+        before = os.fstat(wanted)
+        yield
+        assert os.path.samestat(before, os.fstat(wanted))
+    finally:
+        for handle in handles:
+            os.close(handle)
+
+
 @pytest.mark.parametrize(
     "range_value",
     [
@@ -100,7 +114,7 @@ def assert_closed(opened):
     ],
 )
 def test_invalid_range_closes_original_even_if_integer_conversion_would_fail(download, range_value):
-    make, opened, closed = download
+    make, opened = download
 
     async def exercise():
         with pytest.raises(HTTPException) as error:
@@ -109,11 +123,10 @@ def test_invalid_range_closes_original_even_if_integer_conversion_would_fail(dow
 
     asyncio.run(exercise())
     assert_closed(opened)
-    assert closed.count(opened[0][0]) == 1
 
 
 def test_response_construction_failure_closes_original(download, monkeypatch):
-    make, opened, closed = download
+    make, opened = download
 
     def broken(*args, **kwargs):
         raise RuntimeError("synthetic response construction failure")
@@ -123,12 +136,11 @@ def test_response_construction_failure_closes_original(download, monkeypatch):
     with pytest.raises(RuntimeError, match="construction"):
         asyncio.run(make())
     assert_closed(opened)
-    assert closed.count(opened[0][0]) == 1
 
 
 @pytest.mark.parametrize("failure", ["headers", "body", "cancelled"])
 def test_asgi_disconnect_always_closes_even_before_first_iteration(download, failure):
-    make, opened, closed = download
+    make, opened = download
 
     async def exercise():
         response = await make()
@@ -146,16 +158,17 @@ def test_asgi_disconnect_always_closes_even_before_first_iteration(download, fai
 
         with pytest.raises(asyncio.CancelledError if failure == "cancelled" else ClientDisconnect):
             await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
-        assert_closed(opened)
-        if response.background:
-            await response.background()
+        with reuse_after_close(opened):
+            if response.background:
+                await response.background()
+            del response
+            gc.collect()
 
     asyncio.run(exercise())
-    assert closed.count(opened[0][0]) == 1
 
 
 def test_unstarted_discarded_response_releases_original(download):
-    make, opened, closed = download
+    make, opened = download
 
     async def exercise():
         response = await make()
@@ -165,14 +178,13 @@ def test_unstarted_discarded_response_releases_original(download):
         assert_closed(opened)
 
     asyncio.run(exercise())
-    assert closed.count(opened[0][0]) == 1
 
 
 @pytest.mark.parametrize(
     "range_value", [None, "bytes=2-8", "bytes=-5", "bytes=0-99999999999999999999"]
 )
 def test_valid_stream_and_repeated_cleanup_preserve_exact_bytes(download, range_value):
-    make, opened, closed = download
+    make, opened = download
     raw = harness.SAMPLE.encode()
     expected = (
         raw[2:9] if range_value == "bytes=2-8" else raw[-5:] if range_value == "bytes=-5" else raw
@@ -182,11 +194,12 @@ def test_valid_stream_and_repeated_cleanup_preserve_exact_bytes(download, range_
         response = await make(range_value)
         body = b"".join([chunk async for chunk in response.body_iterator])
         assert body == expected and response.status_code == (200 if range_value is None else 206)
-        assert_closed(opened)
-        assert response.background is not None
-        await response.background()
-        response.close()
-        response.close()
+        with reuse_after_close(opened):
+            assert response.background is not None
+            await response.background()
+            response.close()
+            response.close()
+            del response
+            gc.collect()
 
     asyncio.run(exercise())
-    assert closed.count(opened[0][0]) == 1

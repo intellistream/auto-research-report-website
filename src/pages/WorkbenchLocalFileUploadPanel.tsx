@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import { fileHasPublishedContent, type LocalFileRecord, type LocalFileUploadTarget } from "./workbench-local-files-types";
-import type { FileTransfer } from "./useWorkbenchLocalFiles";
+import type { FileTransfer } from "./workbench-local-files-types";
 import WorkbenchLocalFileUpload, { FileTransfers } from "./WorkbenchLocalFileUpload";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
 

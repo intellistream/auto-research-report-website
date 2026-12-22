@@ -26,7 +26,7 @@ from starlette.responses import Response
 from ..agent_storage.history_refs import history_message, history_ref
 from ..agent_storage.writer_metrics import writer_transaction
 from ..blocking import drain_thread
-from .context_work import StreamStores, stream_work
+from .context_work import WorkerStores, stream_work
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -1365,7 +1365,7 @@ class StreamCoordinator:
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError("positive finite timing required")
         self.service = service
-        self.readers = StreamStores()
+        self.readers = WorkerStores()
         self.heartbeat_seconds = heartbeat_seconds
         self.disconnect_grace_seconds = disconnect_grace_seconds
         self.tick = min(0.05, heartbeat_seconds)
@@ -1764,6 +1764,15 @@ class StreamCoordinator:
                 )
 
         def eof_read(worker, snapshot):
+            if snapshot.task is None:
+                # A different executor (or a crashed one) can own this turn.
+                # Its private terminal commit precedes settlement and the
+                # terminal frame. Use the same idempotent recovery as a fresh
+                # connection, then read the high-water mark. Never replay work.
+                with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                    pending = worker.journal.metadata(db, snapshot.turn_id).get("completionPending")
+                if pending and authorized(worker, snapshot):
+                    worker.finalize_completed_turn(snapshot.owner_user_id, snapshot.turn_id)
             validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
             revision = validation.snapshot()
             private, high = private_read(worker, snapshot)

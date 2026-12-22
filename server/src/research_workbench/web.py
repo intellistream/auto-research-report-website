@@ -4,6 +4,7 @@ import hashlib
 import mimetypes
 import os
 import re
+from contextlib import nullcontext
 from pathlib import Path
 
 from starlette.exceptions import HTTPException
@@ -37,9 +38,36 @@ from .security import (
 )
 
 RECEIPT_NAME = "workbench-release.json"
+ASSET_MEMORY = 24 * 1024 * 1024
 VITE_HASH = re.compile(
     r"^assets/[A-Za-z0-9._-]+-(?:[0-9a-f]{8,}|(?=[A-Za-z0-9_-]{8,}\.)(?=.*[A-Z0-9_])[A-Za-z0-9_-]{8,})\.[A-Za-z0-9]+$"
 )
+
+
+def _startup_assets(root, files, encodings, native):
+    """Reserve memory once per process for verified client code, never user requests."""
+
+    # Prefer the wire representation, then small identity bodies. Retired
+    # clients and oversized shards continue through the same FD-backed path.
+    def priority(name):
+        return (not name.endswith((".css", ".js", ".mjs")), files[name]["size"], name)
+
+    ordered = sorted(native, key=priority)
+    first = [encodings[name]["gzipPath"] if name in encodings else name for name in ordered]
+    other = [name for name in ordered if name in encodings]
+    budget = ASSET_MEMORY
+    bodies = {}
+    for name in first + other:
+        metadata = files[name]
+        size = metadata["size"]
+        if size > budget:
+            continue
+        body = root.read(name, size=size, limit=size)
+        if hashlib.sha256(body).hexdigest() != metadata["sha256"]:
+            raise ValueError("workbench asset changed during startup")
+        bodies[name] = body
+        budget -= size
+    return bodies
 
 
 def cache_tier(path, immutable_assets):
@@ -177,6 +205,12 @@ class WorkbenchStaticFiles:
                         raise ValueError("workbench static artifact verification failed")
                     files[name] = {"sha256": expected, "size": size}
                 self.encodings, self.immutable_assets = self._encodings(root, files)
+                self._assets = _startup_assets(
+                    root,
+                    files,
+                    self.encodings,
+                    self.immutable_assets.difference(receipt.get("retainedAssets", {})),
+                )
                 self.reader = (
                     ReaderTemplate(root, files, prepare_search=prepare_search)
                     if "reader/config.json" in files
@@ -289,25 +323,13 @@ class WorkbenchStaticFiles:
             if self.reader and name == "index.html"
             else None
         )
-        root = None
         descriptors = []
         try:
             files = snapshot.files if snapshot else self.files
             encodings = snapshot.encodings if snapshot else self.encodings
             if name not in files:
                 raise HTTPException(404)
-            if publication is None:
-                try:
-                    root = snapshot.root if snapshot else SafeDirectory(self.directory)
-                    identity = files[name]
-                    identity_fd = root.open(name, size=identity["size"])
-                    descriptors.append(identity_fd)
-                    encoding = encodings.get(name)
-                    if encoding:
-                        gzip_fd = root.open(encoding["gzipPath"], size=encoding["gzipSize"])
-                        descriptors.append(gzip_fd)
-                except (OSError, ValueError):
-                    raise HTTPException(404) from None
+            encoding = encodings.get(name)
             selected = negotiate_encoding(
                 _header_values(scope, b"accept-encoding"),
                 publication is not None or encoding is not None,
@@ -321,12 +343,31 @@ class WorkbenchStaticFiles:
             compressed = selected == "gzip"
             if publication is not None:
                 memory = publication.compressed if compressed else publication.identity
-                size, etag = len(memory.body), memory.etag
+                body = memory.body
+                size, etag = len(body), memory.etag
             else:
-                fd = gzip_fd if compressed else identity_fd
+                identity = files[name]
+                wire = encoding["gzipPath"] if compressed else name
                 size = encoding["gzipSize"] if compressed else identity["size"]
                 digest = encoding["gzipSha256"] if compressed else identity["sha256"]
                 etag = f'"sha256-{digest}{"-gzip" if compressed else ""}"'
+                body = self._assets.get(wire) if snapshot is None else None
+                if body is None:
+                    # Opening a cold file may itself block. Transfer ownership
+                    # before returning from the worker even on cancellation.
+                    def open_file():
+                        source = (
+                            nullcontext(snapshot.root)
+                            if snapshot
+                            else SafeDirectory(self.directory)
+                        )
+                        with source as root:
+                            descriptors.append(root.open(wire, size=size))
+
+                    try:
+                        await drain_thread(open_file)
+                    except (OSError, ValueError):
+                        raise HTTPException(404) from None
             media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
             if media_type.startswith("text/") or media_type in {
                 "application/javascript",
@@ -399,7 +440,10 @@ class WorkbenchStaticFiles:
                 remaining = length
                 while remaining:
                     chunk = await drain_thread(
-                        os.pread, fd, min(CHUNK_SIZE, remaining), start + length - remaining
+                        os.pread,
+                        descriptors[0],
+                        min(CHUNK_SIZE, remaining),
+                        start + length - remaining,
                     )
                     if not chunk:
                         raise OSError("sealed representation truncated")
@@ -408,9 +452,9 @@ class WorkbenchStaticFiles:
 
             if scope["method"] == "HEAD" or status in {304, 416}:
                 response = Response(status_code=status, headers=headers)
-            elif publication is not None:
+            elif body is not None:
                 response = Response(
-                    memory.body[start : start + length], status_code=status, headers=headers
+                    body[start : start + length], status_code=status, headers=headers
                 )
             else:
                 response = StreamingResponse(chunks(), status_code=status, headers=headers)
@@ -420,5 +464,3 @@ class WorkbenchStaticFiles:
                 os.close(fd)
             if snapshot is not None:
                 snapshot.release()
-            elif root is not None:
-                root.close()

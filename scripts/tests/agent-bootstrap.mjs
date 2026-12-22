@@ -23,23 +23,44 @@ export async function checkAgentStartup(browser, base) {
     await gate;
     await route.fulfill({ json: session });
   });
+  const history = { sessionId: "fixture-session", studyId: null, title: "PRIVATE_HISTORY", memoryMode: "confirm_first" };
   await page.route("**/api/agent/workspace", async route => {
     reads++;
     await route.fulfill({ headers: { "X-Workspace-Binding": binding, "Cache-Control": "no-store" },
-      json: { projects: [], nextCursor: null, sessions: [
-        { sessionId: "fixture-session", studyId: null, title: "PRIVATE_HISTORY", memoryMode: "confirm_first" },
-      ] } });
+      json: { projects: [], nextCursor: null, sessions: [history] } });
   });
+  const messages = url => url.pathname === "/api/agent/sessions/" + history.sessionId;
+  await page.route(messages, route => route.fulfill({ json: {
+    ...history, messages: [{ messageId: "answer", sessionId: history.sessionId, role: "assistant",
+      turnId: "turn", createdAt: "2026-01-01T00:00:00Z", body: "**restored**", sourceRefs: [] }],
+  } }));
+  await page.route("**/api/agent/sessions/*/research-cards*", route =>
+    route.fulfill({ json: { sessionId: history.sessionId, cards: [] } }));
+  await page.route("**/api/agent/usage", route => route.fulfill({ json: { track1: {}, track2: {} } }));
+  const requests = [];
+  page.on("request", request => requests.push(new URL(request.url())));
   await page.route("**/api/agent/local-files?*", route => route.fulfill({ json: { files: [], total: 0, offset: 0, limit: 100 } }));
   const index = page.waitForResponse(base + "/api/agent/workspace");
   await page.goto(base + "/#/research", { waitUntil: "domcontentloaded" });
   await index;
   assert.equal(await page.locator('[title="PRIVATE_HISTORY"]').count(), 0);
   release();
-  await page.locator('.wb-agent-sidebar-scroll [title="PRIVATE_HISTORY"]').waitFor();
+  const item = page.locator('.wb-agent-sidebar-scroll [title="PRIVATE_HISTORY"]');
+  await item.waitFor();
   const draft = page.locator(".wb-agent-composer-scroll textarea:enabled").first();
-  await draft.fill("留在输入框的草稿");
+  await draft.waitFor();
   assert.equal(reads, 1);
+  assert(!requests.some(messages));
+  // Count wire bytes across all modules, independent of the chunk names.
+  // The open workspace should fit without transferring an answer parser.
+  const bytes = await page.evaluate(() => performance.getEntriesByType("resource")
+    .filter(entry => new URL(entry.name).pathname.endsWith(".js"))
+    .reduce((size, entry) => size + entry.encodedBodySize, 0));
+  assert(bytes > 0 && bytes < 300 * 1024, `initial workspace scripts: ${bytes}`);
+  await item.click();
+  await page.locator('[data-message-id="answer"] strong').waitFor();
+  assert.equal(requests.filter(messages).length, 1);
+  await draft.fill("留在输入框的草稿");
   // A missing optional asset must not unmount the workspace or erase input.
   await page.route("**/assets/WorkbenchMemoryPanel-*.js", route => route.abort());
   await page.locator(".wb-agent-sidebar-footer button").click();

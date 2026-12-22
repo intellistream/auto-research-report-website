@@ -171,6 +171,41 @@ def set_parser(files, pdf, monkeypatch):
     return file, stage, calls
 
 
+def test_pdf_content_is_scoped_and_paged_within_one_version(files, env, pdf_samples, monkeypatch):
+    file, _, _ = set_parser(files, pdf_samples, monkeypatch)
+    client, service, _, _, session = files
+    fid = file["fileId"]
+    url = f"/api/agent/local-files/{fid}/content"
+    args = dict(sessionId=session, parseVersion="v1")
+    content = service.content(OWNER, fid, session_id=session, limit=100)
+    assert content["total"] == len(content["segments"])
+    for page in (1, 7, 9):
+        expected = [s for s in content["segments"] if s["location"].get("page") == page]
+        assert bool(expected) == (page != 7)
+        for offset in range(len(expected) + 1):
+            response = client.get(url, params=dict(args, page=page, limit=1, offset=offset))
+            assert response.status_code == 200
+            assert response.json() == dict(
+                fileId=fid,
+                parseVersion="v1",
+                page=page,
+                segments=expected[offset : offset + 1],
+                total=len(expected),
+                offset=offset,
+                limit=1,
+            )
+    for page in (0, -1, "3e2", "1.2", ""):
+        assert client.get(url, params=dict(args, page=page)).status_code == 400
+    assert (
+        client.get(url, params=dict(args, page=content["coverage"]["totalPages"] + 1)).status_code
+        == 404
+    )
+    assert client.get(url, params=dict(sessionId=session, page=1)).status_code == 400
+    assert client.get(url, params=dict(args, page=1, parseVersion="v99")).status_code == 409
+    other = env.kb.create_session(OWNER)
+    assert client.get(url, params=dict(args, page=1, sessionId=other)).status_code == 403
+
+
 def test_real_scope_claim_atomic_publish_two_old_versions_and_failed_retry(
     files, env, pdf_samples, monkeypatch
 ):
@@ -226,6 +261,8 @@ def test_real_scope_claim_atomic_publish_two_old_versions_and_failed_retry(
     v2 = service.detail(OWNER, fid)["file"]
     assert v2["parseVersion"] == "v2" and v2["state"] == "ready"
     assert {m["page"] for m in v2["coverage"]["missing"]} == {7}
+    assert not service.content(OWNER, fid, session_id=session, version="v1", page=8)["segments"]
+    assert service.content(OWNER, fid, session_id=session, version="v2", page=8)["segments"]
     assert service.content(OWNER, fid, session_id=session, version="v1")["coverage"] == old_coverage
     old2 = service.content(OWNER, fid, session_id=session)["segments"][0]
     # A third version only retries the still-unreadable p7 frame.

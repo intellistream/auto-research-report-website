@@ -173,11 +173,39 @@ def build_feedback_router(store, resolver, reviewer_ids, *, ai=None):
         source: Annotated[str, Query(max_length=300)],
         anchor: Annotated[str | None, Query(max_length=1000)] = None,
         before: UUID | None = None,
-        preview: bool = False,
+        after: UUID | None = None,
+        head: Annotated[list[UUID] | None, Query(max_length=topic_comments.PREVIEW_PAGE)] = None,
         member=Depends(require_member),
     ):
         return guarded(
-            topic_comments.read, store, source, anchor, before, member.user_id, preview=preview
+            topic_comments.read,
+            store,
+            source,
+            anchor,
+            before,
+            member.user_id,
+            after=str(after) if after else None,
+            heads=list(map(str, head)) if head is not None else None,
+        )
+
+    @router.get("/topic-comments/{comment_id}/reaction")
+    def reaction_authors(
+        comment_id: UUID,
+        source: Annotated[str, Query(max_length=300)],
+        anchor: Annotated[str, Query(max_length=1000)],
+        emoji: Annotated[str, Query(max_length=32)],
+        after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+        member=Depends(require_member),
+    ):
+        return guarded(
+            topic_comments.authors,
+            store,
+            member.user_id,
+            str(comment_id),
+            source=source,
+            anchor=anchor,
+            emoji=emoji,
+            after=after,
         )
 
     @router.put("/topic-comments/{comment_id}/reaction")

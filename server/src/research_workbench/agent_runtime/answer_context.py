@@ -135,7 +135,7 @@ def catalogued_evidence(service, state, data, candidates, *, provisional=False):
                 target = {name: chip[name] for name in ("reportId", "reportVersion", "anchor")}
                 if target != value["target"]:
                     continue
-                from .engine import SkillContext
+                from .skill_contract import SkillContext
 
                 selected = service.references.private_selection(
                     state.owner_user_id, chip, context=SkillContext(service.skills, state)

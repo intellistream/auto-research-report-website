@@ -56,7 +56,7 @@ def test_timeout_before_send_releases_optional_reservation(env):
     class BeforeSendDelay(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
             await asyncio.sleep(10)
-            before_send()
+            await before_send()
             yield AnswerLLMStreamChunk(done=True)
 
     async def budgeted_answer(*, context, **kwargs):
@@ -97,7 +97,7 @@ def test_cross_project_full_source_gate(env):
 
     from test_agent_memory_extraction import main_answer
 
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
     from research_workbench.agent_runtime.sse import AgentRuntimeError
     from research_workbench.retrieval.tree_builder import build_search_text
 

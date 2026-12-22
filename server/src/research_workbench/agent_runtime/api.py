@@ -22,10 +22,12 @@ from fastapi.routing import APIRoute
 
 from ..auth.security import check_csrf, cookie, csrf_token, fingerprint
 from ..request_timing import measure, observe, record
-from .engine import DEFAULT_SETTINGS, AgentRuntimeService, requested_skill
+from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
+from .skill_contract import requested_skill
 from .sse import (
+    DEFAULT_SETTINGS,
     ERROR_STATUS,
     SSE_HEADERS,
     AgentRuntimeError,
@@ -134,6 +136,8 @@ class AgentRoute(APIRoute):
                 except Exception:
                     safe = fail("internal_error")
                     response = JSONResponse({"detail": safe.detail}, status_code=500)
+                if response.status_code == 429:
+                    response.headers.setdefault("Retry-After", "1")
                 for key, value in _HTTP_HEADERS.items():
                     response.headers.setdefault(key, value)
                 return response
@@ -347,13 +351,9 @@ def build_agent_runtime_router(
         return Request(scope)
 
     async def authenticate_async(request, member, *, stream=False, session_id=None, write=False):
-        from .context_work import context_work
-        from .sse import TurnRuntimeState
-
         detached = detached_request(request)
-        pending = TurnRuntimeState("authentication", member_field(member, "user_id"), "", 0)
 
-        def check(worker, snapshot):
+        def check(worker):
             result = authenticate(detached, member, stream=stream, write=write)
             if session_id is not None:
                 worker.session(result[0], session_id)
@@ -361,7 +361,11 @@ def build_agent_runtime_router(
             return result
 
         try:
-            return await context_work(service, pending, check, content=False)
+            # Authentication, stream connection and cancellation must still
+            # progress while all ordinary read slots are occupied.
+            return await service.requests.run(
+                service, member_field(member, "user_id"), check, lane="control"
+            )
         finally:
             for name in (
                 "agent_authz_version",
@@ -371,21 +375,46 @@ def build_agent_runtime_router(
                 if hasattr(detached.state, name):
                     setattr(request.state, name, getattr(detached.state, name))
 
+    async def private_query(
+        request, member, read, *, verify=None, lane="query", status=200, bind_login=False
+    ):
+        """DB reads, final access checks and serialization share one worker lease."""
+        detached = detached_request(request)
+
+        def project(worker):
+            owner, _, _ = authenticate(detached, member)
+            result = read(worker, owner, detached)
+            authenticate(detached, member)
+            if verify is not None:
+                verify(worker, owner, result)
+            response = JSONResponse(result, status_code=status)
+            if bind_login:
+                # Correlate speculative reads with the confirmed login.
+                # Never accepted as a credential or CSRF token.
+                for name in ("__Host-workbench_session", "workbench_session"):
+                    token = cookie(detached, name)
+                    if token and fingerprint(token) == detached.state.agent_auth_session_hash:
+                        response.headers["X-Workspace-Binding"] = hashlib.sha256(
+                            ("workspace-v1:" + csrf_token(token)).encode()
+                        ).hexdigest()
+                        break
+            return response
+
+        return await service.requests.run(
+            service, member_field(member, "user_id"), project, lane=lane
+        )
+
     @router.post("/sessions", status_code=201)
     async def create_session(request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await authenticate_async(request, member, write=True)
         body = await strict_body(
             request, {"title", "studyId", "memoryMode", "consentVersion", "reuseEmpty"}
         )
-        from .context_work import context_work
-        from .sse import TurnRuntimeState
-
-        pending = TurnRuntimeState("create", owner, "", epoch)
-        return await context_work(
-            service, pending, insert_session, owner, epoch, session_hash, body, content=False
+        return await service.requests.run(
+            service, owner, insert_session, owner, epoch, session_hash, body, lane="write"
         )
 
-    def insert_session(service, snapshot, owner, epoch, session_hash, body):
+    def insert_session(service, owner, epoch, session_hash, body):
         kb_store = service.kb_store
         title = text_field(body.get("title", ""), maximum=200, minimum=0)
         reuse_empty = body.get("reuseEmpty", False)
@@ -449,8 +478,6 @@ def build_agent_runtime_router(
     @router.get("/workspace")
     @router.post("/workspace")
     async def workspace(request: Request, member=Depends(member_dependency)):
-        from .context_work import context_work
-        from .sse import TurnRuntimeState
         from .workspace_index import workspace_index
 
         # Keep search terms, position tokens and selected IDs out of access logs.
@@ -461,127 +488,92 @@ def build_agent_runtime_router(
             if request.method == "POST"
             else {}
         )
-        detached = detached_request(request)
-        pending = TurnRuntimeState("index", member_field(member, "user_id"), "", 0)
 
-        def read(worker, snapshot):
-            owner, _, _ = authenticate(detached, member)
+        def read(worker, owner, detached):
             with measure("list_ms"):
                 result = workspace_index(worker, owner, params)
             record("session_count", len(result["sessions"]))
-            authenticate(detached, member)
-            response = JSONResponse(result)
-            if detached.method == "GET":
-                for name in ("__Host-workbench_session", "workbench_session"):
-                    token = cookie(detached, name)
-                    if token and fingerprint(token) == detached.state.agent_auth_session_hash:
-                        # Only identifies whether a speculative response belongs
-                        # to the login confirmed by /api/session. Never accepted
-                        # as an authentication, CSRF or authorization credential.
-                        response.headers["X-Workspace-Binding"] = hashlib.sha256(
-                            ("workspace-v1:" + csrf_token(token)).encode()
-                        ).hexdigest()
-                        break
-            return response
+            return result
 
-        return await context_work(service, pending, read, content=False, index=True)
+        return await private_query(request, member, read, bind_login=request.method == "GET")
 
     @router.get("/sessions")
     async def sessions(request: Request, member=Depends(member_dependency)):
-        from .context_work import context_work
-        from .sse import TurnRuntimeState
-
-        detached = detached_request(request)
-        pending = TurnRuntimeState("index", member_field(member, "user_id"), "", 0)
-
-        def read(worker, snapshot):
-            owner, _, _ = authenticate(detached, member)
+        def read(worker, owner, detached):
             with measure("list_ms"):
                 result = worker.sessions.list(owner, detached.query_params)
             record("session_count", len(result["sessions"]))
-            authenticate(detached, member)
             return result
 
-        return await context_work(service, pending, read, content=False, index=True)
+        return await private_query(request, member, read)
+
+    async def session_write(request, member, session_id):
+        if request.query_params:
+            raise fail("invalid_request")
+        return await authenticate_async(request, member, session_id=session_id)
 
     @router.patch("/sessions/{session_id}")
     async def rename_session(session_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        service.session(owner, session_id)
-        _, epoch, session_hash = authenticate(request, member, write=True)
+        owner, epoch, session_hash = await session_write(request, member, session_id)
         body = await strict_body(request, {"title"}, {"title"})
-        return service.sessions.rename(owner, session_id, body["title"], epoch, session_hash)
+        return await service.requests.run(
+            service,
+            owner,
+            lambda worker: worker.sessions.rename(
+                owner, session_id, body["title"], epoch, session_hash
+            ),
+            lane="write",
+        )
+
+    async def mutate(owner, reason, operation):
+        if hasattr(service, "interactive"):
+            return await service.interactive.mutate(owner, reason, operation)
+        return await operation()
 
     @router.patch("/sessions/{session_id}/project")
     async def move_session(session_id: str, request: Request, member=Depends(member_dependency)):
-        if hasattr(service, "interactive"):
-            owner, epoch, session_hash = await authenticate_async(
-                request, member, session_id=session_id
-            )
-            if request.query_params:
-                raise fail("invalid_request")
-        else:
-            owner, _, _ = authenticate(request, member)
-            if request.query_params:
-                raise fail("invalid_request")
-            service.session(owner, session_id)
-            _, epoch, session_hash = authenticate(request, member, write=True)
+        owner, epoch, session_hash = await session_write(request, member, session_id)
         body = await strict_body(request, {"studyId", "expectedStudyId"}, {"studyId"})
         expected = (
             {"expected_study_id": body["expectedStudyId"]} if "expectedStudyId" in body else {}
         )
 
-        def move():
-            return service.sessions.move(
+        def move(worker):
+            return worker.sessions.move(
                 owner, session_id, body["studyId"], epoch, session_hash, **expected
             )
 
-        if hasattr(service, "interactive"):
-            return await service.interactive.mutate(
-                owner, "move_session", lambda: asyncio.to_thread(move)
-            )
-        return move()
+        return await mutate(
+            owner, "move_session", lambda: service.requests.run(service, owner, move, lane="write")
+        )
 
     @router.delete("/sessions/{session_id}")
     async def delete_session(session_id: str, request: Request, member=Depends(member_dependency)):
-        if hasattr(service, "interactive"):
-            owner, epoch, session_hash = await authenticate_async(
-                request, member, session_id=session_id
-            )
-            if request.query_params:
-                raise fail("invalid_request")
-            await strict_body(request, set(), optional=True)
-            return await service.interactive.mutate(
-                owner,
-                "delete_session",
-                lambda: service.sessions.delete(owner, session_id, epoch, session_hash),
-            )
-        owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        service.session(owner, session_id)
-        _, epoch, session_hash = authenticate(request, member, write=True)
+        owner, epoch, session_hash = await session_write(request, member, session_id)
         await strict_body(request, set(), optional=True)
-        return await service.sessions.delete(owner, session_id, epoch, session_hash)
+        return await mutate(
+            owner,
+            "delete_session",
+            lambda: service.sessions.delete(owner, session_id, epoch, session_hash),
+        )
 
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
-        from .context_work import context_work
-        from .sse import TurnRuntimeState
+        from ..local_files.catalog import composer_files
 
-        detached = detached_request(request)
-        pending = TurnRuntimeState("session-read", member_field(member, "user_id"), "", 0)
+        first_page = "turns_cursor" not in request.query_params
 
-        def read(worker, snapshot):
-            owner, _, _ = authenticate(detached, member)
-            result = worker.session_detail(owner, session_id, **turns_query(detached.query_params))
-            authenticate(detached, member)
+        def read(worker, owner, detached):
+            return worker.session_detail(owner, session_id, **turns_query(detached.query_params))
+
+        def verify(worker, owner, result):
             worker.revalidate_session_detail(owner, result)
-            return result
+            if first_page:
+                # Resolve the initial page's grants on live handles, not an archive.
+                with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
+                    result["composerFiles"] = composer_files(db, ctl, owner, session_id)
 
-        return JSONResponse(await context_work(service, pending, read, content=False, index=True))
+        return await private_query(request, member, read, verify=verify, lane="history")
 
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
@@ -609,7 +601,7 @@ def build_agent_runtime_router(
         if local and check_budget is not None:
             check_budget(body["message"])
         from .context_work import context_work
-        from .engine import SkillContext
+        from .skill_contract import SkillContext
         from .sse import TurnRuntimeState
 
         detached = detached_request(request)
@@ -669,26 +661,38 @@ def build_agent_runtime_router(
             requestedSkill=requested_skill(body),
         )
 
+    async def turn_response(request, member, turn_id, status=200):
+        def read(worker, owner, detached):
+            if detached.query_params:
+                raise fail("invalid_request")
+            return worker.turn_payload(owner, turn_id)
+
+        def verify(worker, owner, result):
+            worker.revalidate_turn_payload(owner, result)
+
+        return await private_query(
+            request,
+            member,
+            read,
+            verify=verify,
+            lane="history" if request.method == "GET" else "control",
+            status=status,
+        )
+
     @router.get("/turns/{turn_id}")
     async def turn_status(turn_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        result = service.turn_payload(owner, turn_id)
-        authenticate(request, member)
-        service.revalidate_turn_payload(owner, result)
-        return JSONResponse(result)
+        return await turn_response(request, member, turn_id)
 
     @router.get("/turns/{turn_id}/sources")
     async def retrieval_sources(turn_id: str, request: Request, member=Depends(member_dependency)):
         from .retrieval_history import turn_sources
 
-        owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        service.turn_payload(owner, turn_id)
-        authenticate(request, member)
-        return JSONResponse(turn_sources(service, owner, turn_id))
+        def read(worker, owner, detached):
+            if detached.query_params:
+                raise fail("invalid_request")
+            return turn_sources(worker, owner, turn_id)
+
+        return await private_query(request, member, read, lane="history")
 
     async def begin_member_auth(request: Request):
         request.state.agent_auth_began = monotonic()
@@ -726,63 +730,59 @@ def build_agent_runtime_router(
 
     @router.post("/turns/{turn_id}/cancel")
     async def cancel(turn_id: str, request: Request, member=Depends(member_dependency)):
-        if hasattr(service, "interactive"):
-            owner, _, _ = await authenticate_async(request, member)
-            await service.load_state(owner, turn_id)
-            await strict_body(request, set(), optional=True)
-            detached = detached_request(request)
-            changed = await service.cancel_turn(
-                turn_id, authorize=lambda: authenticate(detached, member, write=True)
-            )
-            return JSONResponse(
-                await asyncio.to_thread(service.turn_payload, owner, turn_id),
-                status_code=202 if changed else 200,
-            )
-        owner, _, _ = authenticate(request, member)
-        service.state(owner, turn_id)
-        authenticate(request, member, write=True)
+        owner, _, _ = await authenticate_async(request, member)
+        if request.query_params:
+            raise fail("invalid_request")
+        await service.load_state(owner, turn_id)
         await strict_body(request, set(), optional=True)
+        detached = detached_request(request)
         changed = await service.cancel_turn(
-            turn_id, authorize=lambda: authenticate(request, member, write=True)
+            turn_id, authorize=lambda: authenticate(detached, member, write=True)
         )
-        return JSONResponse(
-            await service.turn_status(owner, turn_id),
-            status_code=202 if changed else 200,
-        )
+        return await turn_response(request, member, turn_id, 202 if changed else 200)
 
     @router.get("/usage")
     async def usage(request: Request, member=Depends(member_dependency)):
-        authenticate(request, member)
-        return service.ledger.get_dual_track_usage(member, research_store=research_store)
+        return await private_query(
+            request,
+            member,
+            lambda worker, *_: worker.ledger.get_dual_track_usage(
+                member, research_store=research_store
+            ),
+        )
 
     @router.get("/projects/{study_id}/settings")
     async def settings(study_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        return service.project_settings(owner, study_id)
+        return await private_query(
+            request, member, lambda worker, owner, _: worker.project_settings(owner, study_id)
+        )
 
     @router.patch("/projects/{study_id}/settings")
     async def update_settings(study_id: str, request: Request, member=Depends(member_dependency)):
-        if hasattr(service, "interactive"):
-            owner, epoch, session_hash = await authenticate_async(request, member)
-            await asyncio.to_thread(service.project_settings, owner, study_id)
-        else:
-            owner, _, _ = authenticate(request, member)
-            service.project_settings(owner, study_id)
-            _, epoch, session_hash = authenticate(request, member, write=True)
+        owner, epoch, session_hash = await authenticate_async(request, member, write=True)
+        await service.requests.run(
+            service, owner, lambda worker: worker.project_settings(owner, study_id)
+        )
         body = await strict_body(request, set(DEFAULT_SETTINGS))
         if not body or any(type(value) is not bool for value in body.values()):
             raise fail("invalid_request")
-        if hasattr(service, "interactive"):
-            return await service.interactive.mutate(
+        return await mutate(
+            owner,
+            "settings",
+            lambda: service.requests.run(
+                service,
                 owner,
-                "settings",
-                lambda: asyncio.to_thread(
-                    save_settings, owner, epoch, session_hash, study_id, body
-                ),
-            )
-        return save_settings(owner, epoch, session_hash, study_id, body)
+                save_settings,
+                owner,
+                epoch,
+                session_hash,
+                study_id,
+                body,
+                lane="write",
+            ),
+        )
 
-    def save_settings(owner, epoch, session_hash, study_id, body):
+    def save_settings(service, owner, epoch, session_hash, study_id, body):
         with control_store.transaction() as control:
             service.ledger.authorize(
                 owner, epoch, write=True, auth_session_hash=session_hash, db=control

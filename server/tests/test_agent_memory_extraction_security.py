@@ -4,7 +4,7 @@ import pytest
 import test_agent_runtime_and_sse as runtime_tests
 from test_agent_runtime_and_sse import OWNER, add_report, reserve, service  # noqa: F401
 
-from research_workbench.agent_runtime.engine import SkillOutput
+from research_workbench.agent_runtime import SkillOutput
 from research_workbench.agent_runtime.memory_policy import (
     build_verified_claim_units,
     parse_candidates,

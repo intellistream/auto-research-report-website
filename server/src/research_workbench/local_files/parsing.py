@@ -84,6 +84,24 @@ def decode(raw):
         raise ParseError("encoding_unsupported") from None
 
 
+def text_ranges(text, records):
+    """Absolute Unicode ranges in the newline-normalized TXT original.
+
+    The parser splits on Unicode line separators and rejoins with LF. Each
+    separator is one code point after decode(), so offsets remain unchanged.
+    Consume duplicate paragraphs and parts of long lines in their stored order.
+    """
+    canonical = "\n".join(text.splitlines())
+    cursor = 0
+    for record in records:
+        body = record["text"]
+        start = canonical.find(body, cursor)
+        if start < 0 or not body:
+            raise ParseError("invalid_content")
+        cursor = start + len(body)
+        yield record, start, cursor
+
+
 def segments_text(text, fmt):
     if fmt == "html":
         parser = BodyParser()
@@ -98,9 +116,10 @@ def segments_text(text, fmt):
     offset = 0
     chunk = []
     start = 1
+    chunk_size = 0
 
     def flush(end):
-        nonlocal paragraph, chunk
+        nonlocal paragraph, chunk, chunk_size
         body = "\n".join(chunk).strip()
         if body:
             paragraph += 1
@@ -122,6 +141,7 @@ def segments_text(text, fmt):
                 )
             )
         chunk = []
+        chunk_size = 0
 
     for line_no, line in enumerate(text.splitlines(), 1):
         if fmt == "md" and re.match(r"^ {0,3}#{1,6}\s+", line):
@@ -134,14 +154,18 @@ def segments_text(text, fmt):
         else:
             # Bound every leaf without truncating the original text.
             for piece in [line[i : i + 3000] for i in range(0, len(line), 3000)]:
-                if sum(map(len, chunk)) + len(piece) > 3000:
+                if chunk_size + len(piece) > 3000:
                     flush(line_no)
                     start = line_no
                 chunk.append(piece)
+                chunk_size += len(piece)
         offset = line_no
     flush(offset)
     if not out:
         raise ParseError("invalid_content")
+    if fmt == "txt":
+        for item, first, last in text_ranges(text, out):
+            item["location"].update(originalStart=first, originalEnd=last)
     return dict(
         segments=out,
         coverage=dict(totalPages=0, usablePages=[], missing=[], issues=[]),

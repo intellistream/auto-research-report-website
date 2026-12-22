@@ -137,7 +137,7 @@ function rowContent(r){
 }
 
 // This list only renders the authenticated server response. A file is never a list row.
-export function timeline(parent,challenge=null,submit=false){
+export function timeline(parent,challenge=null,submit=false,finishTransfer){
   const root=document.createElement("section");
   root.className="records-list";parent.append(root);
   root.innerHTML='<div class="transfer" hidden></div>'+
@@ -261,11 +261,17 @@ export function timeline(parent,challenge=null,submit=false){
 
   if(hex(challenge)&&live()){
     const pane=$(".transfer");pane.hidden=false;
-    history.replaceState(history.state,"","#/workloads/runs");
     pane.innerHTML='<b>接收服务器刚刚生成的实验摘要？</b><p>只接受你自己刚运行的命令。保存后仅本人和指定审核人可见，不进入实测榜。关闭页面或拒绝不会重新运行实验。</p>'+
       '<div class="site-line"><button class="take">确认回传</button><button class="minor decline">不回传</button></div><p role="status"></p>';
     const status=pane.querySelector("[role=status]");
-    $(".decline").onclick=()=>{pane.hidden=true;message.textContent="未回传，记录仍在实验服务器。";};
+    function finish(note){
+      // A delayed response must not replace a page visited in the meantime.
+      if(!pane.isConnected||pane.hidden)return;
+      pane.hidden=true;
+      message.textContent=note;
+      finishTransfer?.();
+    }
+    $(".decline").onclick=()=>finish("未回传，记录仍在实验服务器。");
     $(".take").onclick=async()=>{
       const accept=$(".take"),decline=$(".decline");
       accept.disabled=decline.disabled=true;
@@ -274,7 +280,12 @@ export function timeline(parent,challenge=null,submit=false){
         const login=await request("/api/session");ensure(login.member?.user_id,"请先登录研报站。");
         for(let i=0;i<65&&pane.isConnected;i++){
           const result=await request(service+"accept",{challenge},login);
-          if(result.state==="saved"){pane.hidden=true;message.textContent="已确认回传。";await showMine();return;}
+          if(result.state==="saved"){
+            if(!pane.isConnected)return;
+            finish("已确认回传。");
+            await showMine();
+            return;
+          }
           status.textContent="正在等待终端发送摘要，请保留本页。";
           await new Promise(resolve=>setTimeout(resolve,1800));
         }

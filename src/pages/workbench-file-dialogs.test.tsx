@@ -67,3 +67,58 @@ it.each(["project", "session", "authz", "read-only"] as const)("rejects retained
   expect(upload).toHaveBeenCalledTimes(2);
   unmount();
 });
+
+it("reuses the authorized session page and ignores late catalog requests after focus and navigation", async () => {
+  const pending: ((rows: import("./workbench-local-files-types").ComposerFile[]) => void)[] = [];
+  const composerFiles = vi.fn<WorkbenchLocalFilesApi["composerFiles"]>().mockImplementation(() =>
+    new Promise(resolve => { pending.push(resolve); }));
+  const api = { composerFiles, quota: vi.fn(), list: vi.fn() } as unknown as WorkbenchLocalFilesApi;
+  const item = { fileId: "file", filename: "loading", state: "processing" as const, phase: "queued" as const,
+    parseVersion: null, error: null, coverage: { totalPages: 0, usableCount: 0 } };
+  const files = [item];
+  const initialProps = { session: "s1", epoch: "1", files: files as typeof files | null };
+  const { result, rerender, unmount } = renderHook(({ session, epoch, files }) =>
+    useScopedLocalFiles(api, "p", session, epoch, true, () => true, () => true, files), { initialProps });
+  try {
+    expect(result.current.files).toEqual(files);
+    expect(composerFiles).not.toHaveBeenCalled();
+    act(() => { for (let i = 0; i < 10; i++) window.dispatchEvent(new Event("focus")); });
+    expect(composerFiles).toHaveBeenCalledOnce();
+    act(() => result.current.refresh());
+    expect(composerFiles.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => pending[1]([{ ...item, state: "ready", phase: "complete", parseVersion: "v1" }]));
+    await act(async () => pending[0](files));
+    expect(result.current.files[0].parseVersion).toBe("v1");
+    const previous = result.current;
+    act(() => previous.refresh());
+    rerender({ ...initialProps, epoch: "2", files: null });
+    expect(result.current.files).toEqual([]);
+    expect(composerFiles.mock.calls[2][1]?.aborted).toBe(true);
+    rerender({ ...initialProps, epoch: "2", session: "s2", files: [] });
+    await act(async () => { previous.refresh(); pending[2](files); });
+    expect(result.current.files).toEqual([]);
+    expect(composerFiles).toHaveBeenCalledTimes(3);
+    expect(api.list).not.toHaveBeenCalled();
+    expect(api.quota).not.toHaveBeenCalled();
+  } finally { unmount(); }
+});
+
+it("pauses processing polls in a hidden tab and cancels the next read at unmount", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const composerFiles = vi.fn<WorkbenchLocalFilesApi["composerFiles"]>().mockImplementation(() => new Promise(() => {}));
+  const api = { composerFiles } as unknown as WorkbenchLocalFilesApi;
+  const files = [{ fileId: "f1", filename: "pdf", state: "processing" as const, phase: "parsing" as const,
+    parseVersion: null, error: null, coverage: { totalPages: 0 } }];
+  const { unmount } = renderHook(() => useScopedLocalFiles(api, null, "s1", "e", true, () => true, () => true, files));
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(composerFiles).not.toHaveBeenCalled();
+    visibility.mockReturnValue(false);
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(composerFiles).toHaveBeenCalledOnce();
+  } finally {
+    unmount(); visibility.mockRestore(); vi.useRealTimers();
+  }
+  expect(composerFiles.mock.calls[0][1]?.aborted).toBe(true);
+});

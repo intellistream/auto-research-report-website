@@ -153,8 +153,13 @@ def install_work(monkeypatch, *, after_read=None):
     monkeypatch.setattr(context_work, "context_work", work)
 
 
-async def consume(service, *, after=0):
+async def consume(service, *, after=0, local_producer=False):
     state = TurnRuntimeState(RUN, OWNER, SESSION, 1)
+    if local_producer:
+        # This producer exited locally. A competing finalizer appends the
+        # terminal frame after our read, including after the last EOF poll.
+        state.task = asyncio.get_running_loop().create_future()
+        state.task.set_result(None)
     stream = service.streams.stream(state, "connection", 1, asyncio.Event(), after)
     try:
         records = [record async for record in stream]
@@ -274,7 +279,7 @@ def test_late_terminal_is_drained_before_eof(env, monkeypatch, race):
             )
 
     install_work(monkeypatch, after_read=inject)
-    frames = asyncio.run(asyncio.wait_for(consume(stream_service(env)), 3))
+    frames = asyncio.run(asyncio.wait_for(consume(stream_service(env), local_producer=True), 3))
     assert appended and len(frames) == 1
     assert frames[0]["payload"]["status"] == "failed"
 

@@ -78,19 +78,39 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     });
     await page.addInitScript(() => {
       localStorage.setItem("sage-research-theme", "dark");
+      const initial = location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
+        : location.pathname === "/" ? "main .mx-stat" : location.pathname === "/reports"
+          ? "main .archive-story" : "main a[href^='/topics/']";
       new MutationObserver((_, observer) => {
         const main = document.querySelector("#root main");
-        if (main) { window.initialMain = main; observer.disconnect(); }
+        const content = document.querySelector(initial);
+        if (main && content) {
+          window.initialMain = main;
+          window.initialContent = content;
+          observer.disconnect();
+        }
       }).observe(document, { childList: true, subtree: true });
     });
     for (const path of ["/", "/reports", "/reports/latest", "/topics"]) {
       requests.length = 0;
       await page.goto(base + path, { waitUntil: "networkidle" });
-      assert(await page.evaluate(() => document.querySelector("main") === window.initialMain), path);
+      assert(await page.evaluate(() => document.querySelector("main") === window.initialMain &&
+        window.initialContent?.isConnected), path);
+      // No separate request for a style already delivered in this document.
+      const embedded = await page.locator("style[data-site-href]").evaluateAll(styles =>
+        styles.map(style => style.dataset.siteHref));
+      assert(!requests.some(name => embedded.includes(name)), path);
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
+      if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
     }
+    await page.goto(base + "/index.html", { waitUntil: "domcontentloaded" });
+    await page.waitForURL(base + "/");
+    await page.locator("main .mx-stat").first().waitFor();
+    await page.goto(base + "/reports/", { waitUntil: "domcontentloaded" });
+    await page.waitForURL(base + "/reports");
+    await page.locator('main a[href="/reports/latest"]').waitFor();
     await page.goto(base + "/#/reports", { waitUntil: "networkidle" });
     await page.locator('main a[href="/reports/latest"]').click();
     await page.locator("[data-report-pointer]:visible").first().waitFor({ state: "visible" });
@@ -104,6 +124,29 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     await checkWorkloadNavigation(browser, base);
     await checkReturnedRecords(browser, base);
   });
+
+async function checkArchiveIntent(page, requests) {
+  const reports = () => requests.filter(path => path.endsWith("/report.json"));
+  const reader = path => /\/assets\/DailyReportReader-[^/]+\.js$/.test(path);
+  // A hydrated archive at network idle should not have chosen an issue.
+  assert.deepEqual(reports(), []);
+  assert(!requests.some(reader));
+
+  const story = page.locator(".archive-story").nth(1);
+  const day = await story.getAttribute("data-directory-item");
+  const [report] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/report.json")),
+    page.waitForResponse(r => reader(new URL(r.url()).pathname)),
+    story.focus(),
+  ]);
+  const path = new URL(report.url()).pathname;
+  assert(path.startsWith("/word-reports/" + day + "/"));
+  assert.equal(new URL(page.url()).pathname, "/reports");
+  await story.press("Enter");
+  await page.locator("[data-report-pointer]:visible").first().waitFor();
+  assert.equal(new URL(page.url()).pathname, "/reports/" + day);
+  assert.deepEqual(reports(), [path]);
+}
 
 async function checkWorkloadNavigation(browser, base) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
@@ -203,11 +246,20 @@ async function checkReturnedRecords(browser, base) {
     ...receipt, run: "f".repeat(32), success: 3, arm: "on", mod: "pyramidkv-ascend-migration",
     config: "077085830ecc897098508df3a999b6e870f4faa1cee5c295464e8d35916bec04", group: "baseline.requests.jsonl",
   };
-  const items = [];
+  const items = [], accepted = [];
+  let proposal;
   await context.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
-    if (req.method() !== "GET" || url.origin !== origin) return route.abort();
-    if (url.pathname === "/api/session") return route.fulfill({ json: { member: { user_id: "test" } } });
+    if (url.origin !== origin) return route.abort();
+    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/accept") {
+      accepted.push(req.postDataJSON().challenge);
+      return route.fulfill({ json: { state: "saved" } });
+    }
+    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/suggest") {
+      return route.fulfill({ json: { recipe: proposal, reason: "fixture" } });
+    }
+    if (req.method() !== "GET") return route.abort();
+    if (url.pathname === "/api/session") return route.fulfill({ json: { member: { user_id: "test" }, csrf_token: "fixture" } });
     if (url.pathname === "/api/workloads/v1/records") return route.fulfill({ json: { items, before: null, reviewer: false } });
     const response = await context.request.get(base + url.pathname + url.search, { maxRedirects: 0 });
     return route.fulfill({ response });
@@ -231,6 +283,47 @@ async function checkReturnedRecords(browser, base) {
     await page.locator(".records-list .refresh").click();
     await page.locator(".records-list .refresh:enabled").waitFor();
     assert.equal(await cards.count(), 2);
+
+    const runs = origin + "/workloads/runs";
+    for (const decision of ["decline", "take"]) {
+      const challenge = (decision === "take" ? "a" : "b").repeat(64);
+      await page.goto(runs + "/receive/" + challenge);
+      await page.locator(".transfer ." + decision).click();
+      await page.waitForURL(runs);
+      await page.locator(".record-message").filter({ hasText: decision === "take" ? /已确认回传/ : /未回传/ }).waitFor();
+      await page.locator("#workload-navigation").getByRole("link", { name: "负载库", exact: true }).click();
+      await page.locator("a[data-directory-item]").first().waitFor();
+      await page.goBack();
+      await cards.nth(1).waitFor();
+      assert.equal(page.url(), runs);
+      assert.equal(await page.locator(".transfer:visible").count(), 0);
+      assert.deepEqual(accepted, decision === "take" ? [challenge] : []);
+    }
+
+    await page.goto(origin + "/workloads/recipe");
+    await page.locator("#natural").click();
+    const submit = page.locator('.builder button[type="submit"]');
+    for (const unit of ["个请求", "次", "条"]) {
+      const input = "GSM8K 和 LongBench 各 4" + unit + "，共8条，4 RPS，输出不超过64";
+      await page.locator("#request").fill(input);
+      await page.locator("#parse").click();
+      const summary = page.locator(".builder .summary");
+      assert.match(await summary.innerText(), /GSM8K · 4 条/);
+      assert.match(await summary.innerText(), /LONGBENCH · 4 条/);
+      await page.locator("#request").fill(input + "，模拟短问答");
+      await page.locator("#parse").click();
+      proposal = "GSM8K 25%，LongBench 75%，共8条，每秒4条，输出上限64";
+      await page.locator("#ai-send").click();
+      await page.locator("#intent").filter({ hasText: /建议与原要求不一致/ }).waitFor();
+      assert.ok(await submit.isDisabled());
+      assert.equal(await page.locator(".portal-output pre").count(), 0);
+    }
+    proposal = "GSM8K 50%，LongBench 50%，共8条，每秒4条，输出上限64";
+    await page.locator("#parse").click();
+    await page.locator("#ai-send").click();
+    await page.locator("#intent").filter({ hasText: /AI 建议/ }).waitFor();
+    await submit.click();
+    await page.locator(".portal-output pre").first().waitFor({ state: "attached" });
   } finally {
     await context.close();
   }

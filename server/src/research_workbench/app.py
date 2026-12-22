@@ -499,7 +499,6 @@ def create_app(
                         if static is not None
                         else None,
                         skill_registry=agent_skill_registry,
-                        research_draft_creator=skills_bridge.create_draft,
                         heartbeat_seconds=agent_heartbeat_seconds,
                         disconnect_grace_seconds=agent_disconnect_grace_seconds,
                     )

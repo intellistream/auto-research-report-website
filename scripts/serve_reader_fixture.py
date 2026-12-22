@@ -20,7 +20,7 @@ from research_workbench.web import WorkbenchStaticFiles, negotiate_encoding
 def site(root, host):
     token = StaticCacheToken()
     static = WorkbenchStaticFiles(root, cache_token=token)
-    if not static.publication().pages:
+    if "/" not in static.publication().pages:
         raise RuntimeError("Missing renderer or publication")
     app = FastAPI(docs_url=None, openapi_url=None)
     app.include_router(reader_router(static.publication, negotiate_encoding))

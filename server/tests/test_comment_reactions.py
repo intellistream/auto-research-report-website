@@ -51,13 +51,12 @@ def test_reactions_are_per_message_idempotent_and_member_scoped(discussion, monk
     client, store, first, reply = discussion
     route = f"{ROUTE}/{first}/reaction"
     body = dict(TARGET, emoji="👍", active=True)
-    assert len(topic_comments.supported_emoji()) == 3963
     with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(lambda _: client.put(route, json=body), range(3)))
-    mine = {"emoji": "👍", "mine": True, "others": []}
+    mine = {"emoji": "👍", "mine": True, "count": 1}
     assert all(r.json() == {"id": first, "reactions": [mine]} for r in results)
     client.app.dependency_overrides[require_member] = lambda: BOB
-    both = [dict(mine, others=["alice"])]
+    both = [dict(mine, count=2)]
     assert client.put(route, json=body).json()["reactions"] == both
     assert client.put(route, json=dict(body, emoji="🧑🏽‍💻")).json()["reactions"] == [
         *both,
@@ -65,14 +64,16 @@ def test_reactions_are_per_message_idempotent_and_member_scoped(discussion, monk
     ]
     source = {"source": TARGET["source"]}
     assert client.get(ROUTE, params=source).json()["items"] == [
-        {"anchor": TARGET["anchor"], "count": 2}
+        {"anchor": TARGET["anchor"], "count": 2, "head": first}
     ]
     for _ in range(2):
         result = client.put(route, json=dict(body, active=False)).json()
-        assert result["reactions"][0] == {"emoji": "👍", "mine": False, "others": ["alice"]}
+        assert result["reactions"][0] == {"emoji": "👍", "mine": False, "count": 1}
     assert client.put(f"{ROUTE}/{reply}/reaction", json=dict(body, emoji="🇨🇳")).is_success
-    snapshot = client.get(ROUTE, params=dict(source, preview=True)).json()["items"][0]
-    assert snapshot["count"] == 2 and snapshot["reactions"] == result["reactions"]
+    snapshot = client.get(ROUTE, params=dict(source, head=first)).json()["items"][0]
+    assert snapshot["reactions"] == result["reactions"]
+    assert "alice" not in str(snapshot["reactions"])
+    assert client.get(route, params=dict(TARGET, emoji="👍")).json()["items"] == ["alice"]
     assert "internal-id" not in str(snapshot)
     # Pagination and reopening the database must keep the two comments distinct.
     monkeypatch.setattr(topic_comments, "PAGE_SIZE", 1)
@@ -84,7 +85,7 @@ def test_reactions_are_per_message_idempotent_and_member_scoped(discussion, monk
     )
     reopened = FeedbackStore(store.path.parent.parent)
     item = topic_comments.read(reopened, **TARGET, before=reply, user_id=ALICE.user_id)["items"][0]
-    assert item["reactions"] == [mine, {"emoji": "🧑🏽‍💻", "mine": False, "others": ["bob"]}]
+    assert item["reactions"] == [mine, {"emoji": "🧑🏽‍💻", "mine": False, "count": 1}]
 
 
 def test_reactions_reject_wrong_target_invalid_emoji_and_readers(discussion):
@@ -104,5 +105,87 @@ def test_reactions_reject_wrong_target_invalid_emoji_and_readers(discussion):
     for active in (True, False):
         assert client.put(route, json=dict(body, active=active)).status_code == 403
     rows = client.get(ROUTE, params=TARGET).json()["items"]
-    assert rows[0]["reactions"] == [{"emoji": "🎉", "mine": False, "others": ["alice"]}]
+    assert rows[0]["reactions"] == [{"emoji": "🎉", "mine": False, "count": 1}]
     assert "reactions" not in rows[1]
+
+
+def test_bounded_head_lookup_and_scoped_paging(discussion, monkeypatch):
+    client, store, first, reply = discussion
+    monkeypatch.setattr(topic_comments, "MARKER_PAGE", 3)
+    ids = [first]
+    source = TARGET["source"]
+    with store.transaction(write=True) as db:
+        for n in range(1, 8):
+            cid = str(uuid4())
+            ids.append(cid)
+            anchor = TARGET["anchor"].replace("blocks%2F0", f"blocks%2F{n}")
+            db.execute(
+                "INSERT INTO topic_comments(id,source,anchor,owner,author,body,created,request_key) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    cid,
+                    source,
+                    anchor,
+                    ALICE.user_id,
+                    "public author",
+                    "x" * 1000,
+                    "2026-12-01",
+                    cid,
+                ),
+            )
+    args = dict(source=source)
+    read = []
+    while True:
+        page = client.get(ROUTE, params=args).json()
+        assert 0 < len(page["items"]) <= 3
+        assert all(set(r) == {"anchor", "count", "head"} for r in page["items"])
+        read.extend(item["head"] for item in page["items"])
+        if not page["next"]:
+            break
+        args["after"] = page["next"]
+    assert ids == read
+    batch = [ids[6], ids[2]]
+    receipts = client.get(ROUTE, params=dict(source=source, head=batch)).json()
+    assert [r["id"] for r in receipts["items"]] == batch
+    assert all(len(r["text"]) < 1000 for r in receipts["items"])
+    other = "page:topics-demo@" + "e" * 64
+    for params, status in [
+        (dict(source=source, head=[first] * 2), 422),
+        (dict(source=source, head=[str(uuid4()) for _ in range(21)]), 422),
+        (dict(source=source, head=reply), 404),
+        (dict(source=other, head=first), 404),
+        (dict(source=other, after=first), 422),
+        (dict(TARGET, before=ids[3]), 422),
+        (dict(TARGET, head=first), 422),
+    ]:
+        assert client.get(ROUTE, params=params).status_code == status
+
+
+def test_author_pages_never_disclose_account_ids_or_return_the_reader(discussion):
+    client, store, first, _ = discussion
+    route = f"{ROUTE}/{first}/reaction"
+    query = dict(TARGET, emoji="🎉")
+    assert client.put(route, json=dict(query, active=True)).is_success
+    names = [f"name-{n}" for n in range(67)]
+    with store.transaction(write=True) as db:
+        db.executemany(
+            "INSERT INTO topic_comment_reactions(comment_id,emoji,owner,author) VALUES(?,?,?,?)",
+            [(first, query["emoji"], f"internal-{n}", name) for n, name in enumerate(names)],
+        )
+    summary = client.get(ROUTE, params=TARGET).json()["items"][0]["reactions"]
+    assert summary == [dict(emoji=query["emoji"], mine=True, count=len(names) + 1)]
+    read = []
+    while True:
+        page = client.get(route, params=query).json()
+        assert len(page["items"]) <= 30
+        assert "internal-" not in str(page)
+        read.extend(page["items"])
+        if not page["next"]:
+            break
+        query["after"] = page["next"]
+    assert read == names
+    assert client.get(route, params=dict(query, anchor="wrong")).status_code == 404
+    assert (
+        client.get(route, params=dict(query, source="page:topics-demo@" + "b" * 64)).status_code
+        == 404
+    )
+    assert client.get(route, params=dict(query, after="-2")).status_code == 422

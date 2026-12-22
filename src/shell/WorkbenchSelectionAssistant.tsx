@@ -11,9 +11,7 @@ import type { StructuredReferenceChip } from "../pages/workbench-agent-contracts
 import { ArrowRight, Quote, MoveDiagonal2, X } from "lucide-react";
 import { resizePanel, viewportSize, type Point, type Size } from "./assistant-position";
 import { useFloatingDrag } from "./useFloatingDrag";
-import "../pages/workbench.css";
-import "../pages/workbench-agent.css";
-import "../pages/workbench-agent-layout.css";
+import "../pages/workbench-base.css";
 import "./workbench-selection-assistant.css";
 
 const Workspace = lazy(() => import("../pages/WorkbenchAgentWorkspace"));

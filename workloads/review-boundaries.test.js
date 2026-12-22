@@ -1,6 +1,6 @@
 import {execFileSync} from "node:child_process";
 import {expect,it} from "vitest";
-import {validateSuggestion} from "./recipe.js";
+import {allocate,parseIntent,validateSuggestion} from "./recipe.js";
 import {checkSchedule,lastArrival} from "./arrival.js";
 import {collector} from "./collection.js";
 import {readTrace} from "./traffic.js";
@@ -58,4 +58,33 @@ it("reads a full collector file with disjoint parent and call IDs without wideni
   expect(()=>capture(["call"],[[20001]])).toThrow();
   expect(()=>capture(["session"],[[10001]])).toThrow();
   expect(()=>capture(fields,[...rows,rows[0]])).toThrow();
+});
+
+it.each(["条", "个请求", "次", "个", "条请求", "次请求"])(
+  "uses the same per-source request counts for direct and assisted input (%s)", unit => {
+    const keys=["GSM8K","LONGBENCH","LOCOMO"];
+    const suffix="，共8条，4 RPS，输出不超过64";
+    const equal="LongBench 50%，GSM8K 50%"+suffix;
+    const uneven="GSM8K 25%，LongBench 75%"+suffix;
+    for(const input of ["GSM8K 和 LongBench 各 4"+unit,"GSM8K 4"+unit+"，LongBench 4"+unit]){
+      const raw=input+suffix;
+      const expected=Object.fromEntries(allocate(parseIntent(raw,keys)));
+      expect(expected).toEqual({GSM8K:4,LONGBENCH:4});
+      const suggest=text=>validateSuggestion(raw+"，模拟短问答",text,keys);
+      expect(Object.fromEntries(allocate(suggest(equal)))).toEqual(expected);
+      expect(()=>suggest(uneven)).toThrow();
+      expect(()=>suggest(equal.replace("GSM8K","LoCoMo"))).toThrow();
+    }
+    const fixed="GSM8K 2"+unit+"，LongBench 6"+unit+suffix+"，模拟短问答";
+    expect(allocate(validateSuggestion(fixed,uneven,keys))).toEqual([["GSM8K",2],["LONGBENCH",6]]);
+    expect(()=>validateSuggestion(fixed,equal,keys)).toThrow();
+  }
+);
+
+it("prevents adding an extra source or changing a rounded per-source allocation",()=>{
+  const keys=["GSM8K","LONGBENCH","LOCOMO"];
+  const raw="GSM8K 和 LongBench 各 ４ 个请求，模拟短问答";
+  expect(()=>validateSuggestion(raw,"GSM8K 和 LongBench 和 LoCoMo 各4条",keys)).toThrow();
+  expect(()=>validateSuggestion(raw,"GSM8K 50%，LongBench 50%，共7条",keys)).toThrow();
+  expect(()=>validateSuggestion(raw,"GSM8K 50%，LongBench 50%，共10条",keys)).toThrow();
 });

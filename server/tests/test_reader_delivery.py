@@ -1,5 +1,6 @@
 """The page, catalog, search results and citations must agree on one publication."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -15,9 +16,9 @@ from test_static_cache_and_live_reports import (
 )
 
 from research_workbench.app import _BoundaryFastAPI
-from research_workbench.reader_delivery import END, START, reader_router
+from research_workbench.reader_delivery import END, START, inline_style, reader_router
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
-from research_workbench.report_release import LiveReportsManager
+from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
 from research_workbench.security import StaticCacheToken
 from research_workbench.web import WorkbenchStaticFiles, negotiate_encoding
 
@@ -91,6 +92,20 @@ def reader(tmp_path):
             yield client, seed, manager, reports
     finally:
         manager.close()
+
+
+def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
+    path = "assets/reader-aa.css"
+    css = b"article { display:block }"
+    root = SimpleNamespace(read=lambda *args, **kwargs: css)
+    files = {path: {"sha256": hashlib.sha256(css).hexdigest(), "size": len(css)}}
+    assert css in inline_style(root, files, path)
+    css = b"/* </STYLE ><script> */"
+    with pytest.raises(ReleaseValidationError, match="reader_hash"):
+        inline_style(root, files, path)
+    files[path] = {"sha256": hashlib.sha256(css).hexdigest(), "size": len(css)}
+    with pytest.raises(ReleaseValidationError, match="reader_style"):
+        inline_style(root, files, path)
 
 
 def test_initial_response_is_public_escaped_and_revalidates(reader):

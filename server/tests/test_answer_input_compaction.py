@@ -203,7 +203,7 @@ def test_compact_positions_preserve_unusual_fields_and_inconsistent_page_geometr
     "url", ["http://example.test/source", "https://example.test:8443/source?q=one-two"]
 )
 def test_existing_safe_url_policy_is_preserved(url):
-    from research_workbench.agent_runtime.engine import public_url_or_none
+    from research_workbench.agent_runtime.reference_contract import public_url_or_none
 
     assert public_url_or_none(url) == url
 
@@ -248,13 +248,13 @@ def test_duplicate_coverage_is_removed_only_for_complete_selected_versions():
 
 
 def test_invalid_link_filter_does_not_swallow_other_runtime_failures(monkeypatch):
-    from research_workbench.agent_runtime import engine
+    from research_workbench.agent_runtime import reference_contract
     from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
 
     def unavailable(value):
         raise fail("provider_unavailable")
 
-    monkeypatch.setattr(engine, "public_url", unavailable)
+    monkeypatch.setattr(reference_contract, "public_url", unavailable)
     with pytest.raises(AgentRuntimeError) as error:
-        engine.public_url_or_none("https://example.test/source")
+        reference_contract.public_url_or_none("https://example.test/source")
     assert error.value.code == "provider_unavailable"

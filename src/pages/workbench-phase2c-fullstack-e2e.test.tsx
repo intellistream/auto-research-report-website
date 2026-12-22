@@ -15,7 +15,8 @@ import { WorkbenchAgentStreamClient } from "./workbench-agent-stream";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { createAgentAuthProvider, type AgentSSEEvent, type CreateAgentTurnInput, type PrivateNoteUpsertEvent } from "./workbench-agent-contracts";
-import { buildReportTargetPayload, buildSelectionSelectors, decodeReportSelectionAnchor } from "./WorkbenchReportSelection";
+import { buildSelectionSelectors, decodeReportSelectionAnchor } from "./workbench-text-anchors";
+import { buildReportTargetPayload } from "./WorkbenchReportSelection";
 import { browserPrimitives, click, composer, mountWorkbench, NESTED_BLOCK, NESTED_SECTION, NESTED_TEXT, readyAgent, selectNestedText } from "./phase2c-test-support";
 
 // Node fetch is captured before any browser adapter is installed. No fetch,

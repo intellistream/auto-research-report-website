@@ -1,0 +1,25 @@
+/* Shared controls for the floating assistant and the workspace. */
+.workbench { width: 100%; max-width: 88rem; min-width: 0; margin: 0 auto; color: var(--ink-primary, #20302d); font-size: 1rem; line-height: 1.6; }
+.workbench * { box-sizing: border-box; }
+.workbench h1 { margin: .2rem 0 .65rem; font-size: clamp(1.75rem, 3vw, 2.4rem); line-height: 1.25; }
+.workbench h2 { margin: .3rem 0 .8rem; font-size: 1.4rem; line-height: 1.4; overflow-wrap: anywhere; }
+.workbench h3 { margin: 0 0 1rem; font-size: 1.1rem; }
+.workbench h4 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.workbench p { margin: .4rem 0 .8rem; overflow-wrap: anywhere; }
+.workbench button, .workbench .wb-button { display: inline-flex; justify-content: center; align-items: center; gap: .45rem; min-height: 2.75rem; border: 1px solid var(--border-default, #d0ded5); border-radius: .5rem; padding: .5rem .85rem; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font: inherit; font-size: .875rem; line-height: 1.5; cursor: pointer; text-decoration: none; }
+.workbench button:not(:disabled):hover, .workbench .wb-button:hover { background: var(--bg-hover, #f0f6f2); border-color: var(--brand-primary, #14604d); }
+.workbench button:disabled { opacity: .55; cursor: not-allowed; }
+.workbench :focus-visible { outline: 3px solid var(--brand-primary, #14604d); outline-offset: 3px; }
+.workbench .wb-primary { color: #fff; border-color: var(--brand-primary, #14604d); background: var(--brand-primary, #14604d); }
+.workbench .wb-primary:not(:disabled):hover { background: var(--brand-primary-hover, #104d3e); }
+.workbench .wb-danger { color: #fff; background: #953d35; }
+.workbench .wb-danger-text { color: var(--status-warn-ink, #843d2d); }
+.workbench input, .workbench textarea, .workbench select { width: 100%; min-width: 0; min-height: 2.75rem; border: 1px solid var(--border-strong, #baccc2); border-radius: .45rem; background: var(--bg-surface, #fff); color: var(--ink-primary, #20302d); padding: .6rem .75rem; font: inherit; font-weight: 400; font-size: 1rem; }
+.workbench select { appearance: none; padding-right: 2.3rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='10'%3E%3Cpath d='m2 2 5 5 5-5' fill='none' stroke='%2354665e' stroke-width='2'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right .8rem center; }
+.workbench textarea { resize: vertical; }
+.wb-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0 .2rem; }
+.wb-notice { padding: .85rem 1rem; margin: .8rem 0; border: 1px solid var(--border-accent, #b0cdbd); border-radius: .5rem; background: var(--brand-soft, #eaf4ee); font-size: .9375rem; overflow-wrap: anywhere; }
+.wb-notice button { margin: .4rem; }
+.wb-error { background: var(--status-warn-bg, #fff5ef); border-color: var(--status-warn-border, #e4c7bd); color: var(--status-warn-ink, #843d2d); }
+.wb-error-text, .wb-warning { color: var(--status-warn-ink, #843d2d); font-size: .9375rem; }
+@media (max-width: 420px) { .wb-actions > button { flex: 1 1 auto; } }

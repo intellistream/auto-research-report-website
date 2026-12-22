@@ -6,7 +6,7 @@ import { DailyReportReader } from "./reader-pages";
 // One speculative report per tab. A reader that already subscribed to this
 // revision keeps its own request alive when the cursor moves to another story.
 let warming: { path: string; controller: AbortController } | undefined;
-export function warmReport(day: string, revision?: string | null) {
+function warmReport(day: string, revision?: string | null) {
   const reader = publication();
   if (!reader || !canPrefetch()) return;
   DailyReportReader.preload();

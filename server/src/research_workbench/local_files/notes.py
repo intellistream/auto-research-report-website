@@ -57,30 +57,17 @@ def preflight(service, db, owner, event):
     original_selection = target.get("textSelection")
     if original_selection:
         # TXT coordinates use the immutable original, never OCR or regenerated text.
-        import os
-        import stat
+        from fastapi import HTTPException
 
-        from .parsing import decode
+        from .errors import ParseError
         from .service import LocalFileService
 
         if file["format"] != "txt" or loc["representation"] != "native":
             raise NotesError(400, "validation_failed")
-        with LocalFileService(service.control, service.kb).directory(owner) as directory:
-            try:
-                descriptor = os.open(
-                    target["fileId"] + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-                )
-            except OSError:
-                raise NotesError(409, "source_deleted") from None
-        with os.fdopen(descriptor, "rb") as original:
-            info = os.fstat(original.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_size != file["byte_length"]
-            ):
-                raise NotesError(409, "source_deleted")
-            text = decode(original.read())
+        try:
+            text = LocalFileService(service.control, service.kb).original_text(owner, file)
+        except (OSError, HTTPException, ParseError):
+            raise NotesError(409, "source_deleted") from None
         if original_selection["end"] > len(text):
             raise NotesError(400, "validation_failed")
         text = text[original_selection["start"] : original_selection["end"]]

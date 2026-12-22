@@ -15,7 +15,8 @@ import type { StructuredReferenceChip } from "./workbench-agent-contracts";
 import { parseStructuredReport } from "./workbench-report-model";
 import { reportDisplayTitle } from "./workbench-report-presentation";
 import { reportSourceMaterials } from "./workbench-report-sources";
-import { buildSelectionSelectors, captureDomSelection, decodeReportSelectionAnchor, encodeReportSelectionAnchor } from "./WorkbenchReportSelection";
+import { buildSelectionSelectors, decodeReportSelectionAnchor, encodeReportSelectionAnchor } from "./workbench-text-anchors";
+import { captureDomSelection } from "./WorkbenchReportSelection";
 
 function report(raw: unknown = sparse) {
   const result = parseStructuredReport(raw, { reportId: "r1" });

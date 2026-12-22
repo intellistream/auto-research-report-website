@@ -2,8 +2,8 @@ import type { LocalFileAnchor } from "./workbench-local-files-types";
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
 import WorkbenchAgentMessage, { AgentCitations } from "./WorkbenchAgentMessage";
 import { RetrievalTraceCard } from "./WorkbenchAgentToolCard";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
@@ -70,6 +70,7 @@ function toggleEvidence(open: boolean) {
   act(() => { element.open = open; fireEvent(element, new Event("toggle")); });
 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+beforeAll(prepareConversation);
 afterEach(cleanup);
 
 describe.each([{ name: "text selections", citations: textCitations }, { name: "PDF areas", citations: pdfCitations }])("local evidence entry: $name", ({ citations }) => {

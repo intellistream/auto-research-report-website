@@ -24,9 +24,9 @@ export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
-  const preload = useCallback(() => {
+  const preload = useCallback((target: HTMLElement) => {
     if (!path) return;
-    preloadTopicReader(path);
+    preloadTopicReader(path, target.dataset.search);
     prefetchTopicIndex(path);
   }, [path]);
   const intent = {
@@ -74,7 +74,7 @@ export default function TopicDirectoryCard({
       {path && sections?.length ? (
         <div className="topic-section-links">
           {sections.map(({ label, search }) => (
-            <Link key={search ?? ""} data-directory-item={path + "/" + label} {...intent} to={{ pathname: path, search }}>{label}</Link>
+            <Link key={search ?? ""} data-directory-item={path + "/" + label} data-search={search} {...intent} to={{ pathname: path, search }}>{label}</Link>
           ))}
         </div>
       ) : null}

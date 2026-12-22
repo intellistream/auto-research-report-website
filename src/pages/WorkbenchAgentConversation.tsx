@@ -10,7 +10,8 @@ import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { isTurnStreaming, liveTurnContentUnavailable, turnSourcesUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
-import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage";
+import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard, ToolStepCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
@@ -38,6 +39,11 @@ export interface WorkbenchAgentConversationProps {
   memoryProposalProps: (proposal: NonNullable<AgentWorkspaceState["activeTurn"]>["memoryProposals"][number]) => WorkbenchMemoryProposalProps;
   renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode;
 }
+// Start the renderer alongside history or a submitted turn. An empty
+// workspace has no need for a Markdown parser.
+const WorkbenchAgentMessage = deferredPanel(() => import("./WorkbenchAgentMessage"), "正在读取消息");
+export const prepareConversation = WorkbenchAgentMessage.preload;
+
 // Draft edits, streamed deltas and pane widths do not change authoritative history.
 const HistoricalMessage = memo(WorkbenchAgentMessage);
 function SourceNotices({ turn }: { turn: AgentTurn }) { return <>{turn.sourceNotices?.map(notice => <p role="status" key={`${notice.fileId}:${notice.sourceState}`}>{notice.sourceState === "deleted" ? "来源已删除" : "当前范围不可用"}</p>)}</>; }

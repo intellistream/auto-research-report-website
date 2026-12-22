@@ -75,7 +75,8 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
       if (controller.signal.aborted || !target.current) return;
       const release = workspace.attach(target.current, route, (to, replace) => {
         const { navigate, location } = router.current;
-        if (replace && (/^\/workloads\/catalog\/mods(?:\/|$)/.test(to) ||
+        const transferFinished = to === "/workloads/runs" && location.pathname.startsWith("/workloads/runs/receive/");
+        if (replace && (transferFinished || /^\/workloads\/catalog\/mods(?:\/|$)/.test(to) ||
             /^\/workloads\/library\/[^/]+$/.test(to))) reflected.current = to;
         navigate(to, { replace, state: replace ? location.state : undefined });
       }, recipe);

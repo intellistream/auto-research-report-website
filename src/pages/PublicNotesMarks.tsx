@@ -231,7 +231,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
     {container && hasSession && inline &&
       <WorkbenchTopicCommentMarks key={`${identity}:${userId}:${authz}`} container={container} source={source} blocks={blocks} segmentsFor={segmentsFor} notes={views} />}
     <div className="public-notes-marks" ref={layer} data-selection-ignore="true" aria-hidden="true">
-      {nativeHighlights && <style>{Object.entries(MARK_COLORS).map(([shade,hex])=>
+      {views.length > 0 && nativeHighlights && <style>{Object.entries(MARK_COLORS).map(([shade,hex])=>
         `::highlight(${highlightPrefix}-${shade}) { background-color: ${opaqueWash(hex,[255,255,255],shade === "yellow" ? 0.48 : 0.34)}; }`).join("\n")}</style>}
       {!nativeHighlights && marks.map(mark => mark.entries.map((entry, entryIndex) => entry.rects.map((rect, index) => <span
         key={`${mark.key}-${entryIndex}-${index}`}

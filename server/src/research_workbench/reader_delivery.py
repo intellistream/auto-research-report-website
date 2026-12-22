@@ -24,6 +24,9 @@ END = b"</script>"
 BOOTSTRAP = b'<script id="reader-start">'
 ROUTES = b'<script type="application/json" id="reader-routes">'
 MOUNT = b'<div id="root"></div>'
+STYLE = re.compile(
+    rb'<link rel="stylesheet" data-site-style crossorigin href="/(assets/[\w.-]+\.css)">'
+)
 ROUTE = re.compile(
     r"/(?:reports(?:/(?:latest|[0-9]{4}-[0-9]{2}-[0-9]{2}))?"
     r"|(?:topics|group-mods)(?:/[a-z0-9-]+)?|contributors"
@@ -65,7 +68,10 @@ class ReaderPublication:
 
     def entry(self, path, query):
         # Never hand a link to a pinned revision or a filter the default markup.
-        return self.shell if query else self.pages.get(path, self.shell)
+        path = "/" if path == "/index.html" else path.rstrip("/") or "/"
+        if query and path not in PRIVATE:
+            return self.shell
+        return self.pages.get(path, self.shell)
 
 
 def verified(root, files, name):
@@ -74,6 +80,16 @@ def verified(root, files, name):
     if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
         raise ReleaseValidationError("reader_hash")
     return raw
+
+
+def inline_style(root, files, asset):
+    """Inline only sealed build output. Live report text is never treated as CSS."""
+    if asset not in files or not re.fullmatch(r"assets/[\w.-]+\.css", asset, re.ASCII):
+        raise ReleaseValidationError("reader_style")
+    body = verified(root, files, asset)
+    if not body.strip() or b"</style" in body.lower():
+        raise ReleaseValidationError("reader_style")
+    return b'<style data-site-href="/' + asset.encode("ascii") + b'">' + body + b"</style>"
 
 
 class ReaderTemplate:
@@ -107,21 +123,13 @@ class ReaderTemplate:
             raw, closed, _ = mapping.partition(END)
             if not marker or not closed:
                 raise ReleaseValidationError("reader_routes")
+            self.before = STYLE.sub(
+                lambda m: inline_style(root, files, m[1].decode("ascii")), self.before
+            )
             for route, assets in strict_json_loads(raw).items():
-                styles = []
-                for asset in assets:
-                    if not asset.endswith(".css"):
-                        continue
-                    if asset not in files or not re.fullmatch(
-                        r"assets/[\w.-]+\.css", asset, re.ASCII
-                    ):
-                        raise ReleaseValidationError("reader_style")
-                    styles.append(
-                        f'<link rel="stylesheet" data-site-style crossorigin href="/{asset}">'.encode(
-                            "ascii"
-                        )
-                    )
-                self.styles[route] = b"".join(styles)
+                self.styles[route] = b"".join(
+                    inline_style(root, files, asset) for asset in assets if asset.endswith(".css")
+                )
         self._baseline_files = {}
         self.fallback = self.build(root, files, record=self._baseline_files)
         if self.fallback.index.key != self.baseline:
@@ -152,6 +160,17 @@ class ReaderTemplate:
             seed = dict(index.seed, server=True)
             head = self.before + START + encode(seed) + END
             documents = {}
+
+            def styled(path, route, body):
+                marked = head.replace(
+                    b"<html ", b'<html data-rendered-path="' + path.encode("ascii") + b'" ', 1
+                )
+                return Document.of(marked + self.styles.get(route, b"") + body)
+
+            # Private routes share only build-time CSS. Identity and content
+            # are supplied by separate, authorised no-store requests.
+            for path in PRIVATE.intersection(self.styles):
+                documents[path] = styled(path, path, self.after)
             if self.program and self.node.is_file():
                 for path, content, report in render(self.node, self.program, seed, read):
                     markup = (
@@ -168,9 +187,7 @@ class ReaderTemplate:
                             + END
                         )
                     route = "daily" if path.startswith("/reports/") else path
-                    documents[path] = Document.of(
-                        head + self.styles.get(route, b"") + self.after.replace(MOUNT, markup)
-                    )
+                    documents[path] = styled(path, route, self.after.replace(MOUNT, markup))
             search = None
             if self.prepare_search and PAGES in files:
                 search = PublicationIndex.build(files, lambda path: strict_json_loads(read(path)))
