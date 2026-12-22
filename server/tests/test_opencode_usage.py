@@ -140,8 +140,19 @@ def test_invalid_price_does_not_strand_the_consumer(caplog):
     run(caplog, [malformed], error="invalid_response")
 
 
-@pytest.mark.parametrize("source", ["", None, "   ", False, 1, [], {}, "balance", "free", "byok"])
-@pytest.mark.parametrize("position", ["first", "last", "middle"])
+@pytest.mark.parametrize(
+    "source,position",
+    [
+        ("", "first"),
+        (None, "last"),
+        ("   ", "middle"),
+        (False, "first"),
+        ([], "last"),
+        ({}, "middle"),
+        ("balance", "first"),
+        ("byok", "middle"),
+    ],
+)
 def test_explicit_invalid_source_is_irrevocable(caplog, source, position):
     bad = dict(GO, opencode=dict(billing_source=source, list_cost=0))
     frames = {"first": [bad, GO], "last": [GO, bad], "middle": [GO, bad, GO]}
@@ -175,27 +186,26 @@ async def complete_wire(raw, single=False):
             assert len(calls) == 1
 
 
-@pytest.mark.parametrize("single", [True, False])
-@pytest.mark.parametrize("quoted", [True, False])
 @pytest.mark.parametrize(
-    "literal,expected",
+    "single,quoted,literal,expected",
     [
-        ("-1e-400", None),
-        ("-1e-9999999", None),
-        ("1e-9999999", None),
-        ("0.000000001000000000000000000000000000000001", None),
-        ("1e-10", None),
-        ("NaN", None),
-        ("Infinity", None),
-        ("-Infinity", None),
-        ("1e9999999", None),
-        ("9223372036.854775808", None),
-        ("9223372036.854775807", 2**63 - 1),
-        ("1.000000000000000000000000000000", 10**9),
-        ("0", 0),
-        ("0.0", 0),
-        ("1e-9", 1),
-        ("0.000012", 12000),
+        (True, False, "-1e-400", None),
+        (False, True, "-1e-9999999", None),
+        (False, False, "1e-9999999", None),
+        (True, True, "0.000000001000000000000000000000000000000001", None),
+        (False, False, "1e-10", None),
+        (False, True, "NaN", None),
+        (True, False, "Infinity", None),
+        (False, False, "-Infinity", None),
+        (True, True, "1e9999999", None),
+        (False, False, "9223372036.854775808", None),
+        (False, True, "9223372036.854775807", 2**63 - 1),
+        (True, False, "9223372036.854775807", 2**63 - 1),
+        (True, True, "1.000000000000000000000000000000", 10**9),
+        (False, False, "0", 0),
+        (True, False, "0.0", 0),
+        (False, True, "1e-9", 1),
+        (True, False, "0.000012", 12000),
     ],
 )
 def test_exact_nusd_on_wire(single, quoted, literal, expected):

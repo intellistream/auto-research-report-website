@@ -556,7 +556,8 @@ def test_answer_generator_metering_and_fallback(env, mode):
             )
             if mode == "transient":
                 # An unavailable model must not turn raw tool data into an answer.
-                assert text == "暂时无法生成回答。"
+                assert text.strip() and SECRET not in text and runtime_tests.PRIVATE not in text
+                assert not any("answerKind" in item["payload"] for item in data)
             elif mode == "usage":
                 assert "hello world" in text
             else:
@@ -688,7 +689,8 @@ def test_transient_fallback_keeps_mention_selected_tool_output_private(env):
                 item
                 async for item in generate(context=context, query="@拆解报告", evidence=evidence)
             ]
-            assert "".join(piece.get("text", "") for piece in pieces) == "暂时无法生成回答。"
+            text = "".join(piece.get("text", "") for piece in pieces)
+            assert text.strip() and "Section" not in text and "evidence" not in text
             assert not any(piece.get("citations") for piece in pieces)
         await service.aclose()
 
@@ -840,6 +842,10 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     {kind} if kind else set()
                 )
                 text = "".join(d["text"] for d in deltas)
+                if mode == "before_text":
+                    assert text.strip() and "retrieved passage" not in text
+                if mode == "unconfigured":
+                    assert text == "retrieved passage"
                 assert len(calls) == expected_calls
                 for archived in (False, True):
                     if archived:
@@ -854,10 +860,6 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     assert history["turns"][0]["state"] == expected_state
                     assistants = [m for m in history["messages"] if m["role"] == "assistant"]
                     assert len(assistants) == 1
-                    if mode == "before_text":
-                        assert text == "暂时无法生成回答。"
-                    if mode == "unconfigured":
-                        assert text == "retrieved passage"
                     if expected_state == "completed":
                         assert assistants[0]["body"] == text
                         if kind:

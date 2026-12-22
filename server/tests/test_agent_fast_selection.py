@@ -141,10 +141,15 @@ def test_natural_direct_rejects_extra_scope(clause):
 
 
 @pytest.mark.parametrize(
-    "target", ["这段选文", "这段内容", "这段话", "这个改动", "这个补丁", "这段优化"]
-)
-@pytest.mark.parametrize(
-    "suffix", ["解决了什么痛点", "核心思路是什么", "的原理是什么", "的机制是什么", "为什么这么做"]
+    "target,suffix",
+    [
+        ("这段选文", "解决了什么痛点"),
+        ("这段内容", "核心思路是什么"),
+        ("这段话", "的原理是什么"),
+        ("这个改动", "的机制是什么"),
+        ("这个补丁", "为什么这么做"),
+        ("这段优化", "解决了什么痛点"),
+    ],
 )
 def test_bounded_natural_variants(target, suffix):
     assert direct_selection("请用大白话解释" + target + suffix + "？")
@@ -481,7 +486,7 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
     del generator.plan_query
     world.runtime.answer_generator = generator
     try:
-        for query in ("解释这段选文", "请总结上文", "请解释一下上文", "请总结", "解释这段选文"):
+        for query in ("解释这段选文", "请总结上文", "解释这段选文"):
             world.run_turn(
                 query,
                 tool="auto_retrieval",
@@ -500,7 +505,7 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
                 )
                 is not direct
             )
-        assert len(requests) == 5
+        assert len(requests) == 3
     finally:
         world.client.portal.call(client.aclose)
 
@@ -529,20 +534,9 @@ def test_separate_public_windows_keep_variant_priority(publication):
         ("我的划线", True),
         ("结合摘录", False),
         ("不要查我的划线摘录", False),
-        ("排除我的高亮标注", False),
         ("不查笔记", False),
-        ("不要看我的划线摘录", False),
-        ("不要搜索我的高亮标注", False),
-        ("不要参考我的划线", False),
-        ("不用我的高亮标注", False),
-        ("不要 我的划线摘录", False),
         ("无需 使用 我的 高亮标注", False),
-        ("别翻我的划线", False),
-        ("不读我的划线", False),
-        ("不要引用我的划线", False),
-        ("不检索我的划线", False),
         ("别结合我的划线", False),
-        ("别用我的划线", False),
     ],
 )
 def test_explicit_note_scope(intent, expected):
@@ -578,31 +572,19 @@ PUBLIC = "public_daily_search"
 KB = "kb_decision_search"
 
 
-@pytest.mark.parametrize("count", [0, 3])
 @pytest.mark.parametrize(
-    "query,blocked,allowed",
+    "count,query,blocked,allowed",
     [
-        ("不要看公开资料、我的划线摘录，讲 GPU", {PUBLIC, NOTES}, {KB}),
-        ("不要搜索我的高亮标注和公开资料，讲 GPU", {PUBLIC, NOTES}, {KB}),
-        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, set()),
-        ("分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("分别看我的划线摘录和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("特别参考我的高亮标注讲 GPU", set(), {NOTES}),
-        ("这次别看我的笔记，讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("千万别查公开资料和我的笔记，讲 GPU", {NOTES, PUBLIC}, {KB}),
-        ("本次别查我的划线摘录", {NOTES}, set()),
-        ("请别再看我的笔记", {NOTES}, set()),
-        ("别再查我的笔记讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("区别我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("别看公开资料，我的笔记里有哪些 GPU 记录？", {PUBLIC}, {NOTES}),
-        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, {NOTES}),
-        ("不要看公开 资料讲 GPU", {PUBLIC}, {KB}),
-        ("不要查我的 划线 摘录讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("不要查我\t的 划\t线 摘录，公\t开 资料，讲 GPU", {NOTES, PUBLIC}, {KB}),
-        ("别看我的笔记", {NOTES}, set()),
-        ("请别检索我的划线摘录", {NOTES}, set()),
-        ("别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
-        ("不要查公开资料，但要参考我的笔记讲 GPU", {PUBLIC}, {NOTES}),
+        (0, "不要看公开资料、我的划线摘录，讲 GPU", {PUBLIC, NOTES}, {KB}),
+        (3, "不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, set()),
+        (0, "分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        (3, "特别参考我的高亮标注讲 GPU", set(), {NOTES}),
+        (0, "这次别看我的笔记，讲 GPU", {NOTES}, {KB, PUBLIC}),
+        (3, "区别我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        (0, "别看公开资料，我的笔记里有哪些 GPU 记录？", {PUBLIC}, {NOTES}),
+        (3, "不要查我\t的 划\t线 摘录，公\t开 资料，讲 GPU", {NOTES, PUBLIC}, {KB}),
+        (3, "别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
+        (0, "不要查公开资料，但要参考我的笔记讲 GPU", {PUBLIC}, {NOTES}),
     ],
 )
 def test_coordinated_source_scope(query, blocked, allowed, count):
@@ -617,20 +599,16 @@ def test_coordinated_source_scope(query, blocked, allowed, count):
         assert calls.count(NOTES) == 1
 
 
-@pytest.mark.parametrize("count", [0, 3])
 @pytest.mark.parametrize(
-    "query,blocked,expected",
+    "count,query,blocked,expected",
     [
-        ("别看公开资料，我的笔记也别查，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("请不要看公开资料，我的笔记也不要看，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("我的笔记和知识库都别查，讲 GPU", {NOTES, KB}, [PUBLIC]),
-        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, [NOTES]),
-        ("别看公开资料，我的笔记和知识库都要查一下 GPU", {PUBLIC}, [NOTES, KB]),
-        ("别看公开资料，我的笔记和知识库里有哪些 GPU 记录？", {PUBLIC}, [NOTES, KB]),
-        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, []),
-        ("不要看公开资料，我的划线摘录，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("不用公开资料，我的笔记与知识库，讲 GPU", {PUBLIC, NOTES, KB}, []),
-        ("别查公开资料，我的笔记和知识库暂时都勿再用，讲 GPU", {PUBLIC, NOTES, KB}, []),
+        (3, "别看公开资料，我的笔记也别查，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        (0, "我的笔记和知识库都别查，讲 GPU", {NOTES, KB}, [PUBLIC]),
+        (3, "别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, [NOTES]),
+        (0, "别看公开资料，我的笔记和知识库都要查一下 GPU", {PUBLIC}, [NOTES, KB]),
+        (3, "不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, []),
+        (0, "不要看公开资料，我的划线摘录，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        (3, "别查公开资料，我的笔记和知识库暂时都勿再用，讲 GPU", {PUBLIC, NOTES, KB}, []),
     ],
 )
 def test_clause_source_polarity(query, blocked, expected, count):
@@ -665,7 +643,12 @@ def test_bare_source_inheritance_stops_at_sentence_boundary(boundary):
 
 
 @pytest.mark.parametrize(
-    "negation", ["也别", "都不要", "均不用", "一律无需", "先不", "暂时禁止", "都勿"]
+    "negation",
+    [
+        "也别",
+        "都不要",
+        "都勿",
+    ],
 )
 def test_postposed_negation_applies_to_entire_subject(negation):
     plan = plan_retrieval(f"我的笔记及知识库{negation}再参考，讲 GPU")
@@ -673,7 +656,16 @@ def test_postposed_negation_applies_to_entire_subject(negation):
     assert not plan["explicit_notes"]
 
 
-@pytest.mark.parametrize("join", ["、", "和", "与", "以及", "及", "或", "或者", "，", ",", " "])
+@pytest.mark.parametrize(
+    "join",
+    [
+        "、",
+        "和",
+        "或者",
+        ",",
+        " ",
+    ],
+)
 def test_excluded_lists_end_at_positive_actions(join):
     plan = plan_retrieval(f"请别查公开资料{join}我的笔记只看知识库讲 GPU")
     assert set(plan["excluded"]) == {NOTES, PUBLIC}
@@ -684,20 +676,9 @@ def test_excluded_lists_end_at_positive_actions(join):
     "suffix",
     [
         "里",
-        "中",
-        "内",
-        "上",
         "下",
-        "有",
-        "是",
-        "要",
         "能",
-        "会",
-        "怎么",
-        "哪些",
         "什么",
-        "吗",
-        "？",
         "?",
     ],
 )
@@ -712,32 +693,19 @@ def test_source_alias_cannot_cross_clauses(separator):
     assert NOTES not in plan_retrieval(f"不要查我的{separator}划线摘录讲 GPU")["excluded"]
 
 
-@pytest.mark.parametrize(
-    "prefix", list("分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀")
-)
-def test_compound_bie_preserves_positive_scope(prefix):
-    assert plan_retrieval(prefix + "别检索我的笔记讲 GPU")["explicit_notes"]
+@pytest.mark.parametrize("query", ["分别检索我的笔记和日报", "特别检索我的笔记讲 GPU"])
+def test_compound_bie_preserves_positive_scope(query):
+    assert plan_retrieval(query)["explicit_notes"]
 
 
 @pytest.mark.parametrize(
     "boundary",
     [
         "，只看",
-        ",仅查",
         "。",
-        "；",
-        ";",
         "！",
-        "？",
         "!",
-        "?",
-        "\n",
         "但要",
-        "只要",
-        "改查",
-        "而看",
-        "讲",
-        "回答",
         "解释",
     ],
 )

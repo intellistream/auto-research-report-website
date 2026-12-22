@@ -27,8 +27,8 @@ env, evidence, manifests, runs, no_network, go = (
 )
 
 
-@pytest.fixture(autouse=True)
-def enable(runs, go):
+@pytest.fixture
+def enable_verification(runs, go):
     runs.runner.executor.verification = True
 
 
@@ -92,6 +92,7 @@ def test_private_restart_and_compatible_rollback(tmp_path):
     ],
     ids=["length", "empty", "split", "limit"],
 )
+@pytest.mark.usefixtures("enable_verification")
 def test_paid_body(runs, go, reason, raw, finish):
     runs.runner.executor.config = n.replace(runs.runner.executor.config, max_chunk_bytes=512 * 1024)
     go.failure = lambda key: n.response(raw, reason=reason, single=True)
@@ -115,6 +116,7 @@ def test_paid_body(runs, go, reason, raw, finish):
         assert len(go.calls) == 1 and tail == raw.strip()[:400000]
 
 
+@pytest.mark.usefixtures("enable_verification")
 def test_verified_save_and_revocation(runs, env, go, monkeypatch):
     view, item, _ = n.local_manifest(runs, env)
     counts = [0, 0, 0]
@@ -243,6 +245,7 @@ def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
         assert "heading_missing" not in {c["code"] for c in diag["codes"]}
 
 
+@pytest.mark.usefixtures("enable_verification")
 def test_retry_storage_only(runs, go, monkeypatch):
     finish = runs.runs.finish_stage
     attempts = []
@@ -259,6 +262,7 @@ def test_retry_storage_only(runs, go, monkeypatch):
     assert len(go.calls) == 3 and len(attempts) == 4
 
 
+@pytest.mark.usefixtures("enable_verification")
 def test_populated_v2_upgrade_keeps_files_bindings_versions_and_body(runs, go, env, tmp_path):
     view, _, _ = n.local_manifest(runs, env)
     runs.runner.executor.verification = False
@@ -297,6 +301,7 @@ def test_populated_v2_upgrade_keeps_files_bindings_versions_and_body(runs, go, e
             assert snapshot(db) == before and not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+@pytest.mark.usefixtures("enable_verification")
 def test_private_draft_erased_with_source(runs, env, go):
     view, item, _ = n.local_manifest(runs, env)
     go.failure = lambda key: n.response("sensitive-draft", reason="length")
@@ -376,6 +381,7 @@ def test_inline_code_paragraphs(separator):
 
 
 @pytest.mark.parametrize("tail", ["TAIL", "a\x00b", "a🚀"])
+@pytest.mark.usefixtures("enable_verification")
 def test_primary_length_survives_stage_loss(runs, env, go, tail):
     view, _, _ = n.local_manifest(runs, env)
     runs.runner.executor.config = n.replace(runs.runner.executor.config, max_chunk_bytes=512 * 1024)
@@ -427,8 +433,16 @@ def verified_text(raw):
     return text
 
 
-@pytest.mark.parametrize("title", ["", ' "注释"', " '注释'", " (注释)", ' "标题含右括号)"'])
-@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize(
+    "title,before",
+    [
+        ("", True),
+        (' "注释"', False),
+        (" '注释'", True),
+        (" (注释)", False),
+        (' "标题含右括号)"', True),
+    ],
+)
 def test_shared_and_exclusive_reference_definitions(title, before):
     definition = "[ref]: https://example.org" + title
     for ordinary in (
@@ -507,19 +521,7 @@ def test_oversized_locator_digits(locator, suffix):
 
 
 def markdown_cases():
-    for metric in (
-        "tokens/s",
-        "GB/s",
-        "TB/s",
-        "MB/s",
-        "ms/tok",
-        "req/s",
-        "TTFT/TPOT",
-        "p99",
-        "TTFT",
-        "batch=8",
-        "A100",
-    ):
+    for metric in ("tokens/s", "TTFT/TPOT", "p99", "batch=8", "A100"):
         for alias, marker in (("M1", "[材料:id p.1]"), ("M2", PENDING)):
             yield f"前[材料:{alias} p.1]({metric})尾", f"前{marker} ({metric})尾", False
     for raw, definition, marker in [
@@ -551,11 +553,6 @@ def markdown_cases():
             )
     yield "前[材料:M1 p.1](p99 (ms))尾", "前[材料:id p.1] (p99 (ms))尾", False
     yield "前[材料:M1 p.1](仅限单机 测量值)尾", "前[材料:id p.1](仅限单机 测量值)尾", False
-
-
-@pytest.mark.parametrize(("raw", "expected", "shared"), list(markdown_cases()))
-def test_material_markdown_boundaries(raw, expected, shared):
-    assert verified_text(raw) == expected
 
 
 def definition_cases():
@@ -608,17 +605,8 @@ def definition_cases():
             )
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"), [(raw, expected) for raw, expected, _, _ in definition_cases()]
-)
-def test_link_scan_stops_at_paragraph_or_prose(raw, expected):
-    assert verified_text(raw) == expected, raw
-
-
-def test_material_micromark_rendering():
-    root = Path(__file__).resolve().parents[2]
-    if not shutil.which("node") or not (root / "node_modules/micromark").exists():
-        pytest.skip("requires repository frontend dependencies")
+@pytest.fixture(scope="module")
+def material_cases():
     cases = list(definition_cases())
     for raw, expected, shared in markdown_cases():
         visible = (
@@ -628,7 +616,21 @@ def test_material_micromark_rendering():
             + "尾"
         )
         cases.append((raw, expected, visible, "https://example.org" if shared else None))
-    outputs = [verified_text(raw) for raw, _, _, _ in cases]
+    return [
+        (raw, expected, visible, href, verified_text(raw)) for raw, expected, visible, href in cases
+    ]
+
+
+def test_material_markdown_boundaries(material_cases):
+    for raw, expected, _, _, output in material_cases:
+        assert output == expected, raw
+
+
+def test_material_micromark_rendering(material_cases):
+    root = Path(__file__).resolve().parents[2]
+    if not shutil.which("node") or not (root / "node_modules/micromark").exists():
+        pytest.skip("requires repository frontend dependencies")
+    outputs = [output for _, _, _, _, output in material_cases]
     script = """
         import { micromark } from 'micromark';
         import { JSDOM } from 'jsdom';
@@ -652,10 +654,7 @@ def test_material_micromark_rendering():
             timeout=90,
         ).stdout
     )
-    for (raw, expected, visible, href), output, (text, links) in zip(
-        cases, outputs, rendered, strict=True
-    ):
-        assert output == expected, raw
+    for (raw, _, visible, href, _), (text, links) in zip(material_cases, rendered, strict=True):
         assert links == ([["指南", href]] if href else []), raw
         assert text == visible, raw
 

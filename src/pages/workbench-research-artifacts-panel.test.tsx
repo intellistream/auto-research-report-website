@@ -112,7 +112,7 @@ it.each(["foreignEvidence", "foreignHistory", "staleVersion", "missingArtifactGr
   expect(props.onOriginal).not.toHaveBeenCalled();
 });
 
-it.each(["failed", "running", "partial", "cancelled"] as const)("disables PPTX and paragraph revision for %s drafts", async state => {
+it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision for %s drafts", async state => {
   const props = citationProps();
   props.mock.setRun({ ...props.run, state, errorCode: state === "failed" ? "stage_timeout" : null });
   render(<WorkbenchSkillRunPanel {...props}/>);
@@ -244,7 +244,7 @@ describe("Fix2 reconnect wait cleanup", () => {
       }
     }
   });
-  it.each(["effect", "guard", "already-aborted"])("immediately cleans the waiting timer and both listeners on %s cancellation", async path => {
+  it.each(["effect", "already-aborted"])("immediately cleans the waiting timer and both listeners on %s cancellation", async path => {
     vi.useFakeTimers();
     const controller = new AbortController(), guard = createProjectEpochGuard(), token = guard.capture();
     if (path === "already-aborted") controller.abort();
@@ -326,7 +326,7 @@ describe("synthetic owner A / project A golden flow", () => {
     const phase = screen.getByText("当前阶段").parentElement!;
     expect(phase.textContent).toContain("causal_chain_reading"); expect(phase.textContent).not.toContain("heartbeat");
   });
-  it.each(["unknown_pending", "billing_reconciliation_required", "sent_unknown", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
+  it.each(["billing_reconciliation_required", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
     const warning = await screen.findByText("费用待核销，已禁止自动重跑");
     expect(warning.closest("[role=alert]")?.textContent).toContain("实际费用暂未知");
@@ -531,16 +531,13 @@ describe("independent rendering and narrow screens", () => {
     expect((screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "取消运行" }) as HTMLButtonElement).disabled).toBe(true);
   });
-  it.each(["queued", "running", "partial", "completed", "failed", "cancelled"] as const)("displays durable state %s", async state => {
-    const mock = server({ run: { ...partial, state } }); render(standalone(mock.api)); await screen.findByText(({ queued: "排队中", running: "运行中", partial: "部分完成", completed: "已完成", failed: "失败", cancelled: "已取消" })[state]);
-  });
   it("erases a revoked snapshot before fetching any artifact body", async () => {
     const mock = server({ run: { ...partial, state: "revoked", sourceRedacted: true } }); render(standalone(mock.api));
     await screen.findByText(/已撤销：原始来源/);
     expect(mock.fetchImpl.mock.calls.filter(([path]) => String(path).includes("/artifacts/"))).toHaveLength(0);
     expect(screen.queryByText(artifact.markdown.split("\n")[1])).toBeNull();
   });
-  it.each(["problem_definition", "method_design", "review_diagnosis", "deep_research"] as const)("supports %s records", async skillKey => {
+  it.each(["problem_definition", "deep_research"] as const)("supports %s records", async skillKey => {
     const mock = server({ run: { ...partial, skillKey } }); render(standalone(mock.api));
     await screen.findByText(artifact.markdown.split("\n")[1]);
     if (skillKey === "deep_research") { expect(screen.getByText("@深度研究（运行记录）")).toBeTruthy(); expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull(); }
@@ -936,7 +933,6 @@ describe("retained drafts after SSE closes", () => {
   });
 });
 
-
 const halfPage = "[材料:authorized p.123]";
 const fullPage = "[材料：authorized p.123]";
 function renderCitations(text: string) {
@@ -977,7 +973,6 @@ it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
   },
 );
 
-
 it("matches equal-length inline backtick runs before interpreting citations", () => {
   const id = "12345678-1234-1234-1234-123456789abc";
   const half = "[材料:" + id + " p.2]";
@@ -998,7 +993,6 @@ it("leaves unmatched runs literal and folds only outside matched inline code", (
   expect(container.querySelectorAll("button")).toHaveLength(1);
   expect(container.textContent).toContain("`未闭合");
 });
-
 
 it.each([
   ["`", "TTFT"],

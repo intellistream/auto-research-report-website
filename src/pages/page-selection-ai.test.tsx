@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import * as sessionModule from "./WorkbenchSession";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
@@ -62,8 +62,14 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   const panel = screen.getByRole("complementary", {name: "专题选文"});
   // Native pointerup and the delayed selectionchange may describe the same range.
   // Reprocessing it must not collapse the shared panel or reset its actions.
-  fireEvent.pointerUp(paragraph);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    fireEvent.pointerUp(paragraph);
+    fireEvent(document, new Event("selectionchange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  } finally {
+    vi.useRealTimers();
+  }
   expect(screen.getByRole("complementary", {name: "专题选文"})).toBe(panel);
   expect(openSelection).not.toHaveBeenCalled();
   fireEvent.click(within(panel).getByRole("button", {name: "问 AI"}));

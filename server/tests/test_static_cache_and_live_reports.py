@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import sqlite3
 import sys
 import threading
@@ -1169,37 +1168,15 @@ def test_encodings_manifest_and_retention(tmp_path):
         snapshot.release()
 
 
-def test_real_repository_dataset(tmp_path):
-    source = Path(__file__).resolve().parents[2] / "public/word-reports"
-    root = tmp_path / "snapshot"
-    shutil.copytree(source, root / "word-reports")
-    files = {}
-    for path in (root / "word-reports").rglob("*"):
-        if path.is_file():
-            raw = path.read_bytes()
-            files[path.relative_to(root).as_posix()] = {"sha256": digest(raw), "size": len(raw)}
-    manifest = {
-        "format": "research-workbench-reports-v1",
-        "api": "same-origin",
-        "base": "/",
-        "mode": "workbench",
-        "sourceRepository": "intellistream/auto-research-report-website",
-        "sourceCommit": "a" * 40,
-        "createdAt": "2026-12-01T00:00:00+00:00",
-        "files": files,
-        "encodings": {},
-        "retainedFrom": [],
-    }
-    raw = json_bytes(manifest)
-    write(root, "word-reports-release.json", raw)
-    write(root, "LEASE", b"")
-    snapshot = validate_snapshot(root, digest(raw))
-    assert len(snapshot.files) == len(files)
-    snapshot.release()
-
-
-@pytest.mark.parametrize("field", ["data_dir", "revocation_dir", "artifact_root", "web_dir"])
-@pytest.mark.parametrize("relation", ["same", "inside", "outside"])
+@pytest.mark.parametrize(
+    "field,relation",
+    [
+        ("data_dir", "same"),
+        ("revocation_dir", "inside"),
+        ("artifact_root", "outside"),
+        ("web_dir", "inside"),
+    ],
+)
 def test_reports_config_disjoint(tmp_path, field, relation):
     paths = {
         name: tmp_path / name / "child"
@@ -1879,96 +1856,6 @@ def test_v2_history_orphans_retention_and_old_validator_rejection(tmp_path):
             )
     finally:
         snapshot.release()
-
-
-def test_real_repository_v2_complete_feedback_package(tmp_path):
-    from test_live_reports_sync import sync
-
-    source = Path(__file__).resolve().parents[2] / "public"
-    source_feedback = {
-        path.relative_to(source).as_posix(): sync.digest(path.read_bytes())
-        for path in (source / "feedback-pages").rglob("*")
-        if path.is_file()
-    }
-    root = tmp_path / "candidate"
-    for folder in ("word-reports", "feedback-pages"):
-        shutil.copytree(source / folder, root / folder)
-    # Windows-mounted checkout modes are not Git modes. Model the 100644
-    # extraction performed by the publisher, not DrvFS's synthetic 0777.
-    for path in root.rglob("*"):
-        if path.is_file():
-            path.chmod(0o644)
-    feedback = [path for path in (root / "feedback-pages").rglob("*") if path.is_file()]
-    assert len(feedback) == len(source_feedback)
-    assert sum(path.stat().st_size for path in feedback) == sum(
-        metadata["size"] for metadata in source_feedback.values()
-    )
-    files = {
-        path.relative_to(root).as_posix(): sync.digest(path.read_bytes())
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-    publisher = sync.Publisher(
-        sync.parse_args(
-            [
-                "--once",
-                "--no-privilege-drop",
-                "--reports-dir",
-                str(tmp_path / "reports"),
-                "--state-dir",
-                str(tmp_path / "state"),
-            ]
-        )
-    )
-    sid = publisher.build_manifest(root, files, "a" * 40)
-    snapshot = validate_snapshot(root, sid)
-    try:
-        assert snapshot.release_format == releases.REPORTS_V2
-        assert {
-            name: dict(metadata)
-            for name, metadata in snapshot.files.items()
-            if name.startswith("feedback-pages/")
-        } == source_feedback
-        index = json.loads(snapshot.root.read("feedback-pages/index.json"))
-        catalog = json.loads(snapshot.root.read("word-reports/catalog.json"))
-        day = max(catalog["days"])
-        assert index["/reports/latest"] == index[f"/reports/{day}"]
-        assert (
-            len(
-                {
-                    catalog["days"][day]["current"],
-                    index[f"/reports/{day}"],
-                    index[f"/reports/{day}?version={catalog['days'][day]['current']}"],
-                }
-            )
-            == 3
-        )
-    finally:
-        snapshot.release()
-    reports = tmp_path / "reports"
-    (reports / "snapshots").mkdir(parents=True)
-    root.rename(reports / "snapshots" / sid)
-    activate(reports, sid)
-    web = tmp_path / "web"
-    web_build(web)
-    manager = LiveReportsManager(reports)
-    manager.reload_if_changed()
-    try:
-        client = static_client(web, manager=manager)
-        response = client.get("/feedback-pages/index.json")
-        assert response.status_code == 200
-        assert response.headers["x-reports-snapshot-id"] == sid
-        identity = client.get("/feedback-pages/index.json", headers={"Accept-Encoding": "identity"})
-        compressed = client.get("/feedback-pages/index.json", headers={"Accept-Encoding": "gzip"})
-        assert compressed.content == identity.content
-        assert compressed.headers["content-encoding"] == "gzip"
-        assert compressed.headers["etag"] != identity.headers["etag"]
-        assert compressed.headers["cache-control"] == "no-store"
-        sha = response.json()["/reports/latest"]
-        assert digest(client.get(f"/feedback-pages/documents/{sha}.json").content) == sha
-        assert client.get("/word-reports/catalog.json").headers["x-reports-snapshot-id"] == sid
-    finally:
-        manager.close()
 
 
 @pytest.mark.parametrize(

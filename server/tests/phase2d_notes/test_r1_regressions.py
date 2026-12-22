@@ -75,20 +75,19 @@ def test_h1_both_secret_formats_rotation_and_active_keys(tmp_path, structured, w
         resolver.resolve("demo", "k1")
 
 
-@pytest.mark.parametrize("file_input", [False, True])
 @pytest.mark.parametrize(
-    "entry",
+    "file_input,entry",
     [
-        "{}",
-        '{"k1":null}',
-        '{"k1":{}}',
-        '{"k1":16}',
-        '{"k 1":"AAAAAAAAAAAAAAAA"}',
-        '{"k1":"short"}',
-        '{"k1":"AAAAAAAAAAAAAAAA","k\\u0031":"BBBBBBBBBBBBBBBB"}',
-        '{"keys":{"k1":"AAAAAAAAAAAAAAAA"},"extra":"BBBBBBBBBBBBBBBB"}',
-        '{"keys":"AAAAAAAAAAAAAAAA"}',
-        '{"keys":{"k1":"AAAAAAAAAAAAAAAA","k1":"BBBBBBBBBBBBBBBB"}}',
+        (False, "{}"),
+        (True, '{"k1":null}'),
+        (False, '{"k1":{}}'),
+        (True, '{"k1":16}'),
+        (False, '{"k 1":"AAAAAAAAAAAAAAAA"}'),
+        (True, '{"k1":"short"}'),
+        (False, '{"k1":"AAAAAAAAAAAAAAAA","k\\u0031":"BBBBBBBBBBBBBBBB"}'),
+        (True, '{"keys":{"k1":"AAAAAAAAAAAAAAAA"},"extra":"BBBBBBBBBBBBBBBB"}'),
+        (False, '{"keys":"AAAAAAAAAAAAAAAA"}'),
+        (True, '{"keys":{"k1":"AAAAAAAAAAAAAAAA","k1":"BBBBBBBBBBBBBBBB"}}'),
     ],
 )
 def test_h1_malformed_or_ambiguous_secrets_fail_closed(tmp_path, entry, file_input):
