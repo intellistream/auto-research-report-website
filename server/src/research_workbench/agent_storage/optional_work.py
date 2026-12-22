@@ -1,5 +1,6 @@
-"""Task-local deadline for optional work: contention means skip, never wait."""
+"""Task-local deadline for optional work and non-blocking background reads."""
 
+import math
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import monotonic
@@ -34,7 +35,13 @@ def bounded_sql(db):
         return
     checkpoint()
     timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
-    db.execute("PRAGMA busy_timeout=0")
+    # A lease renewal and an optional worker can both observe the same
+    # pending revocation cursor. Allow one short writer handoff, bounded by
+    # the existing timeout and deadline. Background work still yields at once.
+    handoff = (
+        min(timeout, 25, max(0, int((limit - monotonic()) * 1000))) if math.isfinite(limit) else 0
+    )
+    db.execute(f"PRAGMA busy_timeout={handoff}")
     db.set_progress_handler(lambda: int(monotonic() >= limit), 1000)
     token = _active_sql.set((*active, id(db)))
     try:

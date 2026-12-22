@@ -17,10 +17,12 @@ import math
 import os
 import re
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
 
+from ..blocking import drain_thread
 from .auto_retrieval import LABELS, keywords, merge_search_results, model_queries, plan_retrieval
 from .ledger import AgentLedgerManager
 from .skill_contract import SkillContext, SkillOutput, SkillRegistry, SkillSpec
@@ -62,15 +64,10 @@ def turn_loop_mode():
     return value
 
 
-def in_unified_turn(state):
-    loop = _active.get()
-    return loop is not None and loop.state is state
-
-
-def check_unified_completion(state):
+async def check_unified_completion(state):
     loop = _active.get()
     if loop is not None and loop.state is state:
-        loop.check_debt()
+        await drain_thread(loop.check_debt)
         loop.boundary()
 
 
@@ -98,7 +95,7 @@ async def run_unified_tail(state, callback):
 async def notify_unified_failure(state):
     loop = _active.get()
     if loop is not None and loop.state is state:
-        if loop.unresolved():
+        if await drain_thread(loop.unresolved):
             loop.unknown = True
             loop.reason = "usage_unknown"
         try:
@@ -436,11 +433,11 @@ class TurnLoop:
                 and getattr(exc, "delivery_state", None) == "sent_unknown"
             ):
                 self.unknown = True
-            self.check_debt()
+            await drain_thread(self.check_debt)
             if self.clock() >= self.deadline:
                 self.stop("deadline")
             raise
-        self.check_debt()
+        await drain_thread(self.check_debt)
         self.boundary()
         return value
 
@@ -616,7 +613,7 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
                 failed = True
             # Only the real ledger's not_started/completed receipts permit this
             # continuation. Exception names and delivery strings cannot clear debt.
-            loop.check_debt()
+            await drain_thread(loop.check_debt)
             if failed:
                 plan["warnings"].append("扩词未完成，已按原词检索，将基于可用证据继续综合回答。")
                 break
@@ -758,12 +755,16 @@ class _LoopAnswer:
         finally:
             if hasattr(answer, "aclose"):
                 await answer.aclose()
-            loop.check_debt()
+            await drain_thread(loop.check_debt)
             loop.boundary()
 
 
-async def run_unified_turn(service, state, execute):
-    """Run the unchanged executor against private, turn-scoped adapters only."""
+@contextmanager
+def execution_scope(service, state):
+    """One turn, one executor. Substitute private adapters only for the opt-in loop."""
+    if turn_loop_mode() == "legacy":
+        yield service
+        return
     host = copy.copy(service)
     loop = TurnLoop(host, state, getattr(service, "turn_loop_policy", LoopPolicy()))
     for name in ("sessions", "references", "streams", "journal"):
@@ -793,7 +794,7 @@ async def run_unified_turn(service, state, execute):
         host.answer_generator = _LoopAnswer(service.answer_generator, loop)
     token = _active.set(loop)
     try:
-        return await execute(host, state)
+        yield host
     finally:
         loop.active = False
         _active.reset(token)

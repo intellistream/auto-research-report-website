@@ -33,7 +33,7 @@ class Extractor:
     async def stream(self, messages, *, before_send, **kwargs):
         if self.error == "not_sent":
             raise AnswerLLMError("endpoint_blocked", delivery_state="not_sent")
-        before_send()
+        await before_send()
         self.requests.append(messages)
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -256,7 +256,7 @@ def test_supported_research_commits_only_after_assistant_history_is_materializab
 def test_cancelled_optional_tail_preserves_persisted_answer(env):
     class CancelExtractor(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
-            before_send()
+            await before_send()
             asyncio.current_task().cancel()
             await asyncio.sleep(0)
             yield AnswerLLMStreamChunk(done=True)

@@ -56,7 +56,7 @@ def test_timeout_before_send_releases_optional_reservation(env):
     class BeforeSendDelay(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
             await asyncio.sleep(10)
-            before_send()
+            await before_send()
             yield AnswerLLMStreamChunk(done=True)
 
     async def budgeted_answer(*, context, **kwargs):

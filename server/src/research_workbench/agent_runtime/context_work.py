@@ -89,15 +89,7 @@ def worker_view(service, stores, states):
     """A worker owns its KB handles and never sees another task's turn state."""
     worker = copy.copy(service)
     worker.states = states
-    worker.kb_store = (
-        stores.take(service)
-        if stores
-        else UserKBStore(
-            service.kb_store.data_dir,
-            clock=service.clock,
-            revocation_dir=service.kb_store.revocation_dir,
-        )
-    )
+    worker.kb_store = stores.take(service)
     components = []
     success = False
     try:
@@ -121,7 +113,7 @@ def worker_view(service, stores, states):
             for name in ("runtime", "service"):
                 if getattr(component, name, None) is worker:
                     setattr(component, name, None)
-        if stores and success:
+        if success:
             stores.put(worker.kb_store)
         else:
             worker.kb_store.pool.close_all()
@@ -136,7 +128,6 @@ async def context_work(
     content=True,
     cancellable=True,
     stream=False,
-    reuse_store=False,
 ):
     # One operation per turn; no mutable turn container is shared with the worker.
     slots = service._context_slots
@@ -180,9 +171,10 @@ async def context_work(
         def run():
             record("dep_queue_ms", (monotonic() - queued) * 1000)
             check_cancelled(snapshot)
-            readers = service.streams.readers if stream or reuse_store else None
             states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
-            with worker_view(service, readers, states) as worker:
+            # Only active streams retain a bounded number of idle stores.
+            # The last stream drains them, including late work after cancellation.
+            with worker_view(service, service.streams.readers, states) as worker:
                 if serialized_files is not None:
                     snapshot.full_file_context = json.loads(serialized_files)
                 result = function(worker, snapshot, *args)

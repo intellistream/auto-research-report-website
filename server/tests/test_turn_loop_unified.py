@@ -595,7 +595,7 @@ def test_default_legacy_never_enters_new_controller(worlds, monkeypatch):
     assert turn_loop_mode() == "legacy"
     import research_workbench.agent_runtime.turn_loop as module
 
-    monkeypatch.setattr(module, "run_unified_turn", lambda *_: pytest.fail("legacy routed to loop"))
+    monkeypatch.setattr(module, "TurnLoop", lambda *_: pytest.fail("legacy routed to loop"))
     world = worlds(agent_answer_generator=lambda **_: "LEGACY_ANSWER")
     _, response = run_turn(
         world,
@@ -842,8 +842,8 @@ def test_memory_tail_cancelled_at_turn_deadline(worlds, monkeypatch, record_prop
 
     class SlowMemory(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
-            def admit():
-                before_send()
+            async def admit():
+                await before_send()
                 times.append((monotonic(), module._active.get().deadline))
 
             try:

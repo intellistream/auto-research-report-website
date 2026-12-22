@@ -7,12 +7,12 @@ import hashlib
 import inspect
 import json
 import math
-import secrets
 import sys
 import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
+from functools import wraps
 from time import monotonic
 from uuid import uuid4
 
@@ -100,6 +100,41 @@ async def _joined_read(function, *args, **kwargs):
         ):
             raise error
         raise
+
+
+def _has_private_files(context):
+    from ..local_files.policy import LIVE_FILES, visible_scope
+
+    runtime = context.runtime.service
+    with (
+        runtime.kb_store.connection(context.owner_user_id) as db,
+        runtime.control_store.connection() as control,
+    ):
+        scope = visible_scope(db, context.session_id, control=control, owner=context.owner_user_id)
+        if scope is None:
+            return False
+        excluded = set(getattr(context.state, "excluded_file_ids", ()))
+        return any(
+            row[0] not in excluded
+            for row in db.execute(
+                "SELECT f.file_id FROM local_files f WHERE f.parse_version IS NOT NULL AND "
+                + LIVE_FILES,
+                scope,
+            )
+        )
+
+
+def _storage_skill(read):
+    """Resolve a complete report operation against one isolated worker."""
+
+    @wraps(read)
+    async def invoke(self, context, *args, **kwargs):
+        await context.checkpoint()
+        return await context.run_sync(
+            lambda ctx: read(ctx.runtime, ctx, *args, **kwargs), content=False
+        )
+
+    return invoke
 
 
 class SkillRuntime:
@@ -745,24 +780,8 @@ class SkillRuntime:
                 word in query for word in ("项目", "归档", "摘要", "笔记", "记忆", "混合", "同时")
             )
         )
-        if exclusive:
-            from ..local_files.policy import allowed
-
-            with (
-                self.service.kb_store.connection(context.owner_user_id) as db,
-                self.service.control_store.connection() as control,
-            ):
-                local_candidate = any(
-                    row[0] not in getattr(context.state, "excluded_file_ids", ())
-                    and allowed(
-                        db, row[0], context.session_id, control=control, owner=context.owner_user_id
-                    )
-                    for row in db.execute(
-                        "SELECT file_id FROM local_files WHERE parse_version IS NOT NULL AND deleted_at IS NULL"
-                    )
-                )
-            if not local_candidate:
-                return public
+        if exclusive and not await context.run_sync(_has_private_files, content=False):
+            return public
         private = await self._private_decision_search(context, query)
         facts = [
             hit
@@ -872,17 +891,15 @@ class SkillRuntime:
         if any(
             chip["kind"] in {"report", "section", "local_file"} for chip in context.state.references
         ):
-            if getattr(context.state, "local_context_turn", False):
-                from .context_work import context_work
+            from .context_work import context_work
 
-                return await context_work(
-                    self.service,
-                    context.state,
-                    lambda worker, snapshot: worker.skills._selected_decision_evidence(
-                        SkillContext(worker.skills, snapshot), query
-                    ),
-                )
-            return self._selected_decision_evidence(context, query)
+            return await context_work(
+                self.service,
+                context.state,
+                lambda worker, snapshot: worker.skills._selected_decision_evidence(
+                    SkillContext(worker.skills, snapshot), query
+                ),
+            )
         try:
             if hasattr(self.service, "interactive"):
                 return await self._interactive_search(context, query)
@@ -1186,7 +1203,8 @@ class SkillRuntime:
         self.service.verify_sources(context.state, refs)
         return sections, refs
 
-    async def decompose_report(
+    @_storage_skill
+    def decompose_report(
         self,
         context,
         reportId=None,
@@ -1199,7 +1217,6 @@ class SkillRuntime:
         if not self.settings(context)["use_reports"]:
             raise SkillNotAllowedError()
         self._page_arguments(offset, limit)
-        await context.checkpoint()
         resolved = self.service.references.report(
             context.owner_user_id,
             report_id=reportId,
@@ -1224,7 +1241,8 @@ class SkillRuntime:
             tuple(dict(resourceId=item["nodeId"]) for item in data["sections"]),
         )
 
-    async def compare_reports(
+    @_storage_skill
+    def compare_reports(
         self, context, reportIds=None, resourceIds=None, focus="", offset=0, limit=50
     ):
         if not self.settings(context)["use_reports"]:
@@ -1241,7 +1259,6 @@ class SkillRuntime:
             or len(set(identities)) != len(identities)
         ):
             raise fail("invalid_request")
-        await context.checkpoint()
         reports, comparisons, refs, themes = [], [], set(), []
         for identity in identities:
             resolved = self.service.references.report(
@@ -1359,7 +1376,8 @@ class SkillRuntime:
             },
         )
 
-    async def report_section_reader(
+    @_storage_skill
+    def report_section_reader(
         self, context, resourceId, sectionId=None, jsonPointer=None, offset=0, limit=50
     ):
         if not self.settings(context)["use_reports"]:
@@ -1895,11 +1913,22 @@ class SkillRuntime:
             return SkillOutput(
                 data, tuple(keys), tuple({"resourceId": item["resourceId"]} for item in selected)
             )
-        results, provenance = [], []
+        rows = None
         if provider is not None:
-            rows = provider(query)
+            rows = await _joined_read(provider, query)
             if inspect.isawaitable(rows):
                 rows = await rows
+            if isinstance(rows, dict):
+                return await context.journal_write(
+                    lambda ctx: ctx.runtime._daily_rows(ctx, query, rows)
+                )
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._daily_rows(ctx, query, rows), content=False
+        )
+
+    def _daily_rows(self, context, query, rows):
+        results, provenance = [], []
+        if rows is not None:
             if isinstance(rows, dict):
                 hits, refs, citations = [], set(), []
                 with self.service.kb_store.transaction(context.owner_user_id):
@@ -2004,9 +2033,12 @@ class SkillRuntime:
             raise fail("invalid_request")
         project = projectId if projectId is not None else studyId
         if project is None:
-            project = self.service.live_session(context.owner_user_id, context.session_id)[
-                "study_id"
-            ]
+            project = await context.run_sync(
+                lambda ctx: ctx.runtime.service.live_session(ctx.owner_user_id, ctx.session_id)[
+                    "study_id"
+                ],
+                content=False,
+            )
         if project is None:
             return SkillOutput(
                 dict(
@@ -2020,7 +2052,10 @@ class SkillRuntime:
             )
         if not isinstance(project, str):
             raise fail("invalid_request")
-        self.service.project_settings(context.owner_user_id, project)
+        await context.run_sync(
+            lambda ctx: ctx.runtime.service.project_settings(ctx.owner_user_id, project),
+            content=False,
+        )
         if (
             not isinstance(query, str)
             or not 2 <= len(query.strip()) <= 120
@@ -2028,82 +2063,53 @@ class SkillRuntime:
             or days not in {7, 30, 90, 180, 365}
         ):
             raise fail("invalid_request")
-        arguments = dict(projectId=project, query=query.strip(), days=days)
-        creator = self.service.research_draft_creator
-        if creator is not None:
-            kwargs = dict(
-                user={
-                    "user_id": context.owner_user_id,
-                    "authz_version": context.state.authz_version,
-                },
-                session_id=context.session_id,
-                project_id=project,
-                query=query.strip(),
-                days=days,
-                turn_id=context.turn_id,
-            )
+
+        from ..agent_skills.research_skill import ResearchSkillBridge, ResearchSkillError
+
+        kwargs = dict(
+            user={"user_id": context.owner_user_id, "authz_version": context.state.authz_version},
+            session_id=context.session_id,
+            project_id=project,
+            query=query.strip(),
+            days=days,
+            turn_id=context.turn_id,
+        )
+
+        def create(ctx):
+            service = ctx.runtime.service
+            service.check_side_effects(ctx.state)
+            creator = service.research_draft_creator
+            if creator is None:
+                bridge = ResearchSkillBridge(
+                    service.control_store,
+                    service.kb_store,
+                    service.research_store,
+                    clock=service.clock,
+                )
+                return bridge.create_draft(**kwargs, call_id=ctx.call_id)
             parameters = inspect.signature(creator).parameters
             if "call_id" in parameters or any(p.kind == p.VAR_KEYWORD for p in parameters.values()):
-                kwargs["call_id"] = context.call_id
-            card = creator(**kwargs)
+                return creator(**kwargs, call_id=ctx.call_id)
+            return creator(**kwargs)
+
+        # One creation attempt only. The card owns the idempotency key for
+        # the distinct, user-confirmed execution.
+        try:
+            card = await context.run_sync(create, content=False)
             if inspect.isawaitable(card):
                 card = await card
-            context.call_id = card["callId"]
-        else:
-            # Track 2 canonical JSON intentionally does not escape U+2028/U+2029.
-            def canonical(value):
-                return json.dumps(
-                    value,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
+        except ResearchSkillError as error:
+            if error.code in {"forbidden", "not_found"}:
+                raise fail(error.code) from None
+            if error.code == "invalid_input":
+                raise fail("invalid_request") from None
+            raise fail("tool_failed") from None
+        context.call_id = card["callId"]
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._pending_card(ctx, card), content=False
+        )
 
-            result = dict(
-                status="pending_confirmation",
-                draftVersion=1,
-                authzVersion=context.state.authz_version,
-                argumentsDigest=hashlib.sha256(canonical(arguments).encode()).hexdigest(),
-                confirmationNonce=secrets.token_hex(16),
-                confirmationExpiresAt=self.service.clock() + 900,
-                researchIdempotencyKey=f"agent-research:{context.call_id}:v1",
-            )
-            signed = dict(
-                callId=context.call_id,
-                ownerUserId=context.owner_user_id,
-                sessionId=context.session_id,
-                **arguments,
-                **{
-                    key: result[key]
-                    for key in (
-                        "argumentsDigest",
-                        "draftVersion",
-                        "authzVersion",
-                        "confirmationNonce",
-                        "confirmationExpiresAt",
-                    )
-                },
-            )
-            result["confirmationHash"] = hashlib.sha256(canonical(signed).encode()).hexdigest()
-            with self.service.kb_store.transaction(context.owner_user_id) as db:
-                self.service.check_side_effects(context.state)
-                db.execute(
-                    "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,input_json,output_json,created_at) VALUES(?,?,'research_query',?,?,?)",
-                    (
-                        context.call_id,
-                        context.turn_id,
-                        canonical(arguments),
-                        canonical(result),
-                        self.service.clock(),
-                    ),
-                )
-                db.execute(
-                    "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
-                    (self.service.clock(), context.session_id),
-                )
-                self.service.kb_store._bump(db)
-            card = dict(callId=context.call_id, **arguments, **result)
+    def _pending_card(self, context, card):
         with self.service.kb_store.connection(context.owner_user_id) as db:
             if not db.execute(
                 "SELECT 1 FROM agent_tool_calls WHERE call_id=? AND turn_id=? AND tool_name='research_query'",

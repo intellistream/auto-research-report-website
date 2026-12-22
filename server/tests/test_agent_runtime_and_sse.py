@@ -4288,11 +4288,17 @@ def test_injected_research_creator_owns_one_canonical_row_and_original_turn(
     asyncio.run(scenario())
 
 
-def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
+def test_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
     async def scenario():
         runtime = service(env)
         context, row = context_for(env, runtime)
-        query = PRIVATE + "\u2028研究"
+        # The web API and tool share normalization and reject line separators.
+        with pytest.raises(AgentRuntimeError) as error:
+            await runtime.skills.research_query_draft(
+                context, PRIVATE + "\u2028研究", 90, projectId=env.studies[OWNER]
+            )
+        assert error.value.code == "invalid_request"
+        query = PRIVATE + " 研究"
         output = await runtime.skills.call(
             context.state,
             "research_query_draft",

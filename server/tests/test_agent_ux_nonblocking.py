@@ -3,6 +3,7 @@
 # ruff: noqa: F811 -- shared real storage fixture
 
 import asyncio
+import sqlite3
 import threading
 from contextlib import contextmanager
 
@@ -28,6 +29,87 @@ from research_workbench.agent_runtime import (
 from research_workbench.agent_runtime.ledger import AgentLedgerManager
 from research_workbench.agent_runtime.request_work import Admission
 from research_workbench.agent_runtime.session_service import SessionService
+
+
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_text_turn_and_optional_memory_never_open_or_query_sql_on_event_loop(
+    env, monkeypatch, mode
+):
+    from test_agent_memory_extraction import Extractor
+    from test_agent_model_retrieval import stream_response
+    from test_agent_runtime_and_sse import frames
+
+    from research_workbench.agent_runtime.answer_llm import (
+        AnswerLLMConfig,
+        OpenAICompatibleAnswerLLMClient,
+        build_answer_generator,
+    )
+    from research_workbench.agent_storage.read_fence import _FencedConnection
+    from research_workbench.agent_storage.user_kb_store import UserKBConnectionPool
+
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    connect = sqlite3.connect
+    loop_sql, sent = [], []
+    loop_thread = None
+
+    class CountedConnection(_FencedConnection):
+        def execute(self, *args, **kwargs):
+            if threading.get_ident() == loop_thread:
+                loop_sql.append("query")
+            return super().execute(*args, **kwargs)
+
+    def counted_connect(*args, **kwargs):
+        if threading.get_ident() == loop_thread:
+            loop_sql.append("connect")
+        kwargs["factory"] = CountedConnection
+        return connect(*args, **kwargs)
+
+    def provider(_request):
+        sent.append(1)
+        return stream_response('{"paragraphs":[{"text":"ok","sources":[]}]}')
+
+    monkeypatch.setattr(sqlite3, "connect", counted_connect)
+    env.kb.pool.close_all()
+    env.kb.pool = UserKBConnectionPool(env.kb.data_dir, revocation_dir=env.kb.revocation_dir)
+    memory = Extractor()
+    model = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)
+    )
+    app, runtime = app_for(
+        env,
+        memory_client=memory,
+        answer_generator=build_answer_generator(model, allow_fallback=False),
+    )
+
+    async def scenario():
+        nonlocal loop_thread
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
+                loop_thread = threading.get_ident()
+                session = (await client.post("/api/agent/sessions", json={})).json()["sessionId"]
+                turn = (
+                    await client.post(
+                        f"/api/agent/sessions/{session}/turns",
+                        json={
+                            "message": "我默认使用中文回答。",
+                            "tool": "note_lookup",
+                            "arguments": {},
+                        },
+                        headers={"Idempotency-Key": session},
+                    )
+                ).json()
+                response = await client.get(turn["eventsUrl"])
+                assert frames(response.content)[-1]["payload"]["status"] == "completed"
+        finally:
+            loop_thread = None
+            await runtime.aclose()
+            await model.aclose()
+
+    asyncio.run(scenario())
+    assert len(sent) == len(memory.requests) == 1
+    assert not loop_sql
 
 
 @pytest.mark.parametrize("operation", ["usage", "history", "sources", "rename"])
@@ -116,7 +198,6 @@ def test_text_event_writes_do_not_stall_session_list_or_detail(env, monkeypatch)
     row, _, _ = abandoned(env, lease_seconds=60)
     app, runtime = app_for(env)
     state = runtime.state(OWNER, row["turn_id"])
-    assert not state.local_context_turn
     original = AgentRuntimeService._emit_checked
 
     async def scenario():

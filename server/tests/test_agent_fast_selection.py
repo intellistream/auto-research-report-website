@@ -299,6 +299,7 @@ def test_bounded_sources(monkeypatch, count, expected):
         )
         ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
         ctx.checkpoint = AsyncMock()
+        ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
         monkeypatch.setattr(skills, "SOURCE_SECONDS", 0.05)
         before = asyncio.all_tasks()
         result = await skills.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
@@ -563,6 +564,7 @@ async def _source_calls(query, count):
     )
     ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
     ctx.checkpoint = AsyncMock()
+    ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
     await skills.SkillRuntime.auto_retrieval(runtime, ctx, query)
     return calls
 

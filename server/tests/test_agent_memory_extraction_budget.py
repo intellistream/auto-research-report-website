@@ -189,6 +189,32 @@ def test_optional_work_never_waits_for_a_busy_ledger_lock():
         lock.release()
 
 
+def test_busy_revocation_authority_is_not_corruption_and_cannot_be_skipped(tmp_path):
+    import fcntl
+    import os
+    from time import monotonic
+
+    from research_workbench.agent_storage.optional_work import bounded_work
+    from research_workbench.agent_storage.revocation_log import (
+        initialize_revocation_root,
+        resolve_recovery_layout,
+    )
+
+    root = tmp_path / "revocations"
+    initialize_revocation_root(root)
+    before = resolve_recovery_layout(tmp_path)["deployment_id"]
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        for deadline in (float("inf"), monotonic() + 1):
+            with pytest.raises(TimeoutError), bounded_work(deadline):
+                resolve_recovery_layout(tmp_path)
+    finally:
+        os.close(directory)
+    with bounded_work(monotonic() + 1):
+        assert before and resolve_recovery_layout(tmp_path)["deployment_id"] == before
+
+
 def test_connection_close_cannot_unlink_sidecars_during_another_open(env, monkeypatch):
     import threading
 

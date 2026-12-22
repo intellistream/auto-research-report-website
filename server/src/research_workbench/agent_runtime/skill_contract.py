@@ -145,7 +145,6 @@ class SkillContext:
                                 SkillContext(worker.skills, snapshot, self.call_id)
                             ),
                             content=False,
-                            reuse_store=True,
                         )
                     except AgentRuntimeError as error:
                         if error.code != "stream_conflict":
@@ -153,18 +152,14 @@ class SkillContext:
             await service.wait_connected(state)
 
     async def run_sync(self, function, *, content=True):
-        if getattr(self.state, "local_context_turn", False):
-            from .context_work import context_work
+        from .context_work import context_work
 
-            return await context_work(
-                self.runtime.service,
-                self.state,
-                lambda worker, snapshot: function(
-                    SkillContext(worker.skills, snapshot, self.call_id)
-                ),
-                content=content,
-            )
-        return function(self)
+        return await context_work(
+            self.runtime.service,
+            self.state,
+            lambda worker, snapshot: function(SkillContext(worker.skills, snapshot, self.call_id)),
+            content=content,
+        )
 
 
 class SkillRegistry:

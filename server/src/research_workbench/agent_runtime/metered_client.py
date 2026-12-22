@@ -87,20 +87,19 @@ class MeteredSystemOneClient:
             return call
 
         async with state.lock:
-            if hasattr(service, "interactive"):
-                from .context_work import context_work
+            from .context_work import context_work
 
-                call = await context_work(
-                    service, state, prepare, publish=("call_index",), content=False
-                )
-            else:
-                call = prepare(service, state)
+            call = await context_work(
+                service, state, prepare, publish=("call_index",), content=False
+            )
             state.inflight_calls.add(call["call_id"])
 
         async def settle(operation, *args, **kwargs):
-            if hasattr(service, "interactive"):
-                return await asyncio.to_thread(operation, *args, **kwargs)
-            return operation(*args, **kwargs)
+            from functools import partial
+
+            from ..blocking import drain_thread
+
+            return await drain_thread(partial(operation, *args, **kwargs))
 
         received = False
         try:

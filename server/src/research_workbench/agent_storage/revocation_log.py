@@ -16,7 +16,7 @@ import stat
 import tempfile
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
-from time import time, time_ns
+from time import monotonic, sleep, time, time_ns
 from typing import Literal, TypedDict
 from uuid import UUID, uuid4
 
@@ -27,13 +27,32 @@ from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, rep
 from .writer_metrics import writer_transaction
 
 
-def _flock(fd, operation):
-    from .optional_work import checkpoint, deadline
+class _LockUnavailable(TimeoutError):
+    """A reader holds the authority lock. No filesystem integrity verdict."""
 
-    if operation != fcntl.LOCK_UN and deadline.get() is not None:
-        checkpoint()
-        operation |= fcntl.LOCK_NB
-    return fcntl.flock(fd, operation)
+
+def _flock(fd, operation):
+    from .optional_work import deadline
+
+    limit = deadline.get()
+    if operation == fcntl.LOCK_UN or limit is None:
+        return fcntl.flock(fd, operation)
+    # A message reader can be replaying the same owner's tombstones. Let
+    # background writers yield immediately. Optional memory workers may
+    # wait for one brief handoff, never past the enclosing turn deadline.
+    now = monotonic()
+    stop = min(limit, now + 0.025) if math.isfinite(limit) else now
+    delay = 0.0005
+    while monotonic() < limit:
+        try:
+            return fcntl.flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            remaining = stop - monotonic()
+            if remaining <= 0:
+                break
+            sleep(min(remaining, delay))
+            delay = min(delay * 2, 0.004)
+    raise _LockUnavailable("revocation_lock_busy")
 
 
 Pathish = str | os.PathLike[str]
@@ -572,7 +591,7 @@ def _directory(path, *, create=False, private=True):
             ):
                 raise RevocationIntegrityError("unsafe_path")
         yield fd
-    except FileNotFoundError:
+    except (FileNotFoundError, _LockUnavailable):
         raise
     except OSError:
         raise RevocationIntegrityError("unsafe_path") from None
