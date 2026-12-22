@@ -119,6 +119,25 @@ def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     assert assistant(files, turn)["citations"] == first["citations"]
 
 
+def test_a_readable_locator_from_another_answer_does_not_become_a_source(files):
+    first, _, _ = ask(files, ready(files))
+    original = assistant(files, first)
+    other_file = ready(files, filename="another.txt", text="Other trial. " + harness.SAMPLE)
+    second, _, _ = ask(files, other_file)
+    supplied = next(
+        c for c in assistant(files, second)["citations"] if c["fileId"] == other_file["fileId"]
+    )
+    files[3].journal.update_metadata(
+        OWNER,
+        first["turnId"],
+        answerCitations=[*original["citations"], dict(supplied, messageId=original["messageId"])],
+    )
+    restored = assistant(files, first)
+    assert restored["body"] == original["body"]
+    assert restored["citations"] == original["citations"]
+    assert restored["citationNotice"]
+
+
 def test_legacy_same_message_citations_and_unavailable_position(files):
     turn, events, status = ask(files, ready(files))
     assert status["state"] == "completed", events.text

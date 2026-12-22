@@ -72,7 +72,7 @@ def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(en
         assert all(m["body"] for m in page["messages"])
         # Includes body, metadata, terminal event, title and retry verification.
         # Re-checking every ancestor separately quickly exceeds this budget.
-        assert cost[0] < 50 * len(page["messages"])
+        assert cost[0] < 10 * len(page["messages"])
     app, _ = harness.app_for(env)
     with harness.OfflineClient(
         app, base_url=harness.ORIGIN, headers=harness.headers(env)
@@ -93,6 +93,35 @@ def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(en
         for turn in turns[5:]:
             message = checked[turn + ":assistant"]
             assert message["sourceRedacted"] and not message["body"] and not message["citations"]
+
+
+def test_turn_notices_are_bounded_independently_and_rechecked(env, runtime):
+    session, turns = recovery.many_turns(env, runtime, 4)
+    page, _ = runtime.history_candidate(OWNER, session)
+    with env.kb.transaction(OWNER) as db:
+        for turn, count in zip(turns, (1, 102, 101, 0)):
+            for number in reversed(range(count)):
+                file_id = f"{turn}-{number:03d}"
+                db.execute(
+                    "INSERT INTO note_sync_cursors VALUES(?,?,?)",
+                    (
+                        f"@local-files:deleted:{turn}:{file_id}",
+                        json.dumps(dict(fileId=file_id, sourceState="deleted")),
+                        env.clock(),
+                    ),
+                )
+        db.execute(
+            "INSERT INTO kb_tombstones VALUES('turn',?,1,1,?)",
+            ("turn:" + turns[0], env.clock()),
+        )
+    runtime.revalidate_session_detail(OWNER, page)
+    items = {item["turnId"]: item for item in page["turns"]}
+    assert not items[turns[0]]["retryable"]
+    assert items[turns[0]]["referencesUnavailable"]
+    for turn, count in zip(turns, (1, 100, 100, 0)):
+        assert [entry["fileId"] for entry in items[turn]["sourceNotices"]] == [
+            f"{turn}-{number:03d}" for number in range(count)
+        ]
 
 
 def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, monkeypatch):
@@ -125,6 +154,84 @@ def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, mo
     assert not by_id[turns[-1] + ":assistant"]["body"]
 
 
+@pytest.mark.parametrize("summary", [False, True])
+@pytest.mark.parametrize("revoke", [False, True])
+def test_stream_writes_do_not_starve_history_or_hide_revocation(
+    env, runtime, monkeypatch, summary, revoke
+):
+    session, turns, refs = dense_history(env, runtime, 3)
+    with env.kb.transaction(OWNER) as db:
+        runtime.journal.materialize_history_sources(OWNER, db, {refs[-1]})
+        env.kb._refs(db, [refs[-1]], "session", session, env.clock())
+    page, _ = runtime.history_candidate(OWNER, session)
+    original = runtime.journal.verify_sources
+    commits = 0
+
+    def stream_write(*args, **kwargs):
+        nonlocal commits
+        result = original(*args, **kwargs)
+        if refs[-1] not in args[1]:
+            return result
+        path = kwargs["db"].execute("PRAGMA database_list").fetchone()[2]
+        writer = sqlite3.connect(path, timeout=0)
+        try:
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                return result
+            with writer:
+                writer.execute(
+                    "UPDATE agent_sessions SET last_active_at=last_active_at+1 WHERE session_id=?",
+                    (session,),
+                )
+                if commits == 1 and revoke:
+                    writer.execute(
+                        "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+                        (turns[1] + ":user", env.clock()),
+                    )
+            commits += 1
+        finally:
+            writer.close()
+        return result
+
+    monkeypatch.setattr(runtime.journal, "verify_sources", stream_write)
+    if summary:
+        assert bool(runtime.sessions.summaries(OWNER, [session])[0]["title"]) != revoke
+    else:
+        runtime.revalidate_session_detail(OWNER, page)
+        by_id = {m["messageId"]: m for m in page["messages"]}
+        assert by_id[turns[0] + ":user"]["body"]
+        assert bool(by_id[turns[-1] + ":assistant"]["body"]) != revoke
+    assert commits >= 2
+    with env.kb.transaction(OWNER) as db:
+        assert not db.execute("PRAGMA query_only").fetchone()[0]
+        db.execute("UPDATE agent_sessions SET last_active_at=1 WHERE session_id=?", (session,))
+
+
+def test_contention_gate_cannot_write_or_leak_the_reservation(env, runtime):
+    session, _ = recovery.many_turns(env, runtime, 1)
+    with env.kb.connection(OWNER) as db:
+        timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        with pytest.raises(sqlite3.OperationalError) as read_only:
+            with runtime.sessions.stable_validation(OWNER) as view:
+                view.execute("DELETE FROM agent_sessions WHERE session_id=?", (session,))
+        assert read_only.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
+        assert not db.in_transaction and not db.execute("PRAGMA query_only").fetchone()[0]
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+        writer = sqlite3.connect(path, timeout=0)
+        try:
+            with writer, pytest.raises(AgentRuntimeError) as busy:
+                writer.execute("BEGIN IMMEDIATE")
+                with runtime.sessions.stable_validation(OWNER):
+                    pytest.fail("returned data without a stable recheck")
+            assert busy.value.status_code == 429
+        finally:
+            writer.close()
+        assert timeout == db.execute("PRAGMA busy_timeout").fetchone()[0]
+        assert not db.in_transaction
+
+
 def test_title_checks_see_concurrent_revocation_of_an_indirect_message(env, runtime, monkeypatch):
     session, turns, refs = dense_history(env, runtime, 3)
     other = env.kb.create_session(OWNER, title="unrelated")
@@ -155,6 +262,28 @@ def test_title_checks_see_concurrent_revocation_of_an_indirect_message(env, runt
     monkeypatch.setattr(runtime.journal, "verify_sources", concurrent)
     linked, safe = runtime.sessions.summaries(OWNER, [session, other])
     assert revoked and not linked["title"] and safe["title"]
+
+
+def test_shared_title_evidence_checks_each_project_and_observes_expiry(env, runtime):
+    study = env.studies[OWNER]
+    original = env.kb.create_session(OWNER, study_id=study)
+    report = harness.add_report(env, cutoff=env.clock() + 30)
+    turn = seed(env, original, refs=(report,))
+    matching = env.kb.create_session(OWNER, study_id=study, title="matching")
+    outside = env.kb.create_session(OWNER, title="outside")
+    with env.kb.transaction(OWNER) as db:
+        message = db.execute(
+            "SELECT * FROM agent_messages WHERE turn_id=? AND role='assistant'", (turn,)
+        ).fetchone()
+        ref = history_ref(db, message)
+        runtime.journal.materialize_history_sources(OWNER, db, {ref})
+        for sid in [matching, outside]:
+            env.kb._refs(db, [ref], "session", sid, env.clock())
+    for ids in ([matching, outside], [outside, matching]):
+        by_id = {r["sessionId"]: r["title"] for r in runtime.sessions.summaries(OWNER, ids)}
+        assert by_id == {matching: "matching", outside: ""}
+    env.clock.now += 31
+    assert not any(r["title"] for r in runtime.sessions.summaries(OWNER, [matching, outside]))
 
 
 def test_index_append_preserves_unchanged_rows_and_revocation_crosses_shared_edges(env, runtime):

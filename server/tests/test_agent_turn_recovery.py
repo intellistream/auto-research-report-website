@@ -851,6 +851,13 @@ def test_detail_cannot_cross_project_or_archive_transitions(env, runtime):
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 500, inactive_seconds=0) == 1
     with pytest.raises(AgentRuntimeError, match="state_conflict"):
         runtime.revalidate_session_detail(OWNER, detail)
+    detail, page = runtime.history_candidate(OWNER, session)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=?", ("f" * 64, session)
+        )
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, detail, initial_page=page)
 
 
 def test_missing_revoked_user_message_cannot_fall_back_to_metadata(env, runtime):

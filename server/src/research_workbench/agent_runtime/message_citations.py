@@ -22,46 +22,44 @@ FIELDS = (
 )
 
 
-def message_citations(service, db, message, authorized_sources):
-    if message["role"] != "assistant" or not message["turn_id"]:
-        return [], None
-    meta = service.journal.metadata(db, message["turn_id"])
+def restore_file_citations(
+    service, owner, db, session_id, message, authorized_sources, meta, events, result
+):
+    """A locator must match this answer, its source graph and a live grant."""
+    from ..local_files.policy import allowed
+
     saved = meta.get("answerCitations")
     legacy = not isinstance(saved, list)
     if legacy:
-        # Legacy recovery uses the indexed turn_id range, not a journal-wide scan.
-        # Only citations actually attached to this message can be recovered.
-        saved = [
-            json.loads(row[0])
-            for row in db.execute(
-                "SELECT payload_json FROM agent_turn_events "
-                "WHERE turn_id=? AND event_type='citation.attached' ORDER BY seq",
-                (message["turn_id"],),
-            )
-        ]
-    citations = []
+        saved = []
+        for event in events:
+            try:
+                saved.append(json.loads(event["payload_json"]))
+            except (ValueError, TypeError, KeyError):
+                continue
     unavailable = False
-    for stored in saved:
-        if not isinstance(stored, dict) or stored.get("messageId") != message["message_id"]:
+    for citation in saved:
+        if not isinstance(citation, dict) or citation.get("messageId") != message["message_id"]:
             continue
-        citation = {key: stored[key] for key in FIELDS if key in stored}
-        if stored.get("fileId") or str(stored.get("resourceId", "")).startswith("local:"):
-            if "local_file:" + str(stored.get("fileId", "")) not in authorized_sources:
+        file_id = citation.get("fileId")
+        if not file_id and not str(citation.get("resourceId", "")).startswith("local:"):
+            continue
+        if not isinstance(file_id, str) or "local_file:" + file_id not in authorized_sources:
+            unavailable = True
+            continue
+        row = db.execute(
+            "SELECT node_id FROM local_file_locations WHERE file_id=? "
+            "AND parse_version=? AND location_id=?",
+            (file_id, citation.get("parseVersion"), citation.get("locationId")),
+        ).fetchone()
+        if row is None or row[0] != citation.get("resourceId"):
+            unavailable = True
+            continue
+        with service.control_store.connection() as control:
+            if not allowed(db, file_id, session_id, control=control, owner=owner):
                 unavailable = True
                 continue
-            row = db.execute(
-                "SELECT node_id FROM local_file_locations WHERE file_id=? "
-                "AND parse_version=? AND location_id=?",
-                (stored.get("fileId"), stored.get("parseVersion"), stored.get("locationId")),
-            ).fetchone()
-            if row is None or row[0] != stored.get("resourceId"):
-                unavailable = True
-                continue
-        citations.append(citation)
+        result["citations"].append({key: citation[key] for key in FIELDS if key in citation})
     local = any(ref.startswith("local_file:") for ref in authorized_sources)
-    notice = (
-        "原位置不可用；保留当时回答，无法恢复可靠的引用位置。"
-        if unavailable or (legacy and local and not citations)
-        else None
-    )
-    return citations, notice
+    if unavailable or (legacy and local and not result["citations"]):
+        result["citationNotice"] = "原位置不可用；保留当时回答，无法恢复可靠的引用位置。"
