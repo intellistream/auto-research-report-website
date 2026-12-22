@@ -127,6 +127,20 @@ def reference_pairs(value, *, source_refs=False, depth=0):
                 yield from reference_pairs(child, source_refs=source_refs, depth=depth + 1)
 
 
+def reference_keys(value, *, source_refs=False):
+    """Emit domain-bound keys for both direct and opaque revocation facts."""
+    from .revocation_log import KINDS, revocation_selector
+
+    if isinstance(value, str) and not source_refs:
+        value = _decode(value)
+    for typed, identity in reference_pairs(value, source_refs=source_refs):
+        yield typed, identity
+        if typed in KINDS:
+            selector = revocation_selector(typed, identity)
+            if selector != identity:
+                yield typed, selector
+
+
 def references(value, identities, *, kind=None, source_refs=False):
     if isinstance(identities, dict):
         typed_identities = identities
@@ -135,20 +149,10 @@ def references(value, identities, *, kind=None, source_refs=False):
         if kind is None:
             raise ValueError("typed identities required")
         typed_identities = {kind: identities}
-    if isinstance(value, str) and not source_refs:
-        # Callers pass only structured JSON columns, never body/title/summary text.
-        value = _decode(value)
-    from .revocation_log import KINDS, revocation_selector
-
-    for typed, identity in reference_pairs(value, source_refs=source_refs):
-        allowed = typed_identities.get(typed, ())
-        if identity in allowed:
-            return True
-        # Opaque facts can outlive their original hot identity row. Compare a
-        # structured reference's domain-separated selector, never its prose.
-        if typed in KINDS and revocation_selector(typed, identity) in allowed:
-            return True
-    return False
+    return any(
+        identity in typed_identities.get(typed, ())
+        for typed, identity in reference_keys(value, source_refs=source_refs)
+    )
 
 
 def replay_projection(table):

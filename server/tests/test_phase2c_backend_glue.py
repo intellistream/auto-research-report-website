@@ -1248,8 +1248,38 @@ def test_delete_transitive_json_only_memory_and_all_dependents(env, identity_pre
     assert_private_bytes_erased(env, SECRET)
 
 
+def test_archive_scan_leaves_control_writer_available_and_rechecks_logout(env, monkeypatch):
+    env.kb.append_message(OWNER, env.session, NEW)
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
+    opened, resume = Event(), Event()
+    read = session_service.locked_archive
+
+    @contextmanager
+    def stalled(*args):
+        with read(*args) as records:
+            opened.set()
+            assert resume.wait(10)
+            yield records
+
+    monkeypatch.setattr(session_service, "locked_archive", stalled)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        deletion = pool.submit(env.request, "DELETE", f"/api/agent/sessions/{env.session}")
+        try:
+            assert opened.wait(5)
+            with closing(sqlite3.connect(env.control.database_path, timeout=1)) as db, db:
+                db.execute("UPDATE wb_auth_sessions SET revoked_at=1")
+        finally:
+            resume.set()
+        error(deletion.result(timeout=10), 401, "unauthenticated")
+    assert env.runtime.session(OWNER, env.session)["deleted_at"] is None
+    with load_cold_session(env.kb, OWNER, env.session) as records:
+        assert any(record["row"].get("body") == NEW for record in records)
+
+
 @pytest.mark.parametrize("json_only", [False, True])
-def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_only):
+def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_only, monkeypatch):
+    from research_workbench.agent_storage import cold_retention
+
     memory, session_b, _ = copy_report_memory(env)
     safe_session = env.new_session()
     env.kb.append_message(OWNER, safe_session, NEW)
@@ -1267,8 +1297,14 @@ def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_onl
                 "DELETE FROM agent_source_refs WHERE target_id=? OR source_id=?",
                 (session_b, "memory:" + memory),
             )
-    response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
+    # A single streaming codec fits, a materialized archive does not. Even
+    # unrelated history must be checked without reserving every archive.
+    budget = cold_retention._ColdByteBudget(32 * 1024 * 1024)
+    with monkeypatch.context() as patch:
+        patch.setattr(cold_retention, "_COLD_BUDGET", budget)
+        response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
     assert response.status_code == 200, response.text
+    assert budget.used == 0
     assert cold.exists()
     assert SECRET.encode() not in gzip.decompress(cold.read_bytes())
     current = env.runtime.session(OWNER, session_b)
@@ -2102,6 +2138,14 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
         assert_private_bytes_erased(env, SECRET)
     finally:
         kb.pool.close_all()
+
+
+def test_control_rollback_preserves_the_borrowers_timeout(env):
+    with pytest.raises(TimeoutError):
+        with env.control.transaction() as db:
+            db.execute("INSERT INTO wb_runtime_meta VALUES('timeout-test','pending')")
+            raise TimeoutError
+    assert not env.rows("SELECT * FROM wb_runtime_meta WHERE key='timeout-test'")
 
 
 def test_stale_sql_rewrite_after_native_recovery_and_new_report_generation(env, monkeypatch):

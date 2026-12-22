@@ -952,6 +952,7 @@ def _open_control(database_path, *, readonly=False):
     path = _path(database_path)
     directory = db = None
     guard = None
+    verified = False
     try:
         proc_fd = _proc_fd_available()
         if not proc_fd:
@@ -983,6 +984,7 @@ def _open_control(database_path, *, readonly=False):
                 )
                 _check_sidecars(directory, path.name)
                 guard.check(path.name)
+            verified = True
             yield db
             return
         # Bound the number of inotify instances even during a request burst.
@@ -1036,8 +1038,13 @@ def _open_control(database_path, *, readonly=False):
             _check_sqlite_inode(path, directory, identity, connection=db)
             _check_sidecars(directory, path.name)
             watch.check(path.name)
+        verified = True
         yield db
     except OSError as exc:
+        # Failures inside the borrower's transaction (including lock
+        # timeouts and storage exhaustion) are not path verification errors.
+        if verified:
+            raise
         raise ControlPathError("unsafe Control-Plane database path") from exc
     finally:
         try:
