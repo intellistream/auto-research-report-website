@@ -1,13 +1,11 @@
 import { Contributors, ResearchQuery, GroupMods, WorkloadAnalysis } from "./navigation-pages";
-import { warmReport } from "./useReaderIntent";
-import { canPrefetch } from "./report-preview-data";
 import { revalidateReader, usePublication, type Publication } from "../features/reader/snapshot";
 import { useInteractive } from "../shell/useInteractive";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useNavigationType, useSearchParams } from "react-router-dom";
 import { loadCatalog, loadFlowIndex } from "./report-index";
 import type { FlowIndex } from "./chapter-intros";
-import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
+import { canPrefetch, localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
 import { loadTopicIndex, topicKey } from "./topic-index";
@@ -87,11 +85,10 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
   const current = usePublication();
   const reader = publication ?? current;
   useEffect(() => {
-    if (!reader?.seed.server || (!overview && !archive) || !canPrefetch()) return;
+    // Warm the archive from the overview. Only a report link should warm an issue.
+    if (!overview || !reader?.seed.server || !canPrefetch()) return;
     const warm = () => {
-      if (!canPrefetch()) return;
-      if (overview) ArchivePage.preload();
-      else warmReport("latest");
+      if (canPrefetch()) ArchivePage.preload();
     };
     if (!window.requestIdleCallback) {
       const timer = window.setTimeout(warm, 450);
@@ -99,7 +96,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
     }
     const idle = window.requestIdleCallback(warm, { timeout: 1200 });
     return () => window.cancelIdleCallback(idle);
-  }, [overview, archive, reader]);
+  }, [overview, reader]);
   const needsCatalog = overview || archive || !!daily;
   useEffect(() => { if (needsCatalog || topicRoute) void revalidateReader(); }, [pathname, needsCatalog, topicRoute]);
   const result = useJson<Catalog>(!reader && needsCatalog ? "catalog.json" : undefined, { attempt, load: loadCatalog });
