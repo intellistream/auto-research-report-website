@@ -2576,7 +2576,6 @@ class AgentRuntimeService:
         if getattr(self._slots, "loop", None) is not loop:
             self._slots.loop = loop
             self._slots.context = asyncio.Semaphore(2)
-            self._slots.index = asyncio.Semaphore(2)
             self._slots.stream = asyncio.Semaphore(4)
         return self._slots.context
 
@@ -2603,6 +2602,9 @@ class AgentRuntimeService:
     ):
         from threading import local
 
+        from .request_work import AgentRequests
+
+        self.requests = AgentRequests()
         self._slots = local()
         self.control_store, self.kb_store, self.research_store = (
             control_store,
@@ -2896,12 +2898,9 @@ class AgentRuntimeService:
         return dict(ledger), dict(turn), meta
 
     async def load_state(self, owner, turn_id):
-        from .context_work import context_work
-
-        pending = TurnRuntimeState("state-read", owner, "", 0)
         recover_answer = turn_id not in self.states
 
-        def read(worker, snapshot):
+        def read(worker):
             records = worker._state_records(owner, turn_id)
             if (
                 recover_answer
@@ -2913,7 +2912,7 @@ class AgentRuntimeService:
                 records = worker._state_records(owner, turn_id)
             return records
 
-        records = await context_work(self, pending, read, content=False)
+        records = await self.requests.run(self, owner, read, lane="control")
         return self.state(owner, turn_id, records=records)
 
     def state(self, owner, turn_id, *, records=None):
@@ -3410,7 +3409,9 @@ class AgentRuntimeService:
             payload.update(retryable=False, retryInput=None)
 
     async def turn_status(self, owner, turn_id):
-        return self.turn_payload(owner, turn_id)
+        return await self.requests.run(
+            self, owner, lambda worker: worker.turn_payload(owner, turn_id), lane="history"
+        )
 
     def start_turn(self, state):
         if self._closed:
@@ -4635,16 +4636,13 @@ class AgentRuntimeService:
     async def cancel_turn(self, turn_id, *, authorize=None):
         state = self.states.get(turn_id)
         if state is None:
-            row = self.ledger.turn(turn_id)
-            state = self.state(row["owner_user_id"], turn_id)
+            row = await asyncio.to_thread(self.ledger.turn, turn_id)
+            state = await self.load_state(row["owner_user_id"], turn_id)
         async with state.lock:
             if authorize is not None:
-                if hasattr(self, "interactive"):
-                    await asyncio.to_thread(authorize)
-                else:
-                    authorize()
+                await asyncio.to_thread(authorize)
             if not hasattr(self, "interactive"):
-                self.state(state.owner_user_id, turn_id)
+                await self.load_state(state.owner_user_id, turn_id)
             was_terminal = state.terminal
             if not was_terminal:
                 await self.cancel_locked(state)
@@ -4653,18 +4651,16 @@ class AgentRuntimeService:
     async def cancel_locked(self, state):
         if state.terminal:
             return
-        if hasattr(self, "interactive"):
-            from .context_work import context_work
+        from .context_work import context_work
 
-            await context_work(
-                self,
-                state,
-                lambda worker, snapshot: worker._begin_cancel(snapshot),
-                publish=("terminal", "cancelled", "allow_new_side_effects"),
-                cancellable=False,
-            )
-        else:
-            self._begin_cancel(state)
+        await context_work(
+            self,
+            state,
+            lambda worker, snapshot: worker._begin_cancel(snapshot),
+            publish=("terminal", "cancelled", "allow_new_side_effects"),
+            cancellable=False,
+        )
+
         if state.terminal:
             return
         state.cancelled, state.allow_new_side_effects = True, False
@@ -4718,20 +4714,17 @@ class AgentRuntimeService:
             )
 
     async def _finish_locked(self, state, status, error_code):
-        if hasattr(self, "interactive"):
-            from .context_work import context_work
+        from .context_work import context_work
 
-            await context_work(
-                self,
-                state,
-                lambda worker, snapshot: worker._finish_storage(snapshot, status, error_code),
-                publish=("terminal", "cancelled", "allow_new_side_effects", "disconnect_deadline"),
-                content=False,
-                cancellable=False,
-            )
-            state.changed.set()
-            return
-        self._finish_storage(state, status, error_code)
+        await context_work(
+            self,
+            state,
+            lambda worker, snapshot: worker._finish_storage(snapshot, status, error_code),
+            publish=("terminal", "cancelled", "allow_new_side_effects", "disconnect_deadline"),
+            content=False,
+            cancellable=False,
+        )
+        state.changed.set()
 
     def _finish_storage(self, state, status, error_code):
         with self.kb_store.connection(state.owner_user_id) as db:
@@ -4833,7 +4826,10 @@ class AgentRuntimeService:
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
             finally:
-                self.tree_cache.close()
+                try:
+                    await self.requests.aclose()
+                finally:
+                    self.tree_cache.close()
 
     def session_detail(
         self, owner, session_id, *, include_messages=True, turns_cursor=None, turns_limit=50

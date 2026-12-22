@@ -26,7 +26,7 @@ from starlette.responses import Response
 from ..agent_storage.history_refs import history_message, history_ref
 from ..agent_storage.writer_metrics import writer_transaction
 from ..blocking import drain_thread
-from .context_work import StreamStores, stream_work
+from .context_work import WorkerStores, stream_work
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -1365,7 +1365,7 @@ class StreamCoordinator:
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError("positive finite timing required")
         self.service = service
-        self.readers = StreamStores()
+        self.readers = WorkerStores()
         self.heartbeat_seconds = heartbeat_seconds
         self.disconnect_grace_seconds = disconnect_grace_seconds
         self.tick = min(0.05, heartbeat_seconds)

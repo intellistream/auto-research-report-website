@@ -314,6 +314,21 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
                 headers={"Idempotency-Key": str(uuid4())},
             )
             assert turn.status_code == 201
+            tid = turn.json()["turnId"]
+            session = f"/api/agent/sessions/{sid}"
+            result = f"/api/agent/turns/{tid}"
+            for path in (
+                "/api/agent/usage",
+                "/api/agent/workspace",
+                session,
+                result,
+                result + "/sources",
+            ):
+                reply = await client.get(path)
+                assert reply.status_code == 200, (path, reply.text)
+            assert (await client.patch(session, json={"title": "rename"})).status_code == 200
+            assert (await client.post(result + "/cancel", json={})).status_code == 202
+            assert (await client.delete(session)).status_code == 200
         print("hot routes", counts)
         assert counts == dict(connect=0, execute=0, close=0)
         await runtime.aclose()
@@ -375,22 +390,26 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
 
         def start(i):
             state = TurnRuntimeState(str(i), OWNER, "", 1)
-            tasks.append(asyncio.create_task(context_work(runtime, state, work, i, index=index)))
+            job = (
+                runtime.requests.run(runtime, OWNER, work, state, i, lane="history")
+                if index
+                else context_work(runtime, state, work, i)
+            )
+            tasks.append(asyncio.create_task(job))
 
         try:
             for i in range(2):
                 start(i)
                 assert await asyncio.to_thread(entered[i].wait, 5)
-            slots = runtime._slots.index if index else runtime._context_slots
             start(2)
             for reason in ("first", "second"):
                 tasks[0].cancel(reason)
                 await asyncio.sleep(0)
             await asyncio.sleep(0)
-            assert not tasks[0].done() and slots._value == 0
+            assert not tasks[0].done()
             release[0].set()
             assert await asyncio.to_thread(closing.wait, 5)
-            assert not entered[2].is_set() and slots._value == 0
+            assert not entered[2].is_set()
             allow_close.set()
             with pytest.raises(asyncio.CancelledError, match="first"):
                 await tasks[0]
@@ -401,7 +420,11 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
             for event in release:
                 event.set()
             await asyncio.gather(*tasks, return_exceptions=True)
-        assert slots._value == 2
+        # A fresh operation can acquire capacity again after both
+        # cancellation and close. Avoid inspecting semaphore internals.
+        start(2)
+        await asyncio.wait_for(tasks[-1], 5)
+        await runtime.aclose()
 
     asyncio.run(run())
 
