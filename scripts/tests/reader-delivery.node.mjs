@@ -54,9 +54,17 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     await checkAgentStartup(browser, base);
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
+    const sections = {
+      "/contributors": ".contributor-card a",
+      "/group-mods": ".gm-directory summary",
+      "/workloads": ".wk-numbers a",
+    };
+    const avatar = route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    await preview.route("https://avatars.githubusercontent.com/**", avatar);
     for (const [path, content] of [
       ["/", ".mx-stat"], ["/reports", "a[href='/reports/latest']"],
       ["/reports/latest", "[data-report-pointer]:visible"], ["/topics", "a[href^='/topics/']"],
+      ...Object.entries(sections),
     ]) {
       const response = await preview.goto(base + path);
       assert.equal(response.status(), 200);
@@ -75,9 +83,12 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       if (response.status() >= 400 && response.status() !== 401) errors.push(response.status() + " " + response.url());
       requests.push(new URL(response.url()).pathname);
     });
-    await page.addInitScript(() => {
+    await page.route("https://avatars.githubusercontent.com/**", avatar);
+    await page.addInitScript(sections => {
       localStorage.setItem("sage-research-theme", "dark");
-      const initial = location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
+      if (location.pathname === "/workloads") sessionStorage.setItem("sage-workload-folded", "1");
+      const initial = sections[location.pathname] ? "main " + sections[location.pathname]
+        : location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
         : location.pathname === "/" ? "main .mx-stat" : location.pathname === "/reports"
           ? "main .archive-story" : "main a[href^='/topics/']";
       new MutationObserver((_, observer) => {
@@ -89,8 +100,8 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
           observer.disconnect();
         }
       }).observe(document, { childList: true, subtree: true });
-    });
-    for (const path of ["/", "/reports", "/reports/latest", "/topics"]) {
+    }, sections);
+    for (const path of ["/", "/reports", "/reports/latest", "/topics", ...Object.keys(sections)]) {
       requests.length = 0;
       await page.goto(base + path, { waitUntil: "networkidle" });
       assert(await page.evaluate(() => document.querySelector("main") === window.initialMain &&
@@ -103,6 +114,17 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
+      if (path === "/workloads") {
+        const toggle = page.locator(".wk-rail-title button");
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        await toggle.click();
+        await page.waitForFunction(() => sessionStorage.getItem("sage-workload-folded") === "0");
+      }
+      if (path === "/group-mods") {
+        const entry = page.locator(".gm-directory details").first();
+        await entry.locator("summary").click();
+        assert(await entry.locator("a[href*='researchMod=']").first().isVisible());
+      }
     }
     await page.goto(base + "/index.html", { waitUntil: "domcontentloaded" });
     await page.waitForURL(base + "/");
@@ -121,6 +143,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     assert.deepEqual(errors, []);
 
     await checkWorkloadNavigation(browser, base);
+    await checkCommandSearch(browser, base);
   });
 
 async function checkArchiveIntent(page, requests) {
@@ -144,6 +167,75 @@ async function checkArchiveIntent(page, requests) {
   await page.locator("[data-report-pointer]:visible").first().waitFor();
   assert.equal(new URL(page.url()).pathname, "/reports/" + day);
   assert.deepEqual(reports(), [path]);
+}
+
+async function checkCommandSearch(browser, base) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [], transfers = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const delayed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    await page.route("**/api/reader/query", async route => {
+      if (route.request().postDataJSON().query !== "#63483") return route.continue();
+      const response = await route.fetch();
+      delayed.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    page.on("response", response => transfers.push(new URL(response.url()).pathname));
+    await page.keyboard.press("Control+k");
+    const input = page.locator(".cmd-input-row input");
+    const modal = page.locator(".cmd-dialog");
+    await modal.getByRole("tab").last().click();
+    const old = page.waitForRequest(request => request.url().endsWith("/api/reader/query")
+      && request.postDataJSON().query === "#63483");
+    await input.fill("#63483");
+    await old;
+    await delayed.promise;
+    const replacement = page.waitForResponse(response => response.url().endsWith("/api/reader/query")
+      && response.request().postDataJSON().query === "ＢｉｄＫＶ");
+    await input.fill("ＢｉｄＫＶ");
+    const reply = await replacement;
+    assert.deepEqual((await reply.json()).matches, ["mod:bidkv"]);
+    assert.equal(await reply.request().headerValue("cookie"), null);
+    await modal.getByRole("option").first().waitFor();
+    release.resolve();
+    await page.waitForLoadState("networkidle");
+    assert(!transfers.some(url => /\/(?:flow-index|topics)\.json$|\/(?:group-research|reader\/[0-9a-f]{64})\//.test(url)));
+    await input.press("Enter");
+    await page.waitForURL(url => url.pathname === "/group-mods" && url.searchParams.get("researchMod") === "bidkv");
+    await page.locator(".gm-profile").waitFor();
+    await page.locator(".gm-back").first().click();
+    const directory = page.locator(".gm-directory");
+    await directory.locator("summary").first().waitFor();
+    let lookups = 0;
+    await page.route("**/api/reader/query", route => {
+      if (route.request().postDataJSON().category !== "directory") return route.fallback();
+      if (++lookups === 1) return route.fulfill({ status: 503 });
+      return route.continue();
+    });
+    const search = page.locator(".gm-filters input[type=search]");
+    await search.fill("ＢｉｄＫＶ 抢占");
+    await page.locator(".gm-page [role=alert] button").click();
+    const entry = directory.locator("#entry-bidkv");
+    await entry.waitFor();
+    assert.equal(await directory.locator("summary").count(), 1);
+    await entry.click();
+    await directory.locator("details[open] .gm-card-bottom a").first().click();
+    await page.locator(".gm-profile").waitFor();
+    await page.goBack();
+    await directory.locator("details[open] #entry-bidkv").waitFor();
+    assert.equal(await search.inputValue(), "ＢｉｄＫＶ 抢占");
+    assert.equal(lookups, 2);
+    assert(!transfers.some(path => /\/(?:group-research|reader\/[0-9a-f]{64})\//.test(path)));
+    assert.deepEqual(errors, []);
+  } finally {
+    release.resolve();
+    await page.close();
+  }
 }
 
 async function checkWorkloadNavigation(browser, base) {

@@ -1,12 +1,14 @@
 import { BackLink } from "../../shell/Controls";
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes } from "lucide-react";
-import { Badge, Empty, External, QuestionCollection } from "./components";
-import { comparisonDescriptions, comparisonEntries, comparisonLabels, comparisonReviewedOn, comparisonTypes, researchComparisons } from "./research-comparisons";
-import { researchAtlas, researchDirectoryQuery, researchHref } from "./research-atlas";
+import { QuestionCollection } from "./components";
+import { Badge, Empty, External } from "./ModElements";
+import { comparisonDescriptions, comparisonLabels, comparisonTypes, researchDirectoryQuery, researchHref } from "./research-directory";
+import researchAtlas from "virtual:mod-catalog";
+import comparisonEntries from "virtual:mod-questions";
 import { useGroupData } from "./data";
 
-export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
+export default function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
   const [query] = useSearchParams();
   const directory = researchDirectoryQuery(query);
   const back = researchHref(directory, {});
@@ -54,7 +56,7 @@ function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
       const previous = entry.previousQuestion;
       return <section className="gm-panel" key={entry.modId}>
         <Badge tone="warn">待实验验证</Badge>
-        <h2>{mod?.displayName ?? entry.modId} · {comparisonLabels[researchComparisons.get(entry.modId)?.kind ?? "no"]}</h2>
+        <h2>{mod?.displayName ?? entry.modId} · {comparisonLabels[mod?.comparison?.kind ?? "no"]}</h2>
         <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName ?? entry.modId}</Link>
         <p>{entry.next}</p>
         {previous && <Link to={"/group-mods/questions?" + new URLSearchParams({
@@ -84,7 +86,7 @@ function ResearchSources() {
       <dl>
         {comparisonTypes.map(kind => <div key={kind}><dt>{comparisonLabels[kind]}</dt><dd>{comparisonDescriptions[kind]}</dd></div>)}
       </dl>
-      <p>全部 {researchComparisons.size} 项可在目录查看。PR 状态核查日期为 {comparisonReviewedOn}。关系标签描述可比范围，每项的验证结果以原文给出的配置和负载为准。程序限流与官方 ThunderAgent 有同引擎、同输入的顺序验收。FastServe 与程序限流、EAGLE-2 与 vSpec 属于机制或控制粒度的跨项目参照，现有材料未提供这些配对的同条件性能测试。</p>
+      <p>全部 {researchAtlas.mods.filter(mod => mod.comparison).length} 项可在目录查看。PR 状态核查日期为 {researchAtlas.comparisonReviewedOn}。关系标签描述可比范围，每项的验证结果以原文给出的配置和负载为准。程序限流与官方 ThunderAgent 有同引擎、同输入的顺序验收。FastServe 与程序限流、EAGLE-2 与 vSpec 属于机制或控制粒度的跨项目参照，现有材料未提供这些配对的同条件性能测试。</p>
     </section>
   </div>;
 }

@@ -7,7 +7,7 @@ import {
   PIPELINE_PATH, PIPELINE_PROBLEMS, PIPELINE_SOURCE_PROBLEMS, PIPELINE_REFERENCES, PIPELINE_CATEGORIES, PIPELINE_GUIDE_CASES, buildPipelineSchedule, pipelineCategoryHref, pipelineCardHref, pipelineStats, resolvePipelineSearch,
 } from "./pipeline-reordering";
 import { validateAclGraphProblems } from "./aclgraph-analysis";
-import { computeCommandSearchResults } from "../shell/CommandSearchModal";
+import { computeCommandSearchResults } from "../shell/command-search.fixtures";
 
 const render = (path: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><PipelineReorderingTopic /></MemoryRouter>);
 

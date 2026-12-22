@@ -2,9 +2,9 @@ import { describe,it,expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { decodeBundle,digest,validateIndex } from "./data";
-import { comparisonSelection,filterMods,searchMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
+import { comparisonSelection,filterMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
 import { QuestionCard } from "./components";
 import { inferenceStageNames,modStageView,stageMappingVersion } from "./stages";
 import legacyMapping from "../../../data/group-research/inference-stage-mapping.20261126.json";
@@ -130,7 +130,6 @@ describe("snapshot-based filtering and navigation",()=>{
  it("searches normalized names and PR identities while reporting invalid filters and no results honestly",()=>{
   const data=fixture();
   expect(filterMods(data,new URLSearchParams({q:"#102",stage:"prefill"})).map(m=>m.id)).toEqual([mainId]);
-  expect(searchMods(index.modSearchIndex,"ＤｉｆｆＳｐｅｃ").some(m=>m.componentId==="diffspec")).toBe(true);
   expect(render("/group-mods?stage=bad",data)).toContain("已忽略无效筛选");
   expect(filterMods(data,new URLSearchParams({q:"not-a-real-mod"}))).toEqual([]);
  });

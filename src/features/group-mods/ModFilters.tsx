@@ -64,7 +64,7 @@ export function ModFilters({ searchKey, primary, extra, context, reset }: {
         close();
       }
     }}>
-    <SearchField caption="检索 MOD" label="检索 MOD" inputRef={search} value={value}
+    <SearchField caption="检索 MOD" label="检索 MOD" inputRef={search} value={value} maxLength={512}
       onValue={term => update({ [searchKey]: term }, true)} placeholder="名称、问题、PR 编号或人员" />
     {select(primary)}
     <button className="field-button" ref={toggle} type="button" aria-expanded={!!draft} aria-controls={id}

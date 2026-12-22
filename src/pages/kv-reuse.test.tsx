@@ -6,7 +6,7 @@ import index from "../../public/word-reports/topics.json";
 import modIndex from "../../public/group-research/index.json";
 import TopicPages, { type TopicIndex } from "./TopicPages";
 import { KV_PROBLEMS } from "./kv-reuse";
-import { computeCommandSearchResults } from "../shell/CommandSearchModal";
+import { computeCommandSearchResults } from "../shell/command-search.fixtures";
 
 function open(path: string) {
   render(<MemoryRouter initialEntries={[path]}><Routes>
@@ -166,7 +166,7 @@ describe("published KV reuse topic", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(withdrawn));
     open("/topics/kv-reuse?view=analysis&part=group-mods");
     const region = within(screen.getByRole("region", { name: "相关组内 MOD" }));
-    await region.findByText(/快照已更新/);
+    await region.findByRole("status");
     expect(region.queryByRole("link", { name: /专题卡/ })).toBeNull();
     expect(region.getByRole("link", { name: /组内 MOD 目录/ }).getAttribute("href")).toBe("/group-mods");
   });

@@ -1,7 +1,7 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useModSearchIndex } from "../features/group-mods/search";
+import { useGroupIndex } from "../features/group-mods/group-manifest";
 import { groupHref } from "../features/group-mods/links";
 import { KV_PROBLEMS, kvCardLink } from "./kv-reuse";
 import "./KvRelatedMods.css";
@@ -90,7 +90,7 @@ export default function KvRelatedMods({ selectedProblem, onSelectProblem }: {
   selectedProblem: string;
   onSelectProblem: (problemId: string) => void;
 }) {
-  const { data, error } = useModSearchIndex(true);
+  const { data, error } = useGroupIndex();
   const reading = readings[selectedProblem];
   const reviewed = data?.currentSnapshotId === reviewedSnapshot &&
     data.snapshots?.find(snapshot => snapshot.snapshotId === reviewedSnapshot && !snapshot.withdrawn);

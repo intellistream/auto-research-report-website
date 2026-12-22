@@ -1,5 +1,31 @@
 /// <reference types="vite/client" />
 
+declare module "virtual:mod-catalog" {
+  const catalog: ReturnType<typeof import("./features/group-mods/research-projection").modDirectory>;
+  export default catalog;
+}
+
+declare module "virtual:mod-questions" {
+  const entries: ReturnType<typeof import("./features/group-mods/research-projection").modQuestions>;
+  export default entries;
+}
+
+declare module "virtual:mod-loaders" {
+  type Detail = import("./features/group-mods/research-projection").ModDetail;
+  const loaders: Map<string, () => Promise<{ default: Detail }>>;
+  export default loaders;
+}
+
+declare module "virtual:command-catalog" {
+  const catalog: import("./features/reader/command-builder").CommandCatalog;
+  export default catalog;
+}
+
+declare module "virtual:preview-terms" {
+  const terms: import("./features/reader/command-terms").CommandTerms | undefined;
+  export default terms;
+}
+
 declare module "virtual:workload-directory" {
   const data: ReturnType<typeof import("../scripts/workload-modules").projectDirectory>;
   export default data;

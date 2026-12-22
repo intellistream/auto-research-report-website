@@ -3,7 +3,8 @@ import type { Publication } from "../features/reader/snapshot";
 import { ActiveFilters, DirectoryHeading, Recovery, SearchField } from "../shell/Controls";
 import inferenceStages from "../inference-stages.json";
 import { normalizeTerms } from "../navigation-terms";
-import { useReaderIntent, warmLinkedReport } from "../pages/useReaderIntent";
+import { useReaderIntent } from "../pages/useReaderIntent";
+import { warmLinkedReport } from "../pages/report-intent";
 import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -34,7 +35,7 @@ function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: s
       onSearch(next);
     });
   }
-  return <SearchField label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value} onValue={search} />;
+  return <SearchField label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value} onValue={search} maxLength={512} />;
 }
 
 export default function ArchivePage({ reader, catalog, days }: { reader?: Publication; catalog: Catalog; days: string[] }) {

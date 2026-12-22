@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import type { TopicModLinks } from "./research-topics";
-import { useModSearchIndex } from "./search";
+import { useGroupIndex } from "./group-manifest";
 import "./related.css";
 
 export default function RelatedGroupMods({ mods }: { mods: TopicModLinks }) {
@@ -14,7 +14,7 @@ export default function RelatedGroupMods({ mods }: { mods: TopicModLinks }) {
 }
 
 export function ArchivedRelatedGroupMods({topicId, hideEmpty = false}:{topicId:string; hideEmpty?: boolean}) {
- const index=useModSearchIndex(true);
+ const index=useGroupIndex();
  if(!index.data&&!index.error)return null;
  const mods=index.data?.modSearchIndex.filter(m=>m.topicIds?.includes(topicId))||[];
  if(hideEmpty && !mods.length) return null;

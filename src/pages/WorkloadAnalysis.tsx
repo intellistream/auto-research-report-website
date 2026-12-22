@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+import { useInteractive } from "../shell/useInteractive";
 import { activeSection, pools, sections, workspacePath as path, workspaceRoute } from "../features/workloads/navigation";
 import { Directory } from "../features/workloads/Directory";
 import { Overview, Scene } from "../features/workloads/Overview";
@@ -14,16 +15,17 @@ export default function WorkloadAnalysis() {
   const [key, arg] = route.split("/");
   const selected = activeSection(key);
   const current = sections.find(s => s.key === selected)!;
-  const [folded, setFolded] = useState(() => {
+  const [preference, setFolded] = useState(() => {
     try { return sessionStorage.getItem("sage-workload-folded") === "1"; } catch { return false; }
   });
+  const folded = useInteractive() && preference;
   const [opened, setOpened] = useState(false);
   const mobile = useRef<HTMLButtonElement>(null);
   const [load] = useState(session);
   useEffect(() => { setOpened(false); }, [location]);
   useEffect(() => {
-    try { sessionStorage.setItem("sage-workload-folded", folded ? "1" : "0"); } catch { /* Session storage is optional. */ }
-  }, [folded]);
+    try { sessionStorage.setItem("sage-workload-folded", preference ? "1" : "0"); } catch { /* Session storage is optional. */ }
+  }, [preference]);
   const directory = location.state?.directory;
   const back = typeof directory === "string" && /^\/workloads\/(instances|library|catalog|factors)(\?|$)/.test(directory)
     ? directory : path(key === "scene" ? "home" : selected);

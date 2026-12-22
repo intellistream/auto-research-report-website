@@ -30,7 +30,10 @@ def _input():
 
 @native_capacity()
 def render(node, program, seed, read):
-    pages = [{"path": "/"}, {"path": "/reports"}, {"path": "/topics"}]
+    pages = [
+        {"path": path}
+        for path in ("/", "/reports", "/topics", "/group-mods", "/workloads", "/contributors")
+    ]
     total = 0
     for day, _, current, versions, _ in seed["days"][:MAX_DAYS]:
         if not valid_day(day):

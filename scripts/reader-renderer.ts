@@ -12,7 +12,7 @@ export async function readerRenderer(plugins: PluginOption[]) {
       name: "reader-renderer",
       resolveDynamicImport(id, importer) {
         if (importer.endsWith("/reader-pages.ts")) return null;
-        if (typeof id === "string" && id.startsWith(".")) return "\0browser-only";
+        if (typeof id === "string" && (id.startsWith(".") || id.startsWith("virtual:mod-detail/"))) return "\0browser-only";
       },
       load(id) {
         if (id === "\0browser-only") return 'export default function browserOnly() { throw new Error("Browser module requested during publication") }';

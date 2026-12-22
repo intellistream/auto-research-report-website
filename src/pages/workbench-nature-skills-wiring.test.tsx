@@ -482,6 +482,9 @@ it("keeps a new session and first turn when the older session index arrives", as
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   await act(async () => release(json({ projects, sessions, nextCursor: null })));
+  // Resolving fetch precedes body decoding. Observe a row from the stale
+  // page before checking that the locally created session survived its merge.
+  await screen.findByRole("button", { name: sessions[0].title });
   expect(screen.getByRole("button", { name: "新增会话" })).toBeTruthy();
   view.unmount();
   const saved = store.read(store.epoch())!;

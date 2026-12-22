@@ -13,7 +13,8 @@ const contract = JSON.parse(await readFile(new URL("../../docs/contracts/public-
 
 test("each runtime research JSON invalidates an otherwise valid reader receipt", async () => {
   const base = await mkdtemp(join(tmpdir(), "research-reader-inputs-"));
-  const runtime = ["research-atlas.v1.json", "research-audit.v3.json", "research-comparisons.v1.json"];
+  const runtime = ["research-atlas.v1.json", "research-audit.v3.json", "research-comparisons.v1.json",
+    "inference-stage-mapping.20261126.json", "inference-stage-mapping.v1.json"];
   try {
     for (const path of ["src", "public/feedback-pages", "schemas", "topics", "data/group-research"])
       await mkdir(join(base, path), { recursive: true });
@@ -21,21 +22,17 @@ test("each runtime research JSON invalidates an otherwise valid reader receipt",
     // dependencies instead of maintaining a second release input manifest.
     for (const path of ["scripts", "server", "workloads"])
       await symlink(join(repository, path), join(base, path), "junction");
-    for (const path of ["index.html", "vite.config.ts", "package-lock.json", "data/group-research/inference-stage-mapping.v1.json",
+    for (const path of ["index.html", "vite.config.ts", "package-lock.json",
       ...runtime.map(name => "data/group-research/" + name)])
       await cp(join(repository, path), join(base, path));
     const index = Buffer.from("{}\n");
     const inputs = await readerInputs(base);
     await writeFile(join(base, "public/feedback-pages/release.json"), JSON.stringify({ inputs, index: sha256(index) }));
     await verifyReaderRelease(index, base);
-    for (const [i, name] of runtime.entries()) {
+    for (const name of runtime) {
       const path = join(base, "data/group-research", name);
       const original = await readFile(path);
-      const document = JSON.parse(original);
-      if (i === 0) document.mods[0].summary.result += " 指纹回归探针";
-      else if (i === 1) document.items[0].reason += " 指纹回归探针";
-      else document[0].question += " 指纹回归探针";
-      await writeFile(path, JSON.stringify(document));
+      await writeFile(path, Buffer.concat([original, Buffer.from(" ")]));
       assert.notEqual(await readerInputs(base), inputs, name);
       await assert.rejects(verifyReaderRelease(index, base), /prepare:feedback/, name);
       await writeFile(path, original);

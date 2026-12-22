@@ -1,4 +1,5 @@
 import { useReaderQuery, type Scope } from "../features/reader/query";
+import { useSearchInput } from "../shell/useSearchInput";
 import ChapterIntro from "./ChapterIntro";
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Box, Cable, ChevronLeft, ChevronRight, GitBranch, Recycle, Search, Sparkles } from "lucide-react";
@@ -49,6 +50,7 @@ export function PRList({ items, filter, enabled = true, showChapter, searchLabel
 }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
+  const search = useSearchInput(query, value => { setQuery(value); setPage(0); });
   const size = 8;
   const needle = query.trim().toLowerCase().replace(/^#\s*/, "");
   const matching = items.filter(({ title, workId }) => `${title} ${workId}`.toLowerCase().includes(needle));
@@ -65,8 +67,8 @@ export function PRList({ items, filter, enabled = true, showChapter, searchLabel
       <div className="map-v2-detail-heading">
         <label className="map-v2-search">
           <Search size={16} aria-hidden />
-          <input type="search" name="pr" autoComplete="off" aria-label={searchLabel} placeholder="搜索标题或 PR 编号…" value={query}
-            onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+          <input type="search" name="pr" autoComplete="off" aria-label={searchLabel} placeholder="搜索标题或 PR 编号…"
+            {...search.input} maxLength={512} />
         </label>
       </div>
       <div className="map-v2-pr-list" aria-live="polite">

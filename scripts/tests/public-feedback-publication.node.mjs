@@ -235,8 +235,7 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
       "server/src/research_workbench/comment_emoji.json", "server/src/research_workbench/reader_index.py",
       "server/src/research_workbench/daily_text_rules.json",
       "server/src/research_workbench/legacy_daily_v1.json",
-      "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
-      "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
+      "data/group-research",
     ])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });

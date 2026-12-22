@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
-import { computeCommandSearchResults } from "../shell/CommandSearchModal";
+import { computeCommandSearchResults } from "../shell/command-search.fixtures";
 import { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { planEviction, simulate, type Engine, type Scenario } from "./KvEvictionGuide";
 import { kvEvictionStats } from "./KvEvictionTopic";

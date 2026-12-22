@@ -1,4 +1,5 @@
-import { researchAtlas, researchHref } from "./research-atlas";
+import { researchAtlas } from "./research-atlas";
+import { researchHref } from "./research-directory";
 
 const topicNames = {
   "aclgraph": "ACLGraph：昇腾推理图执行",

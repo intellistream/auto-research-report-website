@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-import { useModSearchIndex } from "./search";
 import type { ModSearch } from "./types";
 
 export function mergeResearchSearch(atlas: typeof import("./research-atlas").researchAtlas, current: ModSearch[], comparisonText: (id: string) => string): ModSearch[] {
@@ -19,26 +17,7 @@ export function mergeResearchSearch(atlas: typeof import("./research-atlas").res
   };
  });
 }
-export function useFullModSearchIndex(enabled: boolean, attempt = 0) {
- const legacy = useModSearchIndex(enabled);
- const [research, setResearch] = useState<{
-  atlas: typeof import("./research-atlas").researchAtlas;
-  comparisonText: (id: string) => string;
- }>();
- const [error, setError] = useState<string>();
- useEffect(() => {
-  if (!enabled) return;
-  setError(undefined);
-  let active = true;
-  Promise.all([import("./research-atlas"), import("./research-search")])
-   .then(([atlas, search]) => {
-    if (active) setResearch({ atlas: atlas.researchAtlas, comparisonText: search.comparisonSearchText });
-   })
-   .catch(reason => { if (active) setError(String(reason.message)); });
-  return () => { active = false; };
- }, [enabled, attempt]);
- return {
-  data: research ? { modSearchIndex: mergeResearchSearch(research.atlas, legacy.data?.modSearchIndex ?? [], research.comparisonText) } : undefined,
-  error,
- };
+
+export function modSearchText(m: ModSearch) {
+  return [m.displayName, m.eligibilityLabel, ...m.aliases, m.problemSummary, ...m.maintainerNames, ...(m.relatedWorks ?? [])].join(" ");
 }
