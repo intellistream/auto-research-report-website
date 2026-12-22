@@ -583,25 +583,7 @@ class AuthService:
 
         @router.get("/api/admin/agent/metrics")
         def agent_metrics(member: CurrentMember = Depends(require_admin)):
-            from ..agent_storage.control_schema import ControlPlaneStore
-
-            with self.store.connection() as connection:
-                exists = connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_runtime_meta'"
-                ).fetchone()
-                versions = (
-                    connection.execute(
-                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
-                    ).fetchall()
-                    if exists
-                    else []
-                )
-            if not versions:
-                return {"unconfigured": True}
-            if versions != [("4",)]:
-                raise AuthError(503, "auth_unavailable", "服务尚未配置完成，请联系管理员。")
-            control = ControlPlaneStore(self.store.database_path, clock=self.store.clock)
-            return control.get_admin_agent_metrics()
+            return self.store.agent_metrics(member.user_id, member.authz_version)
 
         @router.get("/api/admin/members")
         async def members(
