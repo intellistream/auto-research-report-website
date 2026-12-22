@@ -260,7 +260,7 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
   });
   it("shares all private API proxies between dev and preview", () => {
     const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]);
+    expect(prefixes).toEqual(["/api/workloads", "/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]);
     expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: false \}\]\)/);
     for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });
