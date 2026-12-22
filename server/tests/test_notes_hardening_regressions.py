@@ -1038,6 +1038,44 @@ def test_clean_get_list_and_empty_export_have_bounded_sqlite_vm_steps(api, monke
             )
 
 
+def test_reading_one_document_has_bounded_work_as_other_notes_grow(api, monkeypatch):
+    notes = service(api)
+    member = api.control.get_member_authz(OWNER)
+    # Seed the original persisted v1 targets. Modern locators use the same
+    # storage path with the sealed version appended to the document ID.
+    assert api.put(note_event("matching")).status_code == 200
+    bounds = ("public:daily-2026-12-01",) * 2
+    measurements = []
+    for size in (10, 100):
+        seed_scaling_notes(
+            api,
+            monkeypatch,
+            [
+                note_event(
+                    f"unrelated-{size}-{i}", target={"dailyReportId": f"other-{i}", "anchor": "/"}
+                )
+                for i in range(size)
+            ],
+        )
+        notes.get_item(member, SOURCE_APP, "matching")
+        steps = 0
+
+        def step():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        with api.kb.connection(OWNER) as db:
+            db.set_progress_handler(step, 1)
+            try:
+                result = notes.list_items(member, source=SOURCE_APP, target_bounds=bounds)
+            finally:
+                db.set_progress_handler(None, 0)
+        assert [n["externalNoteId"] for n in result["items"]] == ["matching"]
+        measurements.append(steps)
+    assert measurements[1] <= measurements[0] + 32
+
+
 @pytest.mark.parametrize("unrelated_tombstones", [False, True])
 def test_filtered_list_and_empty_export_seek_only_matching_entries(
     api, monkeypatch, unrelated_tombstones

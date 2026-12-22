@@ -2,14 +2,18 @@ import type { WorkbenchNotesApi } from "./workbench-notes-api";
 import type { PrivateNoteItem, NoteQuota } from "./workbench-agent-contracts";
 import { PUBLIC_NOTES_SOURCE_APP } from "./public-notes-model";
 /** The drawer and in-article marks use the same pagination boundary. */
-export async function loadPublicNotes(client: Pick<WorkbenchNotesApi, "listItems">, signal?: AbortSignal) {
+export async function loadPublicNotes(
+  client: Pick<WorkbenchNotesApi, "listItems">,
+  scope: { dailyReportId: string; includeOtherVersions?: boolean },
+  signal?: AbortSignal,
+) {
   const items: PrivateNoteItem[] = []; const seen = new Set<string>();
   let cursor: string | undefined;
   let quota: NoteQuota | undefined;
   let maxPages = 10;
   for (let page=0; page<maxPages; page++) {
     signal?.throwIfAborted();
-    const result = await client.listItems({sourceApp: PUBLIC_NOTES_SOURCE_APP, limit:100, ...(cursor ? {cursor} : {})}, signal);
+    const result = await client.listItems({sourceApp: PUBLIC_NOTES_SOURCE_APP, ...scope, limit:100, ...(cursor ? {cursor} : {})}, signal);
     signal?.throwIfAborted();
     quota = result.quota ?? quota;
     // Preserve read access for accounts already over the new creation limit.

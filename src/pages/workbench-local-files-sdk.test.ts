@@ -77,7 +77,9 @@ describe("local file transport contract", () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ items: [], hasMore: false, nextCursor: null }));
     const api = new WorkbenchNotesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
     await api.listItems({ fileId: "f1", sessionId: "s1", limit: 20, cursor: "next-page" });
-    expect(fetchImpl).toHaveBeenCalledOnce(); expect(fetchImpl.mock.calls[0][0]).toBe("/api/notes/v1/items?sessionId=s1&limit=20&cursor=next-page");
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const page = new URL(String(fetchImpl.mock.calls[0][0]), "https://example.test");
+    expect(Object.fromEntries(page.searchParams)).toEqual({fileId: "f1", sessionId: "s1", limit: "20", cursor: "next-page"});
   });
 });
 

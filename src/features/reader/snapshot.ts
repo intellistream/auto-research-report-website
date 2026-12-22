@@ -8,6 +8,7 @@ export type ReaderSeed = {
   schema: 1;
   key: string;
   server?: boolean;
+  page?: [route: string, version: string];
   stages: Stage[];
   sources: string[];
   days: [day: string, title: string, current: number, versions: Revision[], counts: number[][]][];
