@@ -5,9 +5,8 @@ import inspect
 import secrets
 import sqlite3
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 
 import httpx
@@ -83,7 +82,7 @@ def test_same_event_loop_stays_responsive_during_sqlite_write_contention(tmp_pat
                 for needs_touch in (False, True):
                     if needs_touch:
                         now[0] += auth_config.session_touch_interval_seconds + 1
-                    locked, released, touching = (
+                    locked, release, touching = (
                         threading.Event(),
                         threading.Event(),
                         threading.Event(),
@@ -99,33 +98,30 @@ def test_same_event_loop_stays_responsive_during_sqlite_write_contention(tmp_pat
                     store.transaction = observed_transaction
 
                     def hold_lock():
-                        with sqlite3.connect(store.database_path) as conn:
+                        with closing(sqlite3.connect(store.database_path)) as conn:
                             conn.execute("BEGIN IMMEDIATE")
                             locked.set()
-                            time.sleep(0.4)
+                            assert release.wait(10), (
+                                "session read or health probe stalled behind the writer"
+                            )
                             conn.rollback()
-                        released.set()
 
                     holder = asyncio.create_task(asyncio.to_thread(hold_lock))
-                    assert await asyncio.to_thread(locked.wait, 2)
                     try:
+                        assert await asyncio.to_thread(locked.wait, 5)
                         request = asyncio.create_task(client.get("/api/session"))
                         if needs_touch:
                             assert await asyncio.to_thread(touching.wait, 2)
-                        began = time.perf_counter()
-                        health = await client.get("/healthz")
-                        assert health.status_code == 200
-                        assert time.perf_counter() - began < 0.15
-                        assert not released.is_set()
+                        assert (await client.get("/healthz")).status_code == 200
                         if needs_touch:
                             assert not request.done()
-                        else:
-                            assert (await asyncio.wait_for(request, 0.15)).status_code == 200
-                            assert not touching.is_set() and not released.is_set()
-                        assert (await request).status_code == 200
+                            release.set()
+                        assert (await asyncio.wait_for(request, 5)).status_code == 200
+                        assert touching.is_set() is needs_touch
                     finally:
-                        await holder
+                        release.set()
                         store.transaction = original_transaction
+                        await holder
             with store.connection() as conn:
                 tables = {
                     row[0]

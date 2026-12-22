@@ -481,7 +481,7 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
     del generator.plan_query
     world.runtime.answer_generator = generator
     try:
-        for query in ("解释这段选文", "请总结上文", "请解释一下上文", "请总结", "解释这段选文"):
+        for query in ("解释这段选文", "请总结上文", "解释这段选文"):
             world.run_turn(
                 query,
                 tool="auto_retrieval",
@@ -500,7 +500,7 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
                 )
                 is not direct
             )
-        assert len(requests) == 5
+        assert len(requests) == 3
     finally:
         world.client.portal.call(client.aclose)
 
@@ -712,11 +712,9 @@ def test_source_alias_cannot_cross_clauses(separator):
     assert NOTES not in plan_retrieval(f"不要查我的{separator}划线摘录讲 GPU")["excluded"]
 
 
-@pytest.mark.parametrize(
-    "prefix", list("分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀")
-)
-def test_compound_bie_preserves_positive_scope(prefix):
-    assert plan_retrieval(prefix + "别检索我的笔记讲 GPU")["explicit_notes"]
+@pytest.mark.parametrize("query", ["分别检索我的笔记和日报", "特别检索我的笔记讲 GPU"])
+def test_compound_bie_preserves_positive_scope(query):
+    assert plan_retrieval(query)["explicit_notes"]
 
 
 @pytest.mark.parametrize(

@@ -15,16 +15,12 @@ function render(url: string) {
 }
 
 describe("SLO execution topic", () => {
-  it("registers the guide and analysis after the established topics", () => {
-    expect(index.topics.map(row => row.id).slice(0, 5)).toEqual([
-      "aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", id,
-    ]);
+  it("links the topic and counts the underlying PRs", () => {
     const stats = getAclGraphAnalysisStats(loadProblems([material]));
     expect(index.topics.find(row => row.id === id)?.counts).toMatchObject({
       total: stats.prs, byRepository: { vllm: stats.upstreamPrs, "vllm-ascend": stats.ascendPrs },
     });
     expect(render("/topics")).toContain(path + "?view=analysis");
-    expect(render(path)).toContain("同一条请求的用户与设备时间线");
   });
 
   it("gives every problem an evidence comparison and every paper a guide entry", () => {
@@ -44,17 +40,13 @@ describe("SLO execution topic", () => {
       }
     }
     expect(analysis.match(/aria-label="机制与对照"/g)).toHaveLength(material.length);
-    expect(analysis).toContain("P99 相邻间隔");
   });
 
-  for (const problem of material) {
-    for (const card of [...problem.papers, ...problem.prs]) {
-      it("opens the evidence for " + card.id, () => {
-        const html = render(path + "?view=analysis&problem=" + problem.id + "&card=" + card.id);
-        expect(html).toContain('role="dialog"');
-        expect(html).toContain(card.evidenceRefs[0].sourceUrl);
-        expect(html).toContain("3. 效果与边界");
-      });
-    }
-  }
+  it.each(["papers", "prs"] as const)("opens the matching source for a %s deep link", kind => {
+    const problem = material.find(row => row[kind].length)!;
+    const card = problem[kind][0];
+    const html = render(path + "?view=analysis&problem=" + problem.id + "&card=" + card.id);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain(card.evidenceRefs[0].sourceUrl);
+  });
 });

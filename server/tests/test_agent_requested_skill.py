@@ -42,7 +42,9 @@ def reserve(env, *, skill=None, session=None):
     )
 
 
-@pytest.mark.parametrize("skill", [None, *SKILLS])
+# The route test below exercises the entire allowlist. Persistence only
+# distinguishes an explicit request from an implicit tool selection.
+@pytest.mark.parametrize("skill", [None, "note_lookup"])
 @pytest.mark.parametrize(
     "state", ["prepared", "running", "completed", "failed", "cancelled", "timeout"]
 )

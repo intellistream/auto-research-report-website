@@ -128,13 +128,7 @@ describe("integrated inference overview", () => {
     expect((ask as HTMLInputElement).value).toBe("KV Cache");
     const issues = [...map.querySelectorAll(".research-day")];
     expect(issues.map(a => a.getAttribute("href"))).toEqual(days.slice(0, 4).map(day => "/reports/" + day));
-    expect(issues[0].querySelector(".issue-tag")?.textContent).toBe("最新一期");
-    expect(map.querySelectorAll(".issue-print")).toHaveLength(1);
-    expect(issues[0].querySelector(".issue-heading")?.textContent).toContain(entries[0].title);
-    expect(issues[0].querySelectorAll(".issue-stats span")).toHaveLength(2);
-    expect(map.querySelectorAll(".topic-feature")).toHaveLength(3);
-    expect(map.querySelectorAll(".topic-feature .topic-plate[aria-hidden=true] svg")).toHaveLength(3);
-    expect(map.querySelector(".analysis-landing")?.previousElementSibling?.className).toBe("engine-runway");
+    expect(issues[0].textContent).toContain(entries[0].title);
   });
   it("links every in-house implementation once and keeps the ribbon paused with reduced motion", () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion") }));

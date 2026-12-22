@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { archivedReportNotice } from "./workbench-retention";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -668,7 +669,7 @@ describe("expiry, deletion, auth loss and late-response redaction", () => {
   it.each(["deadline", "reportExpired"] as const)("never loads original content for already archived reports (%s)", async mode => {
     const notesApi = notesClient([note()]); const selectedJob = job(mode === "deadline" ? { userReadableUntil: new Date(NOW - 1).toISOString() } : { reportExpired: true });
     const view = render(display({ enabled: true, notesApi }, selectedJob)); await settle();
-    expect(screen.getByText("这份报告已超过 30 天，原文不再在线提供；摘要和你的笔记仍保留")).toBeTruthy(); await click("要点", "tab");
+    expect(screen.getByText(archivedReportNotice)).toBeTruthy(); await click("要点", "tab");
     expect(reportRead).not.toHaveBeenCalled(); await click(/笔记/, "tab"); expect(screen.getByText("我的私有想法")).toBeTruthy(); expect(view.container.querySelector("blockquote")).toBeNull();
   });
   it.each(["json", "html", "notes"] as const)("honors 410 report_archived from %s across the whole panel", async origin => {
@@ -1217,13 +1218,14 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
     expect(indexed.size).toBe(elements.length);
     return indexed;
   }
-  it("extracts, projects and renders every one of the real report's 63 subsection paragraphs", () => {
+  it("projects every real subsection paragraph into the outline, claims and rendered body", () => {
     const report = model(speculativeReport);
     const expected = speculativeReport.sections.flatMap((section, i) => section.subsections.flatMap((subsection, j) =>
       subsection.paragraphs.map((text, k) => ({ pointer: `/sections/${i}/subsections/${j}/paragraphs/${k}`, text, section: `/sections/${i}` }))));
-    expect(expected).toHaveLength(63);
+    expect(expected.length).toBeGreaterThan(0);
     const subsections = report.sections.flatMap(section => section.subsections);
-    expect(subsections).toHaveLength(29); expect(subsections.flatMap(section => section.paragraphs)).toHaveLength(63);
+    expect(subsections).toHaveLength(speculativeReport.sections.flatMap(section => section.subsections).length);
+    expect(subsections.flatMap(section => section.paragraphs)).toHaveLength(expected.length);
     const view = render(<WorkbenchStructuredReport report={report} canWriteNotes={false} />);
     const elements = renderedBlocks(view.container);
     for (const { pointer, text, section } of expected) {
@@ -1408,7 +1410,7 @@ describe("R2 finding 1: in-place auth rotation evicts private state without a pa
     }
     api.cancelAuth(); // Real epoch mutation on the same SDK instance; no rerender.
     fireEvent.click(screen.getByRole("button", { name: { save: "保存笔记", refresh: "刷新最新笔记", delete: "确认删除", highlight: "仅高亮", jump: "跳转原文" }[action] }));
-    expect(screen.getByText("登录已过期，请重新登录")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "重新登录" })).toBeTruthy();
     expect(view.container.querySelector("iframe, mark, textarea")).toBeNull();
     expect(view.container.textContent).not.toContain("我的私有想法");
     expect(view.container.textContent).not.toContain("PRIVATE UNSAVED DRAFT");
@@ -1431,7 +1433,7 @@ describe("R2 finding 1: in-place auth rotation evicts private state without a pa
     await act(async () => text.resolve("<h1>STALE PRIVATE HTML</h1>")); await settle();
     expect(signal.aborted).toBe(true); expect(view.container.querySelector("iframe")).toBeNull();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
-    expect(screen.getByText("登录已过期，请重新登录")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "重新登录" })).toBeTruthy();
     expect(onAuthLost).toHaveBeenCalledOnce();
   });
 

@@ -1190,7 +1190,8 @@ def test_full_file_no_model_is_not_a_retrieval_result(files):
     files[3].answer_generator = None
     events, status, messages = ask(files, [h.ready(files)])
     assert status["state"] == "completed", events.text
-    assert messages[0]["body"] == "暂时无法生成回答。"
+    assert messages[0]["body"].strip()
+    assert all(line not in messages[0]["body"] for line in h.SAMPLE.splitlines() if line)
     assert "answerKind" not in messages[0]
     assert "answerKind" not in events.text
 

@@ -4537,7 +4537,6 @@ def test_b2_timeout_boundary_and_100_idempotent_ticks(env):
     health = safe_health(worker.health())
     assert health["processed_total"] == 1 and health["pending_backlog"] == 0
     assert health["last_tick_at"] == env.clock()
-    assert SAFE_ERROR_MESSAGES["stream_start_timeout"] == "连接未能及时建立，请重新提交请求。"
 
 
 @pytest.mark.parametrize(

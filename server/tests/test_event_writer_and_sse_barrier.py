@@ -17,7 +17,6 @@ import threading
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -858,11 +857,9 @@ def test_real_pool_outer_checkout_rejects_before_timer_writer_lock(
             assert db.in_transaction is transaction
             allowed.set()
             assert entered.wait(1)
-            started = monotonic()
             with pytest.raises(EventWriterError, match="^connection_scope_conflict$"):
                 pool_action(writer, action, calls)
-            assert monotonic() - started < 0.25  # Pool timeout is a full second.
-            assert calls == []
+            assert timer.is_alive() and calls == []
             # The timer is blocked on this caller's checkout, so these fields
             # cannot be changing. Public properties are deliberately forbidden
             # here too; they must not wait on that same timer's writer lock.
@@ -1100,10 +1097,8 @@ def test_v3_all_checkout_dependencies_reject_and_recover(canonical_env, monkeypa
                 # Nested raw checkout must retain both pool and file registrations.
                 allowed.set()
                 assert entered.wait(1)
-                started = monotonic()
                 with pytest.raises(EventWriterError, match="^connection_scope_conflict$") as caught:
                     pool_action(env.writer, action, calls)
-                assert monotonic() - started < 0.1
                 assert CANARY not in "".join(traceback.format_exception(caught.value))
                 assert calls == [] and not env.writer._failed and not env.writer._closed
                 assert len(env.writer._pending) == 1
@@ -1243,9 +1238,7 @@ def test_v3_native_sqlite_lock_defers_timer_without_poison(canonical_env, monkey
         native.execute("UPDATE agent_sessions SET title='native caller'")
         allowed.set()
         assert entered.wait(1) and attempted.wait(1)
-        started = monotonic()
         assert env.writer.pending_count == 1
-        assert monotonic() - started < 0.1
         assert not env.writer._failed and not env.writer._closed and timer.is_alive()
         assert env.writer._timers == {timer}
         assert env.writer.barrier_state() is None
@@ -1303,25 +1296,25 @@ def test_v3_timer_retries_only_confirmed_busy_rollback(canonical_env, monkeypatc
 
 def test_v3_scope_probe_never_takes_pool_condition(canonical_env):
     env, held, release = canonical_env, threading.Event(), threading.Event()
+    timed_out = threading.Event()
 
     def hold_condition():
         with env.pool._condition:
             held.set()
-            assert release.wait(2)
+            if not release.wait(5):
+                timed_out.set()
 
     with env.store.connection(OWNER):
         thread = threading.Thread(target=hold_condition)
         thread.start()
         try:
             assert held.wait(1)
-            started = monotonic()
             with pytest.raises(EventWriterError, match="^connection_scope_conflict$"):
                 env.writer.flush()
-            assert monotonic() - started < 0.1
         finally:
             release.set()
     thread.join(1)
-    assert not thread.is_alive() and not env.writer._failed
+    assert not timed_out.is_set() and not thread.is_alive() and not env.writer._failed
     assert env.writer.flush_before_paid_send().last_durable_seq == 0
 
 

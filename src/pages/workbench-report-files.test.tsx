@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { archivedReportNotice } from "./workbench-retention";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchApi, WorkbenchError } from "./workbench-api";
@@ -106,7 +107,7 @@ describe("single-format report reading with owner deadline",()=>{
   it("clears an open preview and removes downloads exactly at expiry",async()=>{
     vi.useFakeTimers(); vi.setSystemTime(Date.parse(deadline)-1);render(display({ actions: <button>返回研究</button> }));await settle();expect(screen.getByTitle("当前报告预览")).toBeTruthy();
     await act(async()=>{await vi.advanceTimersByTimeAsync(1);});expect(screen.queryByTitle("当前报告预览")).toBeNull();expect(screen.queryByRole("button",{name:/下载/})).toBeNull();expect(createUrl).not.toHaveBeenCalled();
-    expect(screen.getByText("这份报告已超过 30 天，原文不再在线提供；摘要和你的笔记仍保留")).toBeTruthy();expect(screen.getByRole("button",{name:"返回研究"})).toBeTruthy();
+    expect(screen.getByText(archivedReportNotice)).toBeTruthy();expect(screen.getByRole("button",{name:"返回研究"})).toBeTruthy();
   });
   it("does not restore a late HTML response or finish an in-flight download after expiry",async()=>{
     const pending:((blob:Blob)=>void)[]=[];reader.mockImplementation(()=>new Promise<Blob>(done=>pending.push(done)));
@@ -117,7 +118,7 @@ describe("single-format report reading with owner deadline",()=>{
   it("honors an authoritative archived response before the local clock reaches the cutoff",async()=>{
     render(display());await settle();expect(screen.getByTitle("当前报告预览")).toBeTruthy();
     reader.mockRejectedValueOnce(new WorkbenchError("报告已归档。","report_archived",410));fireEvent.click(screen.getByText("更多报告操作", { selector: "summary" }));fireEvent.click(screen.getByRole("button",{name:"下载 PDF"}));await settle();
-    expect(screen.queryByTitle("当前报告预览")).toBeNull();expect(screen.queryByRole("button",{name:/下载/})).toBeNull();expect(screen.getByText("这份报告已超过 30 天，原文不再在线提供；摘要和你的笔记仍保留")).toBeTruthy();
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();expect(screen.queryByRole("button",{name:/下载/})).toBeNull();expect(screen.getByText(archivedReportNotice)).toBeTruthy();
   });
   it("does not carry an authoritative expiry into another report's reader", async () => {
     reader.mockRejectedValueOnce(new WorkbenchError("报告已归档。", "report_archived", 410));

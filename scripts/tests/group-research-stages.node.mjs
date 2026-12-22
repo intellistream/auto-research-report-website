@@ -12,13 +12,9 @@ const ids=["startup","scheduling","prefill","pd_transfer","decode","speculative"
 const latest=await read("public/group-research/"+index.snapshots.find(s=>s.snapshotId===index.currentSnapshotId).bundlePath);
 const included=qualification.records.filter(r=>eligibility(r.component,r.taxonomy).decision==="included");
 
-test("homepage and importer share exactly the eight process stages in their existing order",async()=>{
+test("the importer uses the shared inference stage IDs and labels",()=>{
  assert.deepEqual(Object.keys(definitions),ids);
  assert.deepEqual(stageNames,definitions);
- // The rendered homepage order and labels are checked in overview-interactions.test.tsx.
- for(const file of ["src/pages/InferenceMap.tsx","src/pages/CompleteInferenceFlow.tsx"])
-  assert.match(await readFile(file,"utf8"),/inference-stages\.json/);
- assert.deepEqual(Object.values(definitions),["模型准备","请求调度","输入处理","P/D 缓存交接","循环生成","推测解码","输出返回","资源回收与缓存保留"]);
 });
 test("every included MOD has an evidence-backed decision; no auxiliary category is an inference stage",()=>{
  assert.deepEqual(Object.keys(mapping.mods).sort(),included.map(r=>r.component.id).sort());

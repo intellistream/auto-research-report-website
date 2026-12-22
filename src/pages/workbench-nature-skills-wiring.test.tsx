@@ -115,7 +115,7 @@ async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceP
 }
 const posts = (suffix: string) => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(suffix) && init?.method === "POST");
 const collectionReads = () => fetcher.mock.calls.filter(([url, init]) => /\/projects\/[^/]+\/(evidence|judgments|mechanism-matrix)(?:\?|$)/.test(String(url)) && (init?.method ?? "GET") === "GET");
-function directCitationHistory(citationCount = 257) {
+function directCitationHistory(citationCount = 3) {
   run = { ...run, workflowVersion: "research-v2", state: "failed" };
   const pages = [1, 3, 12];
   const anchors = pages.map(page => ({ fileId: "private-pdf", parseVersion: "parse-v1", locationId: `page-${page}`, location: { kind: "pdf", page } }));
@@ -131,7 +131,7 @@ function directCitationHistory(citationCount = 257) {
   return artifact;
 }
 it.each([false, true])("loads only citation evidence on a direct draft entry without visiting project materials (StrictMode: %s)", async strict => {
-  directCitationHistory();
+  directCitationHistory(257);
   await mount(strict, {}, false);
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
   await waitFor(() => expect(document.querySelectorAll(".wb-research-markdown button.wb-citation")).toHaveLength(257));
@@ -155,29 +155,29 @@ it("leaves transient citation mapping failures as plain text without retry loops
 it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }, { status: 410, code: "forbidden" }])(
   "does not loop automatic citation reads after persistent plain $status $code", async ({ status, code }) => {
     directCitationHistory(); const history = interceptor;
+    const denials: Array<(response: Response) => void> = [];
     interceptor = (path, init) => path.endsWith("/evidence")
-      ? new Promise(resolve => setTimeout(() => resolve(json({ detail: { code } }, status)), 10)) : history?.(path, init);
+      ? new Promise<Response>(resolve => denials.push(resolve)) : history?.(path, init);
+    const deny = async (attempt: number) => {
+      await waitFor(() => expect(denials).toHaveLength(attempt));
+      await act(async () => denials[attempt - 1](json({ detail: { code } }, status)));
+      expect(denials).toHaveLength(attempt);
+    };
     const view = await mount(false, {}, false);
-    await waitFor(() => expect(collectionReads().length).toBeGreaterThan(0));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
-    expect(collectionReads().length).toBe(1);
+    await deny(1);
     expect(screen.getByRole("button", { name: "查看成果" })).toBeTruthy();
     expect(document.querySelector(".wb-research-markdown")?.textContent).toContain("直达成果");
     expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
     // An explicit retry is allowed, but another denial must not restart the loop.
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
-    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2);
+    await deny(2);
     // A real permission identity change allows one new automatic attempt.
     view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ initialSelection: selected,
       session: { ...login, member: { ...login.member, authz_version: 2 } } }} /></MemoryRouter>);
-    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
-    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3);
+    await deny(3);
     interceptor = history;
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+    await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
   },
 );
 it.each(["project", "session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
@@ -219,7 +219,7 @@ it("loads all citation evidence pages once and reuses them across tab visits", a
     ? { items: evidence.slice(0, 1), nextCursor: "second" } : { items: evidence.slice(1), nextCursor: null }) : history?.(path, init);
   await mount(false, {}, false);
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
-  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
   expect(collectionReads()).toHaveLength(2);
   expect(String(collectionReads()[1][0])).toContain("cursor=second");
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
@@ -1747,7 +1747,7 @@ it("does not adopt a different project from an unrelated mismatched URL even wit
     pendingNature: new Map([["s1", { projectId: "p1", sessionId: "s1", manifestId: "m1", payload, snapshot }]]) });
   interceptor = path => path === "/api/agent/sessions/s1" ? json({ ...sessions[0], studyId: "p2", messages: [{ messageId: "private", sessionId: "s1", turnId: "x", role: "assistant", body: "B PRIVATE", sourceRefs: [], createdAt: stamp }], turns: [] }) : undefined;
   render(<StrictMode><MemoryRouter initialEntries={["/research?project=p3&session=s1"]}><NatureRouteHarness store={store} /></MemoryRouter></StrictMode>);
-  await screen.findByText("加载失败，请稍后重试");
+  await screen.findByRole("button", { name: "重新读取对话" });
   expect(input().disabled).toBe(true);
   expect(document.body.textContent).not.toContain("B PRIVATE");
   expect(document.body.textContent).not.toContain("A PRIVATE");

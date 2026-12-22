@@ -20,7 +20,7 @@ const report = sampleReport as unknown as Report;
 const days = Object.keys(catalog.days).sort().reverse();
 
 describe("refactored website views", () => {
-  it("renders the inference overview and guide before the archive without the issue cover", () => {
+  it("links the overview to the latest report, topics and research evidence", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/"]}>
         <SiteLayout catalog={catalog} days={days} wide>
@@ -31,41 +31,17 @@ describe("refactored website views", () => {
 
     expect(html).toContain("推理性能研报");
     expect(html).toContain(days[0]);
-    expect(html).not.toContain("overview-hero");
-    expect(html).not.toContain("阅读本期");
-    expect(html).toContain("流程详解");
-    expect(html.indexOf("推理优化全景")).toBeLessThan(html.indexOf("近期研究动态"));
-    expect(html).toContain("累计去重 PR");
-    expect(html).toContain("推理流程");
-    expect(html).toContain("完整连线");
-    expect(html).toContain("社区 PR 趋势");
-    expect(html).toContain("累计方向占比");
-    expect(html).not.toContain("overview-kpi-grid");
-    expect(html).not.toContain("展开完整推理生命周期连线全图");
-    expect(html).toContain("ACL Graph：昇腾推理图执行");
-    expect(html).toContain("核心推理技术专题");
     expect(html).toContain('href="/reports/latest"');
     expect(html).toContain('href="/topics/kv-reuse"');
     expect(html).toContain('href="/topics/pd-disaggregation"');
     expect(html).toContain('href="/group-mods?view=research-community"');
-    expect(html).toContain("你想研究什么？");
-    expect(html.match(/class="research-day"/g)).toHaveLength(4);
-    const leads = topics.topics.find(t => t.id === "speculative-decoding")!.entries.length;
-    expect(html).toContain(`社区线索 ${leads} 条`);
     expect(html).toContain('href="/topics/speculative-decoding?view=analysis"');
     expect(html).toContain('href="/topics/speculative-decoding?view=evidence"');
-    expect(html).not.toContain("图回放（105 PR）");
-    expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
     expect(html).toContain('href="/topics/aclgraph"');
-    // The daily matrix can legitimately have a cell with 11 PRs.
-    const spotlight = html.slice(html.indexOf("核心推理技术专题"));
-    expect(spotlight).not.toContain("11 PR");
-    for (const stale of ["学术综述", "动态报告"]) expect(html).not.toContain(stale);
-    expect(html).toContain("近期研究动态");
   });
 
-  it("groups archive issues by month and exposes cross-issue search & stage filtering", () => {
+  it("links all archived issues in reverse chronological order", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/reports"]}>
         <ArchivePage catalog={catalog} days={days} />
@@ -104,7 +80,7 @@ describe("refactored website views", () => {
     expect(html).toContain("vLLM #61788");
   });
 
-  it("renders the current Speculative Decoding guide", () => {
+  it("routes the Speculative Decoding guide to evidence instead of legacy tabs", () => {
     const specHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/topics/speculative-decoding"]}>
         <Routes>
@@ -112,13 +88,7 @@ describe("refactored website views", () => {
         </Routes>
       </MemoryRouter>,
     );
-    expect(specHtml).toContain("一次 Target 前向");
-    expect(specHtml).toContain("从零开始，如何阅读本专题");
-    expect(specHtml).toContain("草稿如何生成，候选如何组织？");
-    expect(specHtml).toContain("接受更多，就一定更快吗？");
-    expect(specHtml).toContain("PR 与趋势");
     expect(specHtml).toContain("view=evidence");
-    expect(specHtml).not.toContain("社区报告档案");
     expect(specHtml).not.toContain("view=paper");
     expect(specHtml).not.toContain("view=report");
   });

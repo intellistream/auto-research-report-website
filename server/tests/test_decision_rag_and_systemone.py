@@ -3964,12 +3964,12 @@ def test_m6_stale_multigeneration_completions_cannot_change_current_probe(clock)
     assert breaker.state == "closed"
 
 
-@pytest.mark.parametrize("model", tuple(SYSTEMONE_MODELS))
-@pytest.mark.parametrize("invalid", (-1, True, False, 1.5, 1.0))
+@pytest.mark.parametrize("invalid", (-1, True, 1.5, 1.0))
 @pytest.mark.parametrize("position", ("input", "output"))
-def test_m7_exported_cost_method_rejects_noninteger_or_negative_counts(model, invalid, position):
+def test_cost_rejects_noninteger_or_negative_counts(invalid, position):
+    # The count validation is shared by every pricing tier.
     with pytest.raises(ValueError):
-        SYSTEMONE_MODELS[model].estimate_cost_nusd(
+        SYSTEMONE_MODELS["jev-1.14"].estimate_cost_nusd(
             invalid if position == "input" else 0, invalid if position == "output" else 0
         )
 

@@ -151,7 +151,8 @@ describe("pure command search query filtering", () => {
     problems[0].id = "p 1/&?";
     const original = structuredClone(problems);
     const results = computeCommandSearchResults({ ...inputs, query: "GraphBreak", aclProblems: problems });
-    expect(results.find(row => row.id === "topic-aclgraph-analysis")?.subtitle).toContain("6 大核心问题 · 24 篇论文 · 24 条 PR");
+    const counts = results.find(row => row.id === "topic-aclgraph-analysis")?.subtitle.match(/\d+/g)?.map(Number);
+    expect(counts).toEqual([problems.length, problems.flatMap(p => p.papers).length, problems.flatMap(p => p.prs).length]);
     const result = results.find(row => row.id === "topic-aclgraph-problem-p 1/&?")!;
     expect(result.to).toBe("/topics/aclgraph?view=analysis&problem=p+1%2F%26%3F");
     expect(problems).toEqual(original);

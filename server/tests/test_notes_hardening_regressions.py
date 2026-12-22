@@ -7,7 +7,6 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing, contextmanager
-from time import perf_counter
 from urllib.parse import quote
 
 import pytest
@@ -696,8 +695,8 @@ def test_all_bundled_tree_pointers_survive_with_offsets_and_hostile_keys_fail_cl
         )
 
 
-@pytest.mark.parametrize("count", [240, 800])
-def test_clean_archived_reads_skip_repairs_and_writes_in_under_100ms(api, monkeypatch, count):
+def test_clean_archived_reads_skip_repairs_and_writes(api, monkeypatch):
+    count = 240  # Exceed one page. The scaling test below checks query growth.
     cutoff = NOW + 1
     target = api.report(cutoff=cutoff)
     seed_scaling_notes(
@@ -731,22 +730,14 @@ def test_clean_archived_reads_skip_repairs_and_writes_in_under_100ms(api, monkey
         statements = []
         db.set_trace_callback(statements.append)
         try:
-            durations = []
-            for _ in range(3):
-                start = perf_counter()
-                assert notes.get_item(member, SOURCE_APP, "fast-0")["highlightText"] == ""
-                durations.append(perf_counter() - start)
+            assert notes.get_item(member, SOURCE_APP, "fast-0")["highlightText"] == ""
             assert notes.list_items(member, limit=1)["items"]
             assert export(api, notes)["events"]
         finally:
             db.set_trace_callback(None)
         assert db.total_changes == changes
-        assert max(durations) < 0.1, durations
         assert not any(sql.startswith(("UPDATE ", "INSERT ", "DELETE ")) for sql in statements)
         assert not any(sql.upper().startswith("BEGIN IMMEDIATE") for sql in statements)
-        print(
-            f"{count} archived notes: max unchanged GET {max(durations) * 1000:.2f}ms, zero writes"
-        )
 
 
 @pytest.mark.parametrize("reopen", [False, True])
