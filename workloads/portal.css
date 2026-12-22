@@ -80,7 +80,11 @@ html[data-theme=dark] {
 [data-theme=dark] #view-atlas :is(.task-more, .browse-switch button:not([aria-pressed=true])) {
   color: var(--ink-primary); background: var(--bg-muted); border-color: var(--border-default);
 }
-[data-theme=dark] #view-growth nav a:is([aria-current],.active) { background: var(--brand-soft); }
+[data-theme=dark] #view-growth #fr-nav a:hover { background: var(--brand-soft); }
+[data-theme=dark] #view-growth #fr-nav a[aria-current=page],
+[data-theme=dark] #view-growth #fr-focus button[aria-pressed=true] {
+  background: var(--brand-primary); color: var(--ink-inverse); border-color: transparent;
+}
 [data-theme=dark] .workload-portal select.site-field { background-color: var(--bg-surface); }
 [data-theme=dark] #view-growth summary, [data-theme=dark] .workload-portal footer a { color: var(--brand-primary); }
 [data-theme=dark] #view-atlas :is(.mod-routes p, .mod-routes span, .load-source) { color: var(--ink-secondary); }
