@@ -82,7 +82,7 @@ beforeEach(() => {
       judgments = [...judgments.map(item => ({ ...item, lifecycle: "superseded" as const })), revised]; return json(revised);
     }
     if (path.includes("/judgments/") && method === "DELETE") { judgments = []; return new Response(null, { status: 204 }); }
-    if (path.endsWith("/mechanism-matrix")) return json({ items: path.includes("/p1/") ? researchArtifactsFixture.matrix : [] });
+    if (path.endsWith("/mechanism-matrix")) return json(path.includes("/p1/") ? researchArtifactsFixture.matrix : { projectId: "p2", items: [], nextCursor: null, evidenceSections: {} });
     if (path.endsWith("/research-materials/preview")) return previewResponse(body);
     if (path.endsWith("/confirm-and-start") && method === "POST") { run = { ...run, skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(run, 202); }
     if (path.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
@@ -1782,7 +1782,11 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
 
       fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
-    } else expect(screen.getAllByText(untrustedScientificText).length).toBeGreaterThan(0);
+    } else {
+      const row = document.querySelector(".project-evidence li")!;
+      fireEvent.click(row.querySelector("summary")!);
+      expect(await within(row as HTMLElement).findByText(untrustedScientificText)).toBeTruthy();
+    }
   }
   const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "当前成果" : "项目资料" });
   expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img,a")).toHaveLength(0);
