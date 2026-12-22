@@ -285,13 +285,18 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                         and chunk.cost_nusd is not None
                     ):
                         if not routed:
-                            service.ledger.complete_call(
-                                call["call_id"],
-                                input_tokens=chunk.input_tokens,
-                                output_tokens=chunk.output_tokens,
-                                cached_tokens=chunk.cached_tokens,
-                                cost_nusd=chunk.cost_nusd,
-                            )
+                            # A confirmed receipt must use normal ledger locks. Keep
+                            # reads, model work and memory writes on the optional budget.
+                            from ..agent_storage.optional_work import bounded_work
+
+                            with bounded_work(None):
+                                service.ledger.complete_call(
+                                    call["call_id"],
+                                    input_tokens=chunk.input_tokens,
+                                    output_tokens=chunk.output_tokens,
+                                    cached_tokens=chunk.cached_tokens,
+                                    cost_nusd=chunk.cost_nusd,
+                                )
                         usage = True
             finally:
                 # Closing a cancelled transport shares the same absolute deadline.

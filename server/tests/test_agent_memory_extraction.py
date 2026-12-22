@@ -123,6 +123,25 @@ def test_silent_commits_and_indexes_without_faking_consent(env, session_body):
     assert runtime.ledger.turn(turn["turnId"])["charged_turn"] == 1
 
 
+def test_confirmed_memory_usage_is_finalized_outside_optional_work(env, monkeypatch):
+    from research_workbench.agent_runtime.ledger import AgentLedgerManager
+    from research_workbench.agent_storage.optional_work import deadline
+
+    original = AgentLedgerManager.complete_call
+    receipts = []
+
+    def record(self, call_id, **usage):
+        receipts.append((call_id, deadline.get()))
+        return original(self, call_id, **usage)
+
+    monkeypatch.setattr(AgentLedgerManager, "complete_call", record)
+    runtime, turn, _ = run_turn(env, Extractor())
+    turn_id = turn["turnId"]
+    assert receipts == [(turn_id + ":1", None), (turn_id + ":2", None)]
+    assert runtime.ledger.get_call(turn_id + ":2")["state"] == "completed"
+    assert runtime.ledger.turn(turn_id)["state"] == "settled"
+
+
 @pytest.mark.parametrize(
     "options",
     [
