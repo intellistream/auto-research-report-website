@@ -125,14 +125,28 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
   });
 
 async function checkHomeIntent(browser, base) {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
   try {
     const reports = [];
     page.on("request", request => {
       const path = new URL(request.url()).pathname;
       if (path.endsWith("/report.json")) reports.push(path);
     });
+    await page.addInitScript(() => {
+      new MutationObserver((_, observer) => {
+        const link = document.querySelector("a.engine-explore");
+        if (link) {
+          window.initialLink = link;
+          observer.disconnect();
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
     await page.goto(base + "/", { waitUntil: "networkidle" });
+    assert.deepEqual(errors, []);
+    assert(await page.evaluate(() => window.initialLink === document.querySelector("a.engine-explore")));
+    assert(await page.getByRole("button", { name: "播放推理引擎动画" }).isVisible());
     assert.deepEqual(reports, []);
     const latest = page.locator("main .engine-explore");
     const day = await page.locator("a.research-day").first().evaluate(link => link.pathname.split("/").pop());
