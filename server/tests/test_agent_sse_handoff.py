@@ -719,45 +719,6 @@ def test_terminal_commit_after_stale_running_read_is_not_lost(memory_store, monk
     asyncio.run(check())
 
 
-def test_empty_poll_reuses_worker_before_late_terminal_append(memory_store, monkeypatch):
-    from research_workbench.agent_runtime import context_work
-
-    store, db = memory_store
-    service = stream_service(store, db)
-    calls, committed = [], False
-
-    async def work(worker, state, function, **options):
-        nonlocal committed
-        calls.append(function.__name__)
-        result = function(service, state)
-        if function.__name__ == "authorized" and not committed:
-            committed = True
-            with store.transaction(OWNER) as connection:
-                connection.execute("UPDATE agent_turns SET state='failed'")
-                connection.execute(
-                    "INSERT INTO agent_turn_events VALUES('turn',1,'turn.completed',?)",
-                    (json.dumps(dict(status="failed")),),
-                )
-            state.terminal = True
-        return result
-
-    monkeypatch.setattr(context_work, "context_work", work)
-
-    async def check():
-        state = TurnRuntimeState("turn", OWNER, "session", 1)
-        records = [
-            record
-            async for record in service.streams.stream(state, "connection", 1, asyncio.Event(), 0)
-        ]
-        assert len(records) == 1 and b'"failed"' in records[0]
-        # One empty poll + its fresh lease check, then the terminal poll/frame.
-        # A separate private-state work item would reopen another private pool.
-        assert len(calls) == 4 and calls.count("page_read") == 2
-        assert calls.count("frame_read") == 1
-
-    asyncio.run(check())
-
-
 def test_terminal_append_during_heartbeat_is_drained_before_eof(memory_store, monkeypatch):
     from itertools import chain, repeat
 
@@ -790,3 +751,76 @@ def test_terminal_append_during_heartbeat_is_drained_before_eof(memory_store, mo
             await stream.aclose()
 
     asyncio.run(check())
+
+
+def test_healthy_streams_do_not_require_a_writer_or_revive_expired_leases():
+    from contextlib import closing, nullcontext
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+        db.executescript(
+            "CREATE TABLE wb_agent_stream_leases("
+            "turn_id TEXT,connection_id TEXT,fence INTEGER,lease_until REAL);"
+            "INSERT INTO wb_agent_stream_leases VALUES('turn','client',2,110);"
+        )
+        now = 100
+        writers = 0
+        delay = 0
+
+        @contextmanager
+        def transaction():
+            nonlocal now, writers
+            writers += 1
+            now += delay  # Time elapsed waiting for a contended writer
+            yield db
+
+        store = SimpleNamespace(connection=lambda: nullcontext(db), transaction=transaction)
+        coordinator = StreamCoordinator(
+            SimpleNamespace(control_store=store, clock=lambda: now), heartbeat_seconds=4
+        )
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        for _ in range(100):
+            assert coordinator._lease_current(state, "client", 2, renew=True)
+        assert writers == 0
+        now = 108
+        assert not coordinator._lease_current(state, "client", 1, renew=True)
+        assert not coordinator._lease_current(state, "former", 2, renew=True)
+        assert coordinator._lease_current(state, "client", 2, renew=True)
+        assert writers == 1
+        now = 119
+        assert coordinator._lease_current(state, "client", 2)
+        delay = 2
+        assert not coordinator._lease_current(state, "client", 2, renew=True)
+        assert not coordinator._lease_current(state, "client", 2)
+        assert writers == 2
+
+
+def test_cancelled_connection_cannot_hold_a_slot_or_release_its_successor(monkeypatch):
+    from contextlib import closing, nullcontext
+
+    from research_workbench.agent_runtime import context_work
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)) as db:
+        db.execute(
+            "CREATE TABLE wb_agent_stream_leases(turn_id TEXT,connection_id TEXT,lease_until REAL)"
+        )
+        store = SimpleNamespace(transaction=lambda: nullcontext(db))
+        coordinator = StreamCoordinator(SimpleNamespace(control_store=store))
+        coordinator._reconcile_locked = AsyncMock()
+
+        def prepare(snapshot, auth, last, identity):
+            db.execute("INSERT INTO wb_agent_stream_leases VALUES ('turn',?,42)", (identity,))
+            db.execute("INSERT INTO wb_agent_stream_leases VALUES ('turn','next',84)")
+            raise asyncio.CancelledError
+
+        async def run(worker, state, function, **options):
+            return function(SimpleNamespace(streams=coordinator), state)
+
+        monkeypatch.setattr(context_work, "context_work", run)
+        monkeypatch.setattr(coordinator, "_prepare_connection", prepare)
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(coordinator.connect(state, auth_session_hash="session"))
+        assert db.execute(
+            "SELECT lease_until FROM wb_agent_stream_leases ORDER BY lease_until"
+        ).fetchall() == [(0,), (84,)]
+        assert not state.lock.locked()

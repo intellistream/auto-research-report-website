@@ -2546,6 +2546,7 @@ class AgentRuntimeService:
             self._slots.loop = loop
             self._slots.context = asyncio.Semaphore(2)
             self._slots.index = asyncio.Semaphore(2)
+            self._slots.stream = asyncio.Semaphore(4)
         return self._slots.context
 
     def __init__(
@@ -2670,58 +2671,31 @@ class AgentRuntimeService:
             raise fail("stream_conflict")
 
     async def wait_connected(self, state):
-        # Storage/replay checks below are synchronous, as are many local skills.
-        # Let the SSE task renew its fenced lease before the next checked step.
-        # Yield before authorization, never across a private/control transaction.
-        await asyncio.sleep(0)
-        local = getattr(state, "local_context_turn", False)
+        from .context_work import stream_work
 
-        async def refresh():
-            if local:
-                from .context_work import context_work
+        def refresh(worker, snapshot):
+            worker.authorize_state(snapshot, write=True)
+            return worker.streams.read_execution_lease(snapshot)
 
-                lease = await context_work(
-                    self,
-                    state,
-                    lambda worker, snapshot: worker.streams.refresh_execution_connection(snapshot),
-                    content=False,
-                )
-                self.streams._apply_execution_connection(state, lease)
-            else:
-                self.streams.refresh_execution_connection(state)
-
-        await refresh()
-        while not state.allow_new_side_effects:
+        while True:
             if state.terminal or state.cancelled or state.cancel_event.is_set():
                 raise asyncio.CancelledError
-            if local:
-                from .context_work import context_work
-
-                await context_work(
-                    self,
-                    state,
-                    lambda worker, snapshot: worker.authorize_state(snapshot, write=True),
-                    content=False,
+            lease = await stream_work(self, state, refresh)
+            self.streams._apply_execution_connection(state, lease)
+            if state.allow_new_side_effects:
+                # Recheck private cancellation and lease before each paid or
+                # durable side effect, including on a text-only turn.
+                await stream_work(
+                    self, state, lambda worker, snapshot: worker.check_side_effects(snapshot)
                 )
-            else:
-                self.authorize_state(state, write=True)
+                if state.cancel_event.is_set() or state.cancelled or state.terminal:
+                    raise asyncio.CancelledError
+                return
             await self.reconcile_disconnect_deadline(state.turn_id)
-            await refresh()
             try:
                 await asyncio.wait_for(state.connected.wait(), timeout=self.streams.tick)
             except TimeoutError:
                 pass
-        if local:
-            from .context_work import context_work
-
-            await context_work(
-                self,
-                state,
-                lambda worker, snapshot: worker.check_side_effects(snapshot),
-                content=False,
-            )
-        else:
-            self.check_side_effects(state)
 
     @staticmethod
     def track_sources(state, source_ids, retained_source_ids=()):
@@ -3427,59 +3401,24 @@ class AgentRuntimeService:
             state.task = asyncio.create_task(self._execute(state))
 
     async def _monitor(self, state):
-        while not state.terminal:
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+        from .context_work import stream_work
 
-                try:
-                    await context_work(
-                        self,
-                        state,
-                        lambda worker, snapshot: worker.authorize_state(snapshot, write=True),
-                        content=False,
-                        cancellable=False,
-                    )
-                    await self.reconcile_disconnect_deadline(state.turn_id)
-                except AgentRuntimeError:
-                    state.revoked_event.set()
-                    await self.cancel_turn(state.turn_id)
-                    return
-                await asyncio.sleep(self.streams.tick)
-                continue
+        while not state.terminal:
             try:
-                self.authorize_state(state, write=True)
+                await stream_work(
+                    self,
+                    state,
+                    lambda worker, snapshot: worker.authorize_state(snapshot, write=True),
+                )
+                # Reconciliation already reads private status, cancellation and
+                # the durable lease under their writer locks. Only read them once.
+                await self.reconcile_disconnect_deadline(state.turn_id)
             except AgentRuntimeError:
                 state.revoked_event.set()
                 await self.cancel_turn(state.turn_id)
                 return
-            with self.kb_store.connection(state.owner_user_id) as db:
-                private = db.execute(
-                    "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
-                ).fetchone()
-                meta = self.journal.metadata(db, state.turn_id)
-            if (
-                meta.get("cancelRequested")
-                and private is not None
-                and private[0] not in TERMINAL_STATES
-            ):
-                await self.cancel_turn(state.turn_id)
-                return
-            if private is None or private[0] in TERMINAL_STATES:
-                state.terminal = True
-                state.cancelled = (
-                    private is None
-                    or private[0] == "cancelled"
-                    or bool(meta.get("cancelRequested"))
-                )
-                state.allow_new_side_effects = False
-                state.cancel_event.set()
-                state.thread_cancel_event.set()
-                if state.task is not None and not state.task.done():
-                    state.task.cancel()
-                return
-            self.streams.refresh_execution_connection(state)
-            await self.reconcile_disconnect_deadline(state.turn_id)
-            await asyncio.sleep(self.streams.tick)
+            if not state.terminal:
+                await asyncio.sleep(self.streams.tick)
 
     async def emit(self, state, event_type, payload, *, source_ids=(), retained_source_ids=None):
         first_token_ms = None

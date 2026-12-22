@@ -4,10 +4,10 @@ import asyncio
 import copy
 import json
 import threading
-from contextlib import suppress
 from time import monotonic
 
 from ..agent_storage.user_kb_store import UserKBStore
+from ..blocking import drain_thread
 from ..request_timing import record
 
 
@@ -34,10 +34,21 @@ class _Cancellation:
 
 
 async def context_work(
-    service, state, function, *args, publish=(), content=True, cancellable=True, index=False
+    service,
+    state,
+    function,
+    *args,
+    publish=(),
+    content=True,
+    cancellable=True,
+    index=False,
+    stream=False,
 ):
     # One operation per turn; no mutable turn container is shared with the worker.
     slots = service._context_slots
+    if stream:
+        # A blocked parser or embedding request must not starve lease checks.
+        slots = service._slots.stream
     waiting = monotonic()
     async with service._slots.index if index else slots:
         record("slot_wait_ms", (monotonic() - waiting) * 1000)
@@ -57,7 +68,12 @@ async def context_work(
             }:
                 delattr(snapshot, name)
             elif isinstance(value, (dict, list, set, tuple)):
-                setattr(snapshot, name, copy.deepcopy(value))
+                if stream:
+                    # Transport reads the journal and lease, never in-flight answer
+                    # payloads. Do not copy megabytes of references on every tick.
+                    delattr(snapshot, name)
+                else:
+                    setattr(snapshot, name, copy.deepcopy(value))
             elif isinstance(value, asyncio.Event):
                 event = threading.Event()
                 if value.is_set():
@@ -106,22 +122,11 @@ async def context_work(
                             component.service = None
 
         queued = monotonic()
-        task = asyncio.create_task(asyncio.to_thread(run))
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            snapshot.thread_cancel_event.set()
-            # Keep the slot until the bounded operation actually releases handles.
-            # Repeated cancellation must not cancel the to_thread wrapper:
-            # its completion is our only signal that close_all has returned.
-            while not task.done():
-                with suppress(Exception, asyncio.CancelledError):
-                    await asyncio.shield(task)
-            with suppress(asyncio.CancelledError):
-                task.exception()
-            raise
+        result = await drain_thread(run, on_cancel=snapshot.thread_cancel_event.set)
         if cancellable:
             check_cancelled(state)
+        if stream:
+            return result
         # Publish on the event loop only. Monotone provenance merges preserve
         # sources that other loop tasks may have added during this operation.
         for name in ("source_ids", "excerpt_source_ids", "retained_source_ids"):
@@ -131,3 +136,10 @@ async def context_work(
             if hasattr(snapshot, name):
                 setattr(state, name, getattr(snapshot, name))
         return result
+
+
+async def stream_work(service, state, function, *args):
+    """Run a short storage/transport operation even while a turn is cancelling."""
+    return await context_work(
+        service, state, function, *args, content=False, cancellable=False, stream=True
+    )

@@ -292,6 +292,16 @@ CREATE TABLE note_write_receipts (
 """
 
 
+# These indexes have no on-disk data contract. Install them on both new and
+# existing owner stores, in the same one-time transaction as other migrations.
+_SESSION_INDEXES = {
+    "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
+    "session_messages": "agent_messages(session_id,created_at,message_id)",
+    "session_turns": "agent_turns(session_id,created_at,turn_id)",
+}
+_READ_INDEXES = (*EXPORT_READ_INDEXES, *_SESSION_INDEXES)
+
+
 def _execute_schema(db):
     statement = ""
     for line in KB_DDL.splitlines(keepends=True):
@@ -784,11 +794,11 @@ class UserKBConnectionPool:
                         == len(migrations)
                         and db.execute(
                             "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ("
-                            + ",".join("?" for _ in EXPORT_READ_INDEXES)
+                            + ",".join("?" for _ in _READ_INDEXES)
                             + ")",
-                            EXPORT_READ_INDEXES,
+                            _READ_INDEXES,
                         ).fetchone()[0]
-                        == len(EXPORT_READ_INDEXES)
+                        == len(_READ_INDEXES)
                     )
                     # Reopening an initialized owner is a read, including while
                     # another pool/process holds a reserved WAL writer lock.
@@ -832,6 +842,8 @@ class UserKBConnectionPool:
                                 )
 
                                 install_local_files(db)
+                                for name, spec in _SESSION_INDEXES.items():
+                                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
                                 db.commit()
                             except BaseException:
                                 db.rollback()
