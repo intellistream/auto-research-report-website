@@ -25,7 +25,6 @@ if __name__ == "__main__":
         encode(
             {
                 "seed": reader.seed,
-                "topics": reader.topics,
                 "observations": reader.entries,
                 "chapters": reader.chapters,
             }

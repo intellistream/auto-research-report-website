@@ -71,7 +71,16 @@ def fixture():
 def reader(tmp_path):
     root = tmp_path / "web"
     files = fixture()
-    config = dict(labels={"decode": "D", "prefill": "P"}, related=[])
+    config = dict(
+        labels={"decode": "D", "prefill": "P"},
+        related=[],
+        terms={
+            "directory": {"a": "bidkv reference 抢占", "b": "bidkv"},
+            "pr": {"card:p4/pr": "proof #77241"},
+            "topic": {"acl:graph": "proof background"},
+            "mod": {"mod:v": "proof #77241"},
+        },
+    )
     seed = ReaderIndex(files.__getitem__, **config).seed
     files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
     files["reader/config.json"] = encode(config)
@@ -127,6 +136,25 @@ def test_initial_response_is_public_escaped_and_revalidates(reader):
     assert cached.headers["etag"] == fresh.headers["etag"]
     segment = client.get("/", headers={"Range": "bytes=4-7", "Accept-Encoding": "identity"})
     assert segment.status_code == 206 and segment.content == html.content[4:8]
+
+
+def test_command_uses_scoped_ids_keeps_evidence_server_side_and_preserves_multiword_search(reader):
+    client, seed, _, _ = reader
+
+    def command(category, query):
+        response = client.post(
+            "/api/reader/query",
+            json=dict(kind="command", category=category, key=seed["key"], query=query),
+        )
+        assert response.status_code == 200 and "reference" not in response.text
+        return response.json()
+
+    assert command("directory", "抢占 ＢＩＤＫＶ") == dict(matches=["a"], entries=[])
+    assert command("topic", "PROOF") == dict(matches=["acl:graph", "card:p4/pr"], entries=[])
+    assert command("mod", "#77241") == dict(matches=["mod:v"], entries=[])
+    assert command("pr", "#77241") == dict(matches=["card:p4/pr"], entries=[])
+    assert command("topic", "bidkv") == dict(matches=[], entries=[])
+    assert "terms" not in seed
 
 
 def test_bounded_reads_keep_aliases_and_select_current_observation(reader):

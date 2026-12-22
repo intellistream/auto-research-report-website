@@ -143,6 +143,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     assert.deepEqual(errors, []);
 
     await checkWorkloadNavigation(browser, base);
+    await checkCommandSearch(browser, base);
   });
 
 async function checkArchiveIntent(page, requests) {
@@ -166,6 +167,52 @@ async function checkArchiveIntent(page, requests) {
   await page.locator("[data-report-pointer]:visible").first().waitFor();
   assert.equal(new URL(page.url()).pathname, "/reports/" + day);
   assert.deepEqual(reports(), [path]);
+}
+
+async function checkCommandSearch(browser, base) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [], transfers = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const delayed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    await page.route("**/api/reader/query", async route => {
+      if (route.request().postDataJSON().query !== "#63483") return route.continue();
+      const response = await route.fetch();
+      delayed.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    page.on("response", response => transfers.push(new URL(response.url()).pathname));
+    await page.keyboard.press("Control+k");
+    const input = page.locator(".cmd-input-row input");
+    const modal = page.locator(".cmd-dialog");
+    await modal.getByRole("tab").last().click();
+    const old = page.waitForRequest(request => request.url().endsWith("/api/reader/query")
+      && request.postDataJSON().query === "#63483");
+    await input.fill("#63483");
+    await old;
+    await delayed.promise;
+    const replacement = page.waitForResponse(response => response.url().endsWith("/api/reader/query")
+      && response.request().postDataJSON().query === "ＢｉｄＫＶ");
+    await input.fill("ＢｉｄＫＶ");
+    const reply = await replacement;
+    assert.deepEqual((await reply.json()).matches, ["mod:bidkv"]);
+    assert.equal(await reply.request().headerValue("cookie"), null);
+    await modal.getByRole("option").first().waitFor();
+    release.resolve();
+    await page.waitForLoadState("networkidle");
+    assert(!transfers.some(url => /\/(?:flow-index|topics|terms|observations)\.json$|\/group-research\//.test(url)));
+    await input.press("Enter");
+    await page.waitForURL(url => url.pathname === "/group-mods" && url.searchParams.get("researchMod") === "bidkv");
+    await page.locator(".gm-profile").waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    release.resolve();
+    await page.close();
+  }
 }
 
 async function checkWorkloadNavigation(browser, base) {

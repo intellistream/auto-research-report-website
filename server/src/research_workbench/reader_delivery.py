@@ -208,7 +208,8 @@ class ReaderTemplate:
 class ReaderQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     key: str = Field(pattern=r"^[a-f0-9]{64}$")
-    kind: Literal["command", "archive", "evidence", "page", "topics", "topic"]
+    kind: Literal["command", "archive", "evidence", "page", "topic"]
+    category: Literal["all", "topic", "pr", "mod", "directory"] = "all"
     id: str = Field(default="", pattern=r"^[a-z0-9][a-z0-9-]{0,127}$")
     query: str = Field(default="", max_length=512)
     source: str = Field(default="", max_length=128)
@@ -225,7 +226,7 @@ class ReaderQuery(BaseModel):
     def execute(self, index):
         needle = self.query.strip()
         if self.kind == "command":
-            return index.command(needle, min(self.limit, 40))
+            return index.command(needle, min(self.limit, 40), self.category)
         if self.kind == "evidence":
             return index.evidence(
                 start=self.start,
@@ -246,8 +247,6 @@ class ReaderQuery(BaseModel):
                 offset=self.offset,
                 limit=self.limit,
             )
-        if self.kind == "topics":
-            return dict(schemaVersion=index.topic_schema, topics=index.topics)
         if self.kind == "topic":
             topic = index.topic_by_id.get(self.id)
             return dict(schemaVersion=index.topic_schema, topics=[topic] if topic else [])

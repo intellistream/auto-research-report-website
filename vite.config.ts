@@ -1,5 +1,6 @@
 import { readerPublication } from "./scripts/reader-publication";
 import { readerRenderer } from "./scripts/reader-renderer";
+import { compileCommands } from "./src/features/reader/command-builder";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
@@ -153,6 +154,25 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const localReports = mode === "docx" && command === "serve" && !isPreview;
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
   const env = loadEnv(mode, ".", "");
+  const modIndex = resolve("public/group-research/index.json");
+  const loadCommands = () => compileCommands(JSON.parse(readFileSync(modIndex, "utf8")).modSearchIndex);
+  let commands = loadCommands();
+  const commandData: Plugin = {
+    name: "command-catalog",
+    resolveId(id) {
+      if (id === "virtual:command-catalog" || id === "virtual:preview-terms") return "\0" + id;
+    },
+    handleHotUpdate({ file }) {
+      if (file === modIndex) commands = loadCommands();
+    },
+    load(id) {
+      if (id !== "\0virtual:command-catalog" && id !== "\0virtual:preview-terms") return;
+      this.addWatchFile(modIndex);
+      const projection = id === "\0virtual:command-catalog"
+        ? commands.catalog : command === "build" ? undefined : commands.terms;
+      return "export default " + JSON.stringify(projection) + ";";
+    },
+  };
   const researchProxy = env.RESEARCH_API_PROXY
     ? Object.fromEntries(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]
       .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: false }]))
@@ -164,7 +184,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), readerPublication(env.VITE_WORKBENCH_MODE === "enabled"
+    plugins: [react(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
       ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules(), groupValidator])
       : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {

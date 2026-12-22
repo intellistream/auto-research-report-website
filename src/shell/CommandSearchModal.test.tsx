@@ -9,7 +9,8 @@ import type { TopicIndex } from "../pages/TopicPages";
 import type { Catalog } from "../pages/report-preview-data";
 import { makeAclGraphProblems } from "../pages/aclgraph-analysis.fixtures";
 import { DISTRIBUTED_PARALLEL_PROBLEMS } from "../pages/distributed-parallel";
-import CommandSearchModal, { computeCommandSearchResults } from "./CommandSearchModal";
+import CommandSearchModal from "./CommandSearchModal";
+import { computeCommandSearchResults } from "./command-search.fixtures";
 
 const request = vi.hoisted(() => ({ topics: undefined as unknown, paths: [] as (string | undefined)[] }));
 vi.mock("../pages/report-preview-data", async importOriginal => {
@@ -19,7 +20,6 @@ vi.mock("../pages/report-preview-data", async importOriginal => {
     return path === "topics.json" && request.topics ? { path, data: request.topics } : undefined;
   } };
 });
-vi.mock("../features/group-mods/full-mod-search", () => ({ useFullModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
 
 const fixtureProblems = makeAclGraphProblems();
 const topics = (actualIndex as unknown as TopicIndex).topics;

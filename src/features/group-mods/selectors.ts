@@ -1,4 +1,4 @@
-import type { Bundle, Mod, ModSearch, Question, Relation, Source } from "./types";
+import type { Bundle, Mod, Question, Relation, Source } from "./types";
 import { inferenceStageNames, modStageView, isInferenceStage, legacyStageLabels, hasLegacyStage } from "./stages";
 
 export const kindLabels:Record<string,string>={runtime_mod:"运行时 MOD",connector_mod:"连接器 MOD",tool_mod:"工具 MOD"};
@@ -7,11 +7,6 @@ export const relationStateLabels:Record<string,string>={supported:"有依据对�
 export const questionKinds:Record<string,string>={evidence_gap:"证据缺口",validation_question:"条件验证",research_candidate:"研究候选"};
 export const normalize=(s:string)=>s.normalize("NFKC").trim().toLocaleLowerCase();
 
-export function searchMods(rows:ModSearch[],query:string) {
- const canonical = (value: string) => normalize(value).replaceAll("投机解码", "推测解码");
- const q=canonical(query);
- return rows.filter(m=>canonical([m.displayName,m.eligibilityLabel,...m.aliases,m.problemSummary,...m.maintainerNames,...(m.relatedWorks||[])].join(" ")).includes(q));
-}
 export function relationState(bundle:Bundle,modId:string) {
  const rows=bundle.payload.relations.filter(r=>r.modId===modId);
  const active=rows.filter(r=>r.reviewStatus==="supported"||r.reviewStatus==="candidate");

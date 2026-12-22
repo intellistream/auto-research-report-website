@@ -69,6 +69,10 @@ export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
 
 const normalized = normalizeTerms;
 
+export function researchSearchText(atlas: ResearchAtlas, mod: ResearchMod, comparisonText?: (id: string) => string) {
+  return normalized([mod.id, mod.displayName, mod.englishName, mod.classification, atlas.categories.find(c => c.id === mod.classification)?.name, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
+}
+
 export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams, comparisonText?: (id: string) => string) {
   const stage = researchStage(query);
   const team = query.get("team");
@@ -81,7 +85,7 @@ export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams,
     if (category && mod.classification !== category) return false;
     if (status && mod.registryStatus !== status) return false;
     if (!words.length) return true;
-    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, atlas.categories.find(c => c.id === mod.classification)?.name, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
+    const text = researchSearchText(atlas, mod, comparisonText);
     return words.every(word => text.includes(word));
   });
 }

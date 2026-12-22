@@ -1,5 +1,15 @@
 /// <reference types="vite/client" />
 
+declare module "virtual:command-catalog" {
+  const catalog: import("./features/reader/command-builder").CommandCatalog;
+  export default catalog;
+}
+
+declare module "virtual:preview-terms" {
+  const terms: import("./features/reader/command-terms").CommandTerms | undefined;
+  export default terms;
+}
+
 declare module "virtual:workload-directory" {
   const data: ReturnType<typeof import("../scripts/workload-modules").projectDirectory>;
   export default data;

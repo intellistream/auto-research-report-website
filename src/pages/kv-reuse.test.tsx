@@ -6,7 +6,7 @@ import index from "../../public/word-reports/topics.json";
 import modIndex from "../../public/group-research/index.json";
 import TopicPages, { type TopicIndex } from "./TopicPages";
 import { KV_PROBLEMS } from "./kv-reuse";
-import { computeCommandSearchResults } from "../shell/CommandSearchModal";
+import { computeCommandSearchResults } from "../shell/command-search.fixtures";
 
 function open(path: string) {
   render(<MemoryRouter initialEntries={[path]}><Routes>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { IndexedPR } from "../../pages/InferenceMap";
 import type { IndexedChapter } from "../../pages/chapter-intros";
 import type { TopicIndex } from "../../pages/TopicPages";
+import type { CommandScope } from "./command-terms";
 import { useJson } from "../../pages/report-preview-data";
 import { publicResource } from "./public-resource";
 import { publication, revalidateReader, usePublication } from "./snapshot";
@@ -10,14 +11,13 @@ export type Scope = { source?: string; start?: string; end?: string; stage?: str
 export type ReaderQuery = (
   | { kind: "evidence"; scope: Scope; query: string; offset: number; limit: number }
   | { kind: "archive"; repo: string; stage: string; month: string; query: string; offset: number; limit: number }
-  | { kind: "command"; query: string; limit: number }
-  | { kind: "topics" }
+  | { kind: "command"; category: CommandScope; query: string; limit: number }
   | { kind: "topic"; id: string }
   | { kind: "page"; route: string }
 );
 export type Evidence = { entries: IndexedPR[]; total: number; chapter?: Omit<IndexedChapter, "workIds"> };
 export type Archive = { entries: IndexedPR[]; total: number; totals: Record<string, number> };
-type Results = { evidence: Evidence; archive: Archive; command: { entries: IndexedPR[] }; topics: TopicIndex; topic: TopicIndex; page: { version?: string } };
+type Results = { evidence: Evidence; archive: Archive; command: { entries: IndexedPR[]; matches: string[] }; topic: TopicIndex; page: { version?: string } };
 type Result<Q extends ReaderQuery> = Results[Q["kind"]];
 
 export async function queryReader<Q extends ReaderQuery>(query: Q, signal: AbortSignal, key = publication()?.seed.key): Promise<Result<Q>> {

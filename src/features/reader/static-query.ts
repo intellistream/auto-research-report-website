@@ -8,6 +8,7 @@ import type { Publication } from "./snapshot";
 import type { ReaderQuery } from "./query";
 import { publicJson, publicResource } from "./public-resource";
 import { matchCommandPR } from "./search";
+import { matchTerms, type CommandTerms } from "./command-terms";
 
 export async function offline(reader: Publication, query: ReaderQuery, signal: AbortSignal) {
   const base = import.meta.env.BASE_URL;
@@ -17,19 +18,24 @@ export async function offline(reader: Publication, query: ReaderQuery, signal: A
     const pages = await read<Record<string, string>>("feedback-pages/index.json");
     return { version: Object.hasOwn(pages, query.route) ? pages[query.route] : undefined };
   }
-  if (query.kind === "topics") return { topics: await read(folder + "topics.json") };
   if (query.kind === "topic") return read("word-reports/topic-index/" + reader.seed.topicBatch + "/" + query.id + ".json");
-  const rows = await read<IndexedPR[]>(folder + "observations.json");
   const text = normalizeTerms(query.query.trim()).replace(/^#\s*/, "");
   if (query.kind === "command") {
+    const [terms, rows] = await Promise.all([
+      query.query.trim() ? read<CommandTerms>(folder + "terms.json") : undefined,
+      query.category === "all" || query.category === "pr" ? read<IndexedPR[]>(folder + "observations.json") : undefined,
+    ]);
+    const matches = terms ? matchTerms(terms, query.query, query.category) : [];
+    if (!rows) return { matches, entries: [] };
     const aliases = new Map<string, IndexedPR[]>();
     for (const row of rows) {
       const group = aliases.get(row.workId);
       if (group) group.push(row);
       else aliases.set(row.workId, [row]);
     }
-    return { entries: uniquePRs(rows).filter(e => matchCommandPR(e, query.query, aliases.get(e.workId))).slice(0, Math.min(40, query.limit)) };
+    return { matches, entries: uniquePRs(rows).filter(e => matchCommandPR(e, text, aliases.get(e.workId))).slice(0, Math.min(40, query.limit)) };
   }
+  const rows = await read<IndexedPR[]>(folder + "observations.json");
   const { offset, limit } = query;
   if (query.kind === "evidence") {
     const { day, start, end, source, stage } = query.scope;
