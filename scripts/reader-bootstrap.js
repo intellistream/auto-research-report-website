@@ -13,13 +13,22 @@ function startReader(routes) {
     history.replaceState(history.state, "", next);
     return true;
   }
-  if (upgradeLink() && (location.pathname !== "/" || location.search)) {
+  const upgraded = upgradeLink();
+  if (location.pathname === "/index.html" || /^\/(?:reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?|topics|research|group-mods|workloads)\/$/.test(location.pathname)) {
+    const page = location.pathname === "/index.html" ? "/" : location.pathname.slice(0, -1);
+    history.replaceState(history.state, "", page + location.search + location.hash);
+  }
+  if (upgraded && (location.pathname !== "/" || location.search)) {
     root.setAttribute("data-route-changed", "");
   }
   addEventListener("hashchange", () => {
     if (upgradeLink()) dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
   });
   const path = location.pathname.replace(/\/$/, "") || "/";
+  // Don't let non-critical module imports sit ahead of the two private
+  // reads on connections with only a few available requests.
+  readOnce("readerSession", "/api/session");
+  if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
   const route = path.startsWith("/reports/") ? "daily"
     : path.startsWith("/topics/") ? path
     : path.startsWith("/workloads/growth/") ? "/workloads/growth"
@@ -30,9 +39,10 @@ function startReader(routes) {
   // HTTP delivery, stylesheet parsing and module fetches start before React.
   for (const asset of routes[route] || []) {
     const link = document.createElement("link");
-    // Fetch early, but apply route styles after the shared shell. The router
-    // owns load/error handling when a path has no pre-rendered document.
+    // A rendered page carries its exact styles. A shell or a hash upgrade
+    // needs the new route's styles alongside its code.
     const style = asset.endsWith(".css");
+    if (style && root.dataset.renderedPath === path) continue;
     link.rel = style ? "preload" : "modulepreload";
     if (style) link.as = "style";
     link.crossOrigin = "anonymous";
@@ -62,6 +72,4 @@ function startReader(routes) {
     window[key] = take;
     addEventListener("pagehide", discard, { once: true });
   }
-  readOnce("readerSession", "/api/session");
-  if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
 }

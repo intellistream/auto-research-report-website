@@ -47,9 +47,13 @@ export function readerPublication(renderer?: () => Promise<string>): Plugin {
             'startReader(JSON.parse(document.getElementById("reader-routes").textContent));',
           ].join("\n");
           if (/<\/script/i.test(bootstrap)) throw Error("Unsafe bootstrap content");
-          html = html.replace(/<script src="\/theme-init\.js"\s*><\/script>/,
-            () => '<script type="application/json" id="reader-routes">' + routes + '</script>\n' +
-              '<script id="reader-start">' + bootstrap + '</script>');
+          // Discover the common runtime before queuing route assets. The module
+          // executes only after parsing. Keep the theme ahead of the first CSS.
+          html = html.replace(/<script src="\/theme-init\.js"\s*><\/script>/, "")
+            .replace('<link rel="stylesheet" data-site-style', marker =>
+              '<script type="application/json" id="reader-routes">' + routes + '</script>\n' +
+              '<script id="reader-start">' + bootstrap + '</script>\n' + marker);
+          if (!html.includes('id="reader-start"')) throw Error("Missing reader bootstrap");
         }
         return html.replace("</head>", '<script type="application/json" id="reader-seed">' + seed + '</script>\n</head>');
       },

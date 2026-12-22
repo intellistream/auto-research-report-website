@@ -1,3 +1,5 @@
+import { appendJsonPointer } from "./workbench-json-pointer";
+
 /** Pure report projections. Render canonicalText/runs as React text, never markup.
  * Selectable DOM elements must use the pointer and text in blocksByPointer.
  * Join runs without separators; citation chips belong in data-selection-ignore.
@@ -175,21 +177,6 @@ export interface StructuredReportParseOptions {
   reportVersion?: string;
 }
 export type StructuredReportParseResult = { ok: true; report: StructuredReportDocument } | { ok: false; error: string };
-
-export function escapeJsonPointerToken(token: string | number): string {
-  return String(token).replace(/~/g, "~0").replace(/\//g, "~1");
-}
-export function isValidJsonPointer(pointer: string): boolean {
-  return typeof pointer === "string" && (pointer === "" || pointer.startsWith("/")) && !/~(?:[^01]|$)/.test(pointer);
-}
-export function appendJsonPointer(base: string, token: string | number): string {
-  if (!isValidJsonPointer(base)) throw new TypeError("Invalid JSON Pointer");
-  return `${base}/${escapeJsonPointerToken(token)}`;
-}
-export function decodeJsonPointer(pointer: string): string[] {
-  if (!isValidJsonPointer(pointer)) throw new TypeError("Invalid JSON Pointer");
-  return pointer === "" ? [] : pointer.slice(1).split("/").map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
-}
 
 export function sanitizeHttpUrl(value: unknown): string | null {
   if (typeof value !== "string" || !/^https?:\/\//i.test(value) || /[\s\u0000-\u001f\u007f-\u009f\\]/u.test(value)) return null;

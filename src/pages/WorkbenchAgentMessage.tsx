@@ -1,17 +1,11 @@
 import { WorkbenchAnswerMarkdown, markdownGroups } from "./WorkbenchAnswerMarkdown";
 import { isSafeHttpUrl } from "../shell/safe-http-url";
-export { isSafeHttpUrl } from "../shell/safe-http-url";
 import { agentCitationIdentity } from "./workbench-agent-paragraphs";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import type { AgentCitation, AgentMessage, AgentParagraph, StructuredReferenceChip } from "./workbench-agent-contracts";
 import { Link } from "react-router-dom";
 import { publicSelectionPath } from "./public-content-source";
-import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
-
-export function AgentSkillBadge({ skill }: { skill: unknown }) {
-  const name = normalizeRequestedSkill(skill);
-  return name ? <span className="wb-agent-message-skill" data-kind="skill" data-skill={name} aria-label={`技能：${AGENT_SKILL_LABELS[name]}`}>@{AGENT_SKILL_LABELS[name]}</span> : null;
-}
+import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 
 function publicReferencePath(reference: StructuredReferenceChip): string | undefined {
   if (reference.kind !== "public_selection" || !reference.dailyReportId || !reference.anchor) return;

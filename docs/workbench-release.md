@@ -192,6 +192,19 @@ schema candidate to the real entry under the earlier login-only update approval.
 
 ## Reader publication and rollback
 
+To keep a tab opened before cutover usable, add up to two
+`--retain /absolute/path/to/previous/web receipt-sha256` arguments to
+`build-workbench.mjs`, newest first. Pin the SHA-256 of each
+`workbench-release.json` from the verified release inventory. Use the real
+directory inside the corresponding release. The build imports only its own
+hashed application assets and legacy workload inputs, verifies the individual
+digests and re-seals them with the new build. Conflicting immutable bytes,
+links and import budgets over 256 MiB abort the build. Assets inherited from
+earlier releases expire automatically. Never copy HTML, live articles, API
+responses, service configuration or runtime state across releases this way.
+Before switching, load a lazy route from an old tab with its module cache
+disabled. Check both its bytes and the active client's startup.
+
 The main build embeds the public catalog projection, a content-hashed startup
 script and a sealed renderer. Static Pages uses the same compiler with separate,
 on-demand data shards. Both builds need Python 3.11+ (standard library only).

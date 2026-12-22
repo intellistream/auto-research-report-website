@@ -30,8 +30,11 @@ const sharedCssPreload: Plugin = {
     if (!code.includes(lookup) || !css.test(code)) {
       this.error("Vite preload helper changed. Recheck shared CSS loading and run the topic recovery tests.");
     }
+    // The workbench serves the current page's exact styles inline. Subsequent
+    // dynamic imports must reuse them as they would a loaded stylesheet.
     return code
-      .replace(lookup, "if (dep in seen) return seen[dep];")
+      .replace(lookup, `if (dep in seen) return seen[dep];
+        if (dep.endsWith(".css") && document.querySelector('style[data-site-href="' + dep + '"]')) return;`)
       .replace(css, "if (isCss) { return seen[dep] = new Promise(");
   },
 };
@@ -164,11 +167,17 @@ export default defineConfig(({ mode, command, isPreview }) => {
     plugins: [react(), readerPublication(env.VITE_WORKBENCH_MODE === "enabled"
       ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true)])
       : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
-    build: { rollupOptions: {
+    build: { modulePreload: { polyfill: false }, rollupOptions: {
       input: { workbench: "index.html", workloads: "workloads/index.html" },
       output: {
+        onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (id.includes("/lucide-react/dist/esm/")) return "icons";
+          // The account contracts, codecs and clients are used together.
+          // Leave the retention model independent for the archive.
+          if (/\/src\/pages\/workbench-(?:agent-(?:api|contracts|paragraphs|skills)|local-files-(?:api|types)|notes-api|selection-prompts)\.ts$/.test(id)) {
+            return "workspace-client";
+          }
         },
       },
     } },

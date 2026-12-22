@@ -8,14 +8,12 @@ import {
   type ReportTextRun,
   type StructuredReportDocument,
 } from "./workbench-report-model";
+import { decodeReportSelectionAnchor, type HighlightColor, type HighlightSelector } from "./workbench-text-anchors";
 import {
   captureDomSelection,
-  decodeReportSelectionAnchor,
   resolveHighlightInBlock,
   WorkbenchReportSelection,
   type CapturedReportSelection,
-  type HighlightColor,
-  type HighlightSelector,
 } from "./WorkbenchReportSelection";
 import "./workbench-reader.css";
 import { reportDisplayReplacements, reportDisplayTitle, reportLabel } from "./workbench-report-presentation";

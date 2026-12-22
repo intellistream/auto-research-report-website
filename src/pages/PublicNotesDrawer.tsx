@@ -89,10 +89,10 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   // the client in a ref so callbacks stay stable and effects do not re-subscribe.
   const apiRef = useRef<WorkbenchNotesApi | null>(null);
   apiRef.current = state ? new WorkbenchNotesApi(state.api) : null;
-  const login = import.meta.env.VITE_WORKBENCH_MODE === "enabled"
+  const [open, setOpen] = useState(false);
+  const login = !open || session ? null : enabled
     ? readerLink(loginRouteFor(currentReaderPath()))
     : workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-  const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PrivateNoteItem[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [quota, setQuota] = useState<import("./workbench-agent-contracts").NoteQuota>();
@@ -411,7 +411,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
         </ConfirmDialog>}
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
-          <div className="public-notes-signin">
+          open && <div className="public-notes-signin">
             {login ? <a href={login}>登录并返回此处</a> : <p>登录暂不可用</p>}
           </div>
         ) : editor ? (

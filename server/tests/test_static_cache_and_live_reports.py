@@ -319,6 +319,44 @@ def test_exact_cache_tiers(tmp_path, name, tier):
     security_headers(response)
 
 
+def test_sealed_startup_assets_keep_their_own_bytes_ranges_and_validators(tmp_path):
+    script = "assets/app-AbCd1234.js"
+    original = b"const sample = '123';" * 100
+    web_build(tmp_path, {script: original}, compressed=[script])
+    with static_client(tmp_path) as client:
+        url = "/" + script
+        identity = {"Accept-Encoding": "identity"}
+        first = client.get(url, headers=identity)
+        # The release directory is normally read-only. Even a same-size path
+        # replacement after verification must not poison an immutable URL.
+        write(tmp_path, script, b"x" * len(original))
+        (tmp_path / f"encoded/{script}.gz").unlink()
+        second = client.get(url, headers={"Accept-Encoding": "gzip"})
+        assert first.content == second.content == original
+        assert first.headers["etag"] != second.headers["etag"]
+        partial = client.get(url, headers={**identity, "Range": "bytes=1-6"})
+        assert partial.status_code == 206 and partial.content == original[1:7]
+        assert (
+            client.get(
+                url, headers={**identity, "If-None-Match": first.headers["etag"]}
+            ).status_code
+            == 304
+        )
+
+
+def test_startup_budget_honors_wire_size_and_overflow_uses_the_file(tmp_path, monkeypatch):
+    name = "assets/entry-AbCd1234.js"
+    original = b"const test = 1;" * 200
+    files = web_build(tmp_path, {name: original}, compressed=[name])
+    monkeypatch.setattr("research_workbench.web.ASSET_MEMORY", len(files[f"encoded/{name}.gz"]))
+    with static_client(tmp_path) as client:
+        url = "/" + name
+        assert client.get(url, headers={"Accept-Encoding": "identity"}).content == original
+        (tmp_path / name).unlink()
+        assert client.get(url, headers={"Accept-Encoding": "identity"}).status_code == 404
+        assert client.get(url, headers={"Accept-Encoding": "gzip"}).content == original
+
+
 def test_attested_immutable_set_is_exact(tmp_path):
     web_build(
         tmp_path,

@@ -14,7 +14,6 @@ import "./workbench-research-artifacts.css";
 import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
-export { renderSafeSkillMarkdown };
 
 const workflows = {
   paper_reading: ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"],
