@@ -88,9 +88,10 @@ async function checkReaderNotes(page, base) {
     assert(!pages[0].has("includeOtherVersions"));
     const tab = page.locator('[aria-controls="public-notes-drawer"]');
     const drawer = page.locator("#public-notes-drawer");
+    const listing = page.waitForResponse(response => new URL(response.url()).pathname === "/api/notes/v1/items");
     await tab.click();
-    await drawer.locator(".public-notes-empty").first().waitFor();
-    await page.waitForLoadState("networkidle");
+    assert((await listing).ok());
+    await drawer.locator(".public-notes-list").waitFor({ state: "attached" });
     assert.equal(pages.length, 2);
     assert.equal(pages[1].get("dailyReportId"), identity);
     assert.equal(pages[1].get("includeOtherVersions"), "true");
