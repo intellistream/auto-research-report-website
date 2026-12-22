@@ -53,6 +53,16 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
   retryMissing(fileId: string, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}/retry`, { method: "POST", body: { retryMissing: true }, signal, parse: wrappedFile }); }
   remove(fileId: string, signal?: AbortSignal): Promise<{ fileId: string; state: "deleted" }> { return this.request(path(fileId), { method: "DELETE", signal }); }
   content(fileId: string, context: LocalFileContext, params: { parseVersion?: string; page?: number; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileContent> { return this.request(`${path(fileId)}/content${agentQuery({ ...context, ...params })}`, { signal }); }
+  textPosition(fileId: string, sessionId: string, parseVersion: string, start: number, end: number, signal: AbortSignal): Promise<LocalFileSegment> {
+    return this.request(`${path(fileId)}/text-position${agentQuery({ sessionId, parseVersion, start, end })}`, { signal, parse: result => {
+      if (!agentObject(result) || !agentObject(result.segment)) throw new Error("Invalid text position");
+      const row = result.segment;
+      if (row.fileId !== fileId || row.parseVersion !== parseVersion || typeof row.locationId !== "string" || !row.locationId
+        || row.representation !== "native" || typeof row.text !== "string" || !agentObject(row.location) || row.location.kind !== "text")
+        throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+      return row as unknown as LocalFileSegment;
+    } });
+  }
   location(anchor: LocalFileAnchor, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileSegment> { return this.request(`${path(anchor.fileId)}/locations/${agentPathId(anchor.locationId)}${agentQuery(context)}`, { signal, parse: value => {
       if (!agentObject(value) || !agentObject(value.segment) || value.segment.fileId !== anchor.fileId || value.segment.parseVersion !== anchor.parseVersion || value.segment.locationId !== anchor.locationId || typeof value.segment.text !== "string") throw new AgentApiError("原位置不可用，请核对解析版本。", "location_unavailable", 409);
       return value.segment as unknown as LocalFileSegment;

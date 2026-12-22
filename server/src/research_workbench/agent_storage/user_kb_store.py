@@ -305,6 +305,7 @@ _LOOKUP_INDEXES = {
     "session_messages": "agent_messages(session_id,created_at,message_id)",
     "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
     "session_turns": "agent_turns(session_id,created_at,turn_id)",
+    "txt_end_offsets": "local_file_locations(file_id,parse_version,json_extract(location_json,'$.originalEnd')) WHERE page_number IS NULL",
     "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
 }
 _READ_INDEXES = (*EXPORT_READ_INDEXES, *_LOOKUP_INDEXES)

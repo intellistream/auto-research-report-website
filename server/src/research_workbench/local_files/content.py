@@ -53,3 +53,52 @@ def pdf_segments(db, file, version, page, limit, offset):
         limit=limit,
         offset=offset,
     )
+
+
+def text_position(db, fid, version, start, end, original):
+    """Resolve the first overlapping native paragraph, without sending the index."""
+    row = db.execute(
+        """SELECT location_id, json_extract(location_json,'$.originalStart') AS first
+            FROM local_file_locations WHERE file_id=? AND parse_version=?
+              AND page_number IS NULL AND json_extract(location_json,'$.originalEnd')>?
+            ORDER BY json_extract(location_json,'$.originalEnd') LIMIT 1""",
+        (fid, version, start),
+    ).fetchone()
+    if row is not None:
+        if row["first"] >= end:
+            raise fail("location_unavailable")
+        return segment(
+            db.execute(
+                "SELECT * FROM local_file_locations_read WHERE location_id=?", (row["location_id"],)
+            ).fetchone()
+        )
+    # Existing immutable publications predate absolute offsets. Match their
+    # stored excerpts in order on demand, never reparse or change their IDs.
+    head = db.execute(
+        "SELECT json_extract(location_json,'$.originalEnd') FROM local_file_locations "
+        "WHERE file_id=? AND parse_version=? AND ordinal=0",
+        (fid, version),
+    ).fetchone()
+    if head is not None and head[0] is None:
+        from .errors import ParseError
+        from .parsing import text_ranges
+
+        rows = db.execute(
+            "SELECT l.location_id,n.body AS text FROM local_file_locations l JOIN kb_nodes n USING(node_id) "
+            "WHERE l.file_id=? AND l.parse_version=? ORDER BY l.ordinal",
+            (fid, version),
+        )
+        try:
+            for entry, first, last in text_ranges(original(), rows):
+                if first >= end:
+                    break
+                if last > start:
+                    return segment(
+                        db.execute(
+                            "SELECT * FROM local_file_locations_read WHERE location_id=?",
+                            (entry["location_id"],),
+                        ).fetchone()
+                    )
+        except ParseError:
+            pass
+    raise fail("location_unavailable")

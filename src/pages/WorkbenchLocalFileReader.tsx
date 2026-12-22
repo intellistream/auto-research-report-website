@@ -1,5 +1,5 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Download } from "lucide-react";
 import { AgentApiError, type NotesClientLike } from "./workbench-agent-contracts";
 import type { LocalFileAnchor, LocalFileContext, LocalFileLocation, LocalFileReaderMetadata, LocalFileSegment } from "./workbench-local-files-types";
@@ -7,15 +7,25 @@ import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-f
 import PublicContentSelection from "./PublicContentSelection";
 import WorkbenchLocalPdfDetails from "./WorkbenchLocalPdfDetails";
 import PublicNotesDrawer from "./PublicNotesDrawer";
-import { originalText, textSegmentRanges } from "./workbench-local-file-text";
+import { highlightOffsets, originalText, textSegmentRange } from "./workbench-local-file-text";
 import type { LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
 import type { OriginalTextSelection } from "./LocalFileContentSelection";
 const PdfPage = lazy(() => import("./WorkbenchLocalPdfPage"));
 
-export default function WorkbenchLocalFileReader({ api, notesApi, fileId, context, anchor, canWrite, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: {
+type ReaderProps = {
   onSelectSegment?: (segment: LocalFileSegment, filename: string) => void;
   api: WorkbenchLocalFilesApi; notesApi: NotesClientLike; fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; canWrite: boolean; onChanged: () => void; onBack?: () => void; backLabel?: string; active?: boolean;
-}) {
+};
+
+export default function WorkbenchLocalFileReader(props: ReaderProps) {
+  // Revisions are local to a document. Partition component state before the
+  // first render of a different file or grant, including aborted requests.
+  const { fileId, context } = props;
+  const key = JSON.stringify([fileId, context.sessionId, context.studyId, context.manage]);
+  return <ReaderSession key={key} {...props} />;
+}
+
+function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: ReaderProps) {
   const [file, setFile] = useState<LocalFileReaderMetadata>(), [segments, setSegments] = useState<LocalFileSegment[]>([]), [active, setActive] = useState<LocalFileSegment>();
   const [raw, setRaw] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0), [loaded, setLoaded] = useState(0), [moreBusy, setMoreBusy] = useState(false);
@@ -39,10 +49,14 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
     const controller = new AbortController(); readController.current = controller; setPending(undefined); setError(""); setLoading(true);
     const ctx = JSON.parse(contextKey) as LocalFileContext, requested = anchorKey ? JSON.parse(anchorKey) as LocalFileAnchor : undefined;
     void (async () => {
-      const detail = await api.reader(fileId, ctx, controller.signal); if (controller.signal.aborted) return;
-      const version = requested?.parseVersion || detail.parseVersion || undefined;
-      const known = requested ? await api.location(requested, ctx, controller.signal) : undefined;
+      if (requested && requested.fileId !== fileId) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+      const [detail, known] = await Promise.all([
+        api.reader(fileId, ctx, controller.signal),
+        requested ? api.location(requested, ctx, controller.signal) : undefined,
+      ]);
       if (controller.signal.aborted) return;
+      if (detail.fileId !== fileId) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+      const version = requested?.parseVersion || detail.parseVersion || undefined;
       if (requested?.location?.kind === "pdf" && known?.location?.kind === "pdf") {
         const supplied = requested.location, stored = known.location;
         if (supplied.page !== stored.page) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
@@ -61,27 +75,30 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
         index.current = undefined; setSegments([]); setTotal(0); setLoaded(0); setRaw(""); setHighlight(undefined); setActive(known); setFile(detail);
         return;
       }
-      const requestedOffset = known?.location?.kind === "text" && detail.format !== "txt" ? Math.floor(((known.location.paragraph || 1) - 1) / 20) * 20 : 0;
-      const cached = index.current;
-      const cache = cached && cached.version === version && (detail.format === "txt" || !known || cached.segments.some(item => item.locationId === known.locationId)) ? cached : undefined;
-      const page = cache ? { segments: cache.segments, total: cache.total } : await api.content(fileId, ctx, { parseVersion: version, limit: detail.format === "txt" ? 100 : 20, ...(requestedOffset ? { offset: requestedOffset } : {}) }, controller.signal);
-      if (controller.signal.aborted) return;
-      index.current = { version: version || "", segments: page.segments, loaded: cache?.loaded || requestedOffset + page.segments.length, total: page.total, offset: cache?.offset ?? requestedOffset };
-      setStartOffset(index.current.offset);
-      let text = "";
-      if (detail.format === "txt") {
-        if (originalCache.current?.fileId === fileId) text = originalCache.current.text;
-        else {
-          text = await originalText(await api.original(fileId, ctx, controller.signal));
-          if (controller.signal.aborted) return;
-          originalCache.current = { fileId, text };
-        }
+      if (!version) throw new AgentApiError("文件尚未入库。", "file_not_ready", 409);
+      if (detail.format !== "txt") {
+        const requestedOffset = known?.location?.kind === "text" ? Math.floor(((known.location.paragraph || 1) - 1) / 20) * 20 : 0;
+        const cached = index.current;
+        const cache = cached && cached.version === version && (!known || cached.segments.some(item => item.locationId === known.locationId)) ? cached : undefined;
+        const page = cache ?? await api.content(fileId, ctx, { parseVersion: version, limit: 20, ...(requestedOffset ? { offset: requestedOffset } : {}) }, controller.signal);
+        if (controller.signal.aborted) return;
+        index.current = cache ?? { version, segments: page.segments, loaded: requestedOffset + page.segments.length, total: page.total, offset: requestedOffset };
+        setStartOffset(index.current.offset);
+        setFile(detail); setRaw(""); setSegments(page.segments); setTotal(page.total); setLoaded(index.current.loaded);
+        setActive(previous => known || (cache && previous?.parseVersion === version ? previous : page.segments[0]));
+        return;
       }
+      // TXT renders the immutable original. Resolve one paragraph only when
+      // creating a note, even if the selection is at the end of a long file.
+      index.current = undefined;
+      const text = originalCache.current?.fileId === fileId ? originalCache.current.text
+        : await originalText(await api.original(fileId, ctx, controller.signal));
       if (controller.signal.aborted) return;
-      setFile(detail); setRaw(text); setSegments(page.segments); setTotal(page.total); setLoaded(index.current.loaded); setActive(previous => known || (cache && previous?.fileId === fileId && previous.parseVersion === version ? previous : page.segments[0]));
-      if (detail.format === "txt" && requested) {
+      originalCache.current = { fileId, text };
+      setFile({ ...detail, parseVersion: version }); setRaw(text); setSegments([]); setTotal(0); setLoaded(0); setActive(known);
+      if (requested) {
         const range = requested.textSelection || (() => {
-          const mapped = textSegmentRanges(text, [known!])[0];
+          const mapped = textSegmentRange(text, known!);
           if (!mapped) return undefined;
           if (requested.selection) return { start: mapped.start + requested.selection.start, end: mapped.start + requested.selection.end };
           if (requested.location?.kind === "text" && requested.location.charStart !== undefined && requested.location.charEnd !== undefined) {
@@ -93,7 +110,7 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
           return { start: mapped.start, end: mapped.end };
         })();
         setHighlight(range);
-      } else if (!requested) setHighlight(undefined);
+      } else setHighlight(undefined);
     })().catch(cause => { if (!controller.signal.aborted) unavailable(cause); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); downloadController.current?.abort(); };
   }, [api, fileId, contextKey, anchorKey, revision, visible]);
@@ -140,13 +157,11 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
   async function addTextNote(selection: OriginalTextSelection) {
     if (!file || !context.sessionId || !canWrite) return;
     if ([...selection.text].length > 20000) throw new Error("原文摘录不得超过 20000 字。");
-    const find = () => textSegmentRanges(raw, index.current?.segments || []).find(item => item.end > selection.start && item.start < selection.end);
-    let mapped = find();
-    while (!mapped && index.current && index.current.loaded < index.current.total) {
-      const before = index.current.loaded; await more(); if (!visible || before === index.current?.loaded) break; mapped = find();
-    }
-    if (!mapped) throw new Error("所选位置尚未入库，请选择可引用的正文。");
-    setPending({ segment: mapped.segment, text: selection.text, start: 0, end: 0, textSelection: { start: selection.start, end: selection.end }, nonce: Date.now() }); setNotesOpen(true);
+    const controller = readController.current;
+    if (!controller || controller.signal.aborted || !file.parseVersion) return;
+    const mapped = await api.textPosition(fileId, jumpSession ?? context.sessionId, file.parseVersion, selection.start, selection.end, controller.signal);
+    if (controller.signal.aborted || controller !== readController.current) return;
+    setPending({ segment: mapped, text: selection.text, start: 0, end: 0, textSelection: { start: selection.start, end: selection.end }, nonce: Date.now() }); setNotesOpen(true);
   }
   async function download() {
     if (!file || downloadBusy) return;
@@ -157,7 +172,7 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
     } catch (cause) { if (!controller.signal.aborted) unavailable(cause); }
     finally { if (!controller.signal.aborted) setDownloadBusy(false); }
   }
-  const codepoints = [...raw], selectedText = highlight && highlight.start >= 0 && highlight.end <= codepoints.length ? highlight : undefined;
+  const selectedText = useMemo(() => highlightOffsets(raw, highlight), [raw, highlight]);
   function parsedText(segment: LocalFileSegment) {
     if (!jump || segment.locationId !== active?.locationId) return segment.text;
     const text = [...segment.text];
@@ -185,7 +200,7 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
     {file && <div className="wb-local-reader-body" hidden={loading}>
       <article ref={sheet} className="wb-local-reader-sheet" onScroll={event => { if (visible && !loading) readingScroll.current = event.currentTarget.scrollTop; }}><h2>{file.filename}</h2>
         {file.format === "txt" ? <PublicContentSelection local={{ enabled: canWrite && !!context.sessionId, identity: `${fileId}:${contextKey}`, onAddNote: addTextNote }}>
-          <div ref={rawNode} className="wb-file-original-text" role="document" aria-label="完整 TXT 原文" data-original-file={fileId}>{selectedText ? <>{codepoints.slice(0, selectedText.start).join("")}<mark data-file-highlight>{codepoints.slice(selectedText.start, selectedText.end).join("")}</mark>{codepoints.slice(selectedText.end).join("")}</> : raw}</div>
+          <div ref={rawNode} className="wb-file-original-text" role="document" aria-label="完整 TXT 原文" data-original-file={fileId}>{selectedText ? <>{raw.slice(0, selectedText.start)}<mark data-file-highlight>{raw.slice(selectedText.start, selectedText.end)}</mark>{raw.slice(selectedText.end)}</> : raw}</div>
         </PublicContentSelection> : file.format === "pdf" ? <>
           {pdfLocation && <Suspense fallback={<LoadingSkeleton layout="section" label="正在加载 PDF 阅读器…" />}><PdfPage api={api} file={file} context={JSON.parse(contextKey)} location={pdfLocation} parseVersion={pdfPosition?.version} active={visible && !loading} onUnavailable={unavailable} /></Suspense>}
           <div className="wb-file-actions"><button type="button" disabled={!pdfLocation || pdfLocation.page <= 1} onClick={() => { setActive(undefined); setPdfPosition(value => value && { ...value, location: { kind: "pdf", page: value.location.page - 1 } }); }}>上一页</button>

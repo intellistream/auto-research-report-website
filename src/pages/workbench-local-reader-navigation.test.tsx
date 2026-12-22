@@ -128,3 +128,23 @@ it("selects the published PDF paragraph with its real page and location", async 
   fireEvent.click(await screen.findByRole("button", { name: "选此段精读" }));
   expect(select).toHaveBeenCalledWith(paragraph, file.filename);
 });
+
+it("never reuses paragraphs across documents or scopes with the same revision name", async () => {
+  const f = fixture("md");
+  const reader = vi.mocked(f.api.reader);
+  const props = { api: f.api, notesApi: notes, fileId: "f1", context: { sessionId: "s1" }, canWrite: true, onChanged: vi.fn() };
+  const view = render(<WorkbenchLocalFileReader {...props} />);
+  await screen.findByText("CONTENT 1");
+  const metadata = { fileId: "f2", filename: "second.md", format: "md" as const, byteLength: 10, parseVersion: "v1", totalPages: 0 };
+  reader.mockResolvedValue(metadata);
+  const paragraph = { ...segments[0], fileId: "f2", text: "SECOND" };
+  f.content.mockResolvedValue({ fileId: "f2", parseVersion: "v1", total: 1, segments: [paragraph] });
+  view.rerender(<WorkbenchLocalFileReader {...props} fileId="f2" />);
+  expect(screen.queryByText("CONTENT 1")).toBeNull();
+  await screen.findByText("SECOND");
+  reader.mockRejectedValueOnce(new Error("scope no longer granted"));
+  view.rerender(<WorkbenchLocalFileReader {...props} fileId="f2" context={{ sessionId: "s2" }} />);
+  expect(screen.queryByText("SECOND")).toBeNull();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("SECOND")).toBeNull();
+});

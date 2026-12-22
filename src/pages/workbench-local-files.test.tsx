@@ -12,7 +12,7 @@ import type { LocalFileRecord, LocalFileSegment } from "./workbench-local-files-
 const file: LocalFileRecord = { fileId: "f1", filename: "无敏感样例.txt", format: "txt", byteLength: 42, state: "ready", phase: "complete", parseVersion: "v1", error: null, bindings: [], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
 const rawText = "  引言保持缩进\n\n实验😀：甲 12 ms，乙 9 ms。\n\n末尾保留。\n";
 const segment: LocalFileSegment = { fileId: "f1", parseVersion: "v1", locationId: "l1", text: "实验😀：甲 12 ms，乙 9 ms。", representation: "native", location: { kind: "text", lineStart: 3, lineEnd: 3 } };
-function filesApi() { return { quota: vi.fn().mockResolvedValue({ usage: { bytes: 42, files: 1 }, remaining: { bytes: 209715158, files: 99 } }), list: vi.fn().mockResolvedValue({ files: [file], total: 1 }), detail: vi.fn().mockResolvedValue(file), reader: vi.fn().mockResolvedValue({ fileId: file.fileId, filename: file.filename, format: file.format, byteLength: file.byteLength, parseVersion: file.parseVersion, totalPages: 0 }), content: vi.fn().mockResolvedValue({ segments: [segment], total: 1 }), location: vi.fn().mockResolvedValue(segment), bind: vi.fn().mockResolvedValue(file), unbind: vi.fn().mockResolvedValue(file), remove: vi.fn().mockResolvedValue({ fileId: "f1", state: "deleted" }), retry: vi.fn().mockResolvedValue(file), original: vi.fn().mockResolvedValue(new Blob([rawText], { type: "text/plain" })), originalRange: vi.fn() }; }
+function filesApi() { return { quota: vi.fn().mockResolvedValue({ usage: { bytes: 42, files: 1 }, remaining: { bytes: 209715158, files: 99 } }), list: vi.fn().mockResolvedValue({ files: [file], total: 1 }), detail: vi.fn().mockResolvedValue(file), reader: vi.fn().mockResolvedValue({ fileId: file.fileId, filename: file.filename, format: file.format, byteLength: file.byteLength, parseVersion: file.parseVersion, totalPages: 0 }), content: vi.fn().mockResolvedValue({ segments: [segment], total: 1 }), textPosition: vi.fn().mockResolvedValue(segment), location: vi.fn().mockResolvedValue(segment), bind: vi.fn().mockResolvedValue(file), unbind: vi.fn().mockResolvedValue(file), remove: vi.fn().mockResolvedValue({ fileId: "f1", state: "deleted" }), retry: vi.fn().mockResolvedValue(file), original: vi.fn().mockResolvedValue(new Blob([rawText], { type: "text/plain" })), originalRange: vi.fn() }; }
 function notesApi() { return { listItems: vi.fn().mockResolvedValue({ items: [], hasMore: false, nextCursor: null }), upsertItem: vi.fn().mockResolvedValue({ status: "applied" }), deleteItem: vi.fn(), getItem: vi.fn() }; }
 afterEach(() => cleanup());
 describe("file lifecycle controls", () => {
@@ -47,6 +47,7 @@ describe("file reading and notes", () => {
     const api = filesApi(), notes = notesApi();
     render(<WorkbenchLocalFileReader api={api as unknown as WorkbenchLocalFilesApi} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }} anchor={segment} canWrite onChanged={vi.fn()} />);
     const raw = await screen.findByRole("document", { name: "完整 TXT 原文" });
+    expect(api.content).not.toHaveBeenCalled();
     expect(raw.textContent).toBe(rawText); expect(api.original).toHaveBeenCalledTimes(1);
     expect(api.location).toHaveBeenCalledWith(segment, { sessionId: "s1" }, expect.any(AbortSignal));
     expect(notes.listItems).not.toHaveBeenCalled();
@@ -64,6 +65,8 @@ describe("file reading and notes", () => {
     selectText(raw, begin, end);
     fireEvent.click(await screen.findByRole("button", { name: "添加笔记" }));
     await screen.findByRole("form", { name: "新建私有笔记" });
+    expect(api.content).not.toHaveBeenCalled();
+    expect(api.textPosition).toHaveBeenCalledWith("f1", "s1", "v1", [...rawText.slice(0, begin)].length, [...rawText.slice(0, end)].length, expect.any(AbortSignal));
     fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "对比记录" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(notes.upsertItem).toHaveBeenCalledOnce());
@@ -90,6 +93,7 @@ describe("file reading and notes", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
     await waitFor(() => expect(api.location).toHaveBeenCalled());
     const raw = await screen.findByRole("document", { name: "完整 TXT 原文" });
+    expect(api.content).not.toHaveBeenCalled();
     expect(raw.textContent).toBe(rawText); expect(raw.querySelector("mark")?.textContent).toBe([...segment.text].slice(5,12).join(""));
     expect(api.original).toHaveBeenCalledTimes(1);
   });

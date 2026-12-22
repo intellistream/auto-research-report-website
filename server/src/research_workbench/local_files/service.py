@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
 from .catalog import bindings_by_file, stale_bindings
-from .content import pdf_segments, segment
+from .content import pdf_segments, segment, text_position
 from .errors import fail
 from .policy import LIVE_FILES, allowed, visible_scope
 
@@ -143,6 +143,40 @@ class LocalFileService:
             finally:
                 os.close(descriptor)
 
+    def original_descriptor(self, owner, file):
+        descriptor = None
+        try:
+            with self.directory(owner) as directory:
+                try:
+                    descriptor = os.open(
+                        file["file_id"] + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+                    )
+                except FileNotFoundError:
+                    raise fail("not_found") from None
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size != file["byte_length"]
+            ):
+                raise fail("storage_unavailable")
+            return os.fdopen(descriptor, "rb"), info
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            raise
+
+    def original_text(self, owner, file):
+        from .parsing import MAX_CHARS, decode
+
+        source, _ = self.original_descriptor(owner, file)
+        with source:
+            # Any valid publication is bounded by the TXT parser's character limit.
+            raw = source.read(MAX_CHARS * 4 + 5)
+            if len(raw) != file["byte_length"] or hashlib.sha256(raw).hexdigest() != file["sha256"]:
+                raise fail("storage_unavailable")
+            return decode(raw)
+
     def target(self, owner, value):
         if type(value) is not dict:
             raise fail("invalid_request")
@@ -175,9 +209,10 @@ class LocalFileService:
             raise fail("invalid_request")
         return scope, target
 
-    def _get(self, db, file_id, *, deleted=False):
+    def _get(self, db, file_id, *, deleted=False, diagnostics=True):
+        table = "local_files_read" if diagnostics else "local_files"
         row = db.execute(
-            "SELECT * FROM local_files_read WHERE file_id=?", (uuid_value(file_id),)
+            f"SELECT * FROM {table} WHERE file_id=?", (uuid_value(file_id),)
         ).fetchone()
         if row is None:
             raise fail("not_found")
@@ -185,8 +220,10 @@ class LocalFileService:
             raise fail("source_deleted")
         return row
 
-    def authorize(self, owner, db, file_id, *, session_id=None, study_id=None, manage=False):
-        row = self._get(db, file_id)
+    def authorize(
+        self, owner, db, file_id, *, session_id=None, study_id=None, manage=False, diagnostics=False
+    ):
+        row = self._get(db, file_id, diagnostics=diagnostics)
         if manage and session_id is None and study_id is None:
             return row
         if session_id is None and study_id is None:
@@ -231,6 +268,7 @@ class LocalFileService:
                 session_id=session_id,
                 study_id=study_id,
                 manage=session_id is None and study_id is None,
+                diagnostics=True,
             )
             return dict(file=self._view(db, row))
 
@@ -659,6 +697,19 @@ class LocalFileService:
                 raise fail("location_unavailable")
             return dict(segment=segment(row))
 
+    def text_position(self, owner, file_id, session_id, version, start, end):
+        with self.kb.read_snapshot(owner) as db:
+            file = self.authorize(owner, db, file_id, session_id=session_id)
+            if file["format"] != "txt" or not file["parse_version"]:
+                raise fail("invalid_request")
+            result = text_position(
+                db, file["file_id"], version, start, end, lambda: self.original_text(owner, file)
+            )
+        # An old publication may have required a read of its original bytes.
+        with self.kb.connection(owner) as db:
+            self.authorize(owner, db, file_id, session_id=session_id)
+        return dict(segment=result)
+
     def content(
         self,
         owner,
@@ -672,7 +723,9 @@ class LocalFileService:
         page=None,
     ):
         with self.kb.read_snapshot(owner) as db:
-            file = self.authorize(owner, db, file_id, session_id=session_id, manage=manage)
+            file = self.authorize(
+                owner, db, file_id, session_id=session_id, manage=manage, diagnostics=page is None
+            )
             if file["parse_version"] is None:
                 raise fail("file_not_ready")
             if page is not None:

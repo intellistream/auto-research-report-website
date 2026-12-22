@@ -2,10 +2,8 @@
 
 import asyncio
 import hashlib
-import json
 import os
 import re
-import stat
 import threading
 import weakref
 from urllib.parse import quote
@@ -310,6 +308,22 @@ def build_local_files_router(
         parameters(request, set())
         return service.delete(owner, file_id)
 
+    @router.get("/api/agent/local-files/{file_id}/text-position")
+    def text_position(file_id: str, request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "parseVersion", "start", "end"})
+        if (
+            set(params) != {"sessionId", "parseVersion", "start", "end"}
+            or not params["parseVersion"]
+        ):
+            raise fail("invalid_request")
+        start, end = number(params["start"], 0), number(params["end"], 1)
+        if end <= start or end - start > 20000:
+            raise fail("invalid_request")
+        return service.text_position(
+            owner, file_id, uuid_value(params["sessionId"]), params["parseVersion"], start, end
+        )
+
     @router.get("/api/agent/local-files/{file_id}/content")
     def content(file_id: str, request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
@@ -346,29 +360,6 @@ def build_local_files_router(
                 raise fail("location_unavailable")
             return file
 
-    def original_descriptor(owner, file_id, file):
-        descriptor = None
-        try:
-            with service.directory(owner) as directory:
-                try:
-                    descriptor = os.open(
-                        file_id + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-                    )
-                except FileNotFoundError:
-                    raise fail("not_found") from None
-            info = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_size != file["byte_length"]
-            ):
-                raise fail("storage_unavailable")
-            return descriptor, info
-        except BaseException:
-            if descriptor is not None:
-                os.close(descriptor)
-            raise
-
     @router.api_route("/api/agent/local-files/{file_id}/pages/{page}", methods=["GET", "HEAD"])
     async def page_original(
         file_id: str, page: str, request: Request, member=Depends(member_dependency)
@@ -387,24 +378,20 @@ def build_local_files_router(
         # Published coverage is the cheap physical page-count check. Old versions
         # without that metadata are probed in the same bounded child, not parsed
         # in the API process. Do not infer total pages from indexed text alone.
-        def read_coverage():
+        def read_count():
             with kb_store.connection(owner) as db:
-                return db.execute(
-                    "SELECT coverage_json FROM local_file_versions WHERE file_id=? AND parse_version=?",
+                row = db.execute(
+                    "SELECT json_extract(coverage_json,'$.totalPages') FROM local_file_versions WHERE file_id=? AND parse_version=?",
                     (file_id, version),
                 ).fetchone()
+                return row[0] if row else None
 
-        coverage = await run_in_threadpool(read_coverage)
-        metadata = (
-            json.loads(coverage[0])
-            if coverage
-            else (json.loads(file["coverage_json"]) if file["parse_version"] == version else {})
-        )
-        total_pages = metadata.get("totalPages")
+        total_pages = await run_in_threadpool(read_count)
         known_count = type(total_pages) is int and total_pages > 0
         if known_count and page_no > total_pages:
             raise fail("not_found")
-        descriptor, info = original_descriptor(owner, file_id, file)
+        source, info = await run_in_threadpool(service.original_descriptor, owner, file)
+        descriptor = source.fileno()
         output = None
 
         def close():
@@ -416,7 +403,7 @@ def build_local_files_router(
                     artifact.close()
             finally:
                 if original_fd is not None:
-                    os.close(original_fd)
+                    source.close()
 
         async def produce(*, probe=False):
             # A cancelled HTTP task may stop awaiting its thread. Give that
@@ -500,7 +487,8 @@ def build_local_files_router(
         file = await run_in_threadpool(
             authorized_original, owner, file_id, context, params.get("parseVersion")
         )
-        descriptor, info = original_descriptor(owner, file_id, file)
+        source, info = await run_in_threadpool(service.original_descriptor, owner, file)
+        descriptor = source.fileno()
         close_lock = threading.Lock()
 
         def close():
@@ -508,7 +496,7 @@ def build_local_files_router(
             with close_lock:
                 owned, descriptor = descriptor, None
             if owned is not None:
-                os.close(owned)
+                source.close()
 
         try:
             start, end = 0, info.st_size - 1
