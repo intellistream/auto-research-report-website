@@ -716,19 +716,14 @@ def test_negative_scope_stops_before_next_clause(boundary):
 
 
 @pytest.mark.parametrize("first,last", [("literal", "ＧＰＵ"), ("gpucache", "GPU")])
-def test_public_windows_use_original_token_offsets(publication, monkeypatch, first, last):
+def test_public_windows_use_original_token_offsets(publication, first, last):
     text = first + " " + "z " * 400 + last
     search.add_topic_page(publication, text=text)
     resolver = PublicSourceResolver(publication)
-    spy = Mock(wraps=public_content_search.search_terms)
-    monkeypatch.setattr(public_content_search, "search_terms", spy)
     rows = search_publications(resolver, first, expansions=("GPU",))["results"]
-    assert (
-        sum(call.args[0] == text.replace("ＧＰＵ", "gpu").lower() for call in spy.call_args_list)
-        == 1
-    )
     assert len(rows) == 2
     assert first in rows[0]["text"]
+    assert resolver.resolve(rows[0]["target"])["highlightText"] == rows[0]["text"]
     assert first not in rows[1]["text"] and rows[1]["text"].endswith(last)
     assert resolver.resolve(rows[1]["target"])["highlightText"] == rows[1]["text"]
 

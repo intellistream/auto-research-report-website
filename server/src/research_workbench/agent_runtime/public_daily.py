@@ -4,7 +4,7 @@ import re
 
 from ..blocking import drain_thread
 from ..public_content_source import PublicSourceResolver
-from ..public_daily_index import daily_entries
+from ..public_daily_index import Constraints, daily_entries
 from ..report_release import verify_file
 
 
@@ -58,8 +58,8 @@ class PublishedDailySearch:
             return dict(results=[], coverage=coverage)
 
     def _rank(self, query, days, catalog, coverage, root, files, prepared):
-        dates = set(re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", query))
-        pr = re.search(r"(?:\bPR\s*#?\s*|#)(\d+)\b", query, re.I)
+        constraints = Constraints.parse(query)
+        dates, pr = constraints.dates, constraints.pulls
         words = set(re.findall(r"[a-z][a-z0-9_-]*", query.casefold())) - {
             "pr",
             "the",
@@ -123,7 +123,7 @@ class PublishedDailySearch:
             if entries is None:
                 entries = daily_entries(self.resolver.read_document(root, files, name))
             for entry in entries:
-                if pr and not re.search(r"#" + re.escape(pr[1]) + r"\b", entry.work):
+                if not constraints.includes(entry.work):
                     continue
                 haystack = entry.searchable
                 score = sum(word in haystack for word in words)

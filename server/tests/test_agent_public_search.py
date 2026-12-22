@@ -140,7 +140,8 @@ def test_prepared_search_covers_the_tail_and_replays_concurrent_results(publicat
         outputs = list(pool.map(lambda q: search_publications(resolver, q), ["code79", "GPU"] * 8))
     for last, common in zip(outputs[::2], outputs[1::2], strict=True):
         assert last["scannedDocuments"] == last["totalDocuments"] == 82
-        assert not last["truncated"] and len(last["results"]) == 4
+        # Repeating the same block four times cannot occupy four result slots.
+        assert not last["truncated"] and len(last["results"]) == 1
         assert common["truncated"] and len(common["results"]) == 20
         assert len({r["target"]["dailyReportId"] for r in common["results"]}) == 20
         for hit in last["results"]:
@@ -172,6 +173,45 @@ def test_prepared_search_rejects_changed_sources_cancellation_and_stale_pages(pu
     (publication.directory / "feedback-pages/index.json").write_text("{}")
     with pytest.raises(SourceResolutionError):
         search_publications(resolver, "firstedition")
+
+
+def test_explicit_pr_search_preserves_repo_day_and_exact_reader_order(publication):
+    add_topic_page(publication, text="unrelated PR with a similar date")
+    day = public.GOLDEN["daily"]["day"]
+    version = public.GOLDEN["daily"]["sha256"]
+    path = f"word-reports/{day}/{version}/report.json"
+    daily = json.loads((publication.directory / path).read_bytes())
+    entry = next(
+        b for section in daily["sections"] for b in section["blocks"] if b["kind"] == "entry"
+    )
+    entry["workId"] = "github:vllm-project/vllm#4567"
+    write_publication(publication, path, daily)
+    resolver = prepare(publication)
+    for query in (
+        "ＰＲ ＃４５６７",
+        f"{day} vllm-project/vllm#4567",
+        "https://github.com/vllm-project/vllm/pull/4567",
+    ):
+        (row,) = search_publications(resolver, query)["results"]
+        assert row["target"]["dailyReportId"] == f"daily:{day}@{version}"
+        assert resolver.resolve(row["target"])["highlightText"] == row["text"]
+        assert resolver.verified_text(row["target"]) == row["text"]
+        assert "\n" in row["text"]
+    for query in ("vllm-project/vllm-ascend#4567", "2025-12-01 PR #4567", "PR #45678"):
+        assert not search_publications(resolver, query, expansions=["PR"])["results"]
+
+
+def test_phrase_outranks_scattered_cjk_bigrams_and_keeps_its_original_anchor(publication):
+    split = "推理" + "中间材料" * 30 + "理优" + "独立" * 60 + "优化"
+    document, _, _ = add_topic_page(publication, text=split)
+    document["blocks"].append(dict(text="推理" + "无关" * 500 + "推理优化", context="section"))
+    version = hashlib.sha256(json.dumps(document, ensure_ascii=False).encode()).hexdigest()
+    write_publication(publication, f"feedback-pages/documents/{version}.json", document)
+    write_publication(publication, "feedback-pages/index.json", {document["route"]: version})
+    resolver = prepare(publication)
+    first = search_publications(resolver, "推理优化")["results"][0]
+    assert "推理优化" in first["text"]
+    assert resolver.resolve(first["target"])["highlightText"] == first["text"]
 
 
 def configure(worlds, publication, monkeypatch):

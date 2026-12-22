@@ -1,5 +1,7 @@
 """Entry-level projections for date, title and PR questions about daily reports."""
 
+import re
+import unicodedata
 from dataclasses import dataclass
 
 
@@ -19,11 +21,12 @@ class DailyEntry:
     work: str
     url: str | None
     searchable: str
+    pointer: str
 
 
 def daily_entries(report):
-    for section in report.get("sections", []):
-        for entry in section.get("blocks", []):
+    for s, section in enumerate(report.get("sections", [])):
+        for b, entry in enumerate(section.get("blocks", [])):
             if entry.get("kind") != "entry":
                 continue
             title = entry.get("title", "")
@@ -45,4 +48,35 @@ def daily_entries(report):
                 work,
                 next(links, None),
                 (title + " " + text + " " + work).casefold(),
+                f"/sections/{s}/blocks/{b}",
             )
+
+
+# Match explicit PR numbers, including canonical work IDs, links and the
+# repository prefixes printed in the daily reader. Never treat a year as a PR.
+PULL = re.compile(
+    r"(?:(?:github:|https?://github\.com/)?(?P<repo>[a-z0-9_.-]+/[a-z0-9_.-]+)\s*(?:#|/pull/)"
+    r"|(?<![a-z0-9_])pr\s*#?\s*|#)(?P<number>[0-9]+)(?![0-9a-z_])",
+    re.IGNORECASE | re.ASCII,
+)
+DATE = re.compile(r"(?<![0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
+
+
+@dataclass(frozen=True, slots=True)
+class Constraints:
+    dates: frozenset[str]
+    pulls: tuple[tuple[str, str | None], ...]
+
+    @classmethod
+    def parse(cls, query):
+        normalized = unicodedata.normalize("NFKC", query).casefold()
+        return cls(
+            frozenset(DATE.findall(normalized)),
+            tuple(dict.fromkeys((m["number"], m["repo"]) for m in PULL.finditer(normalized))),
+        )
+
+    def includes(self, work):
+        if not self.pulls:
+            return True
+        repo, separator, number = work.casefold().removeprefix("github:").partition("#")
+        return bool(separator and ((number, repo) in self.pulls or (number, None) in self.pulls))

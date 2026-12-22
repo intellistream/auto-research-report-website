@@ -367,12 +367,10 @@ class PublicSourceResolver:
             digest = hashlib.sha256(raw).hexdigest()
             if digest != metadata["sha256"] or (website_asset and digest != version):
                 raise SourceResolutionError("artifact_mismatch")
-            if text_only and not last and not analysis and getattr(reader, "search", None):
-                # Multi-block ranges can span non-searchable images. They, and
-                # older pinned versions, must use the complete document below.
-                text = reader.search.projected.get((identity, pointer))
-                if text is not None:
-                    excerpt = _excerpt({pointer: text}, pointer, start, last, end, expected_text)
+            if text_only and not analysis and getattr(reader, "search", None):
+                blocks = reader.search.projected.get(identity)
+                if blocks is not None:
+                    excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
                     return {"highlightText": excerpt}, None
             document = strict_json_loads(raw)
             result = resolve_document(identity, anchor, document, expected_text)
