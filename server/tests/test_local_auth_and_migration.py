@@ -196,7 +196,8 @@ def test_registration_session_and_immediate_research_access(site):
     response = register(site.client)
     assert response.status_code == 201
     body = response.json()
-    assert set(body) == {"authenticated", "member", "csrf_token", "expires_at"}
+    assert set(body) == {"authenticated", "member", "csrf_token", "read_binding", "expires_at"}
+    assert len(body["read_binding"]) == 64 and body["read_binding"] != body["csrf_token"]
     assert body["authenticated"] is True and len(body["csrf_token"]) == 64
     assert set(body["csrf_token"]) <= set("0123456789abcdef")
     assert body["expires_at"].endswith("Z")

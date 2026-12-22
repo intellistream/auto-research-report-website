@@ -9,7 +9,7 @@ export async function checkAgentStartup(browser, base) {
   const csrf = "isolated-browser-fixture";
   const binding = createHash("sha256").update("workspace-v1:" + csrf).digest("hex");
   const session = {
-    authenticated: true, csrf_token: csrf, expires_at: "2099-01-01T00:00:00Z",
+    authenticated: true, csrf_token: csrf, read_binding: binding, expires_at: "2099-01-01T00:00:00Z",
     member: { user_id: "fixture", auth_provider: "local", username: "fixture", display_name: "fixture",
       github_id: null, github_login: null, status: "active", is_admin: false, role: "researcher",
       authz_version: 2, daily_generation_limit: 10, active_job_limit: 2 },

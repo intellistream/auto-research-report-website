@@ -11,6 +11,6 @@ export interface LiveServers {
 }
 export function resolvePythonExecutable(): string;
 export function startPhase2cLiveServer(nativeFetch: typeof fetch, options?: {
-  pythonExecutable?: string; version?: 3 | 4; tempRoot?: string; startupTimeoutMs?: number;
+  pythonExecutable?: string; version?: 3 | 4; tempRoot?: string; startupTimeoutMs?: number; webDir?: string;
 }): Promise<{ fixture: LiveFixture; root: string; close(): Promise<void> }>;
 export function startLiveServers(nativeFetch: typeof fetch): Promise<LiveServers>;

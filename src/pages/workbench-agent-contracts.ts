@@ -55,6 +55,7 @@ export interface AgentClientAuthProvider {
   requestVersion?: WorkbenchApi["requestVersion"];
   pendingSessionCheck?: () => Promise<boolean> | undefined;
   getCsrfToken(): string;
+  getReadBinding?(): string;
   currentAuthEpoch?: () => number;
   onAuthLost?: (error: AgentApiError) => void;
 }
@@ -66,6 +67,7 @@ export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: 
     requestVersion: api.requestVersion,
     pendingSessionCheck: api.pendingSessionCheck,
     getCsrfToken: () => api.getCsrfToken(),
+    getReadBinding: () => api.getReadBinding?.() ?? "",
     currentAuthEpoch: () => {
       const current: [number, number, string, string] = [api.currentAuthEpoch(), api.sessionRevision?.() ?? 0, api.getSessionOwner(), api.getCsrfToken()];
       if (previous && current.some((value, index) => value !== previous![index])) epoch++;

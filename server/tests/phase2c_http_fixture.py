@@ -100,7 +100,9 @@ async def answer(*, evidence, **_):
 
 
 @asynccontextmanager
-async def offline_workbench(root, version, *, accelerated=True, http_scheduling="default"):
+async def offline_workbench(
+    root, version, *, accelerated=True, http_scheduling="default", web_dir=None
+):
     assert sqlite3.sqlite_version_info >= (3, 42, 0)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = root / "workbench.sqlite3"
@@ -115,7 +117,7 @@ async def offline_workbench(root, version, *, accelerated=True, http_scheduling=
         config = WorkbenchConfig(
             origin,
             root,
-            web_dir=public_fixture(root / "public-fixture"),
+            web_dir=web_dir or public_fixture(root / "public-fixture"),
             allow_loopback_http=True,
             minimum_free_bytes=0,
         )
@@ -149,8 +151,14 @@ async def offline_workbench(root, version, *, accelerated=True, http_scheduling=
                 await remote.aclose()
 
 
-async def serve(root, version):
-    async with offline_workbench(root, version) as (app, listener, origin, auth_config, database):
+async def serve(root, version, *, web_dir=None):
+    async with offline_workbench(root, version, web_dir=web_dir) as (
+        app,
+        listener,
+        origin,
+        auth_config,
+        database,
+    ):
         original_lifespan = app.router.lifespan_context
 
         @asynccontextmanager
@@ -300,9 +308,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--version", type=int, choices=(3, 4), required=True)
+    parser.add_argument("--web-dir", type=Path)
     args = parser.parse_args()
     try:
-        asyncio.run(serve(args.root, args.version))
+        asyncio.run(serve(args.root, args.version, web_dir=args.web_dir))
     except KeyboardInterrupt:
         sys.exit(130)
 

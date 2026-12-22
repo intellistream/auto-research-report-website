@@ -9,7 +9,6 @@ its already verified session fingerprint in request.state.auth_session_hash.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from functools import lru_cache
 from time import monotonic, time
@@ -20,7 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 
-from ..auth.security import cookie, csrf_token, fingerprint
+from ..auth.security import cookie, csrf_token, fingerprint, read_binding
 from ..request_timing import measure, observe, record
 from ..service_router import ServiceRouter
 from . import http_contracts as wire
@@ -265,9 +264,7 @@ def build_agent_runtime_router(
                 for name in ("__Host-workbench_session", "workbench_session"):
                     token = cookie(detached, name)
                     if token and fingerprint(token) == detached.state.agent_auth_session_hash:
-                        response.headers["X-Workspace-Binding"] = hashlib.sha256(
-                            ("workspace-v1:" + csrf_token(token)).encode()
-                        ).hexdigest()
+                        response.headers["X-Workspace-Binding"] = read_binding(csrf_token(token))
                         break
             return response
 
