@@ -187,7 +187,12 @@ test("the ACL Graph guide defers analysis and problem data until the section is 
   await page.locator('.topic-detail-nav a[href="#/topics/aclgraph?view=analysis"]').press("Enter");
   await page.getByTestId("aclgraph-analysis").waitFor();
   assert.ok(loaded.has("AclGraphAnalysisPage"));
-  assert.ok(loaded.has("aclgraph-problems"));
+  // Rollup may co-locate the problems with their only consumer. Verify
+  // that a selected problem actually opens with its attached evidence.
+  await page.getByTestId("aclgraph-analysis").locator('a[href*="problem="]').first().click();
+  await page.locator("[data-card-id]").first().waitFor({ state: "attached" });
+  await page.goBack();
+  await page.getByTestId("aclgraph-analysis").waitFor();
   await page.goBack();
   await page.getByTestId("aclgraph-guide").waitFor();
 });
