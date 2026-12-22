@@ -938,6 +938,38 @@ describe("SSE active cancellation", () => {
 });
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
+  it.each([true, false])("consumes a first page only under its confirmed login (same login %s)", async same => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("workspace-v1:" + (same ? CSRF : "old")));
+    const binding = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
+    const page = { projects: [], sessions: [session], nextCursor: null };
+    const pending = json(page, 200, { "X-Workspace-Binding": binding });
+    const decode = vi.spyOn(pending, "json");
+    const fresh = fetchMock().mockResolvedValue(json({ ...page, sessions: [] }));
+    vi.stubGlobal("window", { readerWorkspace: () => Promise.resolve(pending) });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi(authFixture().auth);
+      const first = await api.workspace();
+      expect(first.sessions).toHaveLength(same ? 1 : 0);
+      expect(fresh).toHaveBeenCalledTimes(same ? 0 : 1);
+      expect(decode).toHaveBeenCalledTimes(same ? 1 : 0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps search text out of the URL, sends CSRF and invalidates reads on logout", async () => {
+    const pending = deferred<Response>(), { auth, state } = authFixture();
+    const fetcher = fetchMock().mockReturnValue(pending.promise);
+    const api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });
+    const result = api.workspace({ search: "private search" });
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe("/api/agent/workspace");
+    expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe(CSRF);
+    expect(init?.cache).toBe("no-store");
+    state.epoch++;
+    pending.resolve(json({ projects: [], sessions: [session], nextCursor: null }));
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("encodes turn cursors and caps every requested page at 100 turns", async () => {
     const fetcher = fetchMock().mockImplementation(async () => json({ ...session, messages: [] }));
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });

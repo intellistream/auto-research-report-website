@@ -123,7 +123,7 @@ export interface AgentLiveTurn {
 type TurnDenial = Partial<Record<"receipt" | AgentMessage["role"], true>>;
 export interface AgentWorkspaceState {
   projects: Study[]; projectsLoading: boolean; projectsError: string; collapsedProjectIds: ReadonlySet<string>;
-  sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string;
+  sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string; indexCursor: string | null;
   activeProjectId: string | null; activeSessionId: string | null;
   turnDenials: ReadonlyMap<string, TurnDenial>;
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
@@ -147,7 +147,7 @@ export interface AgentWorkspaceState {
 export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
   return {
     projects: [], projectsLoading: false, projectsError: "", collapsedProjectIds: new Set(),
-    sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
+    sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", indexCursor: null, activeProjectId: null, activeSessionId: null,
     turnDenials: new Map(), sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
     pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerPage: "project", quarantinedSessions: new Set(), parkedDrafts: [], researchComposerSources: {},
@@ -284,6 +284,46 @@ function deniedMessage(message: AgentMessage): AgentMessage {
   const { messageId, sessionId, turnId, role, createdAt } = message;
   return { messageId, sessionId, turnId, role, createdAt, sourceRedacted: true, body: "", sourceRefs: [] };
 }
+
+// The server pins a running turn on page one, which may be older than the
+// cursor. Retain microseconds that Date.parse would otherwise discard.
+export function compareHistoryTime(left: string, right: string) {
+  if (left === right) return 0;
+  const time = Date.parse(left) - Date.parse(right);
+  if (time) return time;
+  const fraction = (stamp: string) => (stamp.match(/\.(\d+)/)?.[1].slice(3) || "").replace(/0+$/, "");
+  const a = fraction(left), b = fraction(right);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function mergeMessagePage(known: AgentMessage[], page: AgentSessionDetail) {
+  const messages = new Map(known.map(message => [message.messageId, message]));
+  const turns = new Map(page.turns?.filter(turn => turn.sessionId === page.sessionId).map(turn => [turn.turnId, turn]));
+  const additions: AgentMessage[] = [];
+  let redacted = false;
+  for (const message of page.messages) {
+    if (message.sessionId !== page.sessionId) continue;
+    const previous = messages.get(message.messageId);
+    if (previous) {
+      if (message.sourceRedacted && !previous.sourceRedacted) {
+        messages.set(message.messageId, deniedMessage(previous));
+        redacted = true;
+      }
+      continue;
+    }
+    const turn = turns.get(message.turnId);
+    if (!turn || (message.role === "user" && turn.userMessageId && message.messageId !== turn.userMessageId)) continue;
+    if (message.role === "assistant" && !message.sourceRedacted && !message.body.trim()) continue;
+    messages.set(message.messageId, message);
+    additions.push(message);
+  }
+  // Keep the server's relative order on tied timestamps. A redaction or
+  // duplicate page must never reorder an already displayed question/answer.
+  if (!additions.length) return redacted ? [...messages.values()] : known;
+  const ordered = [...additions, ...known].map(item => messages.get(item.messageId)!);
+  return ordered.sort((a, b) => compareHistoryTime(a.createdAt, b.createdAt));
+}
+
 function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionDetail, page: boolean) {
   const known = new Map(state.sessionDetail?.turns?.map(turn => [turn.turnId, turn]));
   const byId = page ? new Map(known) : new Map<string, AgentTurn>();
@@ -295,7 +335,7 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
     if (turnSourcesUnavailable(turn)) turnDenials.set(turn.turnId, { ...turnDenials.get(turn.turnId), receipt: true });
     byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), turn));
   }
-  const rows = page && state.sessionDetail ? state.sessionDetail.messages : incoming.messages;
+  const rows = page && state.sessionDetail ? mergeMessagePage(state.sessionDetail.messages, incoming) : incoming.messages;
   const visibleIds = new Set(rows.map(message => message.turnId));
   for (const [id, denial] of turnDenials) {
     const receipt = byId.get(id) ?? known.get(id);
@@ -320,7 +360,8 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
         && item.sessionId === incoming.sessionId && item.turnId === message.turnId && item.messageId === message.messageId);
       if (question) return { ...deniedMessage(message), body: question.body, sourceRedacted: false, references: [] };
     }
-    const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
+    const receipt = byId.get(message.turnId);
+    if (receipt?.userMessageId && receipt.userMessageId !== message.messageId) return message;
     return receipt ? { ...message, requestedSkill: receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: receipt.references } : message;
   });
   const activeTurn = state.activeTurn && turnDenials.has(state.activeTurn.turnId)
@@ -574,7 +615,10 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
       const { turns, messages, turnDenials, activeTurn } = mergeSessionHistory(state, action.detail, false);
       let next = { ...state, turnDenials, activeTurn, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
-      for (const receipt of turns) next = turnStatus(next, receipt) as typeof next;
+      // History already merged every saved receipt. Only live UI state needs
+      // the additional progress and cancellation transition.
+      for (const receipt of turns) if (receipt.turnId === next.activeTurn?.turnId || receipt.turnId === next.cancellation?.turnId)
+        next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       const saved = next.activeTurn && savedAnswerState(next.sessionDetail, next.activeTurn);
       const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete

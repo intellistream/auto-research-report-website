@@ -172,6 +172,7 @@ beforeEach(async () => {
     if (url.pathname === "/api/agent/usage") return json(usage);
     if (url.pathname === "/api/agent/local-files") return json({ files: localFileFixtures, total: localFileFixtures.length, limit: 100, offset: 0 });
     if (url.pathname === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
+    if (url.pathname === "/api/agent/workspace") return json({ projects, sessions, nextCursor: null });
     if (url.pathname === "/api/agent/sessions") {
       if (method === "POST") { const item = thread(`new${++nextSession}`, body.studyId ?? null, body.title || "新对话"); sessions.push(item); details[item.sessionId] = { ...item, messages: [] }; return json(item); }
       const offset = Number(url.searchParams.get("offset") || 0);
@@ -1310,12 +1311,12 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     const list = sessions.find(item => item.sessionId === "s1")!;
     list.title = "新对话"; details.s1.title = "新对话";
     show(); await waitFor(() => expect(composer().disabled).toBe(false)); await flush();
-    const before = fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?")).length;
+    const before = fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/workspace")).length;
     list.title = details.s1.title = "KV cache 量化方案";
     fireEvent.change(composer(), { target: { value: "比较 KV cache 量化方案" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(channels).toHaveLength(1));
-    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(before);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/workspace"))).toHaveLength(before);
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
     await waitFor(() => expect(screen.getByRole("button", { name: "重命名当前对话" }).textContent).toBe("KV cache 量化方案"));
     expect(screen.getByRole("button", { name: "KV cache 量化方案" })).toBeTruthy();
@@ -1556,7 +1557,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       const rows = Array.from({ length: 100 }, (_, i) => thread("s" + (101 - i)));
       let detail = deferred<Response>(), omit = true;
       intercept = path => {
-        if (path.startsWith("/api/agent/sessions?") && omit) return json({ sessions: rows, total: 100, hasMore: false });
+        if (path.startsWith("/api/agent/workspace") && omit) return json({ projects, sessions: rows, nextCursor: "older" });
         if (path === "/api/agent/sessions/s1") return detail.promise;
       };
       if (remount) {
@@ -2991,8 +2992,9 @@ describe("independent adversarial audit regressions", () => {
       () => client.setSessionMemoryMode("s1", { memoryMode: "auto_commit_with_undo", consentVersion: "v1" }),
       () => reportSlot!.agent.notesApi!.upsertItem({ externalNoteId: "n1", sourceApp: "workbench", version: 1, operation: "upsert", visibility: "private",
         createdAt: stamp, updatedAt: stamp, target: { reportId: "j1", sectionId: "s", anchor: "s" }, highlightText: "", noteMarkdown: "blocked", tags: [], color: "none" }, { idempotencyKey: "upsert-note" })];
+    const before = fetcher.mock.calls.length;
     for (const write of writes) await expect(write()).rejects.toMatchObject({ code: "readonly" });
-    expect(fetcher.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toHaveLength(0);
+    expect(fetcher.mock.calls.slice(before)).toHaveLength(0);
     await expect(client.rejectMemory("reject")).resolves.toMatchObject({ state: "retracted", body: "" });
     await expect(client.undoMemory("undo")).resolves.toMatchObject({ state: "retracted", body: "" });
     await expect(client.deleteMemory("delete")).resolves.toMatchObject({ state: "retracted", body: "", deletedAt: stamp });
@@ -3039,16 +3041,45 @@ describe("independent adversarial audit regressions", () => {
     await act(async () => old.resolve(json(usage)));
     expect(screen.queryByRole("region", { name: "研究和 Agent 用量" })).toBeNull();
   });
+  it("appends only requested pages, keeps a project once and ignores superseded searches", async () => {
+    const late = deferred<Response>(), first = vi.fn(), next = vi.fn();
+    intercept = (path, init) => {
+      if (path !== "/api/agent/workspace") return;
+      const { cursor, search } = JSON.parse(String(init.body || "{}"));
+      if (search === "past") { first(); return late.promise; }
+      if (search === "other" && !cursor) return json({ projects: [], sessions: [], nextCursor: "search2" });
+      if (cursor === "search2") return json({ projects: [project("p3")], sessions: [thread("z", "p3", "other result")], nextCursor: null });
+      if (cursor === "more") { next(); return json({ projects, sessions: [sessions[0], thread("z2", "p1", "additional")], nextCursor: "more2" }); }
+      return json({ projects, sessions, nextCursor: "more" });
+    };
+    show(); await ready();
+    expect(next).not.toHaveBeenCalled();
+    const more = await screen.findByRole("button", { name: "加载更多项目和对话" });
+    fireEvent.click(more);
+    await screen.findByRole("button", { name: "additional" });
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("button", { name: "A 第一对话" })).toHaveLength(1);
+    const input = screen.getByRole("searchbox", { name: "搜索项目和对话名称" });
+    fireEvent.change(input, { target: { value: "past" } });
+    await waitFor(() => expect(first).toHaveBeenCalledOnce());
+    fireEvent.change(input, { target: { value: "other" } });
+    await screen.findByRole("button", { name: "other result" });
+    await act(async () => late.resolve(json({ projects, sessions: [thread("late", "p1", "other stale")], nextCursor: null })));
+    expect(screen.queryByRole("button", { name: "other stale" })).toBeNull();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "additional" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "加载更多项目和对话" })).toBeTruthy();
+  });
   it("does not resurrect an old session title from an index read started before rename", async () => {
     show(); const channel = await send(); const old = deferred<Response>();
     const oldSessions = structuredClone(sessions); let hold = true;
-    intercept = (path, init) => path.startsWith("/api/agent/sessions?") && (!init.method || init.method === "GET") && hold ? old.promise : undefined;
+    intercept = path => path.startsWith("/api/agent/workspace") && hold ? old.promise : undefined;
     await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
     fireEvent.click(screen.getByRole("button", { name: "对话操作：A 第一对话" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：A 第一对话" }));
     fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "NEW_TITLE" } }); hold = false;
     fireEvent.click(screen.getByRole("button", { name: "保存名称" })); await screen.findByRole("button", { name: "NEW_TITLE" }); await flush();
-    await act(async () => old.resolve(json({ sessions: oldSessions, total: oldSessions.length, hasMore: false })));
+    await act(async () => old.resolve(json({ projects, sessions: oldSessions, nextCursor: null })));
     expect(screen.getByRole("button", { name: "NEW_TITLE" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "A 第一对话" })).toBeNull();
   });
   it("does not let a refresh snapshot erase messages committed by terminal SSE", async () => {
@@ -3940,6 +3971,32 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(state.turnDenials.size).toBe(0);
   });
 
+  it("merges independent message pages around a pinned turn, preserving ties and sub-milliseconds", () => {
+    const turn = seed({ state: "completed" });
+    savedAnswer(turn.turnId);
+    const [question, answer] = details.s1.messages;
+    const stampAt = (us: number) => `2026-12-01T00:00:00.000${us}Z`;
+    const newest = { ...details.s1, turnsNextCursor: "next", messages: [
+      { ...question, createdAt: stampAt(105) }, { ...answer, createdAt: stampAt(105) },
+    ] };
+    const older = { ...turn, turnId: "older", userMessageId: "older-user" };
+    const pinned = { ...turn, turnId: "pinned", userMessageId: "pinned-user" };
+    newest.turns = [turn, pinned];
+    newest.messages.unshift({ ...question, turnId: "pinned", messageId: "pinned-user", createdAt: stampAt(100) });
+    const page = { ...details.s1, turns: [older, pinned], messages: [
+      newest.messages[0],
+      { ...question, turnId: "older", messageId: "older-user", createdAt: stampAt(102) },
+      { ...answer, turnId: "older", messageId: "older-answer", createdAt: stampAt(103) },
+      { ...answer, sessionId: "s2", turnId: "older", messageId: "other-session" },
+    ] };
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: newest });
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+    expect(state.sessionDetail!.messages.map(m => m.messageId))
+      .toEqual(["pinned-user", "older-user", "older-answer", question.messageId, answer.messageId]);
+    expect(state.sessionDetail!.turns).toHaveLength(3);
+  });
+
   function lateQuestionPage() {
     seed({ state: "cancelled", settlementState: "settled", referencesUnavailable: true,
       retryable: true, retryInput: { message: "不应重试", references: [sectionRef] } }, true);
@@ -4038,7 +4095,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls(path)).toHaveLength(reads);
     expect(calls(path + "/events")).toHaveLength(1);
     expect(turnPosts()).toHaveLength(0);
-    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(1);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/workspace"))).toHaveLength(1);
   });
 
   it.each(["account", "unmount"])("discards late verification on %s", async action => {
@@ -4075,13 +4132,13 @@ describe("F2 durable per-request recovery and safe retries", () => {
   it("coalesces three pending index reads and sends from a new session without relisting", async () => {
     const pending = deferred<Response>();
     const tree = (available: boolean) => <MemoryRouter initialEntries={["/research"]}><Harness overrides={{ available }} /></MemoryRouter>;
-    intercept = url => url.startsWith("/api/agent/sessions?") ? pending.promise : undefined;
+    intercept = url => url.startsWith("/api/agent/workspace") ? pending.promise : undefined;
     const view = render(tree(true)); await flush();
     for (let i = 0; i < 2; i++) { view.rerender(tree(false)); view.rerender(tree(true)); await flush(); }
-    await act(async () => pending.resolve(json({ sessions, total: sessions.length, hasMore: false })));
+    await act(async () => pending.resolve(json({ projects, sessions, nextCursor: null })));
     await send();
-    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(1);
-    expect(api.studies).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/workspace"))).toHaveLength(1);
+    expect(api.studies).not.toHaveBeenCalled();
     expect(turnPosts()).toHaveLength(1);
     expect(nextSession).toBe(1);
   });

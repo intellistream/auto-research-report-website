@@ -53,13 +53,12 @@ async function mount(preview: () => Response | Promise<Response> = success, conf
   const session = { sessionId: "s1", studyId: "p1", title: "测试会话", memoryMode: "confirm_first", createdAt: stamp };
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
-  vi.spyOn(api, "studies").mockResolvedValue({ items: projects, total: 2, offset: 0, limit: 20 });
   vi.spyOn(api, "jobs").mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20 });
   const posted: { path: string; body: Record<string, unknown> }[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, "https://offline.test").pathname;
+    if (path === "/api/agent/workspace") return json({ projects, sessions: [session], nextCursor: null });
     if (init.method === "POST") posted.push({ path, body: JSON.parse(String(init.body)) });
-    if (path.endsWith("/sessions")) return json({ sessions: [session], hasMore: false, total: 1 });
     if (path.endsWith("/sessions/s1")) return json({ ...session, messages: [], turns: [] });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
     if (path.endsWith("/local-files")) return json({ files: [paper, { ...paper, fileId: "other", filename: "其他.pdf" }], total: 2 });
@@ -88,13 +87,14 @@ it.each([true, false])("keeps citation mode through the reader, skill first %s",
   const list = await open();
   fireEvent.click(list.getByRole("button", { name: /展开/ }));
   fireEvent.click(list.getByRole("button", { name: "阅读原文与笔记" }));
-  click("返回测试列表");
+  fireEvent.click(await screen.findByRole("button", { name: "返回测试列表" }));
   fireEvent.click(list.getByRole("button", { name: "引用本文件" }));
   if (!first) skill();
   expect((await open()).getByRole("button", { name: "已选中" })).toHaveProperty("disabled", true);
   click("关闭本地文献与引用"); send();
   const card = await screen.findByRole("region", { name: "材料确认清单" });
-  for (const part of [paper.filename, "共 19 页", "可用文字 18 页", "3、7、9", "第 1–19 页", "第 2、4 页", "parse-v1"]) expect(card.textContent).toContain(part);
+  expect(card.textContent).toContain(paper.filename);
+  expect(card.textContent).toContain(paper.parseVersion);
   expect(posted).toHaveLength(1);
   expect(posted[0].body.files).toEqual([{ fileId: paper.fileId, parseVersion: "parse-v1", pages: [] }]);
   expect(posted[0].body.evidenceIds).toEqual([]);

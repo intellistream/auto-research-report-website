@@ -195,7 +195,7 @@ beforeEach(async () => {
         remaining: { turns: 50, tokens: 100000, costNusd: 10000000000, activeExecutions: 1, activeStreams: 1, burst60s: 10 } },
     });
     if (path === "/api/agent/projects/p1/settings") return json(DEFAULT_PROJECT_SETTINGS);
-    if (path === "/api/agent/sessions") return json({ sessions: details.map(({ messages: _messages, ...row }) => row), hasMore: false });
+    if (path === "/api/agent/workspace") return json({ projects: [project], sessions: details.map(({ messages: _messages, ...row }) => row), nextCursor: null });
     if (path === "/api/agent/sessions/s1") return json(details[0]);
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
     if (method === "GET" && path === "/api/agent/sessions/s1/research-turns" && !url.search)

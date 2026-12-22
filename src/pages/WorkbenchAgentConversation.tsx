@@ -87,17 +87,19 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
   messages?: AgentMessage[]; turns: AgentTurn[]; props: WorkbenchAgentConversationProps; onOpenReport: WorkbenchAgentConversationProps["onOpenReport"];
 }) {
   const attached = new Set<string>();
+  const byTurn = new Map(turns.map(turn => [turn.turnId, turn]));
   return <div className="wb-agent-messages">{messages?.map(message => {
-    const receipt = turns.find(turn => turn.turnId === message.turnId);
+    const receipt = byTurn.get(message.turnId);
     const unavailable = turnSourcesUnavailable(receipt);
-    return <div key={message.messageId}>
+    const status = message.role === "user" && receipt && !attached.has(receipt.turnId) &&
+      (!receipt.userMessageId || receipt.userMessageId === message.messageId) ? receipt : undefined;
+    if (status) attached.add(status.turnId);
+    return <div key={message.messageId} data-history-message={message.messageId}>
       <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
       {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
         key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
         turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
-      {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
-        attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
-      })}
+      {status && <TurnStatusCard turn={status} props={props} />}
     </div>;
   })}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} showSkill />)}</div>;
 });

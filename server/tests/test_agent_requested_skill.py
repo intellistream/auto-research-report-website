@@ -290,7 +290,7 @@ def test_selected_skill_is_not_visible_to_another_owner_or_admin(env, runtime, o
         asyncio.run(api.aclose())
 
 
-def test_old_message_retains_skill_outside_turn_page_and_in_cold_archive(env, runtime):
+def test_older_page_retains_skill_across_archival(env, runtime):
     row = recovery.failed(
         env, runtime, body=dict(message="Old skill", tool="note_lookup", arguments={})
     )
@@ -302,12 +302,20 @@ def test_old_message_retains_skill_outside_turn_page_and_in_cold_archive(env, ru
         )
     detail = runtime.session_detail(OWNER, row["session_id"], turns_limit=1)
     assert detail["turns"][0]["turnId"] != row["turn_id"]
+    assert all(m["turnId"] != row["turn_id"] for m in detail["messages"])
+    detail = runtime.session_detail(
+        OWNER, row["session_id"], turns_cursor=detail["turnsNextCursor"]
+    )
     assert (
         next(m for m in detail["messages"] if m["turnId"] == row["turn_id"])["requestedSkill"]
         == "note_lookup"
     )
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
     archived = runtime.session_detail(OWNER, row["session_id"], turns_limit=1)
+    assert all(m["turnId"] != row["turn_id"] for m in archived["messages"])
+    archived = runtime.session_detail(
+        OWNER, row["session_id"], turns_cursor=archived["turnsNextCursor"]
+    )
     assert (
         next(m for m in archived["messages"] if m["turnId"] == row["turn_id"])["requestedSkill"]
         == "note_lookup"

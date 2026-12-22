@@ -5,10 +5,12 @@ import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, Pa
 import type { MemberRole, Study } from "./workbench-api";
 import type { AgentSession } from "./workbench-agent-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
+import type { WorkspacePagination } from "./workbench-agent-index";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchAgentMenu from "./WorkbenchAgentMenu";
 
 export interface WorkbenchAgentSessionListProps {
+  pagination?: WorkspacePagination;
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; collapsed?: boolean;
   evidenceCounts?: Readonly<Record<string, number>>;
   onSearch: (query: string) => void; onToggleProject: (id: string) => void; onSelectProject: (id: string) => void;
@@ -43,6 +45,12 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
     dragging.current = null; setDropTarget(null);
   }
   const query = state.searchQuery.trim().toLocaleLowerCase();
+  const byProject = new Map<string | null, AgentSession[]>();
+  for (const session of state.sessions) {
+    const group = byProject.get(session.studyId);
+    if (group) group.push(session);
+    else byProject.set(session.studyId, [session]);
+  }
   const matchesSession = (session: AgentSession) => !query || session.title.toLocaleLowerCase().includes(query);
   function edit(kind: "project" | "session" | "create", id: string, title: string) { setName(kind === "create" ? "" : title); setEditing({ kind, id }); }
   function sessions(items: AgentSession[], showAll = false) {
@@ -58,7 +66,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
     </li>)}</ul>;
   }
   function projectRow(project: Study) {
-    const items = state.sessions.filter(item => item.studyId === project.id), projectMatches = !query || project.name.toLocaleLowerCase().includes(query);
+    const items = byProject.get(project.id) || [], projectMatches = !query || project.name.toLocaleLowerCase().includes(query);
     if (!projectMatches && !items.some(matchesSession)) return null;
     const expanded = !!query || !state.collapsedProjectIds.has(project.id);
     return <li className="wb-agent-project" data-expanded={expanded} key={project.id}>
@@ -95,8 +103,8 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
           {state.projects.map(project => <button role="menuitem" disabled={writeDisabled} key={project.id} onClick={() => props.onNewSession(project.id)}>{project.name}</button>)}
           <button role="menuitem" disabled={writeDisabled} onClick={() => props.onNewSession(null)}>不归入项目</button>
         </WorkbenchAgentMenu></div>
-        <SearchField label="搜索项目和对话名称" value={state.searchQuery} onValue={props.onSearch} />
-        {loaded && query && <p className="wb-agent-meta" role="status">
+        <SearchField label="搜索项目和对话名称" value={state.searchQuery} onValue={value => props.onSearch([...value].slice(0, 120).join(""))} />
+        {loaded && query && !props.pagination?.busy && !props.pagination?.error && (!props.pagination?.hasMore || !!matchingProjects.length || !!matchingSessions.length) && <p className="wb-agent-meta" role="status">
           {matchingProjects.length || matchingSessions.length
             ? `匹配 ${matchingProjects.length} 个项目、${matchingSessions.length} 个对话` : "没有匹配的项目或对话"}
         </p>}
@@ -107,7 +115,12 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         {(state.projectsLoading || state.sessionsLoading) && <LoadingSkeleton layout="inline" label="正在读取项目与对话…" />}
         {state.projectsError && <p role="alert">{state.projectsError}</p>}{state.sessionsError && <p role="alert">{state.sessionsError}</p>}
         <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" ref={createButton} aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
-        <section className="wb-agent-standalone" data-drop-target={dropTarget === "standalone"} onDragOver={event => over(event, null)} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropTarget(null); }} onDrop={event => drop(event, null)}><h3 className="wb-agent-group-title">未归入项目</h3>{sessions(state.sessions.filter(item => item.studyId === null))}</section>
+        <section className="wb-agent-standalone" data-drop-target={dropTarget === "standalone"} onDragOver={event => over(event, null)} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropTarget(null); }} onDrop={event => drop(event, null)}><h3 className="wb-agent-group-title">未归入项目</h3>{sessions(byProject.get(null) || [])}</section>
+        {props.pagination?.error && <p role="alert">{props.pagination.error}</p>}
+        {props.pagination?.busy && <LoadingSkeleton layout="inline" label="正在读取更多结果" />}
+        {props.pagination?.hasMore && <button type="button" className="wb-agent-secondary" disabled={props.pagination.busy} onClick={props.pagination.more}>
+          {props.pagination.error ? "重试" : query ? "继续查找" : "加载更多项目和对话"}
+        </button>}
       </div>
       <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button></footer>
     </div>

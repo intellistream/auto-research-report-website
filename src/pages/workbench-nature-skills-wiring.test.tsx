@@ -54,7 +54,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", vi.fn(() => { throw new Error("Use authenticated fetch SSE"); }));
   localStorage.clear(); streams = []; interceptor = undefined; clearPrivate = undefined;
   run = structuredClone(skillRunPartialFixture); evidence = structuredClone(researchArtifactsFixture.evidence); judgments = structuredClone(researchArtifactsFixture.judgments);
-  vi.spyOn(WorkbenchApi.prototype, "studies").mockResolvedValue({ items: projects, total: 2, offset: 0, limit: 20 });
   vi.spyOn(WorkbenchApi.prototype, "jobs").mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20 });
   fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init = {}) => {
     const url = new URL(String(input), "https://offline.test"), path = url.pathname, method = init.method ?? "GET";
@@ -62,7 +61,7 @@ beforeEach(() => {
     if (path === "/api/session") return json(login);
     const body = init.body ? JSON.parse(String(init.body)) : {};
     if (path === "/api/agent/usage") return json({ track1: {}, track2: {} }); // Usage is independent of this flow.
-    if (path === "/api/agent/sessions") return json({ sessions, hasMore: false, total: 2 });
+    if (path === "/api/agent/workspace") return json({ projects, sessions, nextCursor: null });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
     if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
     if (path.endsWith("/research-turns")) return json({ items: [], cursor: null, writable: true });
@@ -331,12 +330,12 @@ it.each([{ listFirst: true, exists: false, edited: false, keep: false }, { listF
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: { text: "历史草稿", selectedSkill: null, references: [] } }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
   let finish!: (response: Response) => void;
   let confirm!: (response: Response) => void;
-  interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; })
+  interceptor = path => path === "/api/agent/workspace" ? new Promise<Response>(resolve => { finish = resolve; })
     : path === "/api/agent/sessions/s1" ? new Promise<Response>(resolve => { confirm = resolve; }) : undefined;
   function Switch() { const navigate = useNavigate(), location = useLocation(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><button onClick={() => navigate(-1)}>返回测试会话</button><output data-testid="test-location">{location.search}</output><Harness overrides={{ composerDraftStore: store }} /></>; }
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
   await waitFor(() => expect(input().value).toBe("历史草稿"));
-  const resolve = async () => { await act(async () => finish(json({ sessions: exists ? sessions : [sessions[1]], hasMore: false, total: exists ? 2 : 1 }))); };
+  const resolve = async () => { await act(async () => finish(json({ projects, sessions: exists ? sessions : [sessions[1]], nextCursor: null }))); };
   if (listFirst) await resolve();
   if (edited) fireEvent.change(input(), { target: { value: "新编辑" } });
   fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
@@ -361,15 +360,12 @@ it("keeps the missing-session decision when a different project is removed", asy
     { projectId: "p2", page: "session:s2", composer: { text: "已删项目草稿", selectedSkill: null, references: [] } },
   ], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
   vi.spyOn(api, "study").mockRejectedValue(new WorkbenchError("gone", "not_found", 404));
-  let finishProjects!: (value: Awaited<ReturnType<WorkbenchApi["studies"]>>) => void;
-  vi.mocked(WorkbenchApi.prototype.studies).mockImplementation(() => new Promise(resolve => { finishProjects = resolve; }));
-  interceptor = path => path === "/api/agent/sessions" ? json({ sessions: [], hasMore: false, total: 0 })
-    : path === "/api/agent/sessions/s1" ? new Promise<Response>(() => {}) : undefined;
+  interceptor = path => path === "/api/agent/workspace" ? json({ projects: [projects[0]], sessions: [], nextCursor: null })
+    : path === "/api/agent/sessions/s1" ? json({ detail: { code: "not_found" } }, 404) : undefined;
   function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p1")}>切换测试项目</button><Harness overrides={{ composerDraftStore: store }} /></>; }
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
   await waitFor(() => expect(input().value).toBe(""));
-  await waitFor(() => expect(typeof finishProjects).toBe("function"));
-  await act(async () => finishProjects({ items: [projects[0]], total: 1, offset: 0, limit: 20 }));
+  await waitFor(() => expect(api.study).toHaveBeenCalledWith("p2", expect.any(AbortSignal)));
   fireEvent.click(screen.getByRole("button", { name: "切换测试项目" }));
   await waitFor(() => expect(input().value).toBe(""));
   view.unmount();
@@ -381,7 +377,7 @@ it("keeps a restored draft when detail confirms the session before an older miss
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: { text: "仍存在的会话草稿", selectedSkill: null, references: [] } }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
   let finish!: (response: Response) => void, detailReturned = false;
   interceptor = path => {
-    if (path === "/api/agent/sessions") return new Promise<Response>(resolve => { finish = resolve; });
+    if (path === "/api/agent/workspace") return new Promise<Response>(resolve => { finish = resolve; });
     if (path === "/api/agent/sessions/s1") { detailReturned = true; return json({ ...sessions[0], messages: [], turns: [] }); }
     return undefined;
   };
@@ -390,7 +386,7 @@ it("keeps a restored draft when detail confirms the session before an older miss
   await waitFor(() => { expect(detailReturned).toBe(true); expect(input().value).toBe("仍存在的会话草稿"); expect(input().disabled).toBe(false); });
   fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
   await waitFor(() => expect(input().value).toBe(""));
-  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  await act(async () => finish(json({ projects, sessions: [sessions[1]], nextCursor: null })));
   view.unmount();
   expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")?.composer.text).toBe("仍存在的会话草稿");
 });
@@ -423,14 +419,14 @@ it("hides a missing session and its unresolved ordinary turn until detail is kno
   first.unmount();
   expect(store.read(store.epoch())?.pendingTurns.has("s1")).toBe(true);
   let finish!: (response: Response) => void;
-  interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; })
+  interceptor = path => path === "/api/agent/workspace" ? new Promise<Response>(resolve => { finish = resolve; })
     : path === "/api/agent/sessions/s1" ? new Promise<Response>(() => {}) : undefined;
   function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><Harness overrides={{ composerDraftStore: store }} /></>; }
   const second = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
   await screen.findByRole("button", { name: "核实原请求" });
   fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
   await waitFor(() => expect(input().value).toBe(""));
-  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  await act(async () => finish(json({ projects, sessions: [sessions[1]], nextCursor: null })));
   second.unmount();
   const saved = store.read(store.epoch())!;
   expect(saved.pendingTurns.has("s1")).toBe(false);
@@ -447,9 +443,9 @@ it("preserves a moved session draft when an older missing-session index arrives"
     if (path === "/api/agent/sessions/s1" && init.method === "PATCH") return json({ ...sessions[0], title: "改名会话" });
     if (path === "/api/agent/sessions/s1/project" && init.method === "PATCH") { moved = true; return json({ ...sessions[0], title: "改名会话", studyId: "p2" }); }
     if (path === "/api/agent/sessions/s1" && moved) return json({ ...sessions[0], title: "改名会话", studyId: "p2", messages: [], turns: [] });
-    if (path === "/api/agent/sessions") {
+    if (path === "/api/agent/workspace") {
       if (++listCount === 1) return new Promise<Response>(resolve => { finish = resolve; });
-      return json({ sessions: [{ ...sessions[0], title: "改名会话", studyId: "p2" }, sessions[1]], hasMore: false, total: 2 });
+      return json({ projects, sessions: [{ ...sessions[0], title: "改名会话", studyId: "p2" }, sessions[1]], nextCursor: null });
     }
     return undefined;
   };
@@ -463,7 +459,7 @@ it("preserves a moved session draft when an older missing-session index arrives"
   fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
   fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
   await waitFor(() => expect(moved && listCount >= 2).toBe(true));
-  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  await act(async () => finish(json({ projects, sessions: [sessions[1]], nextCursor: null })));
   expect(input().value).toBe("移动后的草稿");
   view.unmount();
   expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")).toMatchObject({ projectId: "p2", composer: { text: "移动后的草稿" } });
@@ -473,9 +469,9 @@ it("keeps a new session and first turn when the older session index arrives", as
   const store = createComposerDraftStore();
   let release!: (response: Response) => void;
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions") return init.method === "POST"
-      ? json({ ...sessions[0], sessionId: "s3", title: "新增会话" }, 201)
-      : new Promise(resolve => { release = resolve; });
+    if (path === "/api/agent/sessions" && init.method === "POST")
+      return json({ ...sessions[0], sessionId: "s3", title: "新增会话" }, 201);
+    if (path === "/api/agent/workspace") return new Promise(resolve => { release = resolve; });
     if (path.endsWith("/sessions/s3/turns")) return Promise.reject(new TypeError("lost"));
   };
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
@@ -485,7 +481,7 @@ it("keeps a new session and first turn when the older session index arrives", as
   fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
-  await act(async () => release(json({ sessions, total: 2, hasMore: false })));
+  await act(async () => release(json({ projects, sessions, nextCursor: null })));
   expect(screen.getByRole("button", { name: "新增会话" })).toBeTruthy();
   view.unmount();
   const saved = store.read(store.epoch())!;
@@ -501,7 +497,7 @@ it.each([{ route: "draft=new", status: 404 }, { route: "session=s1", status: 503
     store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page, composer },
       { projectId: "p1", page: "project", composer: { ...composer, text: "sibling" } }],
       pendingTurns: new Map(), unresolved: new Map(), pendingNature: new Map(), researchSources: {} });
-    vi.mocked(api.studies).mockResolvedValue({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
+    interceptor = path => path === "/api/agent/workspace" ? json({ projects: [projects[1]], sessions, nextCursor: null }) : undefined;
     let finish!: () => void;
     vi.spyOn(api, "study").mockImplementation(() => new Promise((resolve, reject) => {
       finish = () => status === 200 ? resolve(projects[0]) : reject(new WorkbenchError("gone", "not_found", status));
@@ -536,15 +532,14 @@ it.each(["before-list", "session-first", "project-first", "parked", "edit", "pen
     expect(store.read(store.epoch())!.parkedDrafts).toHaveLength(2);
 
     let list!: () => void, gone!: () => void, missing!: () => void;
-    vi.mocked(api.studies).mockImplementation(() => new Promise(resolve => {
-      list = () => resolve({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
-    }));
     vi.spyOn(api, "study").mockImplementation(() => new Promise((_, reject) => {
       gone = () => reject(new WorkbenchError("gone", "not_found", 404));
     }));
     const parked = order === "parked" || order === "edit";
     interceptor = path => {
-      if (path === "/api/agent/sessions") return json({ sessions: [sessions[1]], total: 1, hasMore: false });
+      if (path === "/api/agent/workspace") return new Promise(resolve => {
+        list = () => resolve(json({ projects: [projects[1]], sessions: [sessions[1]], nextCursor: null }));
+      });
       if (path === "/api/agent/sessions/s1") return order === "pending" ? json({ ...sessions[0], messages: [], turns: [] })
         : new Promise(resolve => { missing = () => resolve(json({ detail: { code: "not_found" } }, 404)); });
       if (path.endsWith("/turns")) return Promise.reject(new TypeError("lost"));
@@ -555,9 +550,11 @@ it.each(["before-list", "session-first", "project-first", "parked", "edit", "pen
     }
     const route = "/research?project=p1&draft=new";
     const view = render(<MemoryRouter initialEntries={parked ? [route] : [route, "/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
-    if (order !== "pending") await waitFor(() => expect(missing).toBeTypeOf("function"));
+    if (order === "before-list") await waitFor(() => expect(missing).toBeTypeOf("function"));
+    await waitFor(() => expect(list).toBeTypeOf("function"));
     if (order === "before-list") await act(async () => missing());
     await act(async () => list());
+    if (order !== "pending") await waitFor(() => expect(missing).toBeTypeOf("function"));
     expect(api.study).toHaveBeenCalledWith("p1", expect.any(AbortSignal));
     if (order === "edit") fireEvent.change(input(), { target: { value: "late" } });
     if (order === "pending") {
@@ -584,7 +581,7 @@ it("keeps an edit made during a missing project detail check", async () => {
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1",
     composer: { text: "before", selectedSkill: null, references: [] } }], pendingNature: new Map(),
     pendingTurns: new Map(), unresolved: new Map(), researchSources: {} });
-  vi.mocked(api.studies).mockResolvedValue({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
+  interceptor = path => path === "/api/agent/workspace" ? json({ projects: [projects[1]], sessions, nextCursor: null }) : undefined;
   let reject!: (error: Error) => void;
   vi.spyOn(api, "study").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
@@ -626,7 +623,7 @@ it.each(["404", "503", "usage"])("clears only a missing session on manual refres
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   let reads = 0;
   interceptor = path => {
-    if (path === "/api/agent/sessions") return json({ sessions: [sessions[1]], total: 1, hasMore: false });
+    if (path === "/api/agent/workspace") return json({ projects, sessions: [sessions[1]], nextCursor: null });
     if (scenario === "usage" && path.endsWith("/usage") || scenario === "cards" && path.endsWith("/research-cards"))
       return json({ detail: { code: "not_found" } }, 404);
     if (path === "/api/agent/sessions/s1") {
@@ -744,7 +741,7 @@ it.each(["verify", "refresh", "takeover", "retry", "gone", "initial-error"] as c
     expect(requests).toEqual([requests[0], requests[0]]);
   });
 
-it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines s1 across a 100-to-101 index race and unmount (%s)", async result => {
+it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines an off-page session across a refresh and unmount (%s)", async result => {
   const store = createComposerDraftStore();
   const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
   interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost")) : undefined;
@@ -757,9 +754,9 @@ it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines s1 acro
   const rows = Array.from({ length: 100 }, (_, i) => ({ ...sessions[1], sessionId: "s" + (101 - i) }));
   const replies: ((response: Response | Promise<Response>) => void)[] = [];
   interceptor = path => {
-    if (path === "/api/agent/sessions") return replies.length
-      ? json({ sessions, total: 2, limit: 100, offset: 0, hasMore: false })
-      : json({ sessions: rows, total: 100, limit: 100, offset: 0, hasMore: false });
+    if (path === "/api/agent/workspace") return replies.length
+      ? json({ projects, sessions, nextCursor: null })
+      : json({ projects, sessions: rows, nextCursor: "next" });
     if (path === "/api/agent/sessions/s1") return new Promise(resolve => { replies.push(resolve); });
   };
   const open = (id: number) => render(<MemoryRouter initialEntries={[`/research?project=p${id}&session=s${id}`]}>
@@ -819,7 +816,7 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   const study = vi.spyOn(api, "study").mockResolvedValue(projects[0]);
   const sibling = { ...sessions[1], studyId: "p1" };
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions") return json({ sessions: [{ ...sessions[0], studyId: owner }, sibling], total: 2, hasMore: false });
+    if (path === "/api/agent/workspace") return json({ projects, sessions: [{ ...sessions[0], studyId: owner }, sibling], nextCursor: null });
     if (path.endsWith("/sessions/s2")) return json({ ...sibling, messages: [], turns: [] });
     if (path.endsWith("/sessions/s2/turns")) return Promise.reject(new TypeError("lost"));
     if (path.endsWith("/sessions/s1") && movedBack) return new Promise(resolve => { releaseDetail = resolve; });
@@ -1063,9 +1060,9 @@ it.each(["source.revoked", "401", "logout"])("immediately clears private report,
 });
 it.each([true, false])("discards a late session index after source revocation (reload succeeds: %s)", async success => {
   let finish!: (value: Response) => void, reads = 0;
-  const page = (title: string) => json({ sessions: [{ ...sessions[0], title }], total: 1, hasMore: false });
+  const page = (title: string) => json({ projects, sessions: [{ ...sessions[0], title }], nextCursor: null });
   interceptor = path => {
-    if (path !== "/api/agent/sessions") return;
+    if (path !== "/api/agent/workspace") return;
     if (++reads === 1) return new Promise<Response>(resolve => { finish = resolve; });
     if (reads === 2 && !success) return json({ detail: { code: "unavailable" } }, 503);
     return page("已核对会话");
@@ -1203,7 +1200,7 @@ it("drops a delayed manifest after the user switches project", async () => {
 it("clears the active project's artifacts and draft when the project is deleted", async () => {
   await mount(); await prepare(); await confirm(); fireEvent.change(input(), { target: { value: "DELETED PROJECT DRAFT" } });
   vi.spyOn(api, "deleteStudy").mockResolvedValue({ studyId: "p1", deleteState: "complete", affectedReportIds: [], failedReportIds: [] });
-  vi.mocked(api.studies).mockResolvedValue({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
+  interceptor = path => path === "/api/agent/workspace" ? json({ projects: [projects[1]], sessions, nextCursor: null }) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "项目操作：项目 p1" })); fireEvent.click(screen.getByRole("menuitem", { name: "删除项目" }));
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe(""));
@@ -1226,7 +1223,7 @@ it("does not discard a newer session draft or pending turn when an older index a
   let release!: (response: Response) => void;
   const delayed = new Promise<Response>(resolve => { release = resolve; });
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions" && (init.method ?? "GET") === "GET") return delayed;
+    if (path === "/api/agent/workspace") return delayed;
     if (path.endsWith("/turns") && init.method === "POST") return Promise.reject(new TypeError("lost response"));
     return undefined;
   };
@@ -1245,7 +1242,7 @@ it("does not discard a newer session draft or pending turn when an older index a
   await screen.findByRole("heading", { name: "已提交，正在确认" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   fireEvent.click(screen.getByRole("button", { name: "跳到一" }));
-  await act(async () => { release(json({ sessions: [sessions[0]], hasMore: false, total: 1 })); });
+  await act(async () => { release(json({ projects, sessions: [sessions[0]], nextCursor: null })); });
   fireEvent.click(screen.getByRole("button", { name: "跳到二" }));
   await screen.findByRole("heading", { name: "已提交，正在确认" });
   expect(input().value).toBe("新会话未决消息");
@@ -1494,8 +1491,8 @@ it("purges revoked content without forgetting a different unresolved request in 
     pendingTurns: new Map(), unresolved: new Map(), researchSources: {},
     pendingNature: new Map([["s2", { projectId: "p1", sessionId: "s2", manifestId: "m2", payload, snapshot }]]) });
   const otherSession = { ...sessions[1], studyId: "p1", title: "同项目第二对话" };
-  const sameProject = (path: string) => path === "/api/agent/sessions"
-    ? json({ sessions: [sessions[0], otherSession], hasMore: false, total: 2 })
+  const sameProject = (path: string) => path === "/api/agent/workspace"
+    ? json({ projects, sessions: [sessions[0], otherSession], nextCursor: null })
     : path.endsWith("/sessions/s2") ? json({ ...otherSession, messages: [], turns: [] }) : undefined;
   interceptor = sameProject;
   await mountNatureRoute(store); await prepare();
@@ -1542,9 +1539,9 @@ it.each([false, true])("keeps an unrelated project's ordinary turn key and lock 
     // Another tab moved s2 to p2; this older list still assigns it to p1.
     let served = false;
     interceptor = path => {
-      if (path === "/api/agent/sessions") {
+      if (path === "/api/agent/workspace") {
         served = true;
-        return json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 });
+        return json({ projects, sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), nextCursor: null });
       }
       return undefined;
     };
@@ -1561,8 +1558,8 @@ it.each([false, true])("keeps an unrelated project's ordinary turn key and lock 
   interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost Nature receipt")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await screen.findByRole("button", { name: "重试原确认" });
-  if (stale) interceptor = path => path === "/api/agent/sessions"
-    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
+  if (stale) interceptor = path => path === "/api/agent/workspace"
+    ? json({ projects, sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), nextCursor: null }) : undefined;
   await leaveAndReturn();
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
     nextStage: null, artifacts: [], receipts: [] };
@@ -1607,8 +1604,8 @@ it("retains an independent session's draft and original key when a stale list as
   await waitFor(() => expect(input().disabled).toBe(false));
   // Model the other tab moving the session to independent before the old
   // project list response arrives. null is an explicit owner, not unknown.
-  interceptor = path => path === "/api/agent/sessions"
-    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
+  interceptor = path => path === "/api/agent/workspace"
+    ? json({ projects, sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), nextCursor: null }) : undefined;
   await leaveAndReturn(() => {
     const saved = store.read(store.epoch())!;
     saved.pendingTurns.get("s2")!.projectId = null;
@@ -1619,8 +1616,8 @@ it("retains an independent session's draft and original key when a stale list as
   interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost Nature receipt")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await screen.findByRole("button", { name: "重试原确认" });
-  interceptor = path => path === "/api/agent/sessions"
-    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
+  interceptor = path => path === "/api/agent/workspace"
+    ? json({ projects, sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), nextCursor: null }) : undefined;
   await leaveAndReturn();
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [], nextStage: null, artifacts: [], receipts: [] };
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
@@ -1646,7 +1643,7 @@ it.each([["nature", false], ["turn", false], ["nature", true], ["turn", true]] a
     pendingNature: new Map(kind === "nature" ? [["s1", { projectId: "p1", sessionId: "s1", manifestId: "m1", payload, snapshot }]] : []) });
   let owner = "p2";
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions") return json({ sessions: missing ? [sessions[1]] : sessions.map(item => item.sessionId === "s1" ? { ...item, studyId: "p1" } : item), total: missing ? 1 : 2, hasMore: false });
+    if (path === "/api/agent/workspace") return json({ projects, sessions: missing ? [sessions[1]] : sessions.map(item => item.sessionId === "s1" ? { ...item, studyId: "p1" } : item), nextCursor: null });
     if (path === "/api/agent/sessions/s1" && (init.method ?? "GET") === "GET") return json({ ...sessions[0], studyId: owner, messages: [], turns: [] });
     if (path === "/api/agent/sessions/s1/project" && init.method === "PATCH") { owner = "p1"; return json({ ...sessions[0], studyId: owner }); }
     return undefined;
@@ -1883,10 +1880,7 @@ it("keeps the same run and draft after subscription 403 and refreshes without an
   expect(document.querySelector(".wb-research-markdown")).toBeNull();
 });
 
-it.each([
-  ["full duplicate", "full"], ["partial duplicate", "partial"],
-  ["deleted session", "deleted"], ["normal pagination", "normal"], ["missing total", "missing-total"], ["changing total", "changing-total"], ["total without hasMore", "no-has-more"],
-])("reconciles only a complete session index: %s", async (_, scenario) => {
+it.each([200, 404, 410, 503])("resolves an off-page pending turn by detail status %s without fetching every page", async status => {
   const store = createComposerDraftStore();
   const key = "original-idempotency-key", input = { message: "pending message" };
   const failure = { key: "turn:missing", category: "status_unknown" as const, code: "network_error", message: "结果未确认",
@@ -1898,26 +1892,33 @@ it.each([
   const rows = Array.from({ length: 100 }, (_, i) => ({ ...sessions[0], sessionId: `list-${i}`, title: `list-${i}` }));
   let calls = 0;
   interceptor = path => {
-    if (path === "/api/agent/sessions/missing") return json({ detail: { code: "not_found" } }, 404);
-    if (path !== "/api/agent/sessions") return undefined;
+    if (path === "/api/agent/sessions/missing") return status === 200
+      ? json({ ...sessions[0], sessionId: "missing", messages: [], turns: [] })
+      : json({ detail: { code: status === 503 ? "unavailable" : "not_found" } }, status);
+    if (path !== "/api/agent/workspace") return undefined;
     calls++;
-    if (calls === 1) return json({ sessions: rows, total: scenario === "missing-total" ? undefined : 102, hasMore: scenario === "no-has-more" ? undefined : true });
-    const second = scenario === "full" ? [rows[0], rows[1]] : scenario === "partial" ? [rows[0], { ...sessions[0], sessionId: "list-101" }]
-      : [{ ...sessions[0], sessionId: "list-100" }, { ...sessions[0], sessionId: scenario === "normal" ? "missing" : "list-101" }];
-    return json({ sessions: second, total: scenario === "missing-total" ? undefined : scenario === "changing-total" ? 101 : 102, hasMore: scenario === "no-has-more" ? undefined : false });
+    return json({ projects, sessions: rows, nextCursor: "more" });
   };
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
-  await waitFor(() => expect(calls).toBe(2));
   await screen.findByRole("button", { name: "list-0" });
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/sessions/missing"))).toBe(true));
+  expect(calls).toBe(1);
   view.unmount();
-  const saved = store.read(store.epoch())!;
-  const deleted = scenario === "deleted" || scenario === "no-has-more";
+  // A transient failure must neither expose nor destroy unresolved content.
+  if (status === 503) {
+    const visible = store.read(store.epoch())!;
+    expect(visible.parkedDrafts.some(item => item.page === "session:missing")).toBe(false);
+    expect(visible.pendingTurns.has("missing")).toBe(false);
+  }
+  const saved = store.claim().snapshot!;
+  const deleted = status === 404 || status === 410;
+  expect(!!saved.quarantinedSessions?.has("missing")).toBe(status === 503);
   expect(saved.parkedDrafts.some(item => item.page === "session:missing")).toBe(!deleted);
   expect(saved.pendingTurns.get("missing")?.idempotencyKey).toBe(deleted ? undefined : key);
   expect(saved.unresolved.get("missing")?.["turn:missing"]?.idempotencyKey).toBe(deleted ? undefined : key);
 });
 
-it.each(["drift", "stable", "deleted", "gone", "insert", "timeout", "503", "offset", "limit", "empty", "duplicate"] as const)("keeps project state only when the project index is authoritative: %s", async scenario => {
+it.each(["present", "deleted", "gone", "insert", "timeout", "503"] as const)("checks the owner of project drafts absent from a partial directory (%s)", async scenario => {
   const store = createComposerDraftStore();
   const composer = { text: "B private draft", selectedSkill: null, references: [] };
   const failure = { key: "turn:s2", category: "status_unknown" as const, code: "network_error", message: "结果未确认", retryable: false,
@@ -1931,22 +1932,19 @@ it.each(["drift", "stable", "deleted", "gone", "insert", "timeout", "503", "offs
     unresolved: new Map([["s2", { "turn:s2": failure }]]), researchSources: { callB: { projectId: "p2", sessionId: "s2", snapshot: composer } },
     pendingNature: new Map([["s2", { projectId: "p2", sessionId: "s2", manifestId: "m2", payload, snapshot: composer }]]) });
   const first = [projects[0], ...Array.from({ length: 19 }, (_, i) => ({ ...projects[0], id: `extra-${i}`, name: `extra-${i}` }))];
-  const single = ["deleted", "gone", "insert", "timeout", "503"].includes(scenario);
+
   const study = vi.spyOn(api, "study").mockImplementation(async id => {
     expect(id).toBe("p2");
     if (scenario === "insert") return projects[1];
     if (scenario === "timeout") throw new Error("timeout");
     throw new WorkbenchError("missing", "not_found", scenario === "503" ? 503 : scenario === "gone" ? 410 : 404);
   });
-  vi.mocked(api.studies).mockImplementation(async offset => offset === 0
-    ? { items: first, total: single ? 20 : 21, offset: 0, limit: 20 }
-    : { items: scenario === "stable" ? [projects[1]] : scenario === "empty" || scenario === "drift" ? []
-        : scenario === "duplicate" ? [first[0]] : [{ ...projects[0], id: "extra-20" }],
-      total: scenario === "drift" ? 20 : 21, offset: scenario === "offset" ? 21 : 20, limit: scenario === "limit" ? 0 : 20 });
+  interceptor = path => path === "/api/agent/workspace"
+    ? json({ projects: scenario === "present" ? [...first, projects[1]] : first, sessions, nextCursor: "more" })
+    : undefined;
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
   await screen.findByRole("button", { name: "extra-0" });
-  expect(vi.mocked(api.studies)).toHaveBeenCalledTimes(single ? 1 : 2);
-  expect(study).toHaveBeenCalledTimes(single ? 1 : 0);
+  expect(study).toHaveBeenCalledTimes(scenario === "present" ? 0 : 1);
   view.unmount();
   const saved = store.read(store.epoch())!, deleted = scenario === "deleted" || scenario === "gone";
   expect(saved.parkedDrafts.some(draft => draft.projectId === "p2")).toBe(!deleted);

@@ -479,7 +479,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             raise missing()
         protected = conn.execute(
             """SELECT 1 FROM wb_research_jobs WHERE study_id=? AND
-            (status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=wb_research_jobs.report_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?)) LIMIT 1""",
+            (status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.job_id=wb_research_jobs.id AND r.owner_user_id=wb_research_jobs.owner_user_id AND r.study_id=wb_research_jobs.study_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?)) LIMIT 1""",
             (study_id, self.clock()),
         ).fetchone()
         if (
@@ -668,6 +668,55 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             self._audit(conn, owner, "study.create", study_id)
             return self._study_payload(conn, self._study(conn, owner, study_id)), False
 
+    def _visible_studies(self, owner):
+        now = self.clock()
+        return (
+            """owner_user_id=? AND NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id)
+            AND (updated_at>? OR EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=wb_research_studies.id
+            AND (j.status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.job_id=j.id AND r.owner_user_id=j.owner_user_id AND r.study_id=j.study_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?))))""",
+            (owner, now - self.config.study_retention_seconds, now),
+        )
+
+    def workspace_projects(self, user, *, parents, after, limit, search):
+        """Page project names and resolve the parents of the same session page.
+
+        Both sets share the regular ownership, lifetime and independence rules.
+        Parents outside the page do not advance the project cursor.
+        """
+        with self._connection() as conn, conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            owner = _field(self._member(conn, user), "user_id")
+            predicate, args = self._visible_studies(owner)
+            rows, boundary = {}, None
+            if limit:
+                where = predicate
+                values = list(args)
+                if after:
+                    where += " AND (updated_at,id)<(?,?)"
+                    values.extend(after)
+                if search:
+                    conn.create_function("fold_name", 1, str.casefold, deterministic=True)
+                    where += " AND instr(fold_name(name),?)>0"
+                    values.append(search)
+                page = conn.execute(
+                    f"SELECT * FROM wb_research_studies WHERE {where} ORDER BY updated_at DESC,id DESC LIMIT ?",
+                    (*values, limit + 1),
+                ).fetchall()
+                rows = {row["id"]: row for row in page[:limit]}
+                if len(page) > limit:
+                    last = page[limit - 1]
+                    boundary = [last["updated_at"], last["id"]]
+            missing = sorted(parents - rows.keys())
+            if missing:
+                marks = ",".join("?" for _ in missing)
+                for row in conn.execute(
+                    f"SELECT * FROM wb_research_studies WHERE {predicate} AND id IN ({marks}) ORDER BY updated_at DESC,id DESC",
+                    (*args, *missing),
+                ):
+                    rows[row["id"]] = row
+            return self._study_payloads(conn, owner, list(rows.values())), boundary
+
     def list_studies(self, user, *, limit=20, offset=0, search=""):
         self._page(limit, offset)
         if not isinstance(search, str) or len(search) > 120:
@@ -678,10 +727,9 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             conn.execute("BEGIN")
             owner = _field(self._member(conn, user), "user_id")
             # SQL filters owner and visibility before returning any row to the caller.
-            predicate = """NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id) AND owner_user_id=? AND instr(lower(name),lower(?))>0 AND
-            (updated_at>? OR EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=wb_research_studies.id
-            AND (j.status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=j.report_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?))))"""
-            args = (owner, search, self.clock() - self.config.study_retention_seconds, self.clock())
+            predicate, args = self._visible_studies(owner)
+            predicate += " AND instr(lower(name),lower(?))>0"
+            args = (*args, search)
             total = conn.execute(
                 f"SELECT COUNT(*) FROM wb_research_studies WHERE {predicate}", args
             ).fetchone()[0]

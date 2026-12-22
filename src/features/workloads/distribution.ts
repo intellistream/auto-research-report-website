@@ -22,8 +22,9 @@ export function viewOf(route: string): Distribution {
 
 export function selectShards(route: string) {
   const view = viewOf(route);
-  if (view === "growth" || view === "tools") return [view];
   const [page, id, arg] = route.split("/");
+  if (view === "tools" && ["recipe", "preview", "local"].includes(page)) return [view, "profile"];
+  if (view === "growth" || view === "tools") return [view];
   const all = Object.keys(manifest.shards);
   if (view === "legacy") return ["core", "evidence", "other", "registry",
     ...all.filter(key => key.startsWith("series/") || key.startsWith("plots/"))];

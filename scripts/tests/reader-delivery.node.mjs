@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright-core";
 import { sealBuild } from "../build-workbench.mjs";
+import { checkAgentStartup } from "./agent-bootstrap.mjs";
 
 async function fixture(t) {
   if (process.env.WORKBENCH_OUT) return process.env.WORKBENCH_OUT;
@@ -50,6 +51,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     const browser = await chromium.launch({ executablePath });
     t.after(() => browser.close());
 
+    await checkAgentStartup(browser, base);
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
     for (const [path, content] of [
@@ -99,6 +101,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     assert.deepEqual(errors, []);
 
     await checkWorkloadNavigation(browser, base);
+    await checkReturnedRecords(browser, base);
   });
 
 async function checkWorkloadNavigation(browser, base) {
@@ -154,6 +157,67 @@ async function checkWorkloadNavigation(browser, base) {
   await steps.locator('a[href="/workloads/runs"]').click();
   await page.locator(".notebook .record-host").waitFor({ state: "attached" });
   assert.equal(await page.locator(".experiment-review").count(), 0);
+
+  // The command alone can succeed even when the profile has lost its references.
+  await page.goto(base + "/workloads/report");
+  await page.locator("#demo").click();
+  await page.locator(".change-pools").click();
+  await page.locator('.builder button[type="submit"]').click();
+  const profile = page.locator(".portal-output .private-profile");
+  await profile.locator("table").waitFor();
+  assert.equal(await profile.locator("tbody tr").count(), 3);
+  assert.match(await profile.innerText(), /MATH500（同来源）/);
+  assert.match(await profile.innerText(), /MULTINEWS → LONGALPACA/);
+  await profile.locator("p").filter({ hasText: "PyramidKV 缓存压缩" }).getByRole("button", { name: "选入实验" }).click();
+  assert.equal(await page.locator(".ex-mod").inputValue(), "pyramidkv-ascend-migration");
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+// Records require the workbench origin. Intercept every request before opening
+// the page. Serve assets from the anonymous loopback fixture and mock both APIs.
+async function checkReturnedRecords(browser, base) {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const origin = "https://workbench.sage.org.ai";
+  const sha = "a".repeat(64), id = "b".repeat(32);
+  const receipt = {
+    version: 2, study: id, run: id, config: sha, plan: sha, inputs: sha, environment: sha, conditions: sha, result: sha,
+    arm: "off", mod: "baseline", group: null, planned: 3, submitted: 3, finished: 3, success: 2, correct: null,
+    ttft_ms: 1, tpot_ms: null, tail_ms: 2, output_tokens: 3, elapsed_ns: 2000000, goal: "success:100",
+  };
+  const registered = {
+    ...receipt, run: "f".repeat(32), success: 3, arm: "on", mod: "pyramidkv-ascend-migration",
+    config: "077085830ecc897098508df3a999b6e870f4faa1cee5c295464e8d35916bec04", group: "baseline.requests.jsonl",
+  };
+  const items = [];
+  await context.route("**/*", async route => {
+    const req = route.request(), url = new URL(req.url());
+    if (req.method() !== "GET" || url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/session") return route.fulfill({ json: { member: { user_id: "test" } } });
+    if (url.pathname === "/api/workloads/v1/records") return route.fulfill({ json: { items, before: null, reviewer: false } });
+    const response = await context.request.get(base + url.pathname + url.search, { maxRedirects: 0 });
+    return route.fulfill({ response });
+  });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    await page.goto(origin + "/workloads/runs");
+    await page.locator(".entries").getByText(/还没有实验记录/).waitFor();
+    items.push(...[receipt, registered].map((receipt, i) => ({ receipt, sequence: i + 1, mine: true, saved_ms: 1 })));
+    await page.locator(".records-list .refresh").click();
+    const cards = page.locator(".run-card");
+    await cards.nth(1).waitFor();
+    const custom = cards.filter({ hasText: "自定义负载" });
+    assert.equal(await custom.locator(".run-status").innerText(), "未达到预期");
+    assert.match(await custom.innerText(), /66.67%/);
+    const known = cards.filter({ hasText: "LOCOMO" });
+    assert.equal(await known.locator(".run-status").innerText(), "达到预期");
+    assert.match(await known.innerText(), /PyramidKV/);
+    assert.match(await known.getByRole("link", { name: /查看对应负载/ }).getAttribute("href"), /instances\/detail/);
+    await page.locator(".records-list .refresh").click();
+    await page.locator(".records-list .refresh:enabled").waitFor();
+    assert.equal(await cards.count(), 2);
+  } finally {
+    await context.close();
+  }
 }

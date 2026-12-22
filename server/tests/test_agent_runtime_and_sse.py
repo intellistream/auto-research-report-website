@@ -1123,6 +1123,46 @@ def test_disconnect_deadline_cancels_unknown_paid_io_then_late_usage(env):
     asyncio.run(scenario())
 
 
+def test_disconnect_after_admission_resumes_without_failing_or_repeating_a_tool(env):
+    async def scenario():
+        admitted, resume, paused = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        runtime = service(env, answer_generator=lambda **_: "complete")
+        connected = runtime.wait_connected
+
+        async def wait(state):
+            if admitted.is_set() and not state.connected.is_set():
+                paused.set()
+            await connected(state)
+            if not admitted.is_set():
+                admitted.set()
+                await resume.wait()
+
+        runtime.wait_connected = wait
+        try:
+            _, row, state, iterator, *_ = await live(env, runtime=runtime)
+            await asyncio.wait_for(admitted.wait(), 2)
+            await iterator.aclose()
+            state.task.add_done_callback(lambda _: paused.set())
+            resume.set()
+            await asyncio.wait_for(paused.wait(), 2)
+            assert not state.terminal and not state.task.done()
+            tail = await runtime.streams.connect(
+                state,
+                auth_session_hash=fingerprint(env.tokens[OWNER]),
+                last_event_id=f"{row['turn_id']}:1",
+            )
+            events = frames(await asyncio.wait_for(consume(tail), 4))
+            assert events[-1]["payload"]["status"] == "completed"
+            journal = runtime.journal.page(OWNER, state.turn_id, 0)
+            assert sum(e["event_type"] == "tool.called" for e in journal) == 1
+            assert env.control.get_daily_usage_summary(OWNER)["turns"] == 1
+        finally:
+            resume.set()
+            await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_short_real_timer_disconnect_watcher(env):
     async def scenario():
         import time
