@@ -15,14 +15,18 @@ async def drain_thread(function, *args, on_cancel=None, executor=None):
     """
     task = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, function, *args)
     try:
-        return await asyncio.shield(task)
+        # Waiting on the set only cancels this wait. In Python 3.14 a
+        # cancelled shield wrapper can report the worker's late exception
+        # to the loop even when we explicitly join and consume the result.
+        await asyncio.wait((task,))
     except asyncio.CancelledError:
         if on_cancel:
             on_cancel()
         with CancelScope(shield=True):
             while not task.done():
-                with suppress(Exception, asyncio.CancelledError):
-                    await asyncio.shield(task)
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait((task,))
             with suppress(asyncio.CancelledError):
                 task.exception()
         raise
+    return task.result()
