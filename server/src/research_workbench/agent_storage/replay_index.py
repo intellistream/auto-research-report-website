@@ -139,11 +139,14 @@ class _Checkpoint:
         # Both keys are unique. Missing fresh, empty streams are equivalent to
         # their initial checkpoint. Unknown streams take the full recovery path.
         required = len(self.required)
+        # Both prefixes are schema constants. Binding GLOB patterns forces
+        # SQLite to recompile this statement on every execution.
         for name, saved in db.execute(
             f"""SELECT CASE WHEN length(CAST({key} AS BLOB))<=256 THEN {key} END,
                        CASE WHEN length(CAST({value} AS BLOB))<=1024 THEN {value} END
-                FROM {table} WHERE {key} GLOB ? OR {key} GLOB ? LIMIT ?""",
-            (log.PREFIX + "cursor:*", log.PREFIX + "legacy:*", len(self.expected) + 1),
+                FROM {table} WHERE {key} GLOB '{log.PREFIX}cursor:*'
+                   OR {key} GLOB '{log.PREFIX}legacy:*' LIMIT ?""",
+            (len(self.expected) + 1,),
         ):
             if saved is None or self.expected.get(name) != saved:
                 return False

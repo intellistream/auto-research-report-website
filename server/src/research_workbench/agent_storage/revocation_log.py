@@ -15,16 +15,24 @@ import sqlite3
 import stat
 import tempfile
 from contextlib import ExitStack, closing, contextmanager
+from functools import lru_cache
 from pathlib import Path
 from time import monotonic, sleep, time, time_ns
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 from uuid import UUID, uuid4
 
 from ..research.engine_client import EngineError
 from .cold_retention import PrivateJournalError
 from .control_schema import ControlSchemaError
 from .queries import read_snapshot as _read_snapshot
-from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, replay_projection
+from .replay_scan import (
+    FIELD_KINDS,
+    JSON_FIELDS,
+    ReplayIdentities,
+    bounded_rows,
+    references,
+    replay_projection,
+)
 from .writer_metrics import writer_transaction
 
 
@@ -967,15 +975,61 @@ def _validate_event(event, owner):
         raise RevocationIntegrityError() from None
 
 
+class _Frame(NamedTuple):
+    sequence: int
+    previous: str
+    digest: str
+    at: int
+    event_id: str
+    semantic: bytes
+    epoch: tuple[str, bytes] | None
+
+
+def _epoch(event):
+    if event["kind"] != "role_epoch":
+        return None
+    # The separator cannot occur in event IDs (UUID or digest).
+    return f"epoch:{event['owner_user_id']}:{event['min_epoch']}", _json(
+        [event["role"], event["status"]]
+    )
+
+
+def _checked_frame(raw, stream_id, owner):
+    frame = _decode(raw)
+    if not isinstance(frame, dict) or set(frame) != _FRAME_KEYS or raw != _json(frame) + b"\n":
+        raise RevocationIntegrityError()
+    event = frame["event"]
+    _validate_event(event, owner)
+    unsigned = {k: v for k, v in frame.items() if k != "sha256"}
+    if (
+        type(frame["schema_version"]) is not int
+        or frame["schema_version"] != 1
+        or frame["stream_id"] != stream_id
+        or type(frame["seq"]) is not int
+        or type(frame["payload_bytes"]) is not int
+        or frame["payload_bytes"] != len(_json(event))
+        or frame["sha256"] != hashlib.sha256(_json(unsigned)).hexdigest()
+        or not isinstance(frame["previous_sha256"], str)
+    ):
+        raise RevocationIntegrityError()
+    return _Frame(
+        frame["seq"],
+        frame["previous_sha256"],
+        frame["sha256"],
+        event["at_ns"],
+        event["event_id"],
+        _json(_semantic(event)),
+        _epoch(event),
+    )
+
+
+# Only reuse a pure computation over identical bytes, stream and owner.
+# Never cache a path, head, authorization decision or result of a replay.
+_cached_frame = lru_cache(maxsize=2048)(_checked_frame)
+
+
 def _validate_stream(directory, stream_id, owner, *, adopt=False, output=None, requested=None):
-    # This temporary, disk-backed index bounds Python memory for arbitrarily long
-    # streams. It never changes either business database's frozen table set.
-    with closing(sqlite3.connect("")) as seen:
-        seen.execute("PRAGMA cache_size=-64")
-        seen.execute("CREATE TABLE events(id TEXT PRIMARY KEY, semantic BLOB NOT NULL)")
-        seen.execute(
-            "CREATE TABLE epochs(owner TEXT, epoch INTEGER, role TEXT, status TEXT, PRIMARY KEY(owner,epoch))"
-        )
+    with closing(ReplayIdentities()) as seen:
         return _validate_stream_inner(
             directory, stream_id, owner, adopt=adopt, output=output, requested=requested, seen=seen
         )
@@ -1004,72 +1058,36 @@ def _validate_stream_inner(
         anchored = head == cursor
         with os.fdopen(_file(directory, "revocations.jsonl", os.O_RDONLY), "rb") as stream:
             while raw := stream.readline(MAX_FRAME + 1):
-                frame = _decode(raw)
+                if len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
+                    raise RevocationIntegrityError()
+                check = _cached_frame if len(raw) <= 2048 else _checked_frame
+                frame = check(raw, stream_id, owner)
+                # Always check the live chain and all cross-frame decisions.
                 if (
-                    len(raw) > MAX_FRAME
-                    or not raw.endswith(b"\n")
-                    or not isinstance(frame, dict)
-                    or set(frame) != _FRAME_KEYS
-                    or raw != _json(frame) + b"\n"
+                    frame.sequence != cursor["seq"] + 1
+                    or frame.previous != cursor["sha256"]
+                    or frame.at < at
                 ):
                     raise RevocationIntegrityError()
-                _validate_event(frame["event"], owner)
-                event = frame["event"]
-                semantic = _json(_semantic(event))
-                old = seen.execute(
-                    "SELECT semantic FROM events WHERE id=?", (event["event_id"],)
-                ).fetchone()
-                if old is not None and old[0] != semantic:
+                if not seen.accepts(frame.event_id, frame.semantic):
                     raise RevocationConflictError()
-                seen.execute(
-                    "INSERT OR IGNORE INTO events VALUES(?,?)", (event["event_id"], semantic)
-                )
-                if event["kind"] == "role_epoch":
-                    decision = (event["role"], event["status"])
-                    old = seen.execute(
-                        "SELECT role,status FROM epochs WHERE owner=? AND epoch=?",
-                        (event["owner_user_id"], event["min_epoch"]),
-                    ).fetchone()
-                    if old is not None and old != decision:
-                        raise RevocationConflictError()
-                    seen.execute(
-                        "INSERT OR IGNORE INTO epochs VALUES(?,?,?,?)",
-                        (event["owner_user_id"], event["min_epoch"], *decision),
-                    )
-                unsigned = {k: v for k, v in frame.items() if k != "sha256"}
-                if (
-                    type(frame["schema_version"]) is not int
-                    or frame["schema_version"] != 1
-                    or frame["stream_id"] != stream_id
-                    or type(frame["seq"]) is not int
-                    or frame["seq"] != cursor["seq"] + 1
-                    or frame["previous_sha256"] != cursor["sha256"]
-                    or type(frame["payload_bytes"]) is not int
-                    or frame["payload_bytes"] != len(_json(frame["event"]))
-                    or frame["sha256"] != hashlib.sha256(_json(unsigned)).hexdigest()
-                    or frame["event"]["at_ns"] < at
-                ):
-                    raise RevocationIntegrityError()
+                if frame.epoch is not None and not seen.accepts(*frame.epoch):
+                    raise RevocationConflictError()
                 cursor = RevocationCursor(
-                    stream_id=stream_id, seq=frame["seq"], sha256=frame["sha256"]
+                    stream_id=stream_id, seq=frame.sequence, sha256=frame.digest
                 )
-                at = frame["event"]["at_ns"]
+                at = frame.at
                 if cursor["seq"] == head["seq"]:
                     anchored = cursor == head
                 if requested is not None:
-                    prior = frame["event"]
-                    if prior["event_id"] == requested["event_id"]:
-                        if _semantic(prior) != _semantic(requested):
+                    if frame.event_id == requested["event_id"]:
+                        if frame.semantic != _json(_semantic(requested)):
                             raise RevocationConflictError()
                         found = cursor
-                    if (
-                        prior["kind"] == requested["kind"] == "role_epoch"
-                        and prior["owner_user_id"] == requested["owner_user_id"]
-                        and prior["min_epoch"] == requested["min_epoch"]
-                        and (prior["role"], prior["status"])
-                        != (requested["role"], requested["status"])
-                    ):
-                        raise RevocationConflictError()
+                    if frame.epoch is not None and requested["kind"] == "role_epoch":
+                        key, decision = _epoch(requested)
+                        if frame.epoch[0] == key and frame.epoch[1] != decision:
+                            raise RevocationConflictError()
                 if output is not None:
                     output.write(raw)
         if not anchored:

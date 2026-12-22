@@ -39,3 +39,14 @@ def bind_groups(values, size=256):
     iterator = iter(values)
     while group := tuple(islice(iterator, size)):
         yield ",".join("?" for _ in group), group
+
+
+def registered_sources(db, identities):
+    """Return exact FK targets. Never turn a bare identity into an alias."""
+    return {
+        row[0]
+        for slots, group in bind_groups(identities)
+        for row in db.execute(
+            f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
+        )
+    }

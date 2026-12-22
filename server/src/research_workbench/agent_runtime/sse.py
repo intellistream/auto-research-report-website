@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
-from ..agent_storage.queries import bind_groups
+from ..agent_storage.queries import registered_sources
 from ..agent_storage.writer_metrics import writer_transaction
 from ..blocking import drain_future, drain_thread
 from .context_work import WorkerStores, stream_work
@@ -457,13 +457,7 @@ class EventJournal:
         # provenance. The entire verified closure is attached to each derivative;
         # these rows represent identities, not ungraded copies of retained excerpts.
         missing = {key for key in refs if key.startswith("history:")}
-        for slots, group in bind_groups(tuple(missing)):
-            missing.difference_update(
-                row[0]
-                for row in db.execute(
-                    f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
-                )
-            )
+        missing -= registered_sources(db, missing)
         for key in missing:
             self.history_message(db, key)
             # Identity revocation must not add a study restriction to global
@@ -543,15 +537,12 @@ class EventJournal:
             retained_source_ids=retained_source_ids,
             control=control,
         )
-        real = {
-            key
-            for key in refs
-            if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
-        }
+        real = registered_sources(db, refs)
         # Only real keys enter the FK table. Identity refs remain in source_refs_json.
         # _refs(excerpt=False) still checks active deletion for retained summaries.
-        self.kb_store._refs(db, real, target_type, target_id, self.clock(), excerpt=False)
-        self.kb_store._refs(db, real, "session", session_id, self.clock(), excerpt=False)
+        self.kb_store._refs(
+            db, real, target_type, target_id, self.clock(), excerpt=False, session_id=session_id
+        )
         return refs, archived
 
     def event_provenance(self, db, turn_id, event):

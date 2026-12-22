@@ -259,8 +259,9 @@ class SessionService:
             f"""SELECT r.target_id,r.source_id,s.source_version,s.state,s.updated_at,
                 s.study_id,s.readable_until,s.source_type,s.source_id,
                 EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
-                    AND (t.source_id=r.source_id OR
-                        (t.source_type=s.source_type AND t.source_id=s.source_id)))
+                    AND t.source_id=r.source_id) OR
+                EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
+                    AND t.source_type=s.source_type AND t.source_id=s.source_id)
                 FROM agent_source_refs r LEFT JOIN kb_sources s ON s.source_key=r.source_id
                 WHERE r.target_type='session' AND r.target_id IN ({marks})""",
             ids,

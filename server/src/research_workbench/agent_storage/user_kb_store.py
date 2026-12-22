@@ -41,7 +41,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
-from .queries import bind_groups
+from .queries import bind_groups, registered_sources
 from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
@@ -302,6 +302,8 @@ CREATE TABLE note_write_receipts (
 # These indexes have no on-disk data contract. Install them on both new and
 # existing owner stores, in the same one-time transaction as other migrations.
 _LOOKUP_INDEXES = {
+    # Raw provenance references can be denied without a known source type.
+    "blocked_identity": "kb_tombstones(source_id,source_type) WHERE permanently_blocked=1",
     "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
     "session_messages": "agent_messages(session_id,created_at,message_id)",
     "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
@@ -495,13 +497,7 @@ def _source_keys(db, identities):
         return {_source_key(db, key) for key in identities}
     if any(not isinstance(key, str) or not key for key in identities):
         raise ValueError("source key required")
-    known = {
-        row[0]
-        for slots, group in bind_groups(identities)
-        for row in db.execute(
-            f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
-        )
-    }
+    known = registered_sources(db, identities)
     return known | {_source_key(db, key) for key in identities - known}
 
 
