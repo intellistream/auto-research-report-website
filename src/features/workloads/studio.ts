@@ -118,13 +118,14 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
     attach(parent: HTMLElement, route: string, onNavigate: Navigate, recipe?: object) {
       navigate = onNavigate;
       parent.replaceChildren(host);
-      const release = extensions.attach(studio);
+      const mix = route.endsWith("/mix");
+      const release = extensions.attach(studio, mix ? recipe : undefined);
       try {
-        holder.hidden = !!recipe || route.split("/")[0] === "guide";
+        holder.hidden = (!!recipe && !mix) || route.split("/")[0] === "guide";
         tools.hidden = !holder.hidden;
         const hash = "#" + route;
         location.hash = hash;
-        if (recipe) {
+        if (recipe && !mix) {
           const command = studio.recipe.serverCommand(recipe);
           const details = document.createElement("details");
           details.className = "wk-command";
@@ -139,8 +140,7 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
             catch { details.open = true; button.textContent = "请手动复制下方命令"; }
           };
           tools.replaceChildren(button, details);
-          studio.experiment.mount(tools, { custom: true, recipe });
-          tools.querySelector("details.experiment-steps")?.setAttribute("open", "");
+          extensions.quickResult(tools, recipe);
         } else if (holder.hidden) {
           extensions.help(tools, route.split("/")[1]);
         } else {

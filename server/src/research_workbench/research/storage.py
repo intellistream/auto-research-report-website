@@ -668,10 +668,16 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             self._audit(conn, owner, "study.create", study_id)
             return self._study_payload(conn, self._study(conn, owner, study_id)), False
 
-    def _visible_studies(self, owner):
+    def _visible_studies(self, owner, *, include_independent=False):
         now = self.clock()
+        roots = (
+            ""
+            if include_independent
+            else " AND NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id)"
+        )
         return (
-            """owner_user_id=? AND NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id)
+            f"""owner_user_id=?{roots}
+            AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones t WHERE t.kind='study' AND t.object_id=wb_research_studies.id)
             AND (updated_at>? OR EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=wb_research_studies.id
             AND (j.status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.job_id=j.id AND r.owner_user_id=j.owner_user_id AND r.study_id=j.study_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?))))""",
             (owner, now - self.config.study_retention_seconds, now),

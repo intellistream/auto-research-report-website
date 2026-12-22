@@ -1,6 +1,7 @@
 // WORKBENCH_OUT is a sealed private build. Its sibling renderer/node must be
 // the same supported runtime installed by the production release procedure.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
@@ -152,11 +153,23 @@ async function checkWorkloadNavigation(browser, base) {
   await page.goBack();
   await file.waitFor({ state: "attached" });
   assert.equal(page.url(), canonical);
+  assert.equal(await file.inputValue(), "1");
+  assert.equal(await panel.locator(".wp-arm").inputValue(), "1");
+  assert.equal(await panel.locator(".ex-mod").inputValue(), "baseline");
   const steps = panel.locator("details.experiment-steps");
   if (!await steps.evaluate(node => node.open)) await steps.locator(":scope > summary").click();
   await steps.locator('a[href="/workloads/runs"]').click();
   await page.locator(".notebook .record-host").waitFor({ state: "attached" });
   assert.equal(await page.locator(".experiment-review").count(), 0);
+
+  await page.goto(base + "/workloads/recipe/LONGBENCH");
+  await page.locator('input[name="count"]').fill("17");
+  await page.getByRole("button", { name: "生成实验方案" }).click();
+  await page.locator(".private-profile input[type=file]").waitFor({ state: "attached" });
+  await page.locator('a[href$="/recipe/LONGBENCH/mix"]').click();
+  await page.locator("#natural").waitFor();
+  assert.equal(await page.locator('.main-params [name=count]').inputValue(), "17");
+  assert.equal(await page.locator('#parts [name=pool]').first().inputValue(), "LONGBENCH");
 
   // The command alone can succeed even when the profile has lost its references.
   await page.goto(base + "/workloads/report");
@@ -170,6 +183,7 @@ async function checkWorkloadNavigation(browser, base) {
   assert.match(await profile.innerText(), /MULTINEWS → LONGALPACA/);
   await profile.locator("p").filter({ hasText: "PyramidKV 缓存压缩" }).getByRole("button", { name: "选入实验" }).click();
   assert.equal(await page.locator(".ex-mod").inputValue(), "pyramidkv-ascend-migration");
+  await checkPairEnvironment(page, base);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -219,5 +233,35 @@ async function checkReturnedRecords(browser, base) {
     assert.equal(await cards.count(), 2);
   } finally {
     await context.close();
+  }
+}
+
+// Deliberately reuse the conditions digest to isolate the environment check.
+async function checkPairEnvironment(page, base) {
+  const digest = "d".repeat(64);
+  const file = (arm, environment) => {
+    const payload = JSON.stringify({
+      schema: "studio-experiment/1", run: (arm === "on" ? "1" : "2").repeat(32),
+      arm, environment, mod: "pyramidkv-ascend-migration", group: "a",
+      config: digest, inputs: digest, plan: digest, conditions: digest, result_sha256: digest,
+      journal_sha256: digest, responses: digest, activation_verified: false, ranking_eligible: false,
+      columns: "input planned_ns submitted_ns first_ns last_ns finished_ns output cached status",
+      rows: [[42, 0, 1, 2, 3, 4, 2, 0, "ok"]], score: null,
+    });
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    return { name: arm + ".json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ payload, sha256 })) };
+  };
+  await page.goto(base + "/workloads/runs/compare");
+  const review = page.locator(".experiment-review");
+  for (const mode of ["auto", "optimization"]) {
+    await review.locator("select").selectOption(mode);
+    const input = review.locator("input[multiple]");
+    await input.setInputFiles([file("off", digest), file("on", "f".repeat(64))]);
+    await review.getByText(/无法比较.*环境/).first().waitFor();
+    assert.equal(await review.locator("table").count(), 0);
+    await review.getByRole("button", { name: "清空并重新选择" }).click();
+    await input.setInputFiles([file("off", digest), file("on", digest)]);
+    await review.locator("table").first().waitFor();
+    await review.getByRole("button", { name: "清空并重新选择" }).click();
   }
 }

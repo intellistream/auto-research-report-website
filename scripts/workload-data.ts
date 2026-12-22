@@ -11,10 +11,7 @@ type Catalog = Snapshot & {
   source_screen: Record<string, unknown> & {
     growth: { sources: { AZURE_LLM: { series: string; file: string }[] } };
   };
-  mod_routes: Record<string, unknown> & {
-    config_ids: Record<string, Record<string, string>>;
-    mechanisms: { matches: Record<string, { id: string; files: { file: string; rows: number; sha256: string }[] }[]> };
-  };
+  mod_routes: Record<string, unknown>;
 };
 type Plots = {
   schema: string;

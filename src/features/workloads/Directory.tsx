@@ -13,12 +13,23 @@ for (const m of data.mods) for (const use of m.uses) {
   byMod.set(use, [...(byMod.get(use) ?? []), m.id, m.name]);
 }
 
+const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[._\s‐‑–—-]+/g, "");
+function resolveComponent(query: string) {
+  const q = normalize(query);
+  if (!q) return;
+  const exact = data.mods.find(m => [m.id, m.name].some(x => normalize(x) === q));
+  if (exact) return exact;
+  const short = data.mods.filter(m => normalize(m.name.split(/\s/)[0]) === q || normalize(m.id.split("-")[0]) === q);
+  if (short.length === 1) return short[0];
+}
+
 const index = {
   instances: data.configurations.map(r => ({
     title: r.title, subtitle: r.uses.map(u => byUse.get(u)).join(" · "),
     meta: r.sources.every(s => r.title.toUpperCase().includes(s)) ? "" : r.sources.map(sourceName).join(" × "),
     route: "instances/detail/" + encodeURIComponent(r.key), sources: r.sources, uses: r.uses,
-    terms: [...r.sources, ...r.uses, ...r.uses.flatMap(u => byMod.get(u) ?? [])].join(" "),
+    candidates: r.candidates,
+    terms: [...r.sources, ...r.uses, ...r.candidates, ...r.uses.flatMap(u => byMod.get(u) ?? [])].join(" "),
   })),
   library: data.sources.map(s => ({
     title: sourceName(s.id), subtitle: s.category, meta: bySource.get(s.id) ? bySource.get(s.id) + " 份配置" : "数据档案",
@@ -46,13 +57,25 @@ export function Directory({ section }: { section: DirectoryKey }) {
   const supplemental = section === "instances" && (!direction || direction === "D03") &&
     (!source || source === "LONGBENCH") && (source === "LONGBENCH" || !!q.trim()) &&
     words.every(word => "longbench qasper 长文档问答 论文长输入 分块预填充".includes(word));
-  const entries = section === "instances" ? index.instances.filter(item =>
+  const name = normalize(q);
+  const dataset = section === "instances" && name
+    ? data.sources.find(s => normalize(s.id) === name || normalize(sourceName(s.id)) === name) : undefined;
+  const component = section === "instances" && !dataset ? resolveComponent(q) : undefined;
+  const eligible = section === "instances" ? index.instances.filter(item =>
     (!source || item.sources.includes(source)) && (!direction || item.uses.some(u => u.startsWith(direction + "/")))
-  ) : section === "catalog" && q.trim() ? [...data.questions, ...index.catalog] : index[section];
-  const filtered = entries.filter(item => {
-    const text = [item.title, item.subtitle, item.meta, item.terms].join(" ").toLowerCase();
-    return words.every(word => text.includes(word));
-  });
+  ) : [];
+  const matched = component ? eligible.filter(item => item.candidates.includes(component.id)) : [];
+  const related = component ? eligible.filter(item => !item.candidates.includes(component.id) &&
+    item.uses.some(use => component.uses.includes(use))) : [];
+  const showRelated = !!component && related.length > 0 && params.get("scope") === "related";
+  const entries = section === "instances" ? eligible :
+    section === "catalog" && q.trim() ? [...data.questions, ...index.catalog] : index[section];
+  const filtered = dataset ? eligible.filter(item => item.sources.includes(dataset.id)) :
+    component ? (showRelated ? related : matched) : entries.filter(item => {
+      const text = [item.title, item.subtitle, item.meta, item.terms].join(" ").toLowerCase();
+      const compact = normalize(text);
+      return words.every(word => text.includes(word) || (!!normalize(word) && compact.includes(normalize(word))));
+    });
   const pageSize = 24, pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const count = filtered.length + Number(supplemental);
   const unit = section === "instances" && !supplemental ? "份配置" : section === "catalog" && !q.trim() ? "个优化用途" : "项";
@@ -60,6 +83,7 @@ export function Directory({ section }: { section: DirectoryKey }) {
   function update(key: string, value: string) {
     const next = new URLSearchParams(params);
     next.delete("page");
+    if (key === "q") next.delete("scope");
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -92,10 +116,17 @@ export function Directory({ section }: { section: DirectoryKey }) {
       </>}
     </div>
     <div className="wk-summary">
-      <span role="status">{count.toLocaleString("zh-CN")} {unit}</span>
+      <span role="status">{component && (showRelated ? "仅用途相关 · " : "配置匹配 · ")}{count.toLocaleString("zh-CN")} {unit}</span>
+      {component && related.length > 0 && <button className="wk-link" onClick={() => update("scope", showRelated ? "" : "related")}>
+        {showRelated ? "返回配置匹配（" + matched.length + "）" : "另看仅用途相关（" + related.length + "）"}
+      </button>}
+      {component && <Link className="wk-link" state={back} to={path("catalog/mods/" + component.id)}>{component.name} · 查看匹配依据</Link>}
       {(q || source || direction) && <button className="wk-link" onClick={() => setParams({}, { replace: true })}>清空筛选</button>}
       {section === "instances" && <Link className="wk-link" state={back} to={path("instances/all")}>高级筛选与导出<ArrowRight size={15} /></Link>}
     </div>
+    {component && <p className="wk-note">{showRelated
+      ? "这些配置研究同一用途，尚无该 MOD 的触发依据。"
+      : "至少一组负载满足候选条件。请在详情中核对当前实验组，实际效果需对照验证。"}</p>}
     <div className={"wk-list wk-directory wk-" + section}>
       {supplemental && page === 1 && <Link to={path("profiles/LONGBENCH/lengths")} state={back} data-directory-item="longbench">
         <span><b>LongBench · Qasper 长文档问答</b><small>自定义选样 · 输入长度与输出预算</small></span>
@@ -107,7 +138,9 @@ export function Directory({ section }: { section: DirectoryKey }) {
           <span><b>{r.title}</b>{r.subtitle && <small>{r.subtitle}</small>}</span>
           {r.meta && <span className="wk-meta">{r.meta}</span>}<ChevronRight size={16} />
         </Link>)}
-      {!filtered.length && !supplemental && <p className="wk-empty">未找到匹配项，试试其他关键词或筛选条件。</p>}
+      {!filtered.length && !supplemental && <p className="wk-empty">{dataset && !bySource.has(dataset.id)
+        ? <Link className="wk-link" to={path("profiles/" + dataset.id)} state={back}>暂无固定负载，查看 {sourceName(dataset.id)} 的数据档案</Link>
+        : "未找到匹配项，试试其他关键词或筛选条件。"}</p>}
     </div>
     {pages > 1 && <nav className="wk-pages" aria-label="目录分页">
       <button className="wk-secondary" disabled={page === 1} onClick={() => update("page", String(page - 1))}><ChevronLeft size={15} />上一页</button>

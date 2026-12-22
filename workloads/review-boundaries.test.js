@@ -10,6 +10,9 @@ it("keeps explicit limits even when the rest of the prompt needs AI",()=>{
   const validate=(response,raw="推荐数学题，4 RPS，输出不超过64")=>
     validateSuggestion(raw,"GSM8K 共12条，"+response,["GSM8K"]);
   expect(validate("每秒4条，输出上限64")).toMatchObject({rate_rps:4,max_new_tokens:64});
+  expect(validate("每秒4条，输出上限32").max_new_tokens).toBe(32);
+  expect(()=>validate("每秒4条，输出上限32","输出上限设为64，4 RPS")).toThrow();
+  expect(()=>validate("每秒4条，输出上限0")).toThrow();
   expect(()=>validate("每秒1条，输出上限64")).toThrow();
   expect(()=>validate("每秒4条，输出上限256")).toThrow();
   expect(()=>validate("每秒4条，输出上限64，输入上限0")).toThrow();

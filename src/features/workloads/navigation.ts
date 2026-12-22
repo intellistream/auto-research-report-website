@@ -37,6 +37,8 @@ export function activeSection(key: string) {
 export const pools = ["GSM8K", "LOCOMO", "LONGALPACA", "LONGBENCH", "NATURALQUESTIONS", "XLSUM", "HUMANEVAL", "MBPP", "BIGCODEBENCH", "DS1000", "REPOBENCH", "XSUM"];
 const names: Record<string, string> = {
   LONGBENCH: "LongBench", LOCOMO: "LoCoMo", LONGALPACA: "LongAlpaca", HUMANEVAL: "HumanEval",
+  MMLU_PRO: "MMLU-Pro", HLE_VERIFIED: "HLE-Verified", SWE_BENCH_PRO: "SWE-bench Pro",
+  TERMINAL_BENCH_2_1: "Terminal-Bench 2.1",
   XSUM: "XSum", NATURALQUESTIONS: "Natural Questions", DOCVQA: "DocVQA", FRONTIERSCIENCE: "FrontierScience",
 };
 export const sourceName = (source: string) => names[source] ?? source;

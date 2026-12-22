@@ -150,3 +150,36 @@ it.each([
   fireEvent.click(nav.getByRole("link", { name: "技术专题" }));
   expect(detach).toHaveBeenCalledTimes(1);
 });
+
+it("finds project datasets by their display names and stable source IDs", () => {
+  site("/workloads/library");
+  const search = screen.getByRole("searchbox");
+  for (const [label, id] of [
+    ["MMLU-Pro", "MMLU_PRO"], ["HLE-Verified", "HLE_VERIFIED"], ["FrontierScience", "FRONTIERSCIENCE"],
+    ["SWE-bench Pro", "SWE_BENCH_PRO"], ["Terminal-Bench 2.1", "TERMINAL_BENCH_2_1"],
+  ]) {
+    for (const value of [label, id]) {
+      fireEvent.change(search, { target: { value } });
+      const rows = document.querySelectorAll("[data-directory-item]");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].getAttribute("href")).toBe("/workloads/profiles/" + id);
+      expect(rows[0].textContent).toContain(label);
+    }
+  }
+});
+
+it("separates file-backed MOD matches from the remaining use-only hits", () => {
+  site("/workloads/instances");
+  const query = (value: string) => fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  query("PyramidKV");
+  const status = () => within(screen.getByRole("main")).getByRole("status").textContent;
+  expect(status()).toContain("299 份配置");
+  fireEvent.click(screen.getByRole("button", {name:/仅用途相关/}));
+  expect(status()).toContain("7 份配置");
+  query("pyramidkv-ascend-migration");
+  expect(status()).toContain("299 份配置");
+  query("SWE-bench Pro");
+  expect(status()).toBe("1 份配置");
+  query("HLE-Verified");
+  expect(screen.getByRole("link", {name:/查看 HLE-Verified/}).getAttribute("href")).toBe("/workloads/profiles/HLE_VERIFIED");
+});

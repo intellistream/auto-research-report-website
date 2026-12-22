@@ -26,15 +26,20 @@ const inputFields = (source=false) => grid("min_input_tokens","输入下限（to
 // Parse explicit constraints once for both the form and AI responses.
 function constraints(text){
   const fields={}, filters={};
+  let outputCeiling=false;
   const put=(o,k,v)=>{if(o[k]!=null&&o[k]!==v)throw Error("同一项出现不同的要求，请保留一种。");o[k]=v;};
   const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
   take(/(\d+(?:\.\d+)?)\s*(?:RPS|(?:个?请求|条|次)\s*\/\s*秒)|(?:每秒|速率|RPS)\s*(?:为|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:条|次|个|请求|RPS)?/g,(_,suffix,prefix)=>put(fields,"rate_rps",Number(suffix??prefix)));
   take(/(?:输入|上下文)(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g,(_,x,y)=>{put(filters,"min_input_tokens",+x);put(filters,"max_input_tokens",+y);});
   take(/输入(?:长度)?\s*(至少|不低于|下限|>=|不超过|最多|上限|<=)\s*(\d+)/g,(_,op,n)=>put(filters,(/至少|不低于|下限|>=/.test(op)?"min":"max")+"_input_tokens",+n));
-  take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(?:上限|最多|不超过|限制|<=)?\s*(?:为|=|:)?\s*(\d+)/g,(_,n)=>put(fields,"max_new_tokens",+n));
+  take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(上限|最多|不超过|限制|<=|≤)?\s*(?:设为|为|=|:)?\s*(\d+)/g,(_,op,n)=>{
+    const ceiling=["最多","不超过","<=","≤"].includes(op);
+    outputCeiling=fields.max_new_tokens==null?ceiling:outputCeiling&&ceiling;
+    put(fields,"max_new_tokens",+n);
+  });
   take(/(?:随机)?种子\s*(\d+)/g,(_,n)=>put(fields,"seed",+n));
   take(/(匀速|均匀|泊松|突发)(?:到达|发送)?/g,(_,t)=>put(fields,"timing",({"泊松":"poisson","突发":"burst"})[t]||"uniform"));
-  return {rest:text,fields,filters,put};
+  return {rest:text,fields,filters,put,outputCeiling};
 }
 
 export function parseIntent(raw, keys, current=initial("GSM8K")){
@@ -141,9 +146,18 @@ export function dataset(body,id){
   (body.querySelector(".at-head")||body.firstElementChild)?.after(bar);
 }
 
-export function build(root,selected){
+export function mountResult(out,spec,config,trace=null){
+  workspace.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
+  localProfile(out,config,allocate(spec),trace?.example);
+  const info=out.querySelector(".private-profile");
+  if(trace?.example&&info.querySelector("table"))out.prepend(info);
+  else out.querySelector(".experiment-steps").before(info);
+  out.querySelector(".experiment-steps").open=true;
+}
+
+export function build(root,selected,quick){
   const keys=options(), id=keys.find(k=>k.toUpperCase()===selected?.toUpperCase());
-  const start=next||{trace:id?null:traceDraft,spec:id?initial(id):draft||initial("GSM8K")};next=null;
+  const start=quick?{spec:quick,note:"已带入快捷构造的参数。"}:next||{trace:id?null:traceDraft,spec:id?initial(id):draft||initial("GSM8K")};next=null;
   const trace=start.trace;
   traceDraft=trace||null;
   root.innerHTML='<section class="portal-form"><h1>构造负载</h1>'+
@@ -357,12 +371,7 @@ export function build(root,selected){
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
       if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为从分析结果保存的 trace.json 文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
-      workspace.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
-      localProfile(out,config,allocate(spec),trace?.example);
-      const info=out.querySelector(".private-profile");
-      if(trace?.example&&info.querySelector("table"))out.prepend(info);
-      else out.querySelector(".experiment-steps").before(info);
-      out.querySelector(".experiment-steps").open=true;
+      mountResult(out,spec,config,trace);
       out.scrollIntoView({block:"start"});
     }catch{if(version===revision)out.textContent="生成命令失败，请确认网站使用 HTTPS，刷新后重新检查条件。";}
   };
@@ -397,7 +406,11 @@ export function validateSuggestion(raw,suggested,keys){
   if(selected.length>3||spec.count>5000||spec.count<1)reject();
   const check=(re,value)=>{for(const m of normalized.matchAll(re))if(Number(m[1])!==value)reject();};
   const explicit=constraints(normalized);
-  for(const [key,n] of Object.entries(explicit.fields))if(spec[key]!==n)reject();
+  for(const [key,n] of Object.entries(explicit.fields)){
+    if(key==="max_new_tokens"&&explicit.outputCeiling){
+      if(!Number.isInteger(spec[key])||spec[key]<1||spec[key]>n)reject();
+    }else if(spec[key]!==n)reject();
+  }
   for(const [key,n] of Object.entries(explicit.filters))if(spec.filters[key]!==n)reject();
   check(/(?:共|总数|总计|一共|数量)\s*(\d+)\s*(?:条|个|次)/g,spec.count);
   const allocations=new Map(allocate(spec));

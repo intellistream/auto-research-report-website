@@ -1,3 +1,4 @@
+import { retainSelection } from "./view-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
@@ -72,12 +73,14 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
     attached.current = () => { controller.abort(); detach?.(); };
     load(route, controller.signal).then(workspace => {
       if (controller.signal.aborted || !target.current) return;
-      detach = workspace.attach(target.current, route, (to, replace) => {
+      const release = workspace.attach(target.current, route, (to, replace) => {
         const { navigate, location } = router.current;
         if (replace && (/^\/workloads\/catalog\/mods(?:\/|$)/.test(to) ||
             /^\/workloads\/library\/[^/]+$/.test(to))) reflected.current = to;
         navigate(to, { replace, state: replace ? location.state : undefined });
       }, recipe);
+      const remember = retainSelection(load, location.key, target.current, route);
+      detach = () => { remember?.(); release?.(); };
       setPhase("ready");
     }).catch(error => {
       if (!controller.signal.aborted) {

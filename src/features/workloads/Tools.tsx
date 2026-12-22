@@ -14,6 +14,13 @@ const fields = [
 
 // Temporary, non-sensitive parameters only. No files or report content in storage.
 let draft = defaults;
+function plan(values: typeof defaults) {
+  return { mode: "pool_recipe", pool: values.pool, filters: {}, count: +values.count, seed: +values.seed,
+    timing: values.timing, rate_rps: +values.rate, max_new_tokens: +values.limit };
+}
+export function quickPlan(source: string) {
+  return pools.includes(source) ? plan({ ...draft, pool: source }) : undefined;
+}
 export function Recipe({ source, load }: { source?: string; load: LoadWorkspace }) {
   const [values, setValues] = useState(() => pools.includes(source ?? "") ? { ...draft, pool: source! } : draft);
   const [spec, setSpec] = useState<object>();
@@ -50,8 +57,7 @@ export function Recipe({ source, load }: { source?: string; load: LoadWorkspace 
       event.preventDefault();
       if (tooLong) return;
       draft = values;
-      setSpec({ mode: "pool_recipe", pool: values.pool, filters: {}, count: +values.count, seed: +values.seed,
-        timing: values.timing, rate_rps: +values.rate, max_new_tokens: +values.limit });
+      setSpec(plan(values));
     }}>
       <h2>请求参数</h2>
       <div className="wk-fields">

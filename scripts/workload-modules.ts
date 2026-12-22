@@ -16,8 +16,12 @@ export type Snapshot = {
   direction_index: { directions: { id: string; title: string; question: string; uses: { id: string; title: string; required: string[]; injectable: string[]; auxiliary: string[]; must_measure: string[] }[] }[] };
   factor_index: { factors: { id: string; name: string; ref: string }[] };
   factor_guide: { cards: Record<string, { rule: string }> };
-  mod_routes: { rows: { id: string; name: string; uses: string[] }[] };
-  use_coverage: { records: Recipe[] };
+  mod_routes: {
+    config_ids: Record<string, Record<string, string>>;
+    mechanisms: { matches: Record<string, { id: string; files: { file: string; rows: number; sha256: string }[] }[]> };
+    rows: { id: string; name: string; uses: string[] }[];
+  };
+  use_coverage: { records: (Recipe & { key: string })[] };
 };
 
 type ResearchGroup = {id: string; name: string; questions: {id: string; name: string}[]};
@@ -42,6 +46,9 @@ export function projectDirectory(data: Snapshot, source = read("app.js").toStrin
   return {
     questions: researchQuestions(source),
     configurations: configurations(data.use_coverage.records).map(({ entry, uses }) => ({
+      candidates: (data.mod_routes.mechanisms.matches[
+        data.mod_routes.config_ids[entry.direction + "/" + entry.use]?.[entry.key]
+      ] ?? []).map(m => m.id),
       title: names[entry.label] || entry.label, key: destination(entry), sources: entry.sources, uses,
     })),
     sources: data.sources.map(({ id, category }) => ({ id, category })),

@@ -54,6 +54,18 @@ export function parseProgram(source: string) {
     if (!exports.length) return incompatible();
     let code = section.getText();
     for (const {name, right} of exports) {
+      if (name === "experiment") {
+        // The pinned renderer returns early for an on/off pair, before the
+        // environment guard shared by other multi-report comparisons.
+        const compare = body.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "compare");
+        if (!compare || !ts.isFunctionDeclaration(compare) || !compare.body) return incompatible();
+        const checks = compare.body.statements.filter(ts.isIfStatement);
+        const pair = checks.find(s => s.expression.getText() === 'kind==="optimization"');
+        const guard = checks.find(s => s.expression.getText().includes("r.environment!==a.environment"));
+        if (!pair || !guard || guard.getStart() < pair.end) return incompatible();
+        code = source.slice(section.getStart(), pair.getStart()) + guard.getText() + "\n   " +
+          source.slice(pair.getStart(), guard.getStart()) + source.slice(guard.end, section.end);
+      }
       if (name === "factorExplorer") {
         // Keep public series indices stable when only selected histograms
         // have been loaded. Validity was computed from all original counts.
