@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import threading
+from contextlib import ExitStack
 from time import monotonic
 
 from ..agent_storage.user_kb_store import UserKBStore
@@ -33,6 +34,56 @@ class _Cancellation:
         return self.is_set()
 
 
+class StreamStores:
+    """Lease an entire private pool exclusively to one short stream operation.
+
+    The KB pool still checks inode, owner, sidecars and revocations on every
+    outer checkout. Two concurrent operations never wait for the same handle
+    while holding a control-plane or private writer.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = 0
+        self.idle = []
+
+    def enter(self):
+        with self.lock:
+            self.active += 1
+
+    def leave(self):
+        with self.lock:
+            self.active -= 1
+            if self.active:
+                return []
+            old, self.idle = self.idle, []
+            return old
+
+    @staticmethod
+    def close(stores):
+        with ExitStack() as stack:
+            for store in stores:
+                stack.callback(store.pool.close_all)
+
+    def take(self, service):
+        with self.lock:
+            if self.idle:
+                return self.idle.pop()
+        return UserKBStore(
+            service.kb_store.data_dir,
+            clock=service.clock,
+            revocation_dir=service.kb_store.revocation_dir,
+            max_connections=2,
+        )
+
+    def put(self, store):
+        with self.lock:
+            if self.active and len(self.idle) < 4:
+                self.idle.append(store)
+                return
+        store.pool.close_all()
+
+
 async def context_work(
     service,
     state,
@@ -43,6 +94,7 @@ async def context_work(
     cancellable=True,
     index=False,
     stream=False,
+    reuse_store=False,
 ):
     # One operation per turn; no mutable turn container is shared with the worker.
     slots = service._context_slots
@@ -89,10 +141,15 @@ async def context_work(
             worker = copy.copy(service)
             worker.states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
             # Never check a main-loop pooled connection out in another thread.
-            worker.kb_store = UserKBStore(
-                service.kb_store.data_dir,
-                clock=service.clock,
-                revocation_dir=service.kb_store.revocation_dir,
+            readers = service.streams.readers if stream or reuse_store else None
+            worker.kb_store = (
+                readers.take(service)
+                if readers
+                else UserKBStore(
+                    service.kb_store.data_dir,
+                    clock=service.clock,
+                    revocation_dir=service.kb_store.revocation_dir,
+                )
             )
             worker.sessions = copy.copy(service.sessions)
             worker.sessions.runtime = worker
@@ -103,15 +160,20 @@ async def context_work(
                 if hasattr(component, "kb_store"):
                     component.kb_store = worker.kb_store
                 setattr(worker, name, component)
+            success = False
             try:
                 if serialized_files is not None:
                     snapshot.full_file_context = json.loads(serialized_files)
                 result = function(worker, snapshot, *args)
                 check_cancelled(snapshot)
+                success = True
                 return result
             finally:
                 try:
-                    worker.kb_store.pool.close_all()
+                    if readers and success:
+                        readers.put(worker.kb_store)
+                    else:
+                        worker.kb_store.pool.close_all()
                 finally:
                     # Copies point back to this short-lived service. Break those
                     # cycles now instead of retaining full documents until GC.

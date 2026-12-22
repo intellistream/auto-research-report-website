@@ -26,7 +26,7 @@ from starlette.responses import Response
 from ..agent_storage.history_refs import history_message, history_ref
 from ..agent_storage.writer_metrics import writer_transaction
 from ..blocking import drain_thread
-from .context_work import stream_work
+from .context_work import StreamStores, stream_work
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -1098,12 +1098,16 @@ class CancellableSSEResponse(Response):
         service = coordinator.service
         abort, disconnected = asyncio.Event(), asyncio.Event()
         pending_frame = None
+        last_checked = monotonic()
         response_started = False
 
         def checked(worker, snapshot, frame):
-            worker.authorize_state(snapshot, auth_session_hash=handle.auth_session_hash, write=True)
             if snapshot.revoked_event.is_set() or not worker.streams._lease_current(
-                snapshot, handle.connection_id, handle.fence, renew=True
+                snapshot,
+                handle.connection_id,
+                handle.fence,
+                renew=True,
+                auth_session_hash=handle.auth_session_hash,
             ):
                 return False, None, None
             if not frame or not frame.startswith(b"id: "):
@@ -1124,18 +1128,26 @@ class CancellableSSEResponse(Response):
             return allowed, validation, revision
 
         async def authorized():
+            nonlocal last_checked
             while not state.revoked_event.is_set() and not handle.superseded.is_set():
+                began = monotonic()
                 result, validation, revision = await stream_work(
                     service, state, checked, pending_frame
                 )
                 if not result:
                     return False
                 if validation is None or validation.unchanged(revision):
+                    last_checked = max(last_checked, began)
                     return not state.revoked_event.is_set() and not handle.superseded.is_set()
             return False
 
         async def watch_authority():
             while not abort.is_set():
+                # Each foreground send already checks the current row and lease.
+                # Poll independently when a producer or transport stalls.
+                await asyncio.sleep(coordinator.tick)
+                if monotonic() - last_checked < coordinator.tick:
+                    continue
                 try:
                     if not await authorized():
                         abort.set()
@@ -1150,7 +1162,6 @@ class CancellableSSEResponse(Response):
                     # A failed validation must also stop an already blocked send.
                     abort.set()
                     return
-                await asyncio.sleep(coordinator.tick)
 
         async def watch_disconnect():
             while True:
@@ -1326,6 +1337,7 @@ class StreamCoordinator:
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError("positive finite timing required")
         self.service = service
+        self.readers = StreamStores()
         self.heartbeat_seconds = heartbeat_seconds
         self.disconnect_grace_seconds = disconnect_grace_seconds
         self.tick = min(0.05, heartbeat_seconds)
@@ -1333,9 +1345,13 @@ class StreamCoordinator:
 
     def read_execution_lease(self, state):
         with self.service.control_store.connection() as db:
-            return db.execute(
-                "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
-            ).fetchone()
+            return self.execution_lease(db, state)
+
+    @staticmethod
+    def execution_lease(db, state):
+        return db.execute(
+            "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
+        ).fetchone()
 
     def refresh_execution_connection(self, state):
         return self._apply_execution_connection(state, self.read_execution_lease(state))
@@ -1395,7 +1411,10 @@ class StreamCoordinator:
             state.allow_new_side_effects = False
             state.cancel_event.set()
             state.thread_cancel_event.set()
-            state.connected.set()
+            if state.connection_id is not None:
+                state.connected.set()
+            else:
+                state.connected.clear()
             if (
                 state.task is not None
                 and state.task is not asyncio.current_task()
@@ -1412,6 +1431,33 @@ class StreamCoordinator:
             )
         if cancel:
             await self.service.cancel_locked(state)
+
+    def monitor_needs_reconciliation(self, state):
+        """The common connected tick is read-only. Act only under the writer locks."""
+        service = self.service
+        with service.control_store.connection() as control:
+            service.authorize_state(state, write=True, db=control)
+            lease = self.execution_lease(control, state)
+        if (
+            state.disconnect_deadline is not None
+            or not state.allow_new_side_effects
+            or state.cancelled
+            or not lease
+            or lease["fence"] != state.fence
+            or lease["lease_until"] <= service.clock()
+        ):
+            return True
+        with service.kb_store.connection(state.owner_user_id) as db:
+            private = db.execute(
+                "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+            ).fetchone()
+            meta = service.journal.metadata(db, state.turn_id)
+            return (
+                private is None
+                or private[0] in TERMINAL_STATES
+                or bool(meta.get("cancelRequested"))
+                or meta.get("disconnectDeadline") is not None
+            )
 
     def _reconcile_storage(self, state):
         service = self.service
@@ -1623,12 +1669,13 @@ class StreamCoordinator:
                 (turn_id, connection_id),
             )
 
-    def _lease_current(self, state, connection_id, fence, *, renew=False):
+    def _lease_current(self, state, connection_id, fence, *, renew=False, auth_session_hash=None):
         service = self.service
         # Every check verifies the durable connection/fence, including sends
         # under backpressure. Only a lease in its second half needs a writer.
         key = (state.turn_id, connection_id, fence)
         with service.control_store.connection() as db:
+            service.authorize_state(state, auth_session_hash=auth_session_hash, write=True, db=db)
             row = db.execute(
                 "SELECT lease_until FROM wb_agent_stream_leases "
                 "WHERE turn_id=? AND connection_id=? AND fence=?",
@@ -1670,7 +1717,6 @@ class StreamCoordinator:
             return await stream_work(service, state, function)
 
         def authorized(worker, snapshot, *, renew=False):
-            worker.authorize_state(snapshot, write=True)
             return not snapshot.revoked_event.is_set() and worker.streams._lease_current(
                 snapshot, connection_id, fence, renew=renew
             )
@@ -1690,6 +1736,7 @@ class StreamCoordinator:
             private, high = private_read(worker, snapshot)
             return validation, revision, private, high
 
+        self.readers.enter()
         try:
             while not superseded.is_set():
                 # Settlement may commit the private state before appending its
@@ -1727,7 +1774,7 @@ class StreamCoordinator:
                     def frame_read(worker, snapshot):
                         validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
                         revision = validation.snapshot()
-                        if not authorized(worker, snapshot):
+                        if not authorized(worker, snapshot, renew=True):
                             return validation, revision, None
                         return (
                             validation,
@@ -1745,11 +1792,12 @@ class StreamCoordinator:
                         if validation.unchanged(revision):
                             break
                     after = event["seq"]
+                    # A data frame is itself a keepalive. Do not inject a ping
+                    # (and restart the page) between every pair of slow sends.
+                    last_ping = monotonic()
                     yield frame
                     if event["event_type"] == "turn.completed":
                         return
-                    if monotonic() - last_ping >= self.heartbeat_seconds:
-                        break
                 if superseded.is_set() or state.revoked_event.is_set():
                     return
                 if monotonic() - last_ping >= self.heartbeat_seconds:
@@ -1801,8 +1849,13 @@ class StreamCoordinator:
             # Revocation never gets an explanatory content frame.
         finally:
             # A prefetching adapter still owns pending writes after iterator EOF.
-            if not hasattr(service, "interactive"):
-                await self.disconnect(state, connection_id, fence)
+            try:
+                if not hasattr(service, "interactive"):
+                    await self.disconnect(state, connection_id, fence)
+            finally:
+                stores = self.readers.leave()
+                if stores:
+                    await drain_thread(self.readers.close, stores)
 
     async def disconnect(self, state, connection_id, fence):
         service = self.service

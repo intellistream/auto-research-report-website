@@ -590,7 +590,7 @@ def test_revocation_between_worker_validation_and_yield_never_delivers_body(
 def test_frame_handoff_observes_committed_write_before_connection_exit(
     memory_store, monkeypatch, mode
 ):
-    from contextlib import ExitStack
+    from contextlib import ExitStack, closing
 
     from research_workbench.agent_runtime import context_work
 
@@ -600,8 +600,23 @@ def test_frame_handoff_observes_committed_write_before_connection_exit(
     service = stream_service(store, db)
     attempts, auth_checks, lease_checks, accepts = 0, [], [], []
     service.authorize_state = lambda *args, **kwargs: auth_checks.append(True)
-    service.streams._lease_current = lambda *args, **kwargs: lease_checks.append(True) or True
+    # Exercise the actual lease gate so a missing authorization cannot be
+    # hidden by a stubbed-out transport check.
+    del service.streams._lease_current
     with ExitStack() as opened:
+        control = opened.enter_context(closing(sqlite3.connect(":memory:")))
+        control.executescript(
+            "CREATE TABLE wb_agent_stream_leases(turn_id TEXT,connection_id TEXT,fence INTEGER,lease_until REAL);"
+            "INSERT INTO wb_agent_stream_leases VALUES ('turn','connection',1,180);"
+        )
+        service.clock = lambda: 100
+
+        @contextmanager
+        def lease_connection():
+            lease_checks.append(True)
+            yield control
+
+        service.control_store = SimpleNamespace(connection=lease_connection)
 
         async def work(worker, state, function, **options):
             nonlocal attempts
@@ -719,6 +734,35 @@ def test_terminal_commit_after_stale_running_read_is_not_lost(memory_store, monk
     asyncio.run(check())
 
 
+def test_slow_sends_drain_current_page_without_extra_pings(memory_store, monkeypatch):
+    from research_workbench.agent_runtime import context_work, sse
+
+    store, db = memory_store
+    db.executemany(
+        "INSERT INTO agent_turn_events VALUES('turn',?,?,?)",
+        [(1, "turn.started", "{}"), (2, "message.delta", "{}"), (3, "turn.completed", "{}")],
+    )
+    service = stream_service(store, db)
+    now = 0
+    monkeypatch.setattr(sse, "monotonic", lambda: now)
+
+    async def work(worker, state, function, **options):
+        return function(service, state)
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+    async def check():
+        nonlocal now
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        frames = []
+        async for frame in service.streams.stream(state, "connection", 1, asyncio.Event(), 0):
+            frames.append(frame.splitlines()[0])
+            now += service.streams.heartbeat_seconds + 1
+        assert frames == [b"event: turn.started", b"event: message.delta", b"event: turn.completed"]
+
+    asyncio.run(check())
+
+
 def test_terminal_append_during_heartbeat_is_drained_before_eof(memory_store, monkeypatch):
     from itertools import chain, repeat
 
@@ -775,7 +819,10 @@ def test_healthy_streams_do_not_require_a_writer_or_revive_expired_leases():
 
         store = SimpleNamespace(connection=lambda: nullcontext(db), transaction=transaction)
         coordinator = StreamCoordinator(
-            SimpleNamespace(control_store=store, clock=lambda: now), heartbeat_seconds=4
+            SimpleNamespace(
+                control_store=store, clock=lambda: now, authorize_state=lambda *a, **k: None
+            ),
+            heartbeat_seconds=4,
         )
         state = TurnRuntimeState("turn", OWNER, "session", 1)
         for _ in range(100):
@@ -824,3 +871,43 @@ def test_cancelled_connection_cannot_hold_a_slot_or_release_its_successor(monkey
             "SELECT lease_until FROM wb_agent_stream_leases ORDER BY lease_until"
         ).fetchall() == [(0,), (84,)]
         assert not state.lock.locked()
+
+
+@pytest.mark.parametrize("disconnect", ["during_read", "during_handoff"])
+def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
+    from research_workbench.agent_runtime import context_work
+    from research_workbench.agent_runtime.engine import AgentRuntimeService
+
+    async def scenario():
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        state.connection_id, state.fence = "first", 1
+        state.connected.set()
+        state.allow_new_side_effects = True
+        paused = asyncio.Event()
+
+        async def reconcile(turn):
+            state.connected.clear()
+            state.allow_new_side_effects = False
+            paused.set()
+
+        service = SimpleNamespace(clock=lambda: 100, reconcile_disconnect_deadline=reconcile)
+        service.streams = StreamCoordinator(service)
+
+        async def read(worker, snapshot, function, **kwargs):
+            if snapshot.fence == 1:
+                snapshot.connection_id = None
+                if disconnect == "during_read":
+                    raise fail("stream_conflict")
+                return {"lease_until": 110, "fence": 1}
+            return {"lease_until": 110, "fence": 2}
+
+        monkeypatch.setattr(context_work, "context_work", read)
+        task = asyncio.create_task(AgentRuntimeService.wait_connected(service, state))
+        await asyncio.wait_for(paused.wait(), 1)
+        assert not task.done() and not state.allow_new_side_effects
+        state.connection_id, state.fence = "second", 2
+        state.connected.set()
+        await asyncio.wait_for(task, 1)
+        assert state.allow_new_side_effects and not state.cancelled
+
+    asyncio.run(scenario())
