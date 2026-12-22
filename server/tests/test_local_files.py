@@ -116,6 +116,13 @@ def test_upload_parse_locations_range_and_scope(files, env):
     assert result.status_code == 200, result.text
     segment = result.json()["segments"][-1]
     assert segment["location"]["lineStart"] == 3
+    assert (
+        client.get(
+            f"/api/agent/local-files/{identity}/content",
+            params=dict(sessionId=a, parseVersion=version, page=1),
+        ).status_code
+        == 400
+    )
     assert "12 ms" in segment["text"] and segment["representation"] == "native"
     assert (
         client.get(

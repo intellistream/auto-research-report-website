@@ -13,8 +13,9 @@ from time import time
 from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
+from .content import pdf_segments, segment
 from .errors import fail
-from .policy import allowed, citation_fields
+from .policy import allowed
 
 DEFAULT_LIMITS = dict(
     singleFileBytes=dict(pdf=20 * 1048576, txt=2 * 1048576, md=2 * 1048576, html=2 * 1048576),
@@ -685,22 +686,26 @@ class LocalFileService:
             ).fetchone()
             if row is None:
                 raise fail("location_unavailable")
-            return dict(
-                segment=dict(
-                    resourceId=row["node_id"],
-                    text=row["text"],
-                    title=row["title"],
-                    **citation_fields(db, row["node_id"]),
-                )
-            )
+            return dict(segment=segment(row))
 
     def content(
-        self, owner, file_id, *, session_id=None, manage=False, version=None, limit=50, offset=0
+        self,
+        owner,
+        file_id,
+        *,
+        session_id=None,
+        manage=False,
+        version=None,
+        limit=50,
+        offset=0,
+        page=None,
     ):
-        with self.kb.connection(owner) as db:
+        with self.kb.read_snapshot(owner) as db:
             file = self.authorize(owner, db, file_id, session_id=session_id, manage=manage)
             if file["parse_version"] is None:
                 raise fail("file_not_ready")
+            if page is not None:
+                return pdf_segments(db, file, version, page, limit, offset)
             version = version or file["parse_version"]
             rows = db.execute(
                 "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal LIMIT ? OFFSET ?",
@@ -717,17 +722,10 @@ class LocalFileService:
                 (file_id, version),
             ).fetchone()
             return dict(
+                fileId=file_id,
                 file=self._view(db, file),
                 parseVersion=version,
-                segments=[
-                    dict(
-                        resourceId=r["node_id"],
-                        text=r["text"],
-                        title=r["title"],
-                        **citation_fields(db, r["node_id"]),
-                    )
-                    for r in rows
-                ],
+                segments=[segment(r) for r in rows],
                 total=total,
                 limit=limit,
                 offset=offset,

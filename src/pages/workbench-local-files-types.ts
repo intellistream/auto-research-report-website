@@ -23,7 +23,7 @@ export interface LocalFileLimits { singleFileBytes: Record<LocalFileFormat, numb
 export interface LocalFileQuota { limits: LocalFileLimits; usage: { bytes: number; files: number }; remaining: { bytes: number; files: number }; }
 export interface LocalFileList { files: LocalFileRecord[]; total: number; limit: number; offset: number; }
 export interface LocalFileSegment extends LocalFileAnchor { text: string; title?: string; nodeId?: string; }
-export interface LocalFileContent { fileId: string; parseVersion: string; segments: LocalFileSegment[]; coverage: LocalFileCoverage; total: number; limit?: number; offset?: number; }
+export interface LocalFileContent { fileId: string; parseVersion: string; segments: LocalFileSegment[]; page?: number; coverage?: LocalFileCoverage; total: number; limit?: number; offset?: number; }
 export interface LocalFileNoteTarget {
   fileId: string; parseVersion: string; locationId: string; sessionId?: string; selection?: { start: number; end: number }; textSelection?: { start: number; end: number }; title?: string;
   reportId?: never; reportVersion?: never; sectionId?: never; dailyReportId?: never; anchor?: never; url?: never; canonicalArxivId?: never; selectors?: never;

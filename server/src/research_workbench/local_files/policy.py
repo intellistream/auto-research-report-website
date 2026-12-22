@@ -73,6 +73,10 @@ def citation_fields(db, node_id):
     ).fetchone()
     if row is None:
         return {}
+    return location_fields(row)
+
+
+def location_fields(row):
     import json
 
     return dict(

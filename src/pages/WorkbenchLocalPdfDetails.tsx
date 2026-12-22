@@ -18,16 +18,22 @@ export default function WorkbenchLocalPdfDetails({ api, fileId, context, parseVe
     const controller = new AbortController(); setLoading(true); setError(""); setSegments(undefined);
     void (async () => {
       const group: LocalFileSegment[] = [];
-      let offset = 0;
-      // Published PDF units (including partial retries) are ordered by physical page.
-      // The current API paginates by ordinal; read only the prefix needed to finish this page's group.
-      for (;;) {
-        const batch = await api.content(fileId, JSON.parse(contextKey), { parseVersion, limit: 100, offset }, controller.signal);
+      let total: number | undefined;
+      do {
+        const offset = group.length;
+        const batch = await api.content(fileId, JSON.parse(contextKey), { parseVersion, page, limit: 100, offset }, controller.signal);
         if (controller.signal.aborted) return;
-        group.push(...batch.segments.filter(segment => segment.location?.kind === "pdf" && segment.location.page === page));
-        offset += batch.segments.length;
-        if (offset >= batch.total || !batch.segments.length || batch.segments.some(segment => segment.location?.kind === "pdf" && segment.location.page > page)) break;
-      }
+        if (batch.fileId !== fileId || batch.parseVersion !== parseVersion || batch.page !== page
+          || batch.offset !== offset || !Number.isSafeInteger(batch.total) || batch.total < offset
+          || (total !== undefined && batch.total !== total)
+          || batch.segments.length !== Math.min(100, batch.total - offset)
+          || batch.segments.some(item => item.fileId !== fileId || item.parseVersion !== parseVersion
+            || item.location?.kind !== "pdf" || item.location.page !== page)) {
+          throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+        }
+        total = batch.total;
+        group.push(...batch.segments);
+      } while (group.length < total);
       setSegments(group);
     })().catch(cause => {
       if (controller.signal.aborted) return;

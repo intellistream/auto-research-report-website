@@ -94,19 +94,17 @@ def parameters(request, allowed):
     return params
 
 
-def pagination(params):
-    def number(key, default, minimum, maximum):
-        raw = params.get(key, str(default))
-        if (
-            not raw.isascii()
-            or not raw.isdigit()
-            or len(raw) > 8
-            or not minimum <= int(raw) <= maximum
-        ):
-            raise fail("invalid_request")
-        return int(raw)
+def number(raw, minimum, maximum=99_999_999):
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 8 or not minimum <= int(raw) <= maximum:
+        raise fail("invalid_request")
+    return int(raw)
 
-    return dict(limit=number("limit", 50, 1, 100), offset=number("offset", 0, 0, 100000))
+
+def pagination(params):
+    return dict(
+        limit=number(params.get("limit", "50"), 1, 100),
+        offset=number(params.get("offset", "0"), 0, 100000),
+    )
 
 
 def read_context(params):
@@ -308,12 +306,15 @@ def build_local_files_router(
     @router.get("/api/agent/local-files/{file_id}/content")
     def content(file_id: str, request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
-        params = parameters(request, {"sessionId", "manage", "parseVersion", "limit", "offset"})
+        params = parameters(
+            request, {"sessionId", "manage", "parseVersion", "limit", "offset", "page"}
+        )
         return service.content(
             owner,
             file_id,
             **read_context(params),
             version=params.get("parseVersion"),
+            page=number(params["page"], 1) if "page" in params else None,
             **pagination(params),
         )
 
@@ -369,15 +370,9 @@ def build_local_files_router(
         params = parameters(request, {"sessionId", "manage", "parseVersion"})
         context = read_context(params)
         version = params.get("parseVersion")
-        if (
-            not version
-            or not page.isascii()
-            or not page.isdigit()
-            or len(page) > 8
-            or int(page) < 1
-        ):
+        if not version:
             raise fail("invalid_request")
-        page_no = int(page)
+        page_no = number(page, 1)
         file = await run_in_threadpool(authorized_original, owner, file_id, context, version)
         if file["format"] != "pdf":
             raise page_unavailable("unsupported_format")
