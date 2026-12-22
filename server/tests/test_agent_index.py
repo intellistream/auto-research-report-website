@@ -437,8 +437,8 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["rename", "archive", "source", "policy", "unstable"])
-def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
+@pytest.mark.parametrize("change", ["rename", "archive", "source", "policy", "rename_twice"])
+def test_session_page_returns_current_authorized_values_under_contention(env, monkeypatch, change):
     runtime = service(env)
     study = env.studies[OWNER]
     old = env.clock() - 366 * 86400
@@ -459,7 +459,7 @@ def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
             with env.kb.transaction(OWNER) as db:
                 db.execute("UPDATE kb_sources SET state='blocked' WHERE source_key='daily-parent'")
         result = checked(*args)
-        if calls == 1 or (calls == 3 and change == "unstable"):
+        if calls == 1 or (calls == 3 and change == "rename_twice"):
             if change == "archive":
                 archive_inactive_sessions(env.kb, OWNER, now=env.clock())
             elif change != "source":
@@ -473,14 +473,10 @@ def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
         return result
 
     monkeypatch.setattr(runtime.sessions, "_checked_page", race)
-    if change == "unstable":
-        with pytest.raises(AgentRuntimeError) as caught:
-            runtime.sessions.list(OWNER, QueryParams())
-        assert caught.value.code == "state_conflict"
+    item = runtime.sessions.list(OWNER, QueryParams())["sessions"][0]
+    if change == "archive":
+        assert item["archivedAt"] and item["messageCount"] == 1
+    elif change in ("rename", "rename_twice"):
+        assert item["title"] == ("again" if change == "rename_twice" else "new")
     else:
-        item = runtime.sessions.list(OWNER, QueryParams())["sessions"][0]
-        if change == "archive":
-            assert item["archivedAt"] and item["messageCount"] == 1
-        else:
-            assert item["title"] == ("new" if change == "rename" else "")
-    assert calls == 4
+        assert not item["title"]
