@@ -45,10 +45,11 @@ it("keeps the main navigation and restores the filtered directory when switching
 
 it("counts the LongBench sampling entry without claiming a fixed configuration", () => {
   site("/workloads/instances?source=LONGBENCH");
-  expect(screen.getByRole("status").textContent).toMatch(/^1 项$/);
+  const main = within(screen.getByRole("main"));
+  expect(main.getByRole("status").textContent).toMatch(/^1 项$/);
   expect(screen.getByRole("link", { name: /LongBench · Qasper/ }).getAttribute("href")).toBe("/workloads/profiles/LONGBENCH/lengths");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no-match" } });
-  expect(screen.getByRole("status").textContent).toMatch(/^0 /);
+  expect(main.getByRole("status").textContent).toMatch(/^0 /);
   expect(screen.queryByRole("link", { name: /LongBench · Qasper/ })).toBeNull();
 });
 
@@ -56,10 +57,12 @@ it("keeps the growth heading in the site as the topic loads and switches", async
   const attach = vi.fn();
   start.mockResolvedValue({ attach });
   site("/workloads/growth/topic/agent");
+  const main = within(screen.getByRole("main"));
   const title = screen.getByRole("heading", { level: 1, name: "负载演进" });
   expect(screen.queryByRole("link", { name: "返回负载演进" })).toBeNull();
-  expect(screen.getByRole("status")).toBeTruthy();
+  expect(main.getByRole("status")).toBeTruthy();
   await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth/topic/agent", expect.any(Function), undefined));
+  expect(main.queryByRole("status")).toBeNull();
   fireEvent.click(screen.getByRole("link", { name: "负载演进" }));
   await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth", expect.any(Function), undefined));
   expect(screen.getByRole("heading", { level: 1 })).toBe(title);
