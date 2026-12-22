@@ -3,7 +3,7 @@
 import os
 import secrets
 import sqlite3
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from math import ceil
 from pathlib import Path
@@ -62,6 +62,15 @@ def _member(row):
     )
 
 
+def _active_member(row):
+    if row is None or row[0] is None:
+        raise AuthError(401, "authentication_required", "请使用 GitHub 登录。")
+    member = _member(row)
+    if member.status != "active":
+        raise AuthError(403, "member_disabled", "账号已停用，请联系管理员。")
+    return member
+
+
 def _managed_member_columns(connection):
     columns = {row[1] for row in connection.execute("PRAGMA table_info(wb_auth_members)")}
     # Auth-only legacy apps have no file feature/configuration. Keep their exact
@@ -89,6 +98,7 @@ class AuthStore:
     ):
         if type(touch_interval_seconds) is not int or touch_interval_seconds < 0:
             raise ValueError("invalid session touch interval")
+        self.connections = None
         self.touch_interval_seconds = touch_interval_seconds
         self.database_path = Path(database_path)
         self.clock = clock
@@ -97,14 +107,15 @@ class AuthStore:
 
     @contextmanager
     def connection(self):
-        connection = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
-        try:
-            connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA busy_timeout=10000")
+        with (
+            self.connections.borrow(timeout=10, row_factory=None)
+            if self.connections
+            else closing(sqlite3.connect(self.database_path, timeout=10, isolation_level=None))
+        ) as connection:
+            if self.connections is None:
+                connection.execute("PRAGMA foreign_keys=ON")
             self._replay_revocations(connection)
             yield connection
-        finally:
-            connection.close()
 
     def _replay_revocations(self, connection):
         from ..agent_storage.revocation_log import ensure_control_revocations_replayed
@@ -376,15 +387,16 @@ class AuthStore:
         if connection is None:
             with self.connection() as owned:
                 return self.require_active_member(user_id, connection=owned)
-        row = connection.execute(
-            f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?", (user_id,)
-        ).fetchone()
-        if row is None:
-            raise AuthError(401, "authentication_required", "请使用 GitHub 登录。")
-        member = _member(row)
-        if member.status != "active":
-            raise AuthError(403, "member_disabled", "账号已停用，请联系管理员。")
-        return member
+        columns = (
+            MEMBER_COLUMNS + ",role,authz_version"
+            if self.connections
+            else _member_columns(connection)
+        )
+        return _active_member(
+            connection.execute(
+                f"SELECT {columns} FROM wb_auth_members WHERE user_id=?", (user_id,)
+            ).fetchone()
+        )
 
     def _admin(self, connection, user_id, actor_authz_version=None):
         if actor_authz_version is not None and _has_member_authz(connection):
@@ -671,24 +683,24 @@ class AuthStore:
         token_hash = fingerprint(token)
 
         def read_session(connection, now):
-            v4 = _has_session_authz(connection)
-            session = connection.execute(
-                "SELECT user_id,last_seen_at,expires_at,revoked_at"
-                + (",authz_version" if v4 else "")
-                + " FROM wb_auth_sessions WHERE token_hash=?",
+            # A running v4 pool has already verified its pinned schema. The
+            # standalone auth service still supports pre-migration schemas.
+            v4 = self.connections is not None or _has_session_authz(connection)
+            row = connection.execute(
+                "SELECT s.user_id,s.last_seen_at,s.expires_at,s.revoked_at,"
+                + ("s.authz_version," if v4 else "NULL,")
+                + ",".join("m." + field.strip() for field in MEMBER_COLUMNS.split(","))
+                + (",m.role,m.authz_version" if v4 else "")
+                + " FROM wb_auth_sessions s LEFT JOIN wb_auth_members m USING(user_id) WHERE s.token_hash=?",
                 (token_hash,),
             ).fetchone()
-            if session is None:
+            if row is None:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
-            if v4:
-                epoch = connection.execute(
-                    "SELECT authz_version FROM wb_auth_members WHERE user_id=?", (session[0],)
-                ).fetchone()
-                # A disable may also revoke the row. Epoch invalidation takes precedence
-                # over that revocation, disabled status, expiry, and downstream CSRF.
-                if session[4] <= 0 or (epoch is not None and session[4] != epoch[0]):
-                    raise AuthError(401, "authz_stale", "账号权限状态已变更，请重新登录。")
-            member = self.require_active_member(session[0], connection=connection)
+            session = row[:5]
+            if v4 and (session[4] <= 0 or (row[5] is not None and session[4] != row[-1])):
+                # Epoch invalidation precedes revocation, disabled status and CSRF.
+                raise AuthError(401, "authz_stale", "账号权限状态已变更，请重新登录。")
+            member = _active_member(row[5:])
             if session[3] is not None:
                 raise AuthError(401, "session_revoked", "已退出登录，请重新登录。")
             if session[2] <= now or session[1] + idle_seconds <= now:

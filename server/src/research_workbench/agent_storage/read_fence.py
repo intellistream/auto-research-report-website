@@ -170,8 +170,8 @@ class _FencedConnection(sqlite3.Connection):
             operation["flags"] |= flags
         if flags & _DATA:
             self._dirty = True
-        if not operation["guarded"] and (flags & _DATA or flags & _END and self._dirty):
-            operation["guarded"] = True
+        if operation["stack"] is None and (flags & _DATA or flags & _END and self._dirty):
+            operation["stack"] = ExitStack()
             for fence in set(self._bindings):
                 operation["stack"].enter_context(fence.writing())
 
@@ -214,7 +214,7 @@ class _FencedConnection(sqlite3.Connection):
             if len(self._statements) >= 128:
                 self._statements.clear()
             super().set_authorizer(self._authorize)
-        operation = dict(flags=0, guarded=False, stack=ExitStack())
+        operation = dict(flags=0, stack=None)
         self._operations.append(operation)
         try:
             self._mark(prior, record=False)
@@ -229,7 +229,8 @@ class _FencedConnection(sqlite3.Connection):
             except sqlite3.Error:
                 self._dirty = False
             self._operations.pop()
-            operation["stack"].close()
+            if operation["stack"] is not None:
+                operation["stack"].close()
 
     def _execute(self, function, sql, *args, **kwargs):
         result, operation = self._run(function, sql, *args, sql=sql, **kwargs)
@@ -270,13 +271,19 @@ class _FencedConnection(sqlite3.Connection):
 class _Cursor:
     def __init__(self, connection, cursor, flags):
         self._connection, self._cursor = connection, cursor
-        self._pending = ExitStack()
+        self._pending = None
         self._set_flags(flags)
 
+    def _release(self):
+        if self._pending is not None:
+            self._pending.close()
+            self._pending = None
+
     def _set_flags(self, flags):
-        self._pending.close()
+        self._release()
         self._flags = flags & _DATA if self._cursor.description is not None else 0
         if self._flags:
+            self._pending = ExitStack()
             for fence in set(self.connection._bindings):
                 self._pending.enter_context(fence.writing())
 
@@ -314,26 +321,28 @@ class _Cursor:
     def _fetch(self, function, *args):
         # RETURNING statements may finish their write/implicit commit on fetch
         # or close, after execute() has already returned its cursor.
+        if not self._flags:
+            return function(*args)
         return self.connection._run(function, *args, flags=self._flags)[0]
 
     def fetchone(self):
         result = self._fetch(self._cursor.fetchone)
         if result is None:
             self._flags = 0
-            self._pending.close()
+            self._release()
         return result
 
     def fetchmany(self, *args):
         result = self._fetch(self._cursor.fetchmany, *args)
         if not result:
             self._flags = 0
-            self._pending.close()
+            self._release()
         return result
 
     def fetchall(self):
         result = self._fetch(self._cursor.fetchall)
         self._flags = 0
-        self._pending.close()
+        self._release()
         return result
 
     def close(self):
@@ -341,7 +350,7 @@ class _Cursor:
             return self._fetch(self._cursor.close)
         finally:
             self._flags = 0
-            self._pending.close()
+            self._release()
 
     def __del__(self):
         # Native cursors finalize pending RETURNING writes on release as well.
@@ -356,7 +365,7 @@ class _Cursor:
             return self._fetch(self._cursor.__next__)
         except StopIteration:
             self._flags = 0
-            self._pending.close()
+            self._release()
             raise
 
 

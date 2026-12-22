@@ -88,8 +88,9 @@ def context_fixture(env, turn, monkeypatch):
     from research_workbench.agent_runtime import context_work
 
     @contextmanager
-    def portable_worker(worker, stores, states):
+    def portable_worker(worker, stores, states, owner):
         # Each portable SQL transaction already opens its own thread-local connection.
+        assert owner == OWNER
         yield worker
 
     monkeypatch.setattr(context_work, "worker_view", portable_worker)

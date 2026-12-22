@@ -1153,7 +1153,7 @@ def test_authority_marker_query_errors_fail_closed(replay_gate, monkeypatch):
 
 
 @pytest.mark.parametrize("private,kind", [(False, "cursor"), (False, "denial"), (True, "cursor")])
-def test_meta_get_survives_commit_between_size_and_payload(wal, private, kind):
+def test_meta_get_observes_one_snapshot_across_concurrent_commit(wal, private, kind):
     reader, writer, _ = wal
     stream_id = str(uuid4())
     if kind == "cursor":
@@ -1166,9 +1166,10 @@ def test_meta_get_survives_commit_between_size_and_payload(wal, private, kind):
         new = {**old, "min_epoch": 10}
     assert len(log._json(old)) != len(log._json(new))
     log._meta_put(writer, key, old, private=private)
-    wrapped = CommitAfterSizes(reader, lambda: log._meta_put(writer, key, new, private=private))
-    assert log._meta_get(wrapped, key, private=private) == old
-    assert wrapped.committed and wrapped.payload_selects == 1
+    with log._read_snapshot(reader):
+        assert log._meta_get(reader, key, private=private) == old
+        log._meta_put(writer, key, new, private=private)
+        assert log._meta_get(reader, key, private=private) == old
     assert not reader.in_transaction
     assert log._meta_get(reader, key, private=private) == new
     assert not reader.in_transaction
@@ -1259,10 +1260,14 @@ def test_meta_get_rejects_oversized_cell_before_payload(wal, private):
     reader, writer, _ = wal
     key = log.PREFIX + "legacy:test"
     log._meta_put(writer, key, "x" * CELL_BYTES, private=private)
-    wrapped = CommitAfterSizes(reader, lambda: None)
+
+    def bounded(raw):
+        assert len(raw) <= CELL_BYTES, "an oversized cell crossed into Python"
+        return raw.decode()
+
+    reader.text_factory = bounded
     with pytest.raises(log.RevocationReplayError, match="^replay_failed$"):
-        log._meta_get(wrapped, key, private=private)
-    assert wrapped.payload_selects == 0
+        log._meta_get(reader, key, private=private)
     assert not reader.in_transaction
 
 
@@ -1271,16 +1276,12 @@ def test_meta_get_rejects_enlarged_cell_on_next_snapshot(wal, private):
     reader, writer, _ = wal
     key, old = log.PREFIX + "legacy:test", {"seq": 9}
     log._meta_put(writer, key, old, private=private)
-    wrapped = CommitAfterSizes(
-        reader, lambda: log._meta_put(writer, key, "x" * CELL_BYTES, private=private)
-    )
-    assert log._meta_get(wrapped, key, private=private) == old
-    assert wrapped.committed and wrapped.payload_selects == 1
-    assert not reader.in_transaction
-    wrapped.payload_selects = 0
+    with log._read_snapshot(reader):
+        assert log._meta_get(reader, key, private=private) == old
+        log._meta_put(writer, key, "x" * CELL_BYTES, private=private)
+        assert log._meta_get(reader, key, private=private) == old
     with pytest.raises(log.RevocationReplayError, match="^replay_failed$"):
-        log._meta_get(wrapped, key, private=private)
-    assert wrapped.payload_selects == 0
+        log._meta_get(reader, key, private=private)
     assert not reader.in_transaction
 
 

@@ -1242,6 +1242,10 @@ def _snapshot(layout, owner=None, *, all_owners=False, adopt=True):
 
 
 def _frames(spool):
+    # Process-local views are already validated, parsed frames, read-only.
+    if isinstance(spool, tuple):
+        yield from spool
+        return
     spool.seek(0)
     for line in spool:
         yield _decode(line)
@@ -1258,8 +1262,16 @@ def _meta_get(db, key, *, private=False):
             if private
             else ("wb_runtime_meta", "key", "value")
         )
-        row = next(bounded_rows(db, table, (value,), where=f"{field}=?", params=(key,)), None)
-        return _decode(row[value]) if row else None
+        # A unique indexed lookup needs no sizing scan or second query.
+        from .replay_scan import CELL_BYTES
+
+        row = db.execute(
+            f"SELECT CASE WHEN length(CAST({value} AS BLOB))<=? THEN {value} END FROM {table} WHERE {field}=?",
+            (CELL_BYTES, key),
+        ).fetchone()
+        if row is not None and row[0] is None:
+            raise RevocationReplayError()
+        return _decode(row[0]) if row else None
 
 
 def _meta_put(db, key, value, *, private=False):
@@ -1376,79 +1388,86 @@ def _applied(db, cursors, spool, *, private=False):
             if saved["seq"] == 0 and saved != _empty_cursor(stream_id):
                 raise RevocationIntegrityError("checkpoint_mismatch")
             result[stream_id] = saved
-        incomplete = set()
-        roles = {}
-        for frame in _frames(spool):
-            saved = result[frame["stream_id"]]
-            if saved["seq"] == frame["seq"] and saved != _cursor(frame):
-                raise RevocationIntegrityError("checkpoint_mismatch")
-            event = frame["event"]
-            if event["kind"] == "enrollment":
-                continue
-            if not private and event["kind"] == "role_epoch":
-                old = roles.get(event["owner_user_id"])
-                if old is None or old["event"]["min_epoch"] < event["min_epoch"]:
-                    roles[event["owner_user_id"]] = frame
-            if frame["seq"] <= saved["seq"]:
-                if private:
+        return _applied_effects(db, result, spool, private=private)
+
+
+def _applied_effects(db, result, spool, *, private):
+    """Inside the same read snapshot, rewind markers whose effects were lost."""
+    incomplete = set()
+    owner = None
+    roles = {}
+    for frame in _frames(spool):
+        saved = result[frame["stream_id"]]
+        if saved["seq"] == frame["seq"] and saved != _cursor(frame):
+            raise RevocationIntegrityError("checkpoint_mismatch")
+        event = frame["event"]
+        if event["kind"] == "enrollment":
+            continue
+        if not private and event["kind"] == "role_epoch":
+            old = roles.get(event["owner_user_id"])
+            if old is None or old["event"]["min_epoch"] < event["min_epoch"]:
+                roles[event["owner_user_id"]] = frame
+        if frame["seq"] <= saved["seq"]:
+            if private:
+                if owner is None:
                     owner = db.execute(
                         "SELECT owner_user_id FROM agent_kb_meta WHERE singleton=1"
                     ).fetchone()[0]
-                    if (
-                        event["owner_user_id"] == owner
-                        and event["kind"] not in {"pat", "role_epoch", "enrollment"}
-                        and not _private_effect_present(db, event)
+                if (
+                    event["owner_user_id"] == owner
+                    and event["kind"] not in {"pat", "role_epoch", "enrollment"}
+                    and not _private_effect_present(db, event)
+                ):
+                    incomplete.add(frame["stream_id"])
+            elif event["kind"] in CONTROL_KINDS:
+                denial = _meta_get(db, control_denial_key(event["kind"], event["target_id"]))
+                if (
+                    not denial
+                    or event["kind"] == "role_epoch"
+                    and denial["min_epoch"] < event["min_epoch"]
+                ):
+                    incomplete.add(frame["stream_id"])
+                if event["kind"] == "pat":
+                    for token in _targets(
+                        db, "wb_notes_tokens", "token_id", "pat", event["target_id"]
                     ):
-                        incomplete.add(frame["stream_id"])
-                elif event["kind"] in CONTROL_KINDS:
-                    denial = _meta_get(db, control_denial_key(event["kind"], event["target_id"]))
-                    if (
-                        not denial
-                        or event["kind"] == "role_epoch"
-                        and denial["min_epoch"] < event["min_epoch"]
+                        if db.execute(
+                            "SELECT 1 FROM wb_notes_tokens WHERE token_id=? AND revoked_at IS NULL",
+                            (token,),
+                        ).fetchone():
+                            incomplete.add(frame["stream_id"])
+                elif event["kind"] == "report":
+                    for report in _targets(
+                        db, "wb_research_reports", "report_id", "report", event["target_id"]
                     ):
-                        incomplete.add(frame["stream_id"])
-                    if event["kind"] == "pat":
-                        for token in _targets(
-                            db, "wb_notes_tokens", "token_id", "pat", event["target_id"]
-                        ):
-                            if db.execute(
-                                "SELECT 1 FROM wb_notes_tokens WHERE token_id=? AND revoked_at IS NULL",
-                                (token,),
-                            ).fetchone():
-                                incomplete.add(frame["stream_id"])
-                    elif event["kind"] == "report":
-                        for report in _targets(
-                            db, "wb_research_reports", "report_id", "report", event["target_id"]
-                        ):
-                            if db.execute(
-                                "SELECT 1 FROM wb_research_reports WHERE report_id=? AND delete_requested_at IS NULL",
-                                (report,),
-                            ).fetchone():
-                                incomplete.add(frame["stream_id"])
-        for owner, frame in roles.items():
-            event = frame["event"]
-            row = db.execute(
-                "SELECT authz_version,role,status,is_admin FROM wb_auth_members WHERE user_id=?",
-                (owner,),
-            ).fetchone()
-            if row and row[0] > event["min_epoch"]:
-                raise RecoveryRequiredError("checkpoint_mismatch")
-            if (
-                row
-                and result[frame["stream_id"]]["seq"] >= frame["seq"]
-                and tuple(row)
-                != (
-                    event["min_epoch"],
-                    event["role"],
-                    event["status"],
-                    int(event["role"] == "admin"),
-                )
-            ):
-                incomplete.add(frame["stream_id"])
-        for stream_id in incomplete:
-            result[stream_id] = _empty_cursor(stream_id)
-        return result
+                        if db.execute(
+                            "SELECT 1 FROM wb_research_reports WHERE report_id=? AND delete_requested_at IS NULL",
+                            (report,),
+                        ).fetchone():
+                            incomplete.add(frame["stream_id"])
+    for owner, frame in roles.items():
+        event = frame["event"]
+        row = db.execute(
+            "SELECT authz_version,role,status,is_admin FROM wb_auth_members WHERE user_id=?",
+            (owner,),
+        ).fetchone()
+        if row and row[0] > event["min_epoch"]:
+            raise RecoveryRequiredError("checkpoint_mismatch")
+        if (
+            row
+            and result[frame["stream_id"]]["seq"] >= frame["seq"]
+            and tuple(row)
+            != (
+                event["min_epoch"],
+                event["role"],
+                event["status"],
+                int(event["role"] == "admin"),
+            )
+        ):
+            incomplete.add(frame["stream_id"])
+    for stream_id in incomplete:
+        result[stream_id] = _empty_cursor(stream_id)
+    return result
 
 
 def _tables(db):
@@ -2330,6 +2349,33 @@ def import_legacy_journals(
     return imported
 
 
+def _legacy_event(fact, owner):
+    if fact.get("reason") == "expired" or not _uuid(fact["ownerUserId"]):
+        # An expired artifact is a purge, not a report revocation. Older
+        # non-UUID principals remain under the legacy research journal.
+        return None
+    identity = (
+        _parent_selector(fact["kind"], fact["objectId"])
+        if fact["kind"] in {"study", "conversation"}
+        else fact["objectId"]
+    )
+    key = hashlib.sha256(
+        _json(["legacy-private" if owner else "legacy-research", fact])
+    ).hexdigest()
+    return _event(
+        "report",
+        fact["ownerUserId"],
+        identity,
+        key,
+        None,
+        None,
+        None,
+        1,
+        (),
+        int(fact["at"] * 1_000_000_000),
+    )
+
+
 def _import_legacy_journals(
     data_dir: Pathish,
     *,
@@ -2367,30 +2413,32 @@ def _import_legacy_journals(
             ):
                 continue
             for raw in spool:
-                fact = _decode(raw)
-                if fact.get("reason") == "expired":
-                    continue
-                if not _uuid(fact["ownerUserId"]):
-                    # Pre-v4 research fixtures can use non-UUID members; their
-                    # original journal remains authoritative for that schema.
+                event = _legacy_event(_decode(raw), owner)
+                if not event:
                     continue
                 receipt = record_revocation(
                     data_dir,
-                    kind="report",
-                    owner_user_id=fact["ownerUserId"],
-                    target_id=_parent_selector(fact["kind"], fact["objectId"])
-                    if fact["kind"] in {"study", "conversation"}
-                    else fact["objectId"],
-                    event_id=hashlib.sha256(
-                        _json(["legacy-private" if owner else "legacy-research", fact])
-                    ).hexdigest(),
+                    kind=event["kind"],
+                    owner_user_id=event["owner_user_id"],
+                    target_id=event["target_id"],
+                    event_id=event["event_id"],
                     revocation_dir=revocation_dir,
-                    now_ns=int(fact["at"] * 1_000_000_000),
+                    now_ns=event["at_ns"],
                     expected_deployment_id=active_deployment,
                 )
                 active_deployment = active_deployment or receipt["deployment_id"]
                 imported += receipt["appended"]
     return imported, active_deployment
+
+
+PENDING_EXPIRY = (
+    "SELECT o.report_id,t.deleted_at FROM wb_artifact_operations o "
+    "JOIN wb_research_tombstones t ON t.object_id=o.report_id AND t.owner_user_id=o.owner_user_id "
+    "WHERE o.kind='purge' AND t.kind='report' AND t.reason='expired' "
+    "AND (o.state!='complete' OR EXISTS(SELECT 1 FROM wb_research_reports r WHERE r.report_id=o.report_id AND r.content_state='deleting')) "
+    "AND NOT EXISTS(SELECT 1 FROM wb_research_tombstones d WHERE d.owner_user_id=o.owner_user_id AND d.reason!='expired' "
+    "AND ((d.kind IN ('job','report') AND d.object_id=o.report_id) OR (d.kind='study' AND d.object_id=o.study_id)))"
+)
 
 
 def _legacy_control_apply(
@@ -2445,18 +2493,10 @@ def _legacy_control_apply(
     # Expiry is a file purge, not a permanent report revocation. Finish it before
     # the recovery gate returns, including a retry after the journal checkpoint
     # was committed but a prior filesystem purge failed.
-    pending_expiry = (
-        "SELECT o.report_id,t.deleted_at FROM wb_artifact_operations o "
-        "JOIN wb_research_tombstones t ON t.object_id=o.report_id AND t.owner_user_id=o.owner_user_id "
-        "WHERE o.kind='purge' AND t.kind='report' AND t.reason='expired' "
-        "AND (o.state!='complete' OR EXISTS(SELECT 1 FROM wb_research_reports r WHERE r.report_id=o.report_id AND r.content_state='deleting')) "
-        "AND NOT EXISTS(SELECT 1 FROM wb_research_tombstones d WHERE d.owner_user_id=o.owner_user_id AND d.reason!='expired' "
-        "AND ((d.kind IN ('job','report') AND d.object_id=o.report_id) OR (d.kind='study' AND d.object_id=o.study_id)))"
-    )
-    if db.execute(pending_expiry).fetchone() is None:
+    if db.execute(PENDING_EXPIRY).fetchone() is None:
         return applied
     with writer_transaction(db):
-        rows = db.execute(pending_expiry).fetchall()
+        rows = db.execute(PENDING_EXPIRY).fetchall()
         store = _research_adapter(data, artifacts)
         for identity, expired_at in rows:
             store.files.purge(identity)
@@ -2500,7 +2540,13 @@ def ensure_control_revocations_replayed(
     artifact_root: Pathish | None = None,
     research_journal: Pathish | None = None,
 ):
+    from .replay_index import replayed
+
     require_no_pending_restore(data_dir)
+    if replayed(
+        data_dir, connection, root=revocation_dir, artifacts=artifact_root, journal=research_journal
+    ):
+        return
     return _replay_control(
         data_dir,
         connection=connection,
@@ -2631,30 +2677,42 @@ def ensure_owner_revocations_replayed(
 
 def _replay_owner(data_dir, owner_user_id, *, connection, revocation_dir=None):
     _owner(owner_user_id)
-    layout, required = _has_state(data_dir, revocation_dir, owner_user_id)
-    try:
-        if not required:
-            if connection.execute(
-                "SELECT 1 FROM note_sync_cursors WHERE source_app GLOB ? LIMIT 1", (PREFIX + "*",)
-            ).fetchone():
-                layout, required = _has_state(data_dir, revocation_dir, owner_user_id)
-                if not required:
-                    raise RecoveryRequiredError()
-                _require_authority_for_markers(connection, layout, private=True)
+    from .replay_index import known_deployment, replayed
+
+    # A running instance already knows which authority it must see. Still
+    # enter the owner gate, compare effects, and revalidate that generation.
+    expected = known_deployment(data_dir, revocation_dir)
+    if expected is None:
+        layout, required = _has_state(data_dir, revocation_dir, owner_user_id)
+        try:
             if not required:
-                return
-    except sqlite3.Error:
-        raise RevocationReplayError() from None
+                if connection.execute(
+                    "SELECT 1 FROM note_sync_cursors WHERE source_app GLOB ? LIMIT 1",
+                    (PREFIX + "*",),
+                ).fetchone():
+                    layout, required = _has_state(data_dir, revocation_dir, owner_user_id)
+                    if not required:
+                        raise RecoveryRequiredError()
+                    _require_authority_for_markers(connection, layout, private=True)
+                if not required:
+                    return
+        except sqlite3.Error:
+            raise RevocationReplayError() from None
+        expected = layout["deployment_id"]
     with _directory(Path(data_dir) / "private-agents" / owner_user_id) as directory:
         fd = _file(directory, ".revocation-replay.lock", os.O_RDWR | os.O_CREAT)
         try:
             _flock(fd, fcntl.LOCK_EX)
+            if replayed(
+                data_dir, connection, owner=owner_user_id, root=revocation_dir, expected=expected
+            ):
+                return
             return _ensure_owner_revocations_replayed(
                 data_dir,
                 owner_user_id,
                 connection=connection,
                 revocation_dir=revocation_dir,
-                expected_deployment_id=layout["deployment_id"],
+                expected_deployment_id=expected,
             )
         finally:
             os.close(fd)

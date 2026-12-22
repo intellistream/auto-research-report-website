@@ -334,6 +334,14 @@ class SessionService:
     def summary(self, owner, session_id):
         return self.runtime.session_detail(owner, session_id, include_messages=False)
 
+    def mutation_result(self, owner, session_id, epoch, session_hash):
+        # Read only after releasing BOTH writers. This projection may need to
+        # replay a new registry entry published by an unrelated file deletion.
+        # Recheck the original login before the result crosses the HTTP boundary.
+        payload = self.summary(owner, session_id)
+        self.runtime.ledger.authorize(owner, epoch, auth_session_hash=session_hash)
+        return payload
+
     def turn_page(self, owner, session_id, *, turns_cursor=None, turns_limit=50, records=None):
         if type(turns_limit) is not int or turns_limit < 1:
             raise fail("invalid_request")
@@ -418,6 +426,7 @@ class SessionService:
                     "UPDATE kb_sources SET title=?,updated_at=? WHERE source_key=?",
                     (title, now, key),
                 )
+                # The external-content FTS trigger updates just these rows.
                 roots = db.execute(
                     "SELECT node_id,body FROM kb_nodes WHERE source_id=? AND level=1", (key,)
                 ).fetchall()
@@ -426,13 +435,11 @@ class SessionService:
                         "UPDATE kb_nodes SET title=?,search_text=?,updated_at=? WHERE node_id=?",
                         (title, build_search_text(title + "\n" + row["body"]), now, row["node_id"]),
                     )
-                if roots:
-                    db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts) VALUES('rebuild')")
                 service.ledger.authorize(
                     owner, epoch, write=True, auth_session_hash=session_hash, db=control
                 )
                 service.kb_store._bump(db)
-                return self.summary(owner, session_id)
+        return self.mutation_result(owner, session_id, epoch, session_hash)
 
     def move(
         self,
@@ -468,49 +475,48 @@ class SessionService:
                 session = service.live_session(owner, session_id)
                 if session["archived_at"] is not None:
                     raise fail("state_conflict")
-                if session["study_id"] == study_id:
-                    return self.summary(owner, session_id)
-                if (
-                    expected_study_id is not _UNSPECIFIED_PROJECT
-                    and session["study_id"] != expected_study_id
-                ):
-                    raise fail("state_conflict")
-                if (
-                    control.execute(
-                        "SELECT 1 FROM wb_agent_usage_ledger WHERE owner_user_id=? AND session_id=? AND state IN ('reserved','running')",
-                        (owner, session_id),
-                    ).fetchone()
-                    or db.execute(
-                        "SELECT 1 FROM agent_turns WHERE session_id=? AND state IN ('prepared','running')",
+                if session["study_id"] != study_id:
+                    if (
+                        expected_study_id is not _UNSPECIFIED_PROJECT
+                        and session["study_id"] != expected_study_id
+                    ):
+                        raise fail("state_conflict")
+                    if (
+                        control.execute(
+                            "SELECT 1 FROM wb_agent_usage_ledger WHERE owner_user_id=? AND session_id=? AND state IN ('reserved','running')",
+                            (owner, session_id),
+                        ).fetchone()
+                        or db.execute(
+                            "SELECT 1 FROM agent_turns WHERE session_id=? AND state IN ('prepared','running')",
+                            (session_id,),
+                        ).fetchone()
+                    ):
+                        raise fail("state_conflict")
+                    now = service.clock()
+                    db.execute(
+                        "UPDATE agent_sessions SET study_id=?,last_active_at=?,notepad_json='{}' WHERE session_id=?",
+                        (study_id, now, session_id),
+                    )
+                    db.execute(
+                        "DELETE FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
                         (session_id,),
-                    ).fetchone()
-                ):
-                    raise fail("state_conflict")
-                now = service.clock()
-                db.execute(
-                    "UPDATE agent_sessions SET study_id=?,last_active_at=?,notepad_json='{}' WHERE session_id=?",
-                    (study_id, now, session_id),
-                )
-                db.execute(
-                    "DELETE FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
-                    (session_id,),
-                )
-                # Move only the session's history index. Reports, notes, memories and
-                # source edges keep their original provenance and retention policy.
-                source_key = "session:" + session_id
-                db.execute(
-                    "UPDATE kb_sources SET study_id=?,updated_at=? WHERE source_key=?",
-                    (study_id, now, source_key),
-                )
-                db.execute(
-                    "UPDATE kb_nodes SET study_id=?,updated_at=? WHERE source_id=?",
-                    (study_id, now, source_key),
-                )
-                service.ledger.authorize(
-                    owner, epoch, write=True, auth_session_hash=session_hash, db=control
-                )
-                service.kb_store._bump(db)
-                return self.summary(owner, session_id)
+                    )
+                    # Move only the session's history index. Reports, notes, memories and
+                    # source edges keep their original provenance and retention policy.
+                    source_key = "session:" + session_id
+                    db.execute(
+                        "UPDATE kb_sources SET study_id=?,updated_at=? WHERE source_key=?",
+                        (study_id, now, source_key),
+                    )
+                    db.execute(
+                        "UPDATE kb_nodes SET study_id=?,updated_at=? WHERE source_id=?",
+                        (study_id, now, source_key),
+                    )
+                    service.ledger.authorize(
+                        owner, epoch, write=True, auth_session_hash=session_hash, db=control
+                    )
+                    service.kb_store._bump(db)
+        return self.mutation_result(owner, session_id, epoch, session_hash)
 
     async def delete(self, owner, session_id, epoch, session_hash):
         service = self.runtime

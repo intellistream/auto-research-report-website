@@ -99,7 +99,8 @@ async def answer(*, evidence, **_):
     yield {"text": "嵌套证据已核对。", "memory_proposals": ["待验证的研究假设"]}
 
 
-async def serve(root, version):
+@asynccontextmanager
+async def offline_workbench(root, version, *, accelerated=True):
     assert sqlite3.sqlite_version_info >= (3, 42, 0)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = root / "workbench.sqlite3"
@@ -137,9 +138,18 @@ async def serve(root, version):
             dispatcher_factory=QuietDispatcher,
             agent_systemone_client=remote,
             agent_answer_generator=answer,
-            agent_heartbeat_seconds=0.05,
-            agent_outbox_poll_interval=3600,
+            agent_heartbeat_seconds=0.05 if accelerated else None,
+            agent_outbox_poll_interval=3600 if accelerated else None,
         )
+        try:
+            yield app, listener, origin, auth_config, database
+        finally:
+            if remote is not None:
+                await remote.aclose()
+
+
+async def serve(root, version):
+    async with offline_workbench(root, version) as (app, listener, origin, auth_config, database):
         original_lifespan = app.router.lifespan_context
 
         @asynccontextmanager
@@ -276,11 +286,7 @@ async def serve(root, version):
                         viewerMemories=[pending, committed, deleted],
                     )
                 (root / "ready.json").write_text(json.dumps(metadata))
-                try:
-                    yield
-                finally:
-                    if remote is not None:
-                        await remote.aclose()
+                yield
 
         app.router.lifespan_context = seeded_lifespan
         server = uvicorn.Server(

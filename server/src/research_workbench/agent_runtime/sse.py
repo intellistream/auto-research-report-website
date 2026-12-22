@@ -25,7 +25,7 @@ from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
 from ..agent_storage.writer_metrics import writer_transaction
-from ..blocking import drain_thread
+from ..blocking import drain_future, drain_thread
 from .context_work import WorkerStores, stream_work
 
 SAFE_ERROR_MESSAGES = {
@@ -716,10 +716,24 @@ class EventJournal:
             raise fail("stream_resume_unavailable") from None
 
     def persist_refs(
-        self, owner, db, source_ids, target_type, target_id, *, session_id, retained_source_ids=()
+        self,
+        owner,
+        db,
+        source_ids,
+        target_type,
+        target_id,
+        *,
+        session_id,
+        retained_source_ids=(),
+        control=None,
     ):
         refs, archived = self.verify_sources(
-            owner, source_ids, db=db, session_id=session_id, retained_source_ids=retained_source_ids
+            owner,
+            source_ids,
+            db=db,
+            session_id=session_id,
+            retained_source_ids=retained_source_ids,
+            control=control,
         )
         real = {
             key
@@ -1340,12 +1354,23 @@ class CancellableSSEResponse(Response):
                 upstream = state.task
                 if not upstream.cancelling():
                     upstream.cancel()
-            await asyncio.gather(
-                *(task for task in [*watchers, aborted, producer, upstream] if task is not None),
-                return_exceptions=True,
-            )
-            await handle.aclose()
-            await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            async def close():
+                await asyncio.gather(
+                    *(
+                        task
+                        for task in [*watchers, aborted, producer, upstream]
+                        if task is not None
+                    ),
+                    return_exceptions=True,
+                )
+                try:
+                    await handle.aclose()
+                finally:
+                    # A cancelled start or prefetch may never enter the iterator.
+                    await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            await drain_future(asyncio.create_task(close()))
             if response_started and not disconnected.is_set():
                 # Empty termination is safe even after revocation; it must never stall cleanup.
                 try:
@@ -1900,6 +1925,12 @@ class StreamCoordinator:
                     await drain_thread(self.readers.close, stores)
 
     async def disconnect(self, state, connection_id, fence):
+        # The authority watcher can observe the released lease and cancel
+        # this response before the loop has cleared its local connection or
+        # persisted disconnect grace. Join both halves even on cancellation.
+        await drain_future(asyncio.create_task(self._disconnect(state, connection_id, fence)))
+
+    async def _disconnect(self, state, connection_id, fence):
         service = self.service
 
         async def work(function):
@@ -1927,10 +1958,12 @@ class StreamCoordinator:
                 return dict(row) if row else None
 
         async with state.lock:
-            removed = await work(release)
             if state.connection_id != connection_id or state.fence != fence:
                 return
+            removed = await work(release)
             state.connection_id = None
+            state.allow_new_side_effects = False
+            state.connected.clear()
             if not removed:
                 # Stream ownership moved. Execution continues under the live lease.
                 self._apply_execution_connection(state, await work(lease))
@@ -1939,8 +1972,6 @@ class StreamCoordinator:
             observe_lifecycle("disconnect", at=service.clock(), turn_id=state.turn_id)
             private = await work(private_status)
             state.terminal |= private is None or private in TERMINAL_STATES
-            state.allow_new_side_effects = False
-            state.connected.clear()
             if state.terminal:
                 service.prune_states()
             if not state.terminal and removed:

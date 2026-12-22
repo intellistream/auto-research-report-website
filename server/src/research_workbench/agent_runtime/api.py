@@ -296,6 +296,7 @@ def build_agent_runtime_router(
             ):
                 raise fail("not_found")
             with kb_store.transaction(owner) as private:
+                reused = False
                 if reuse_empty and title in {"", "新对话"}:
                     candidates = private.execute(
                         "SELECT session_id FROM agent_sessions s WHERE study_id IS ? AND title_origin='pending' AND deleted_at IS NULL AND archived_at IS NULL AND memory_mode=? AND consent_version IS ? AND title IN ('','新对话') AND summary='' AND notepad_json='{}' AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=s.session_id AND k.permanently_blocked=1) AND NOT EXISTS (SELECT 1 FROM note_sync_cursors c WHERE c.source_app='@session-v1:delete:'||s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_memories m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.target_type='session' AND r.target_id=s.session_id) ORDER BY last_active_at DESC,session_id LIMIT 100",
@@ -312,15 +313,19 @@ def build_agent_runtime_router(
                             service.live_session(owner, sid)
                         except HTTPException:
                             continue
-                        return JSONResponse(service.sessions.summary(owner, sid), status_code=200)
-                session_id = kb_store.create_session(
-                    owner, study_id=study, title=title, now=clock()
-                )
-                if mode != "confirm_first":
-                    kb_store.set_session_memory_mode(
-                        owner, session_id, mode, consent_version=consent, now=clock()
+                        reused = True
+                        session_id = sid
+                        break
+                if not reused:
+                    session_id = kb_store.create_session(
+                        owner, study_id=study, title=title, now=clock()
                     )
-        return service.sessions.summary(owner, session_id)
+                    if mode != "confirm_first":
+                        kb_store.set_session_memory_mode(
+                            owner, session_id, mode, consent_version=consent, now=clock()
+                        )
+        payload = service.sessions.mutation_result(owner, session_id, epoch, session_hash)
+        return JSONResponse(payload, status_code=200) if reused else payload
 
     @router.get("/workspace")
     @router.post("/workspace")
