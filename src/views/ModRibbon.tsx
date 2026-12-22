@@ -1,3 +1,4 @@
+import { useMotionPause } from "./useMotionPause";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
@@ -36,25 +37,13 @@ const TileLink = memo(function TileLink({ mod, index, current }: {
   );
 });
 
-function usePlayback() {
-  const [paused, setPaused] = useState(() => typeof window !== "undefined" &&
-    !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  useEffect(() => {
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const change = () => setPaused(!!media?.matches);
-    media?.addEventListener?.("change", change);
-    return () => media?.removeEventListener?.("change", change);
-  }, []);
-  return [paused, setPaused] as const;
-}
-
 // Keep the last plugin in view on Back, including after a breakpoint change.
 let lastVisit: { key: string; offset: number; paused: boolean } | undefined;
 export default memo(function ModRibbon() {
   const { key } = useLocation();
   const navigation = useNavigationType();
   const rail = useRef<HTMLDivElement>(null);
-  const [paused, setPaused] = usePlayback();
+  const [paused, setPaused] = useMotionPause();
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const [current, setCurrent] = useState(0);

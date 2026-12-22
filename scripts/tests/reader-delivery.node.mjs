@@ -65,6 +65,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(await preview.locator("main " + content).first().isVisible(), path);
     }
     await scriptsOff.close();
+    await checkHomeIntent(browser, base);
     const page = await browser.newPage();
     const errors = [], requests = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -122,6 +123,49 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
 
     await checkWorkloadNavigation(browser, base);
   });
+
+async function checkHomeIntent(browser, base) {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const reports = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith("/report.json")) reports.push(path);
+    });
+    await page.addInitScript(() => {
+      new MutationObserver((_, observer) => {
+        const link = document.querySelector("a.engine-explore");
+        if (link) {
+          window.initialLink = link;
+          observer.disconnect();
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    assert.deepEqual(errors, []);
+    assert(await page.evaluate(() => window.initialLink === document.querySelector("a.engine-explore")));
+    assert(await page.getByRole("button", { name: "播放推理引擎动画" }).isVisible());
+    assert.deepEqual(reports, []);
+    const latest = page.locator("main .engine-explore");
+    const day = await page.locator("a.research-day").first().evaluate(link => link.pathname.split("/").pop());
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/report.json"), { timeout: 5000 }),
+      latest.focus(),
+    ]);
+    assert.equal(response.status(), 200);
+    const path = new URL(response.url()).pathname;
+    assert(path.startsWith("/word-reports/" + day + "/"));
+    assert.equal(page.url(), base + "/");
+    await latest.press("Enter");
+    await page.locator("[data-report-pointer]:visible").first().waitFor();
+    assert.equal(new URL(page.url()).pathname, "/reports/latest");
+    assert.deepEqual(reports, [path]);
+  } finally {
+    await page.close();
+  }
+}
 
 async function checkArchiveIntent(page, requests) {
   const reports = () => requests.filter(path => path.endsWith("/report.json"));

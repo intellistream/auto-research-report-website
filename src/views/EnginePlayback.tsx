@@ -1,14 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMotionPause } from "./useMotionPause";
+import { useLayoutEffect, useRef, useState } from "react";
 
 const chapterSeconds = 3;
 export const period = 3 * chapterSeconds;
 const hold = (step: number) => (step + 1) * chapterSeconds - 0.4;
-const motion = "(prefers-reduced-motion: reduce)";
 
 // Each SVG owns its clock. Opening the guide must never seek or restart the cover.
 function useSurface(guide: boolean) {
   const surface = useRef<SVGSVGElement>(null);
-  const [paused, setPaused] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.(motion).matches);
+  const [paused, setPaused] = useMotionPause();
   const [visible, setVisible] = useState(false);
   const start = useRef(guide ? (paused ? hold(0) : 0.03) : 0.22);
 
@@ -37,12 +37,6 @@ function useSurface(guide: boolean) {
       document.removeEventListener("visibilitychange", sync);
     };
   }, [guide]);
-  useEffect(() => {
-    const media = window.matchMedia?.(motion);
-    const update = () => setPaused(!!media?.matches);
-    media?.addEventListener?.("change", update);
-    return () => media?.removeEventListener?.("change", update);
-  }, []);
   const running = visible && !paused;
   useLayoutEffect(() => {
     const svg = surface.current;
