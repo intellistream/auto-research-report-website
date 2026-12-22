@@ -1060,6 +1060,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!propsRef.current.available || cleared.current || current.current.activeSessionId !== sessionId) return;
     // A background message-only refresh cannot establish ownership or load cards.
     if (!sessionConfirmed(current.current)) return;
+    agentApi.beginRefresh();
     const version = ++readVersions.current.detail;
     detailRefreshing.current = true;
     dispatch({ type: "PATCH", patch: { turnsPageLoading: false, turnsPageError: "" } });
@@ -1074,6 +1075,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   async function refreshStatus(failureKey?: string, turnId?: string, resume = true) {
     if (!propsRef.current.available || cleared.current || writeLock.current) return;
+    agentApi.beginRefresh();
     verification.current?.abort();
     const selected = current.current, version = ++readVersions.current.detail, epoch = generation.current, context = contextEpoch.current;
     const ownsDetail = () => epoch === generation.current && context === contextEpoch.current
@@ -1218,6 +1220,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       });
     };
     async function reload() {
+      agentApi.beginRefresh();
       const version = ++readVersions.current.detail;
       detailRefreshing.current = true;
       try {
