@@ -16,6 +16,7 @@ import threading
 from time import time
 from uuid import uuid4
 
+from ..scheduling import native_capacity
 from .errors import issue
 from .schema import pack_location, write_pages
 from .service import json_text
@@ -112,6 +113,7 @@ class LocalFileWorker:
                 return owner, dict(row) | dict(claim_token=token)
         return None
 
+    @native_capacity()
     def parse(self, owner, job):
         if self.parser:
             return self.parser(owner, job)

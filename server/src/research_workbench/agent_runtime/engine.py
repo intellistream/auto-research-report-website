@@ -111,13 +111,14 @@ class AgentRuntimeService:
         tree_cache=None,
         public_daily_provider=None,
         revocation_recorder=None,
+        worker_initializer=None,
     ):
         from threading import local
 
         from .access import AgentAccess
         from .request_work import AgentRequests
 
-        self.requests = AgentRequests()
+        self.requests = AgentRequests(initializer=worker_initializer)
         self._slots = local()
         self.control_store, self.kb_store, self.research_store = (
             control_store,

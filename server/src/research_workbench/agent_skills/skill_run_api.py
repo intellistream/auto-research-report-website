@@ -21,12 +21,18 @@ from ..research_contracts import (
     SkillArtifact,
     SkillRunView,
 )
+from ..scheduling import native_capacity
 from ..service_router import ServiceRouter
 from . import paper_dossier, slide_export
 from . import research_turns as turns
 from .artifact_store import ArtifactStore
 from .material_manifest_api import ConfirmManifest
 from .workflow_runner import WorkflowRunner
+
+
+@native_capacity()
+def _slides(source):
+    return slide_export.generate(source)
 
 
 class ConfirmAndStart(ConfirmManifest):
@@ -198,11 +204,7 @@ def build_skill_run_router(
 
         source = await asyncio.to_thread(check)
         try:
-            data = (
-                source.encode()
-                if format == "md"
-                else await asyncio.to_thread(slide_export.generate, source)
-            )
+            data = source.encode() if format == "md" else await asyncio.to_thread(_slides, source)
         except RuntimeError as exc:
             code = str(exc)
             raise fail(
