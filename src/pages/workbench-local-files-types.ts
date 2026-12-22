@@ -19,6 +19,28 @@ export interface LocalFileRecord {
 export interface LocalFileReaderMetadata {
   fileId: string; filename: string; format: LocalFileFormat; byteLength: number; parseVersion: string | null; totalPages: number;
 }
+export interface FileTransfer { id: string; file: File; key: string; state: "uploading" | "failed" | "uploaded"; batchId?: string; record?: LocalFileRecord; loaded: number; total: number; error?: string; target: LocalFileUploadTarget; }
+export type ComposerFile = Pick<LocalFileRecord, "fileId" | "filename" | "state" | "phase" | "parseVersion" | "error"> & {
+  coverage: { totalPages: number; usableCount?: number };
+};
+
+export function parseComposerFiles(value: unknown): ComposerFile[] {
+  if (!Array.isArray(value) || value.length > 100) throw new Error("Invalid attachments");
+  const seen = new Set<string>();
+  for (const file of value) {
+    if (!file || typeof file.fileId !== "string" || !file.fileId || seen.has(file.fileId)
+      || typeof file.filename !== "string" || !file.filename
+      || !["ready", "processing", "failed"].includes(file.state)
+      || !["queued", "parsing", "complete", "failed"].includes(file.phase)
+      || !(file.parseVersion === null || typeof file.parseVersion === "string" && file.parseVersion)
+      || !Number.isSafeInteger(file.coverage?.totalPages) || file.coverage.totalPages < 0
+      || (file.coverage.usableCount !== undefined && (!Number.isSafeInteger(file.coverage.usableCount) || file.coverage.usableCount < 0))
+      || (file.error != null && typeof file.error.message !== "string")) throw new Error("Invalid attachment");
+    seen.add(file.fileId);
+  }
+  return value;
+}
+
 export interface LocalFileLimits { singleFileBytes: Record<LocalFileFormat, number>; accountBytes: number; accountFiles: number; }
 export interface LocalFileQuota { limits: LocalFileLimits; usage: { bytes: number; files: number }; remaining: { bytes: number; files: number }; }
 export interface LocalFileList { files: LocalFileRecord[]; total: number; limit: number; offset: number; }
@@ -37,6 +59,6 @@ export function fileBytes(bytes: number): string {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MiB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${bytes} B`;
 }
 
-export function fileHasPublishedContent(file: LocalFileRecord): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
+export function fileHasPublishedContent(file: ComposerFile): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
 
-export function fileReference(file: LocalFileRecord): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }
+export function fileReference(file: ComposerFile): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }

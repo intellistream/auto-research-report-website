@@ -1,15 +1,16 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useWorkbenchLocalFiles, type FileTransfer } from "../useWorkbenchLocalFiles";
+import { useSessionFiles } from "./useSessionFiles";
 import { localFileError, type WorkbenchLocalFilesApi } from "../workbench-local-files-api";
-import type { LocalFileUploadTarget } from "../workbench-local-files-types";
+import type { ComposerFile, FileTransfer, LocalFileUploadTarget } from "../workbench-local-files-types";
 
-// Reuse the catalog reader. The workspace owns a separate, revocable upload queue:
+// The workspace owns a revocable upload queue.
 // closing a dialog may leave a retry in the composer, crossing a scope never may.
 export function useScopedLocalFiles(api: WorkbenchLocalFilesApi, projectId: string | null, sessionId: string | null,
-  authzEpoch: string, available: boolean, canWrite: () => boolean, contextCurrent: () => boolean) {
-  const { files, error, refresh } = useWorkbenchLocalFiles(api, sessionId, available);
+  authzEpoch: string, available: boolean, canWrite: () => boolean, contextCurrent: () => boolean,
+  initial?: ComposerFile[] | null) {
   const writable = available && canWrite();
   const scope = useMemo(() => ({ projectId, sessionId, authzEpoch }), [api, projectId, sessionId, authzEpoch, writable]);
+  const { files, error, refresh } = useSessionFiles(api, scope, available, initial);
   const owner = useRef<typeof scope | null>(null);
   const controllers = useRef(new Map<string, AbortController>());
   const [queue, setQueue] = useState<(FileTransfer & { owner: typeof scope })[]>([]);

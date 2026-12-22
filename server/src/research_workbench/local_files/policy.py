@@ -38,31 +38,45 @@ def verify_selected_versions(db, control, state):
             raise fail("version_conflict")
 
 
-def allowed(db, file_id, session_id=None, *, study_id=None, control=None, owner=None):
-    file = db.execute(
-        "SELECT state FROM local_files WHERE file_id=? AND deleted_at IS NULL", (file_id,)
-    ).fetchone()
-    if file is None:
-        return False
+# Scopes are resolved once for a read snapshot, never cached across requests.
+# Use the same grants for single-source checks, lists and the composer.
+GRANTS = """
+    b.scope='global' OR (b.scope='session' AND b.target_id=?)
+    OR (b.scope='study' AND b.target_id=?)"""
+VISIBLE_FILES = "SELECT b.file_id FROM local_file_bindings b WHERE " + GRANTS
+LIVE_FILES = "f.deleted_at IS NULL AND f.file_id IN (" + VISIBLE_FILES + ")"
+
+
+def visible_scope(db, session_id=None, *, study_id=None, control=None, owner=None):
     if session_id is not None:
         session = db.execute(
             "SELECT study_id FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
             (session_id,),
         ).fetchone()
         if session is None:
-            return False
+            return None
         study_id = session[0]
     if study_id and control is not None:
         if not control.execute(
             "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?", (study_id, owner)
         ).fetchone():
             # Historical study schemas use the same identity but no soft-delete field.
-            return False
+            return None
+    return session_id or "", study_id or ""
+
+
+def allowed(db, file_id, session_id=None, *, study_id=None, control=None, owner=None):
+    scope = visible_scope(db, session_id, study_id=study_id, control=control, owner=owner)
+    if scope is None:
+        return False
+    # A point lookup should only inspect this file's bindings.
     return bool(
         db.execute(
-            """SELECT 1 FROM local_file_bindings WHERE file_id=? AND
-        (scope='global' OR (scope='session' AND target_id=?) OR (scope='study' AND target_id=?))""",
-            (file_id, session_id or "", study_id or ""),
+            """SELECT 1 FROM local_files f JOIN local_file_bindings b USING(file_id)
+        WHERE f.file_id=? AND f.deleted_at IS NULL AND ("""
+            + GRANTS
+            + ") LIMIT 1",
+            (file_id, *scope),
         ).fetchone()
     )
 

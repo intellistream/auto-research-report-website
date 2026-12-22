@@ -1,3 +1,4 @@
+import { parseComposerFiles } from "./workbench-local-files-types";
 import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-api";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
@@ -32,6 +33,12 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
   quota(signal?: AbortSignal): Promise<LocalFileQuota> { return this.request(`${root}/limits`, { signal }); }
   limits(signal?: AbortSignal): Promise<LocalFileLimits> { return this.request("/api/admin/local-files/limits", { signal, parse: wrappedLimits }); }
   saveLimits(limits: LocalFileLimits, signal?: AbortSignal): Promise<LocalFileLimits> { return this.request("/api/admin/local-files/limits", { method: "PUT", body: limits, signal, parse: wrappedLimits }); }
+  composerFiles(sessionId: string, signal?: AbortSignal) {
+    return this.request(`${root}${agentQuery({ sessionId, view: "composer" })}`, { signal, parse: value => {
+      if (!agentObject(value)) throw new Error("Invalid attachment list");
+      return parseComposerFiles(value.files);
+    } });
+  }
   list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.map(fileRecord) } as LocalFileList; } }); }
   detail(fileId: string, context?: LocalFileContext, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}${agentQuery(context?.manage ? {} : context ?? {})}`, { signal, parse: wrappedFile }); }
   reader(fileId: string, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileReaderMetadata> { return this.request(`${path(fileId)}/reader${agentQuery(context.manage ? {} : context)}`, { signal, parse: readerMetadata }); }

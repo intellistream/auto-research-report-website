@@ -121,7 +121,7 @@ it("selects the published PDF paragraph with its real page and location", async 
   const f = fixture("pdf"), select = vi.fn();
   const paragraph: LocalFileSegment = { ...segments[8], location: { kind: "pdf", page: 2 } };
   f.location.mockResolvedValue(paragraph);
-  f.content.mockResolvedValue({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, total: 1, segments: [paragraph] });
+  f.content.mockResolvedValue({ fileId: "f1", parseVersion: "v1", page: 2, limit: 100, offset: 0, total: 1, segments: [paragraph] });
   render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
     anchor={paragraph} canWrite onChanged={vi.fn()} onSelectSegment={select} />);
   fireEvent.click(await screen.findByText("查看解析内容"));

@@ -200,7 +200,7 @@ beforeEach(async () => {
       const id = match[1];
       if (method === "DELETE") { sessions = sessions.filter(item => item.sessionId !== id); delete details[id]; return new Response(null, { status: 204 }); }
       if (method === "PATCH") { sessions = sessions.map(item => item.sessionId === id ? { ...item, title: body.title } : item); details[id] = { ...details[id], title: body.title }; return json(sessions.find(item => item.sessionId === id)); }
-      return json(details[id]);
+      return json({ ...details[id], composerFiles: localFileFixtures });
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
     if (match) {
@@ -4736,6 +4736,7 @@ describe("separate upload and management routes", () => {
     const client = {
       clear: vi.fn(), quota: vi.fn().mockResolvedValue({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } }),
       list: vi.fn().mockImplementation(async () => ({ files: localFileFixtures, total: localFileFixtures.length })),
+      composerFiles: vi.fn().mockImplementation(async () => localFileFixtures),
       upload: vi.fn<WorkbenchLocalFilesApi["upload"]>().mockImplementation(async (file, target) => {
         const record: LocalFileRecord = { ...sample, filename: file.name, fileId: file.name, state: "processing", phase: "queued", parseVersion: null,
           bindings: target.studyId ? [{ bindingId: file.name, scope: "study", studyId: target.studyId }] : [{ bindingId: file.name, scope: "session", sessionId: target.sessionId }] };

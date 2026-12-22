@@ -13,9 +13,10 @@ from time import time
 from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
+from .catalog import bindings_by_file, stale_bindings
 from .content import pdf_segments, segment
 from .errors import fail
-from .policy import allowed
+from .policy import LIVE_FILES, allowed, visible_scope
 
 DEFAULT_LIMITS = dict(
     singleFileBytes=dict(pdf=20 * 1048576, txt=2 * 1048576, md=2 * 1048576, html=2 * 1048576),
@@ -201,16 +202,9 @@ class LocalFileService:
                 raise fail("file_scope_unavailable")
         return row
 
-    def _view(self, db, row):
-        bindings = []
-        for b in db.execute(
-            "SELECT * FROM local_file_bindings WHERE file_id=? ORDER BY created_at,binding_id",
-            (row["file_id"],),
-        ):
-            item = dict(bindingId=b["binding_id"], scope=b["scope"])
-            if b["scope"] != "global":
-                item["sessionId" if b["scope"] == "session" else "studyId"] = b["target_id"]
-            bindings.append(item)
+    def _view(self, db, row, bindings=None):
+        if bindings is None:
+            bindings = bindings_by_file(db, [row["file_id"]])[row["file_id"]]
         return dict(
             fileId=row["file_id"],
             filename=row["filename"],
@@ -269,23 +263,21 @@ class LocalFileService:
             )
 
     def list(self, owner, *, session_id=None, study_id=None, limit=50, offset=0):
-        if session_id:
-            self.target(owner, dict(scope="session", sessionId=session_id))
-        if study_id:
-            self.target(owner, dict(scope="study", studyId=study_id))
+        if session_id is not None:
+            session_id = uuid_value(session_id)
+        if study_id is not None:
+            study_id = uuid_value(study_id)
         self.prune_bindings(owner)
-        with self.kb.connection(owner) as db, self.control.connection() as control:
-            actual_study = study_id
-            if session_id:
-                actual_study = db.execute(
-                    "SELECT study_id FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
-                    (session_id,),
-                ).fetchone()[0]
+        with self.kb.read_snapshot(owner) as db, self.control.connection() as control:
             where = "f.deleted_at IS NULL"
             parameters = ()
             if session_id or study_id:
-                where += " AND EXISTS (SELECT 1 FROM local_file_bindings b WHERE b.file_id=f.file_id AND (b.scope='global' OR (b.scope='session' AND b.target_id=?) OR (b.scope='study' AND b.target_id=?)))"
-                parameters = (session_id or "", actual_study or "")
+                where = LIVE_FILES
+                parameters = visible_scope(
+                    db, session_id, study_id=study_id, control=control, owner=owner
+                )
+                if parameters is None:
+                    raise fail("not_found")
             total = db.execute(
                 "SELECT count(*) FROM local_files f WHERE " + where, parameters
             ).fetchone()[0]
@@ -295,38 +287,17 @@ class LocalFileService:
                 + " ORDER BY f.created_at DESC,f.file_id LIMIT ? OFFSET ?",
                 (*parameters, limit, offset),
             ).fetchall()
-            rows = [
-                r
-                for r in rows
-                if not (session_id or study_id)
-                or allowed(
-                    db, r["file_id"], session_id, study_id=study_id, control=control, owner=owner
-                )
-            ]
+            bindings = bindings_by_file(db, [r["file_id"] for r in rows])
             return dict(
-                files=[self._view(db, r) for r in rows], total=total, limit=limit, offset=offset
+                files=[self._view(db, r, bindings[r["file_id"]]) for r in rows],
+                total=total,
+                limit=limit,
+                offset=offset,
             )
 
     def prune_bindings(self, owner):
         with self.kb.connection(owner) as db, self.control.connection() as control:
-            stale = [
-                b["binding_id"]
-                for b in db.execute("SELECT * FROM local_file_bindings WHERE scope!='global'")
-                if (
-                    b["scope"] == "session"
-                    and not db.execute(
-                        "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
-                        (b["target_id"],),
-                    ).fetchone()
-                )
-                or (
-                    b["scope"] == "study"
-                    and not control.execute(
-                        "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                        (b["target_id"], owner),
-                    ).fetchone()
-                )
-            ]
+            stale = stale_bindings(db, control, owner)
         if stale:
             self._drop_bindings(owner, stale)
 

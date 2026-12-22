@@ -19,9 +19,10 @@ from starlette.concurrency import run_in_threadpool
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from ..blocking import drain_thread
+from .catalog import composer_files
 from .errors import fail
 from .page_transport import extract_page, page_unavailable
-from .service import LocalFileService
+from .service import LocalFileService, uuid_value
 
 
 def _write_chunk(fd, digest, chunk):
@@ -241,7 +242,13 @@ def build_local_files_router(
     @router.get("/api/agent/local-files")
     def listing(request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
-        params = parameters(request, {"sessionId", "studyId", "limit", "offset"})
+        params = parameters(request, {"sessionId", "studyId", "limit", "offset", "view"})
+        if "view" in params:
+            if params["view"] != "composer" or set(params) != {"view", "sessionId"}:
+                raise fail("invalid_request")
+            session = uuid_value(params["sessionId"])
+            with kb_store.read_snapshot(owner) as db, control_store.connection() as control:
+                return dict(files=composer_files(db, control, owner, session))
         if "sessionId" in params and "studyId" in params:
             raise fail("invalid_request")
         return service.list(
