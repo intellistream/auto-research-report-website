@@ -713,3 +713,21 @@ def test_privacy_deletion_during_read_never_returns_cached_card_body(judgments, 
     response = call(judgments)
     assert response.status_code == 200 and response.json()["items"] == []
     assert "explicit private detail" not in response.text
+
+
+def test_project_writes_keep_sql_authorization_off_the_event_loop(judgments, env, monkeypatch):
+    import asyncio
+
+    authorize = env.ledger.authorize
+    checked = []
+
+    def authorize_off_loop(*args, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        checked.append(True)
+        return authorize(*args, **kwargs)
+
+    monkeypatch.setattr(env.ledger, "authorize", authorize_off_loop)
+    card, item = create(judgments)
+    assert revise(judgments, card, item).status_code == 200
+    assert checked

@@ -11,8 +11,9 @@ from fastapi import HTTPException
 from ..agent_storage.memory_records import meta_readable
 from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedError
 from ..local_files.policy import allowed
+from ..project_evidence.access import ProjectScope, ProjectStore
 from ..project_evidence.resolver import fail
-from ..project_evidence.store import ProjectEvidenceStore, canonical
+from ..project_evidence.store import canonical
 from ..research.errors import ResearchError
 from ..research_contracts import (
     CONDITION_FIELDS,
@@ -26,7 +27,7 @@ from ..research_contracts import (
 from .revocation import erase_judgment
 
 
-class ProjectJudgmentsStore(ProjectEvidenceStore):
+class ProjectJudgmentsStore(ProjectStore):
     def _evidence(self, owner, project, db, control, identity):
         row = db.execute(
             "SELECT * FROM agent_project_evidence WHERE study_id=? AND evidence_id=?",
@@ -245,8 +246,8 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
             )
         return card, evidence, entries
 
-    def save(self, request, member, project, body: WriteJudgment, identity=None, expected=None):
-        owner, epoch, session_hash = self._context(request, member, project, write=True)
+    def save(self, scope: ProjectScope, body: WriteJudgment, identity=None, expected=None):
+        owner, epoch, session_hash, project = scope
         with self.kb.transaction(owner) as db, self.control.connection() as control:
             self._authorize(control, owner, epoch, session_hash, project, write=True)
             previous = self._head(db, project, identity) if identity else None
@@ -330,9 +331,7 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
 
     def list(
         self,
-        request,
-        member,
-        project,
+        scope: ProjectScope,
         *,
         cursor=None,
         limit=50,
@@ -341,7 +340,7 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
         epistemicStatus=None,
         includeHistory=False,
     ):
-        owner, epoch, session_hash = self._context(request, member, project)
+        owner, epoch, session_hash, project = scope
         filters = hashlib.sha256(
             canonical(
                 [owner, project, mechanismKey, lifecycle, epistemicStatus, includeHistory]
@@ -428,15 +427,11 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
         )
         return {"items": visible, "nextCursor": next_cursor}
 
-    def matrix(
-        self, request, member, project, *, mechanismKey=None, includeHistory=False, **conditions
-    ):
+    def matrix(self, scope: ProjectScope, *, mechanismKey=None, includeHistory=False, **conditions):
         # The matrix is the same live, current judgment projection; never an aggregate
         # that could silently merge incompatible experimental conditions.
         page = self.list(
-            request,
-            member,
-            project,
+            scope,
             mechanismKey=mechanismKey,
             includeHistory=includeHistory,
             limit=100,
@@ -444,16 +439,14 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
         cards = list(page["items"])
         while page["nextCursor"]:
             page = self.list(
-                request,
-                member,
-                project,
+                scope,
                 mechanismKey=mechanismKey,
                 includeHistory=includeHistory,
                 limit=100,
                 cursor=page["nextCursor"],
             )
             cards.extend(page["items"])
-        owner, epoch, session_hash = self._context(request, member, project)
+        owner, epoch, session_hash, project = scope
         items = []
         with self.kb.connection(owner) as db, self.control.connection() as control:
             for card in cards:
@@ -500,8 +493,8 @@ class ProjectJudgmentsStore(ProjectEvidenceStore):
             self._authorize(control, owner, epoch, session_hash, project)
         return {"items": items}
 
-    def remove(self, request, member, project, identity, expected=None):
-        owner, epoch, session_hash = self._context(request, member, project, write=True)
+    def remove(self, scope: ProjectScope, identity, expected=None):
+        owner, epoch, session_hash, project = scope
         with self.kb.transaction(owner) as db, self.control.connection() as control:
             self._authorize(control, owner, epoch, session_hash, project, write=True)
             card = self._head(db, project, identity)
