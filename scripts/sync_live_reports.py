@@ -92,7 +92,11 @@ NON_RUNTIME_DIRS = (
 )
 NON_RUNTIME_FILES = {
     b".gitignore",
+    b"data/group-research/qualification-fixture.json",
     b"server/scripts/ci_backend_shard.py",
+    b"server/scripts/local-files-dev.py",
+    b"server/scripts/local-files-samples.py",
+    b"server/scripts/verify-local-files-http.py",
     b"scripts/pr_search_fixture.py",
     b"scripts/verify-distributed-parallel-browser.mjs",
     b"scripts/verify-memory-backdrop-browser.mjs",
@@ -132,7 +136,11 @@ def non_runtime_path(path):
                 and path.endswith(b"/README.md")
             )
         )
-    if re.fullmatch(rb"(?:scripts|server/scripts|engine/scripts)/test_[^/]+\.py", path):
+    if re.fullmatch(rb"topics/[^/]+/verification/[^/]+\.(?:png|jpe?g|webp)", path):
+        return True
+    if re.fullmatch(
+        rb"(?:scripts|server/scripts|engine/scripts|deploy/[^/]+)/test_[^/]+\.py", path
+    ):
         return True
     if path.startswith((b"src/", b"workloads/", b"scripts/")):
         return (
