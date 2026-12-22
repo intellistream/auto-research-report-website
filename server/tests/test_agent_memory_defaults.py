@@ -10,7 +10,7 @@ from test_agent_runtime_and_sse import (  # noqa: F401
 )
 
 from research_workbench.agent_runtime.memory_extraction import MemoryExtractionConfig
-from research_workbench.agent_runtime.sse import DEFAULT_SETTINGS
+from research_workbench.agent_runtime.source_graph import DEFAULT_SETTINGS
 from research_workbench.agent_storage import ControlPlaneStore
 
 

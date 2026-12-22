@@ -12,10 +12,11 @@ import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
-from functools import wraps
+from functools import lru_cache, wraps
 from time import monotonic
 from uuid import uuid4
 
+from ..agent_storage.queries import read_snapshot
 from ..agent_storage.user_kb_store import _summary_chars, build_safe_fts_query
 from ..feedback_lookup import (
     feedback_snapshot,
@@ -54,8 +55,8 @@ from .skill_contract import (
     SkillRegistry,
     SkillSpec,
 )
+from .source_graph import DEFAULT_SETTINGS, source_snapshot
 from .sse import (
-    DEFAULT_SETTINGS,
     AgentRuntimeError,
     fail,
     json_line,
@@ -330,7 +331,39 @@ class SkillRuntime:
             return self.service.project_settings(context.owner_user_id, study)
         return DEFAULT_SETTINGS.copy()
 
-    def authorize_node(self, context, db, row, *, control=None, source_checks=None):
+    @contextmanager
+    def _node_reader(self, context, db):
+        """Coalesce identical source checks only within one live tree pass.
+
+        Neighbouring leaves normally have the same lineage. Keep just the
+        previous proof, never a permission cache attached to a tree or user.
+        Membership, versions and individual node denials still apply per row.
+        """
+        with (
+            self.service.control_store.connection() as control,
+            read_snapshot(control),
+            source_snapshot(db, self.service.journal) as graph,
+        ):
+
+            @lru_cache(maxsize=1)
+            def resolve(keys, excerpt):
+                refs, archived = self.service.journal.verify_sources(
+                    context.owner_user_id,
+                    keys,
+                    excerpt=excerpt,
+                    session_id=context.session_id,
+                    db=db,
+                    control=control,
+                    graph=graph,
+                )
+                return tuple(sorted(refs)), archived
+
+            try:
+                yield lambda row: self.authorize_node(context, db, row, resolve=resolve)
+            finally:
+                resolve.cache_clear()
+
+    def authorize_node(self, context, db, row, *, control=None, source_checks=None, resolve=None):
         """One policy for every reader and citation, including linked identities."""
         if db.execute(
             "SELECT 1 FROM kb_tombstones WHERE source_id IN (?,?) AND permanently_blocked=1",
@@ -362,7 +395,9 @@ class SkillRuntime:
             raise fail("stream_resume_unavailable")
         if retention == "metadata" and row["body"]:
             raise fail("stream_resume_unavailable")
-        if source_checks is None:
+        if resolve is not None:
+            refs, archived = resolve(frozenset(refs), retention == "source_excerpt")
+        elif source_checks is None:
             refs, archived = self.service.journal.verify_sources(
                 context.owner_user_id,
                 refs,
@@ -401,7 +436,7 @@ class SkillRuntime:
                 ).fetchone()
                 if source and source[0] == "report" and _summary_chars(db, ref) > 1200:
                     raise fail("stream_resume_unavailable")
-        return tuple(sorted(refs)), archived
+        return refs if resolve is not None else tuple(sorted(refs)), archived
 
     @staticmethod
     def bounded_items(key, items, *, offset=0, limit=50, **extra):
@@ -535,98 +570,93 @@ class SkillRuntime:
             0,
         )
         nodes, authorized = [root], set()
-        for source in rows("SELECT * FROM kb_sources ORDER BY source_key"):
-            key = source["source_key"]
-            eligible = []
-            for row in rows("SELECT * FROM kb_nodes WHERE source_id=? ORDER BY id", (key,)):
-                try:
-                    refs, archived = self.authorize_node(context, db, row)
-                except AgentRuntimeError:
+        with self._node_reader(context, db) as authorize:
+            for source in rows("""SELECT s.* FROM kb_sources s WHERE EXISTS(
+                SELECT 1 FROM kb_nodes WHERE source_id=s.source_key) ORDER BY s.source_key"""):
+                key = source["source_key"]
+                eligible, authorized_rows = [], {}
+                for row in rows("SELECT * FROM kb_nodes WHERE source_id=? ORDER BY id", (key,)):
+                    try:
+                        refs, archived = authorize(row)
+                    except AgentRuntimeError:
+                        continue
+                    authorized_rows[row["id"]] = row
+                    if row["body"]:
+                        eligible.append((row, refs, archived))
+                if not eligible:
                     continue
-                if row["body"]:
-                    eligible.append((row, refs, archived))
-            if not eligible:
-                continue
-            authorized.add(key)
+                authorized.add(key)
+                paths = {}
+                for row, _, _ in eligible:
+                    titles, ancestor, seen = [], row, set()
+                    while ancestor is not None and ancestor["id"] not in seen:
+                        seen.add(ancestor["id"])
+                        if ancestor["level"] > 0 and ancestor["title"]:
+                            titles.append(ancestor["title"])
+                        ancestor = authorized_rows.get(ancestor["parent_id"])
+                    path = " > ".join(reversed(titles)) or key
+                    charge(sys.getsizeof(path))
+                    paths[row["node_id"]] = path
 
-            paths = {}
-            authorized_rows = {row["id"]: row for row, _, _ in eligible}
-            for row in rows("SELECT * FROM kb_nodes WHERE source_id=? ORDER BY level,id", (key,)):
-                try:
-                    self.authorize_node(context, db, row)
-                except AgentRuntimeError:
-                    continue
-                authorized_rows[row["id"]] = row
-            for row, _, _ in eligible:
-                titles, ancestor, seen = [], row, set()
-                while ancestor is not None and ancestor["id"] not in seen:
-                    seen.add(ancestor["id"])
-                    if ancestor["level"] > 0 and ancestor["title"]:
-                        titles.append(ancestor["title"])
-                    ancestor = authorized_rows.get(ancestor["parent_id"])
-                path = " > ".join(reversed(titles)) or key
-                charge(sys.getsizeof(path))
-                paths[row["node_id"]] = path
-
-            def node(
-                identity,
-                parent,
-                level,
-                body,
-                title="",
-                refs=(),
-                retention="metadata",
-                archived=False,
-            ):
-                result = KBTreeNode(
+                def node(
                     identity,
                     parent,
                     level,
-                    source["source_type"],
-                    source["source_id"],
-                    source["source_version"],
-                    key,
-                    "",
-                    source["study_id"],
-                    "chunk",
-                    retention,
-                    title,
-                    title,
                     body,
-                    build_search_text(title + " " + body),
-                    tuple(refs),
-                    "",
-                    estimate_tokens(body),
-                    metadata={
-                        "sourceArchived": archived,
-                        "sourcePath": paths.get(identity, key),
-                        **(
-                            {"reportId": source["source_id"]}
-                            if source["source_type"] == "report"
-                            else {}
-                        ),
-                    },
-                )
+                    title="",
+                    refs=(),
+                    retention="metadata",
+                    archived=False,
+                ):
+                    result = KBTreeNode(
+                        identity,
+                        parent,
+                        level,
+                        source["source_type"],
+                        source["source_id"],
+                        source["source_version"],
+                        key,
+                        "",
+                        source["study_id"],
+                        "chunk",
+                        retention,
+                        title,
+                        title,
+                        body,
+                        build_search_text(title + " " + body),
+                        tuple(refs),
+                        "",
+                        estimate_tokens(body),
+                        metadata={
+                            "sourceArchived": archived,
+                            "sourcePath": paths.get(identity, key),
+                            **(
+                                {"reportId": source["source_id"]}
+                                if source["source_type"] == "report"
+                                else {}
+                            ),
+                        },
+                    )
 
-                charge(estimate_tree_entry_bytes(result, include_fts_estimate=False))
-                return result
+                    charge(estimate_tree_entry_bytes(result, include_fts_estimate=False))
+                    return result
 
-            route, page = f"route:{key}", f"page:{key}"
-            # Routing labels contain no report text; evidence lives only on authorized leaves.
-            nodes.extend([node(route, "root", 1, ""), node(page, route, 2, "")])
-            nodes.extend(
-                node(
-                    row["node_id"],
-                    page,
-                    3,
-                    row["body"],
-                    row["title"],
-                    refs,
-                    row["retention_class"],
-                    archived,
+                route, page = f"route:{key}", f"page:{key}"
+                # Routing labels contain no report text; evidence lives only on authorized leaves.
+                nodes.extend([node(route, "root", 1, ""), node(page, route, 2, "")])
+                nodes.extend(
+                    node(
+                        row["node_id"],
+                        page,
+                        3,
+                        row["body"],
+                        row["title"],
+                        refs,
+                        row["retention_class"],
+                        archived,
+                    )
+                    for row, refs, archived in eligible
                 )
-                for row, refs, archived in eligible
-            )
         return KBTree("root", tuple(nodes)), SourceAccessPolicy(
             authorized_source_keys=frozenset(authorized), clock=self.service.clock
         )
@@ -926,7 +956,10 @@ class SkillRuntime:
     def _authorize_tree(self, context, entry):
         # Reauthorize actual rows on every query; cache keys are never an ACL.
         authorized = set()
-        with self.service.kb_store.connection(context.owner_user_id) as db:
+        with (
+            self.service.kb_store.connection(context.owner_user_id) as db,
+            self._node_reader(context, db) as authorize,
+        ):
             for node in entry.tree.at_level(3):
                 row = db.execute(
                     "SELECT n.*,s.source_version FROM kb_nodes n JOIN kb_sources s ON s.source_key=n.source_id WHERE n.node_id=? AND n.body=? AND n.title=? AND s.source_version=?",
@@ -934,7 +967,9 @@ class SkillRuntime:
                 ).fetchone()
                 if row is None:
                     raise TreeCacheCapacityError()
-                self.authorize_node(context, db, row)
+                live, _ = authorize(row)
+                if set(live) != set(node.source_ids):
+                    raise SnapshotChanged()
                 authorized.add(node.source_key)
         return SourceAccessPolicy(
             authorized_source_keys=frozenset(authorized), clock=self.service.clock

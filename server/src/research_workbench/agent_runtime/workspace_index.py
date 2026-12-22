@@ -9,6 +9,7 @@ import json
 import math
 
 from .reference_contract import uuid_id
+from .session_service import VISIBLE_SESSION
 from .sse import fail
 
 _PROJECTS = 20
@@ -45,9 +46,7 @@ def _read_cursor(value, scope):
 def _session_window(runtime, owner, after, selected, limit):
     # Match session_activity's mixed ordering. The range bound allows SQLite
     # to seek directly to the first timestamp, including ties.
-    where = """deleted_at IS NULL AND NOT EXISTS (
-        SELECT 1 FROM kb_tombstones WHERE source_type='session'
-        AND source_id IN (s.session_id,'session:'||s.session_id) AND permanently_blocked=1)"""
+    where = VISIBLE_SESSION
     with runtime.kb_store.read_snapshot(owner) as db:
         pinned = (
             selected
@@ -68,10 +67,11 @@ def _session_window(runtime, owner, after, selected, limit):
             if limit
             else []
         )
-    ids = [row[0] for row in rows[:limit]]
-    if pinned and selected not in ids:
-        ids.append(selected)
-    summaries = runtime.sessions.summaries(owner, ids, counts=False)
+        ids = [row[0] for row in rows[:limit]]
+        if pinned and selected not in ids:
+            ids.append(selected)
+        selection = runtime.sessions.page_rows(db, ids)
+    summaries = runtime.sessions.summaries(owner, ids, counts=False, selected=selection)
     return summaries, rows
 
 

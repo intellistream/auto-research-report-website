@@ -15,6 +15,8 @@ from contextlib import ExitStack, contextmanager
 from time import monotonic, time
 
 from ..agent_storage.cold_retention import iter_cold_session, load_cold_session
+from ..agent_storage.queries import read_version
+from ..agent_storage.session_index import replace_session_nodes
 from ..feedback_lookup import (
     verify_feedback_source,
 )
@@ -32,15 +34,15 @@ from .execution import execute_turn
 from .ledger import AgentLedgerManager
 from .reference_contract import ReferenceResolver, clean_string, public_url
 from .session_history import HistoryPage, check_messages, ledger_rows
-from .session_service import SessionService, closing_cold_records, session_payload
+from .session_service import VISIBLE_SESSION, SessionService, closing_cold_records, session_payload
 from .skill_contract import (
     SkillContext,
     requested_skill,
 )
 from .skills import SkillRuntime
+from .source_graph import DEFAULT_SETTINGS, source_snapshot
 from .sse import (
     CONTENT_EVENTS,
-    DEFAULT_SETTINGS,
     REPLAY_EVENTS,
     REPLAY_SECONDS,
     SAFE_ERROR_MESSAGES,
@@ -472,23 +474,18 @@ class AgentRuntimeService:
             self.states.pop(identity, None)
 
     def _recovery_session(self, owner, session_id):
-        self.ledger.authorize(owner)
-        session = self.live_session(owner, session_id)
-        with self.kb_store.connection(owner) as db:
-            if db.execute(
-                "SELECT 1 FROM kb_tombstones WHERE source_type='session' AND source_id IN (?,?) AND permanently_blocked=1",
-                (session_id, "session:" + session_id),
-            ).fetchone():
+        with self.control_store.connection() as control:
+            self.ledger.authorize(owner, db=control)
+            with self.kb_store.connection(owner) as db:
+                session = db.execute(
+                    f"SELECT s.* FROM agent_sessions s WHERE s.session_id=? AND {VISIBLE_SESSION}",
+                    (session_id,),
+                ).fetchone()
+            if not session:
                 raise fail("not_found")
-        if session["study_id"]:
-            self.project_settings(owner, session["study_id"])
-            with self.control_store.connection() as db:
-                if db.execute(
-                    "SELECT 1 FROM wb_research_tombstones WHERE kind='study' AND object_id=?",
-                    (session["study_id"],),
-                ).fetchone():
-                    raise fail("not_found")
-        return session
+            if session["study_id"]:
+                self.sessions.project_policies(control, owner, (session["study_id"],))
+            return dict(session)
 
     def _cold_turn_data(self, records, turn_ids):
         """Use only the storage loader's redacted view; never reopen raw archives."""
@@ -1460,31 +1457,33 @@ class AgentRuntimeService:
                 (state.session_id,),
             ).fetchall()
             visible, refs, retained = [], set(), set()
-            for row in rows:
-                if (
-                    not row["body"]
-                    or row["turn_state"] is None
-                    or row["role"] not in {"user", "assistant"}
-                    or (row["role"] == "assistant" and row["turn_state"] != "completed")
-                ):
-                    continue
-                try:
-                    sources, kept = message_sources(
-                        self, owner, state.session_id, db, row, control=control
-                    )
-                    from ..local_files.retrieval import filter_refs
+            with source_snapshot(db, self.journal) as graph:
+                for row in rows:
+                    if (
+                        not row["body"]
+                        or row["turn_state"] is None
+                        or row["role"] not in {"user", "assistant"}
+                        or (row["role"] == "assistant" and row["turn_state"] != "completed")
+                    ):
+                        continue
+                    try:
+                        sources, kept = message_sources(
+                            self, owner, state.session_id, db, row, control=control, graph=graph
+                        )
+                        from ..local_files.retrieval import filter_refs
 
-                    # Index only history allowed by this turn's selection/exclusions.
-                    # An unrelated older file must not fail an otherwise valid answer.
-                    filter_refs(SkillContext(self.skills, state), db, sources)
-                except AgentRuntimeError:
-                    continue
-                if sources & getattr(state, "memory_replacements", set()):
-                    continue
-                visible.append(row)
-                refs.update(sources)
-                refs.add(self.journal.history_ref(db, row))
-                retained.update(kept)
+                        # Index only history allowed by this turn's selection/exclusions.
+                        # An unrelated older file must not fail an otherwise valid answer.
+                        filter_refs(SkillContext(self.skills, state), db, sources)
+                    except AgentRuntimeError:
+                        continue
+                    if sources & getattr(state, "memory_replacements", set()):
+                        continue
+                    identity = self.journal.history_ref(db, row)
+                    visible.append(dict(body=row["body"], source_ids=[identity]))
+                    refs.update(sources)
+                    refs.add(identity)
+                    retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained, db=db, control=control)
             if retained or any(
                 not ref.startswith("history:")
@@ -1510,10 +1509,7 @@ class AgentRuntimeService:
                 dict(
                     session_id=state.session_id,
                     title=session["title"] if len(visible) == len(rows) else "",
-                    messages=[
-                        dict(body=row["body"], source_ids=json.loads(row["source_refs_json"]))
-                        for row in visible
-                    ],
+                    messages=visible,
                 ),
                 study_id=session["study_id"],
             )
@@ -1544,31 +1540,15 @@ class AgentRuntimeService:
                     self.clock(),
                 ),
             )
-            old_nodes = [
-                row[0]
-                for row in db.execute("SELECT node_id FROM kb_nodes WHERE source_id=?", (key,))
-            ]
-            if old_nodes:
-                self.kb_store._delete_nodes(db, old_nodes)
-            for node in tree.nodes:
-                if node.level == 0:
-                    continue
-                self.kb_store.upsert_kb_node(
-                    owner,
-                    node.node_id,
-                    key,
-                    source_version=version,
-                    source_refs=refs,
-                    level=node.level,
-                    kind=node.node_kind,
-                    retention_class="source_excerpt",
-                    title=node.title,
-                    body=node.body,
-                    study_id=session["study_id"],
-                    session_id=state.session_id,
-                    parent_node_id=node.parent_id if node.level > 1 else None,
-                    now=self.clock(),
-                )
+            replace_session_nodes(
+                self.kb_store,
+                db,
+                tree,
+                session_id=state.session_id,
+                study_id=session["study_id"],
+                version=version,
+                now=self.clock(),
+            )
 
     async def reconcile_disconnect_deadline(self, turn_id):
         return await self.streams.reconcile_disconnect_deadline(turn_id)
@@ -1774,56 +1754,64 @@ class AgentRuntimeService:
     def session_detail(
         self, owner, session_id, *, include_messages=True, turns_cursor=None, turns_limit=50
     ):
-        session = self._recovery_session(owner, session_id)
-        if session.get("title_origin") == "pending" and session["archived_at"] is None:
-            from ..agent_storage.session_titles import summarize_title
-
-            with self.kb_store.connection(owner) as db:
-                first = db.execute(
-                    "SELECT body FROM agent_messages WHERE session_id=? AND role='user' AND trim(body)<>'' ORDER BY created_at,message_id LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-            if first:
-                session = dict(session, title=summarize_title(first[0]))
-        if not include_messages:
-            if session["archived_at"] is not None:
-                # Stream only a count; never materialize cold turn/request bodies
-                # for the index or run the recovery projection for summaries.
-                with iter_cold_session(
-                    self.kb_store, owner, session_id, now=self.clock()
-                ) as records:
-                    message_count = sum(record["table"] == "agent_messages" for record in records)
-            else:
-                with self.kb_store.connection(owner) as db:
-                    message_count = db.execute(
-                        "SELECT count(*) FROM agent_messages WHERE session_id=?", (session_id,)
-                    ).fetchone()[0]
-            result = session_payload(session, message_count)
+        result, page = self.history_candidate(
+            owner,
+            session_id,
+            include_messages=include_messages,
+            turns_cursor=turns_cursor,
+            turns_limit=turns_limit,
+        )
+        if page is not None:
+            self.revalidate_session_detail(owner, result, initial_page=page)
+        else:
+            session = self._recovery_session(owner, session_id)
             check_messages(self, owner, session, result, None)
             self._recovery_session(owner, session_id)
-            return result
-
-        first = turns_cursor is None
-        if session["archived_at"] is not None:
-            with closing_cold_records(
-                load_cold_session(self.kb_store, owner, session_id, now=self.clock())
-            ) as records:
-                turns, cursor = self.sessions.turn_page(
-                    owner,
-                    session_id,
-                    turns_cursor=turns_cursor,
-                    turns_limit=turns_limit,
-                    records=records,
-                )
-                page = HistoryPage.cold(self, records, turns, first=first)
-        else:
-            turns, cursor = self.sessions.turn_page(
-                owner, session_id, turns_cursor=turns_cursor, turns_limit=turns_limit
-            )
-            page = HistoryPage.hot(self, owner, session_id, turns, first=first)
-        result = page.project(self, owner, session, turns, cursor)
-        self.revalidate_session_detail(owner, result, initial_page=page)
         return result
+
+    def history_candidate(
+        self, owner, session_id, *, include_messages=True, turns_cursor=None, turns_limit=50
+    ):
+        """Project a page on one checkout. Require a fresh gate before delivery."""
+        with self.kb_store.connection(owner):
+            session = self._recovery_session(owner, session_id)
+            if not include_messages:
+                if session["archived_at"] is not None:
+                    # Stream only a count; never materialize cold turn/request bodies
+                    # for the index or run the recovery projection for summaries.
+                    with iter_cold_session(
+                        self.kb_store, owner, session_id, now=self.clock()
+                    ) as records:
+                        message_count = sum(
+                            record["table"] == "agent_messages" for record in records
+                        )
+                else:
+                    with self.kb_store.connection(owner) as db:
+                        message_count = db.execute(
+                            "SELECT count(*) FROM agent_messages WHERE session_id=?", (session_id,)
+                        ).fetchone()[0]
+                result = session_payload(session, message_count)
+                return result, None
+            first = turns_cursor is None
+            if session["archived_at"] is not None:
+                with closing_cold_records(
+                    load_cold_session(self.kb_store, owner, session_id, now=self.clock())
+                ) as records:
+                    turns, cursor = self.sessions.turn_page(
+                        owner,
+                        session_id,
+                        turns_cursor=turns_cursor,
+                        turns_limit=turns_limit,
+                        records=records,
+                    )
+                    page = HistoryPage.cold(self, records, turns, first=first)
+            else:
+                turns, cursor = self.sessions.turn_page(
+                    owner, session_id, turns_cursor=turns_cursor, turns_limit=turns_limit
+                )
+                page = HistoryPage.hot(self, owner, session_id, turns, first=first)
+            result = page.project(self, owner, session, turns, cursor)
+            return result, page
 
     def revalidate_session_detail(self, owner, result, *, initial_page=None):
         """Reopen sources and accounting after the final authentication check.
@@ -1831,28 +1819,40 @@ class AgentRuntimeService:
         Archived records have already passed the redaction loader in the
         projection pass. A subsequent pass reloads the archive exactly once.
         """
+        # A private WAL writer can revoke a source while a page snapshot
+        # is pinned. Retry the read gate only, never any provider operation.
+        for _ in range(2):
+            with self.kb_store.connection(owner) as db:
+                stamp = read_version(db), db.total_changes
+                self._validate_detail(owner, result, initial_page)
+                if stamp == (read_version(db), db.total_changes):
+                    return
+                initial_page = None
+        raise fail("state_conflict")
+
+    def _validate_detail(self, owner, result, initial_page):
         session_id = result["sessionId"]
-        session = self._recovery_session(owner, session_id)
-        if session["study_id"] != result["studyId"] or (
-            (session["archived_at"] is None) != (result["archivedAt"] is None)
-        ):
-            raise fail("state_conflict")
-        ids = [t["turnId"] for t in result["turns"]]
-        turns = [{"turn_id": key} for key in ids]
-        if session["archived_at"] is not None:
-            if initial_page is not None and initial_page.links is not None:
-                page = initial_page
-            else:
-                with closing_cold_records(
-                    load_cold_session(self.kb_store, owner, session_id, now=self.clock())
-                ) as records:
-                    page = HistoryPage.cold(self, records, turns, first=True)
-        else:
-            page = HistoryPage.hot(
-                self, owner, session_id, turns, first=False, recheck=result["turns"]
-            )
-        ledger = ledger_rows(self, owner, session_id, ids)
         with self.kb_store.connection(owner) as db:
+            session = self._recovery_session(owner, session_id)
+            if session["study_id"] != result["studyId"] or (
+                (session["archived_at"] is None) != (result["archivedAt"] is None)
+            ):
+                raise fail("state_conflict")
+            ids = [t["turnId"] for t in result["turns"]]
+            turns = [{"turn_id": key} for key in ids]
+            if session["archived_at"] is not None:
+                if initial_page is not None and initial_page.links is not None:
+                    page = initial_page
+                else:
+                    with closing_cold_records(
+                        load_cold_session(self.kb_store, owner, session_id, now=self.clock())
+                    ) as records:
+                        page = HistoryPage.cold(self, records, turns, first=True)
+            else:
+                page = HistoryPage.hot(
+                    self, owner, session_id, turns, first=False, recheck=result["turns"]
+                )
+            ledger = ledger_rows(self, owner, session_id, ids)
             for payload in result["turns"]:
                 key = payload["turnId"]
                 if payload["sessionId"] != session_id or (

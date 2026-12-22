@@ -29,16 +29,37 @@ def install_session_titles(db):
     db.execute("UPDATE agent_sessions SET title_origin='pending' WHERE title IN ('','新对话')")
 
 
-def apply_initial_title(db, session_id, message, now):
+def initial_titles(db, sessions):
+    """Derive titles for pending, live sessions only, within the page snapshot."""
+    if not sessions:
+        return {}
+    marks = ",".join("?" for _ in sessions)
+    rows = db.execute(
+        f"""SELECT s.session_id,(SELECT m.body FROM agent_messages m
+            WHERE m.session_id=s.session_id AND m.role='user' AND trim(m.body)<>''
+            AND NOT EXISTS(SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (
+                (source_type='turn' AND source_id IN (m.turn_id,'turn:'||m.turn_id))
+                OR (source_type='message' AND source_id IN (m.message_id,'message:'||m.message_id))))
+            ORDER BY m.created_at,m.message_id LIMIT 1)
+            FROM agent_sessions s WHERE s.session_id IN ({marks}) AND s.title_origin='pending'
+            AND s.deleted_at IS NULL AND s.archived_at IS NULL""",
+        sessions,
+    )
+    return {sid: summarize_title(body) for sid, body in rows if body}
+
+
+def apply_initial_title(db, session_id, now):
+    title = initial_titles(db, (session_id,)).get(session_id)
+    if title is None:
+        return
     changed = db.execute(
         "UPDATE agent_sessions SET title=?,title_origin='auto' WHERE session_id=? AND title_origin='pending' AND deleted_at IS NULL AND archived_at IS NULL",
-        (summarize_title(message), session_id),
+        (title, session_id),
     ).rowcount
     if not changed:
         return
     from ..retrieval.tree_builder import build_search_text
 
-    title = summarize_title(message)
     source = "session:" + session_id
     db.execute(
         "UPDATE kb_sources SET title=?,updated_at=? WHERE source_key=?", (title, now, source)

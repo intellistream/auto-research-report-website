@@ -11,6 +11,8 @@ import weakref
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
+from .queries import read_version
+
 _LOCK = threading.RLock()
 _FENCES = {}
 
@@ -133,15 +135,7 @@ class _FencedConnection(sqlite3.Connection):
         # data_version unchanged; SQLite advances the destination schema cookie.
         self._internal_probe = True
         try:
-            version = []
-            for sql in ("PRAGMA data_version", "PRAGMA schema_version"):
-                cursor = self.execute(sql)
-                try:
-                    cursor.row_factory = None
-                    version.append(cursor.fetchone()[0])
-                finally:
-                    cursor.close()
-            version = tuple(version)
+            version = read_version(self)
             if self._last_version is not None and version != self._last_version:
                 fence.changed()
             self._last_version = version

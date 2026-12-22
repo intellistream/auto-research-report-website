@@ -234,6 +234,21 @@ class KBTreeNode:
         _validate_input(self.metadata)
         object.__setattr__(self, "metadata", _freeze(self.metadata))
 
+    def content_id(self, parent_id: str | None) -> str:
+        """Stable across revisions that only append to another branch of a tree."""
+        return _identifier(
+            "content-v1",
+            self.source_key,
+            self.study_id,
+            parent_id,
+            self.source_path,
+            self.node_kind,
+            self.anchor,
+            self.title,
+            self.body,
+            self.source_ids,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class KBTree:
