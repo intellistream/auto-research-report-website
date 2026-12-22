@@ -62,12 +62,18 @@ def bounded_sql(db):
 
 @contextmanager
 def lock_scope(lock):
-    """Optional work never waits behind another ledger owner."""
+    """Give a foreground turn one bounded handoff. Background work yields."""
     checkpoint()
-    acquired = lock.acquire(blocking=deadline.get() is None)
+    limit = deadline.get()
+    acquired = (
+        lock.acquire()
+        if limit is None
+        else lock.acquire(timeout=handoff_seconds(limit, monotonic()))
+    )
     if not acquired:
         raise TimeoutError("optional_lock_busy")
     try:
+        checkpoint()
         yield
     finally:
         lock.release()

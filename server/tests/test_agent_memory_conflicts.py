@@ -165,12 +165,50 @@ def test_different_environment_conditions_coexist(env):
         }
 
 
-def test_late_older_turn_cannot_replace_newer_preference(env):
+@pytest.mark.parametrize("competing", [None, "reader", "ledger"])
+def test_late_older_turn_cannot_replace_newer_preference(env, monkeypatch, competing):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from research_workbench.agent_runtime import ledger, memory_extraction
     from research_workbench.agent_storage.history_refs import history_ref
     from research_workbench.agent_storage.memory_records import commit_auto_candidates
 
     older, turn, _ = run_turn(env, Extractor())
-    run_turn(env, Extractor(), query="从现在我的默认回答改为英文。")
+    newer = Extractor()
+    claim = memory_extraction._claim
+    prepare = ledger.AgentLedgerManager.prepare_optional_call
+    held = Event()
+
+    def contend(scope, operation, *args, **kwargs):
+        def short_checkout():
+            with scope:
+                held.set()
+                Event().wait(0.025)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            other = pool.submit(short_checkout)
+            assert held.wait(2)
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                other.result()
+
+    if competing == "reader":
+
+        def overlap(worker, state, *args):
+            return contend(worker.kb_store.connection(OWNER), claim, worker, state, *args)
+
+        monkeypatch.setattr(memory_extraction, "_claim", overlap)
+    if competing == "ledger":
+
+        def reserve(manager, *args, **kwargs):
+            return contend(ledger._LEDGER_LOCK, prepare, manager, *args, **kwargs)
+
+        monkeypatch.setattr(ledger.AgentLedgerManager, "prepare_optional_call", reserve)
+    run_turn(env, newer, query="从现在我的默认回答改为英文。")
+    assert len(newer.requests) == 1
+    assert held.is_set() == bool(competing)
     with env.kb.transaction(OWNER) as db:
         message = db.execute(
             "SELECT * FROM agent_messages WHERE turn_id=? AND role='user'", (turn["turnId"],)

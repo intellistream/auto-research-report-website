@@ -979,11 +979,14 @@ class UserKBConnectionPool:
                         self._opening.add(owner)
                         opening = outer = True
                         break
-                remaining = deadline - monotonic()
                 from .optional_work import deadline as optional_deadline
+                from .optional_work import handoff_seconds
 
-                if optional_deadline.get() is not None:
-                    remaining = 0
+                now = monotonic()
+                if (limit := optional_deadline.get()) is not None:
+                    # A wakeup for another owner must not restart the wait.
+                    deadline = min(deadline, now + handoff_seconds(limit, now))
+                remaining = deadline - now
                 if remaining <= 0:
                     raise ConnectionPoolExhaustedError("all private connections are busy")
                 self._condition.wait(remaining)
