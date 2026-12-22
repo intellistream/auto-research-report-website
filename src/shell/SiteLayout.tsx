@@ -20,7 +20,7 @@ import { clearHomeQuestion } from "../pages/research-prefill";
 import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
 import { preloadSection } from "../pages/navigation-pages";
-import { useReaderIntent } from "../pages/useReaderIntent";
+import { useReaderIntent, warmLinkedReport } from "../pages/useReaderIntent";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
 import { ReaderTools } from "./ReaderTools";
@@ -176,6 +176,7 @@ export default function SiteLayout({
     }
   }, [pathname, navigation]);
 
+  const latestIntent = useReaderIntent(warmLinkedReport);
   const { origin, capture } = useDirectoryHistory(mainRef);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -367,7 +368,7 @@ export default function SiteLayout({
                   <Link to="/reports">日报档案</Link>
                 </li>
                 <li>
-                  <Link to="/reports/latest">最新一期</Link>
+                  <Link {...latestIntent} to="/reports/latest">最新一期</Link>
                 </li>
                 <li>
                   <Link to="/topics">技术专题</Link>

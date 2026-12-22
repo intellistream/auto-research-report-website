@@ -23,6 +23,7 @@ import {
   BookOpen,
   type LucideIcon,
 } from "lucide-react";
+import { useReaderIntent, warmLinkedReport } from "../pages/useReaderIntent";
 import OverviewFilters from "./OverviewFilters";
 import InferenceEngine from "./InferenceEngine";
 
@@ -270,6 +271,7 @@ export default function InferencePanorama({
   unavailable?: ReactNode;
   children?: ReactNode;
 }) {
+  const latestIntent = useReaderIntent(warmLinkedReport);
   const [q, setQ] = useSearchParams(),
     panel = useId();
   const root = useRef<HTMLElement>(null),
@@ -457,7 +459,7 @@ export default function InferencePanorama({
           <div className="engine-story">
             <h1 id={panel + "-title"}>推理优化全景</h1>
             <p>vLLM 与 vLLM Ascend{days[0] && <> · {stamp(days[0])}</>}</p>
-            <Link className="engine-explore" to="/reports/latest">阅读最新一期 →</Link>
+            <Link {...latestIntent} className="engine-explore" to="/reports/latest">阅读最新一期 →</Link>
             <button type="button" className="engine-map-link" onClick={explore}>优化图 <ArrowDown size={16} aria-hidden /></button>
           </div>
           <InferenceEngine />
