@@ -131,7 +131,8 @@ def test_session_dtos_rename_and_index(env):
     assert renamed.json()["title"] == "Renamed session"
     assert renamed.json()["lastActiveAt"] > before["lastActiveAt"]
     detail = env.request("GET", f"/api/agent/sessions/{env.session}").json()
-    assert set(detail) == SESSION_FIELDS | {"messages", "turns", "turnsNextCursor"}
+    assert set(detail) == SESSION_FIELDS | {"messages", "turns", "turnsNextCursor", "composerFiles"}
+    assert detail["composerFiles"] == []  # no visible uploads, no follow-up read needed
     assert detail["messageCount"] == len(detail["messages"]) == 2
     for message in detail["messages"]:
         # The empty store returned no excerpts. Neither user text nor an empty
