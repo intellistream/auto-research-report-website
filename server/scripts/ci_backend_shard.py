@@ -12,15 +12,18 @@ import pytest
 # Cap the raw case count and spread the I/O-heavy modules across runners first.
 # These relative weights come from the slowest calls in Website CI, not seconds.
 SLOW_MODULE_WEIGHT = {
+    "test_phase2c_backend_glue.py": 380,
     "test_p0_4_upgrade_rollback.py": 340,
+    "test_turn_loop_unified.py": 300,
     "test_long_paper_synthesis.py": 240,
-    "test_phase2c_backend_glue.py": 200,
+    "test_agent_runtime_and_sse.py": 180,
     "test_phase2b_fault_matrix_e2e.py": 160,
-    "test_turn_loop_unified.py": 160,
+    "test_local_file_context_p0.py": 150,
     "test_notes_hardening_regressions.py": 130,
     "test_agent_turn_recovery.py": 120,
     "test_agent_fast_selection.py": 80,
-    "test_local_file_context_p0.py": 70,
+    "test_evidence_range_tools.py": 70,
+    "test_p0_7_benchmarks.py": 70,
     "test_static_cache_and_live_reports.py": 60,
 }
 
