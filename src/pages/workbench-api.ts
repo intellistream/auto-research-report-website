@@ -1,5 +1,5 @@
 import { abortable, abortError, fetchRead, RequestGroup } from "./workbench-requests";
-import type { ResearchJob } from "./research-api";
+import { isResearchStage, type ResearchStage } from "./workbench-job-stages";
 import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
 
 export type MemberRole = "viewer" | "researcher" | "maintainer" | "admin";
@@ -20,7 +20,12 @@ export type Study = {
 };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
-export type Job = ResearchJob & Partial<ResearchQuality> & {
+export type Job = Partial<ResearchQuality> & {
+  id: string; status: "queued" | "running" | "complete" | "failed";
+  query?: string; days?: number; error?: string;
+  stage?: ResearchStage; stageHistory?: ResearchStage[];
+  synthesisStatus?: "generated" | "unavailable" | "insufficient_evidence";
+  reviewStatus?: "approved" | "needs_review" | "unavailable" | "insufficient_evidence";
   title?: string;
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
@@ -172,7 +177,6 @@ export function parseJob(value: unknown, studyId: string): Job {
     || !Number.isInteger(data.number) || !str(data.createdAt) || !str(data.query)
     || ![7, 30, 90, 180, 365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
   const id = identifier(data.id);
-  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering", "processing", "planning", "analyzing", "supplementing", "summarizing", "verifying", "archiving"];
   const catalogQuality = parseCatalogQuality(data.quality);
   const reportVersion = str(data.reportVersion);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
@@ -187,8 +191,8 @@ export function parseJob(value: unknown, studyId: string): Job {
   if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
   if (job.userReadableUntil && job.completedAt && Date.parse(job.userReadableUntil) !== Date.parse(job.completedAt) + 30 * 86400000) throw new WorkbenchError("报告期限信息不一致，请刷新核对。", "invalid_report_deadline");
   if (job.reportArchived || (job.userReadableUntil && Date.now() >= Date.parse(job.userReadableUntil))) job.reportExpired = true;
-  if (stages.includes(data.stage)) job.stage = data.stage;
-  if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter((v: unknown) => stages.includes(String(v))).slice(-32);
+  if (isResearchStage(data.stage)) job.stage = data.stage;
+  if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter(isResearchStage).slice(-32);
   if (typeof data.error === "string") job.error = data.error;
   // Preserve the exact producer outcome above and normalize needs_revision for the existing reader.
   const reviewStatus = data.reviewStatus === "needs_revision" ? "needs_review" : data.reviewStatus;

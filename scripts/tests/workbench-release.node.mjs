@@ -297,3 +297,22 @@ test("website origin rejects unrelated repositories, forks, and alternate transp
     assert.equal(isAllowedWebsiteOrigin(origin), false, "Unexpected accepted origin: " + JSON.stringify(origin));
   }
 });
+
+test("Vite dev and preview preserve the private request origin for every workbench service", async (context) => {
+  const { loadConfigFromFile } = await import("vite");
+  const saved = process.env.RESEARCH_API_PROXY;
+  context.after(() => {
+    if (saved === undefined) delete process.env.RESEARCH_API_PROXY;
+    else process.env.RESEARCH_API_PROXY = saved;
+  });
+  const target = "http://127.0.0.1:41997";
+  process.env.RESEARCH_API_PROXY = target;
+  for (const preview of [false, true]) {
+    const { config } = await loadConfigFromFile({ command: "serve", mode: "test", isPreview: preview });
+    const proxy = (preview ? config.preview : config.server).proxy;
+    for (const prefix of ["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]) {
+      assert.equal(proxy[prefix].target, target);
+      assert.equal(proxy[prefix].changeOrigin, false);
+    }
+  }
+});

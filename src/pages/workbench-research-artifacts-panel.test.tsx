@@ -3,7 +3,6 @@ import { parseStructuredReport } from "./workbench-report-model";
 import { WorkbenchStructuredReport } from "./WorkbenchStructuredReport";
 import WorkbenchNoteEditor from "./WorkbenchNoteEditor";
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
@@ -494,9 +493,7 @@ describe("independent rendering and narrow screens", () => {
     const malicious = "<img src='https://evil.example/tracker.png' onerror='alert(1)'> <script>alert(1)</script> <iframe src='https://evil.example'></iframe> ![x](https://evil.example/x.png) [link](javascript:alert(1))";
     const mock = server({ artifacts: [{ ...artifact, markdown: malicious }] }); const view = render(standalone(mock.api));
     await screen.findByText(malicious); expect(view.container.querySelector("img, script, iframe, a")).toBeNull();
-    for (const file of ["WorkbenchSkillRunPanel.tsx", "WorkbenchResearchArtifactsPanel.tsx"]) {
-      const source = readFileSync(`src/pages/${file}`, "utf8"); expect(source).not.toContain("dangerouslySetInnerHTML"); expect(source).not.toContain("innerHTML");
-    }
+    expect(view.container.querySelector("[onerror], [onclick], [srcdoc]")).toBeNull();
   });
   it("accepts an injected safe markdown renderer and never calls it for empty/expired bodies", async () => {
     const renderer = vi.fn((text: string) => <p>安全插槽：{text}</p>), mock = server();

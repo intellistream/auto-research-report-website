@@ -21,9 +21,9 @@ async function fixture(t) {
   await mkdir(join(root, "renderer"));
   await symlink(process.execPath, join(root, "renderer/node"));
   Object.assign(process.env, {
-    VITE_BASE_PATH: "/", VITE_RESEARCH_MODE: "private",
+    VITE_BASE_PATH: "/",
     VITE_WORKBENCH_MODE: "enabled", VITE_WORKBENCH_ORIGIN: "",
-    VITE_RESEARCH_API_BASE: "", VITE_RESEARCH_API_CONFIG_URL: "", RESEARCH_API_PROXY: "",
+    RESEARCH_API_PROXY: "",
   });
   const { build } = await import("vite");
   await build({ mode: "workbench", logLevel: "error", build: { outDir: web } });
