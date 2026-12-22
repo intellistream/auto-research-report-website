@@ -16,6 +16,7 @@ import stat
 import threading
 import time
 import zlib
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -1222,21 +1223,10 @@ def read_active(root):
     return raw[:64].decode("ascii")
 
 
-def validate_reports_dir_preflight(reports_dir):
-    with SafeDirectory(reports_dir) as root:
-        try:
-            root.stat("ACTIVE")
-        except FileNotFoundError:
-            return
-        for _ in range(3):
-            snapshot_id = read_active(root)
-            snapshot = validate_snapshot(root.child("snapshots/" + snapshot_id), snapshot_id)
-            try:
-                if read_active(root) == snapshot_id:
-                    return
-            finally:
-                snapshot.release()
-        raise ReleaseValidationError("active_changed")
+def validate_reports_dir_preflight(reports_dir, *, prepare_reader=None):
+    """An offline check exercises the same activation path and drops the lease."""
+    with closing(LiveReportsManager(reports_dir, prepare_reader=prepare_reader)) as reports:
+        reports.initialize()
 
 
 class LiveReportsManager:
@@ -1291,14 +1281,31 @@ class LiveReportsManager:
                 "reloadFailureCounts": dict(self._failures),
             }
 
+    def initialize(self):
+        """Fail startup on a missing directory or bad active publication."""
+        self._reload(starting=True)
+
     def reload_if_changed(self):
+        self._reload(starting=False)
+
+    def _reload(self, *, starting):
         with self._reload_lock:
-            if not self.needs_reload():
+            if not starting and not self.needs_reload():
                 return
             observed = self._active_stat()
             candidate = None
             try:
                 with SafeDirectory(self.reports_dir) as root:
+                    if starting:
+                        try:
+                            root.stat("ACTIVE")
+                        except FileNotFoundError:
+                            # A provisioned, empty directory uses the sealed fallback.
+                            # Recheck on the first poll if the pointer appeared meanwhile.
+                            with self._lock:
+                                self._observed = ("missing",)
+                                self._retry_at = float("inf")
+                            return
                     for _ in range(3):
                         observed = self._active_stat()
                         snapshot_id = read_active(root)
@@ -1336,6 +1343,8 @@ class LiveReportsManager:
                         return
                     raise ReleaseValidationError("active_changed")
             except (OSError, ValueError) as exc:
+                if starting:
+                    raise
                 reason = (
                     exc.reason
                     if isinstance(exc, ReleaseValidationError)

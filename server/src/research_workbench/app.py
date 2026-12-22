@@ -65,8 +65,8 @@ class _BoundaryFastAPI(FastAPI):
 async def _live_reports_loop(manager, interval):
     while True:
         await asyncio.sleep(interval)
-        if manager.needs_reload():
-            await drain_thread(manager.reload_if_changed)
+        # Even checking the pointer uses a directory FD and a filesystem stat.
+        await drain_thread(manager.reload_if_changed)
 
 
 def _prepare_directory(config):
@@ -282,8 +282,22 @@ def create_app(
         ):
             raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
         async with WorkbenchLifetime(application) as life:
-            life.enter_context(InstanceLock(config.data_dir))
             worker_initializer = configure_http_workers(http_scheduling)
+            # The first verified lease is the one we serve. Acquire it before
+            # initializing private stores and drain it even on startup failure.
+            reports = None
+            if config.reports_dir is not None:
+                reports = LiveReportsManager(
+                    config.reports_dir,
+                    prepare_reader=static.reader.prepare if static and static.reader else None,
+                )
+                life.close_in_thread(reports.close)
+                await drain_thread(reports.initialize)
+                if static is not None:
+                    static.live_reports = reports
+                    life.callback(setattr, static, "live_reports", None)
+            life.expose(live_reports=reports)
+            life.enter_context(InstanceLock(config.data_dir))
             _prepare_directory(config)
             auth, store, worker, research = _services(
                 config,
@@ -323,18 +337,6 @@ def create_app(
                     "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
                 ).fetchone() == ("4",)
             life.expose(v4=v4)
-            reports = None
-            if config.reports_dir is not None:
-                reports = LiveReportsManager(
-                    config.reports_dir,
-                    prepare_reader=static.reader.prepare if static and static.reader else None,
-                )
-                life.close_in_thread(reports.close)
-                if static is not None:
-                    static.live_reports = reports
-                    life.callback(setattr, static, "live_reports", None)
-                await drain_thread(reports.reload_if_changed)
-            life.expose(live_reports=reports)
 
             if v4 and config.agent.enabled:
                 from .agent_storage import replay_index

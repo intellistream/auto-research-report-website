@@ -275,9 +275,15 @@ def main(argv=None):
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
-        WorkbenchStaticFiles(config.web_dir)
-        if config.reports_dir is not None:
-            validate_reports_dir_preflight(config.reports_dir)
+        # A running server seals the web tree in create_app and adopts the
+        # verified snapshot on lifespan entry, before opening private writers.
+        if args.check:
+            static = WorkbenchStaticFiles(config.web_dir, prepare_search=True)
+            if config.reports_dir is not None:
+                validate_reports_dir_preflight(
+                    config.reports_dir,
+                    prepare_reader=static.reader.prepare if static.reader else None,
+                )
         from research_workbench.archive_contract import (
             ARCHIVE_MIGRATION_PENDING,
             require_archive_schema,

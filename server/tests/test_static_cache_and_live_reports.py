@@ -1297,6 +1297,56 @@ def test_preflight_releases_lease_and_rejects_missing_dir(tmp_path):
         assert exclusive_available(root)
 
 
+def test_startup_refuses_invalid_overlay_before_initializing_private_stores(tmp_path):
+    reports, web, data = tmp_path / "reports", tmp_path / "web", tmp_path / "data"
+    reports.mkdir()
+    web_build(web, {"word-reports/live.json": b"fallback"})
+    snapshot_id, root = snapshot_build(reports)
+    activate(reports, snapshot_id)
+    (root / DAILY).write_bytes(b"truncated")
+    app = create_app(
+        config=WorkbenchConfig(
+            ORIGIN, data, web_dir=web, reports_dir=reports, minimum_free_bytes=0
+        ),
+        auth_config=AuthConfig(ORIGIN, "client", "secret", bootstrap_github_id=1),
+    )
+    with pytest.raises(ReleaseValidationError), TestClient(app, base_url=ORIGIN):
+        pytest.fail("accepted a damaged active publication")
+    assert not data.exists()
+    if os.name == "posix":
+        assert exclusive_available(root)
+
+
+def test_failed_reader_preparation_releases_lease_and_can_be_retried(tmp_path):
+    snapshot_id, root = snapshot_build(tmp_path)
+    activate(tmp_path, snapshot_id)
+
+    def invalid_reader(_):
+        raise ReleaseValidationError("reader_projection")
+
+    with pytest.raises(ReleaseValidationError, match="reader_projection"):
+        validate_reports_dir_preflight(tmp_path, prepare_reader=invalid_reader)
+    if os.name == "posix":
+        assert exclusive_available(root)
+    # A successful projection stays attached to the leased publication across
+    # polling and a failed replacement, and is released on shutdown.
+    projection = object()
+    with closing(LiveReportsManager(tmp_path, prepare_reader=lambda _: projection)) as manager:
+        manager.initialize()
+        if os.name == "posix":
+            assert not exclusive_available(root)
+        write(tmp_path, "ACTIVE", b"broken")
+        manager.reload_if_changed()
+        assert manager.summary()["degraded"]
+        snapshot = manager.acquire()
+        try:
+            assert snapshot.reader is projection and snapshot.snapshot_id == snapshot_id
+        finally:
+            snapshot.release()
+    if os.name == "posix":
+        assert exclusive_available(root)
+
+
 @pytest.mark.parametrize(
     "raw", [b"", b"A" * 64, b"a" * 64 + b"\r\n", b"a" * 64 + b"\n\n", b"a" * 66]
 )
