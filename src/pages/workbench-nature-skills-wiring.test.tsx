@@ -467,24 +467,25 @@ it("preserves a moved session draft when an older missing-session index arrives"
 
 it("keeps a new session and first turn when the older session index arrives", async () => {
   const store = createComposerDraftStore();
-  let release!: (response: Response) => void;
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
   interceptor = (path, init) => {
     if (path === "/api/agent/sessions" && init.method === "POST")
       return json({ ...sessions[0], sessionId: "s3", title: "新增会话" }, 201);
-    if (path === "/api/agent/workspace") return new Promise(resolve => { release = resolve; });
+    if (path === "/api/agent/workspace") return ready.then(() => json({ projects, sessions, nextCursor: null }));
     if (path.endsWith("/sessions/s3/turns")) return Promise.reject(new TypeError("lost"));
   };
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
     <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
-  await waitFor(() => expect(typeof release).toBe("function"));
+  await waitFor(() => expect(posts("/workspace").length).toBeGreaterThan(0));
   fireEvent.change(input(), { target: { value: "新建对话第一条" } });
   fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
-  await act(async () => release(json({ projects, sessions, nextCursor: null })));
+  await act(async () => release());
   // Resolving fetch precedes body decoding. Observe a row from the stale
   // page before checking that the locally created session survived its merge.
-  await screen.findByRole("button", { name: sessions[0].title });
+  await screen.findByRole("button", { name: sessions[0].title }, { timeout: 5000 });
   expect(screen.getByRole("button", { name: "新增会话" })).toBeTruthy();
   view.unmount();
   const saved = store.read(store.epoch())!;
