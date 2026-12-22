@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from contextlib import contextmanager
 from tempfile import TemporaryFile
@@ -29,11 +30,15 @@ def _input():
 
 
 @native_capacity()
-def render(node, program, seed, read):
+def render(node, program, seed, read, *, guides=()):
     pages = [
         {"path": path}
         for path in ("/", "/reports", "/topics", "/group-mods", "/workloads", "/contributors")
     ]
+    for path in guides:
+        if not re.fullmatch(r"/topics/[a-z0-9][a-z0-9-]{0,100}", path):
+            raise ReleaseValidationError("reader_topic")
+        pages.append({"path": path})
     total = 0
     for day, _, current, versions, _ in seed["days"][:MAX_DAYS]:
         if not valid_day(day):

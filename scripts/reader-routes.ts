@@ -1,10 +1,14 @@
 import type { OutputBundle, OutputChunk } from "rollup";
+import { topicGuides } from "../src/pages/topic-directory-model";
 
 const routes: Record<string, string[]> = {
   "/": ["OverviewPage"],
   "/reports": ["ArchivePage"],
   daily: ["DailyReportReader"],
   "/topics": ["TopicDirectoryRoute"],
+  ...Object.fromEntries(Object.entries(topicGuides).map(([id, module]) =>
+    ["/topics/" + id, ["TopicLanding", module]])),
+  "/topics/pipeline-reordering": ["TopicLanding", "PipelineReorderingTopic"],
   "/group-mods": ["GroupMods"],
   "/workloads": ["WorkloadAnalysis"],
   "/workloads/growth": ["WorkloadAnalysis", "studio", "growth"],
@@ -40,6 +44,9 @@ export function readerRoutes(bundle: OutputBundle) {
   };
   const common = assets(chunks.filter(chunk => chunk.isEntry && chunk.facadeModuleId?.endsWith("/index.html") && chunk.name === "workbench"));
   return Object.fromEntries(Object.entries(routes).map(([route, names]) => {
+    if (route.startsWith("/topics/") && names.some(name => !byName.has(name))) {
+      throw new Error("Missing guide module for " + route);
+    }
     const files = assets(names.flatMap(name => byName.get(name) ?? []));
     return [route, [...files].filter(file => !common.has(file))];
   }));

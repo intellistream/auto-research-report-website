@@ -58,9 +58,15 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       "/contributors": ".contributor-card a",
       "/group-mods": ".gm-directory summary",
       "/workloads": ".wk-numbers a",
+      "/topics/pipeline-reordering": ".topic-page h1",
     };
     const avatar = route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
     await preview.route("https://avatars.githubusercontent.com/**", avatar);
+    await preview.goto(base + "/topics");
+    for (const href of await preview.locator("main a[href^='/topics/']").evaluateAll(links =>
+      [...new Set(links.filter(a => !a.search).map(a => a.pathname))])) {
+      sections[href] = ".topic-page h1";
+    }
     for (const [path, content] of [
       ["/", ".mx-stat"], ["/reports", "a[href='/reports/latest']"],
       ["/reports/latest", "[data-report-pointer]:visible"], ["/topics", "a[href^='/topics/']"],
@@ -114,6 +120,21 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
+      if (path.startsWith("/topics/")) {
+        assert(!requests.some(url => /\/word-reports\/(topics\.json|topic-index\/)/.test(url)), path);
+      }
+      if (path === "/topics/speculative-decoding") {
+        await page.locator('main a[href$="?view=analysis"]').first().click();
+        await page.locator("main [data-report-pointer]").first().waitFor({ state: "attached" });
+        assert(!requests.some(url => url.endsWith("/speculative-decoding.json")));
+        await page.locator('main a[href$="?view=evidence"]').first().click();
+        await page.locator(".topic-evidence-row").first().waitFor();
+        assert.equal(requests.filter(url => url.endsWith("/speculative-decoding.json")).length, 1);
+        await page.goBack();
+        await page.locator("main [data-report-pointer]").first().waitFor({ state: "attached" });
+        await page.goBack();
+        await page.locator("main .specdec-guide").waitFor();
+      }
       if (path === "/workloads") {
         const toggle = page.locator(".wk-rail-title button");
         assert.equal(await toggle.getAttribute("aria-expanded"), "false");

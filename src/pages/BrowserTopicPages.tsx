@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { useSearchParams } from "react-router-dom";
-import { analysisSection } from "./analysis-section";
+import { analysisSection, specDecSection } from "./analysis-section";
+import type { Topic } from "./TopicPages";
 import { lazyReader } from "./lazy-reader";
 import { createTopicRoute } from "./TopicRoute";
 
@@ -22,11 +23,22 @@ function BrowserAclGraphTopic() {
   return <Page />;
 }
 
+const specDec = {
+  guide: reader(() => import("./SpecDecGuide").then(m => ({ default: m.SpecDecGuidePage }))),
+  analysis: reader(() => import("./SpecDecAnalysis").then(m => ({ default: m.SpecDecAnalysisPage }))),
+  evidence: reader(() => import("./SpecDecCommunity").then(m => ({ default: m.SpecDecCommunityPage }))),
+};
+
+function BrowserSpecDecTopic({ topic }: { topic: Topic }) {
+  const [query] = useSearchParams();
+  const Page = specDec[specDecSection(query)];
+  return <Page topic={topic} />;
+}
+
 const topics = {
   "distributed-parallel-optimization": reader(() => import("./DistributedParallelTopic")),
   "inference-diagnosis": reader(() => import("./InferenceDiagnosisTopic")),
   "distributed-inference-control-plane": reader(() => import("./ControlPlaneTopic")),
-  "speculative-decoding": reader(() => import("./SpecDecTopic")),
   "slo-inference-execution": reader(() => import("./SloExecutionTopic")),
   "kv-quantization": reader(() => import("./KvQuantizationTopic")),
   "kv-eviction": reader(() => import("./KvEvictionTopic")),
@@ -37,7 +49,7 @@ const topics = {
   "operator-optimization": reader(() => import("./OperatorOptimizationTopic")),
 };
 const views = {
-  topics: { ...topics, aclgraph: BrowserAclGraphTopic },
+  topics: { ...topics, aclgraph: BrowserAclGraphTopic, "speculative-decoding": BrowserSpecDecTopic },
   TopicDirectory: reader(() => import("./TopicDirectory")),
   PipelineReorderingTopic: reader(() => import("./PipelineReorderingTopic")),
   PinnedAnalysis: reader(() => import("./AnalysisSelection").then(m => ({ default: m.PinnedAnalysis }))),
@@ -64,6 +76,10 @@ function topicTarget(pathname: string, search: string) {
     const section = analysisSection(query);
     return { key: id + ":" + section, reader: aclGraph[section] };
   }
+  if (id === "speculative-decoding") {
+    const section = specDecSection(query);
+    return { key: id + ":" + section, reader: specDec[section] };
+  }
   return { key: id, reader: Object.hasOwn(topics, id) ? topics[id as keyof typeof topics] : undefined };
 }
 
@@ -72,7 +88,7 @@ export function topicReaderKey(pathname: string, search: string) {
 }
 
 export function preloadTopicReader(pathname: string, search = "") {
-  topicTarget(pathname, search)?.reader?.preload();
+  return topicTarget(pathname, search)?.reader?.preload();
 }
 
 export default createTopicRoute(views);
