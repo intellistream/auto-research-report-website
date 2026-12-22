@@ -152,7 +152,9 @@ export function useWorkbenchNatureSkills(options: Options) {
     reset(); setCounts({});
     return latest.current.onInvalidated(notice);
   }, [reset]);
-  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !available);
+  // Keep controls stable, but hold new private results until access is confirmed.
+  const confirmed = available && !options.routineRevalidating;
+  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !confirmed);
   const scopedRequest = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const capturedScope = currentScope.current, token = guard.capture();
     const check = () => { if (!token.isCurrent() || capturedScope !== currentScope.current || !latest.current.available
@@ -250,8 +252,8 @@ export function useWorkbenchNatureSkills(options: Options) {
     return () => { confirmationGuard.advance(); };
   }, [confirmationGuard, clients, viewIdentity, viewAvailable, sessionBoundary, draftSnapshot]);
   useLayoutEffect(() => {
-    if (available) resumeConfirmation.current?.();
-  }, [available]);
+    if (confirmed) resumeConfirmation.current?.();
+  }, [confirmed]);
   useLayoutEffect(() => { setUnknownConfirmation(false); }, [viewIdentity, sessionBoundary]);
   useLayoutEffect(() => {
     // Clearing evidence on a failed check must not dismiss the warning.
@@ -460,7 +462,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     };
     try {
       const run = await send();
-      while (current() && !latest.current.available) await waitForAuthorization();
+      while (current() && (!latest.current.available || latest.current.routineRevalidating)) await waitForAuthorization();
       if (!current()) return;
       setUnknownConfirmation(false);
       if (!run) {
@@ -489,7 +491,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         latest.current.onSubmitting({ ...input, resolveOnly: true });
         setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
       }
-      while (current() && !latest.current.available) await waitForAuthorization();
+      while (current() && (!latest.current.available || latest.current.routineRevalidating)) await waitForAuthorization();
       if (!current()) return;
       if (input.resolveOnly) throw error;
       if (recovering && needsStartResolution(error)) {

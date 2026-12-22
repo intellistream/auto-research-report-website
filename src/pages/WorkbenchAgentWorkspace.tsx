@@ -1307,8 +1307,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       && propsRef.current.session.member.authz_version === authzVersion && api.currentAuthEpoch() === apiAuthEpoch
       && propsRef.current.sessionValidation?.loginGeneration === login?.loginGeneration
       && Date.parse(propsRef.current.session.expires_at) > Date.now();
-    const valid = () => sameAuthorization() && propsRef.current.available;
-    const routine = () => sameAuthorization() && !propsRef.current.available && !!propsRef.current.routineRevalidating && !!login;
+    const valid = () => sameAuthorization() && propsRef.current.available && !propsRef.current.routineRevalidating;
+    const routine = () => sameAuthorization() && !!propsRef.current.routineRevalidating && !!login;
     let pending = false, settled = false;
     const queue: AgentSSEEvent[] = [];
     let awaitingCheck: number | null = null, draining = false, transportDone: string | null = null;
@@ -1640,22 +1640,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function cancelTurn(turnId?: string) {
     const turn = turnId ? current.current.sessionDetail?.turns?.find(item => item.turnId === turnId) : current.current.activeTurn;
     if (!turn || ("state" in turn ? !["prepared", "running"].includes(turn.state) : turn.terminalStatus)) return;
-    if (!propsRef.current.available && propsRef.current.routineRevalidating && current.current.activeTurn?.turnId === turn.turnId
-      && (activeHandle.current || streamQueue.current)) {
-      // Local reception can stop while authentication still fences every server write.
-      verification.current?.abort();
-      streamGeneration.current++;
-      streamQueue.current?.discard();
-      const handle = activeHandle.current; activeHandle.current = null;
-      handle?.abort();
-      const message = "登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。";
-      dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: {
-        ...agentFailure(new AgentApiError(message, "stream_disconnected", 0), { write: false }),
-        category: "status_unknown", message, retryable: false, canResendDraft: false,
-      } });
-      dispatch({ type: "PATCH", patch: { cancellation: { turnId: turn.turnId, message } } });
-      return;
-    }
     await perform(async signal => {
       verification.current?.abort();
       const { turnId: id, sessionId } = turn;
@@ -2305,7 +2289,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           </div>}
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer()}
-          textDisabled={!(props.available || props.draftEditable) || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
+          textDisabled={!props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={!!composerTurnId} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}

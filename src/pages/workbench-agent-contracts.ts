@@ -50,6 +50,7 @@ export class AgentApiError extends Error {
   }
 }
 export interface AgentClientAuthProvider {
+  pendingSessionCheck?: () => Promise<boolean> | undefined;
   getCsrfToken(): string;
   currentAuthEpoch?: () => number;
   onAuthLost?: (error: AgentApiError) => void;
@@ -59,6 +60,7 @@ export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: 
   // Include owner and credentials in our in-memory generation as well.
   let epoch = 0, previous: [number, string, string] | undefined;
   return {
+    pendingSessionCheck: api.pendingSessionCheck,
     getCsrfToken: () => api.getCsrfToken(),
     currentAuthEpoch: () => {
       const current: [number, string, string] = [api.currentAuthEpoch(), api.getSessionOwner(), api.getCsrfToken()];
