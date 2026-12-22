@@ -277,11 +277,17 @@ def runtime(tmp_path):
             raise fail("stream_resume_unavailable")
         return set(refs), None
 
+    def checked(owner, refs, **kwargs):
+        from research_workbench.agent_runtime.source_graph import CheckedSources
+
+        valid, _ = journal.verify_sources(owner, refs, **kwargs)
+        return CheckedSources(valid, valid & retained, False)
+
     settings = dict(use_reports=True, use_notes=True, use_public_daily=True, use_global_memory=True)
     journal = SimpleNamespace(
         metadata=lambda db, turn: {},
         verify_sources=Mock(side_effect=verify),
-        source_closure=lambda db, refs, **kwargs: set(refs) - retained,
+        checked_sources=checked,
         history_ref=history_ref,
         update_metadata=lambda owner, turn, **values: meta.update(values),
     )
