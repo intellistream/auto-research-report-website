@@ -138,7 +138,7 @@ class Repository:
         _, seed = snapshot_build(root / "seed")
         shutil.copytree(seed / "word-reports", self.repo / "public/word-reports")
         self.feedback("initial")
-        self.write("README.md", b"deployed app")
+        self.write("index.html", b"deployed app")
         self.first = self.commit()
         self.options = sync.parse_args(
             [
@@ -684,6 +684,8 @@ def test_one_commit_two_trees_and_full_archive(repository, kind):
     first = r.once()
     assert first["status"] == "published"
     assert first["active_format"] == REPORTS_V2
+    r.write("README.md", b"release notes")
+    r.write("src/pages/workbench.test.tsx", b"test")
     if kind in {"word", "both"}:
         r.write("public/word-reports/live.json", b"new word bytes")
     if kind in {"feedback", "both"}:
@@ -703,10 +705,34 @@ def test_one_commit_two_trees_and_full_archive(repository, kind):
     assert r.once()["status"] == "noop"
 
 
+def test_publisher_upgrade_rechecks_pending_changes_without_republishing(repository):
+    r = repository
+    initial = r.once()
+    r.write(".github/workflows/pages.yml", b"ci")
+    r.write("server/scripts/ci_backend_shard.py", b"shard")
+    r.write("docs/architecture/live-reports-v1.md", b"docs")
+    r.write("server/tests/test_live_reports_sync.py", b"test")
+    source = SCRIPT.read_bytes()
+    r.write("scripts/sync_live_reports.py", bytes([source[0] ^ 1]) + source[1:])
+    r.commit()
+    waiting = r.once()
+    assert waiting["status"] == "waiting_app_release"
+    assert waiting["pending_app_changed_files_count"] == 1
+
+    r.write("scripts/sync_live_reports.py", source)
+    head = r.commit()
+    result = r.once()
+    assert result["status"] == "noop"
+    assert not result["pending_app_release"] and result["pending_app_changed_files_count"] == 0
+    assert result["app_baseline_commit"] == result["active_source_commit"] == r.first
+    assert result["last_accepted_commit"] == head
+    assert r.publisher.pointer() == initial["active_snapshot_id"]
+
+
 @pytest.mark.parametrize(
     "source,target",
     [
-        ("README.md", "public/word-reports/moved-app.md"),
+        ("index.html", "public/word-reports/moved-app.html"),
         ("public/word-reports/catalog.json", "moved-catalog.json"),
     ],
 )
@@ -1156,7 +1182,7 @@ def test_recovery_rechecks_activation_without_republishing(repository, monkeypat
 def test_git_rejects_non_regular_feedback_modes(repository, mode):
     r = repository
     r.once()
-    oid = r.git("rev-parse", "HEAD" if mode == "160000" else "HEAD:README.md")
+    oid = r.git("rev-parse", "HEAD" if mode == "160000" else "HEAD:index.html")
     name = "public/feedback-pages/documents/" + "f" * 64 + ".json"
     r.git("update-index", "--add", "--cacheinfo", mode + "," + oid + "," + name)
     r.git("commit", "-qm", "hostile mode fixture")
