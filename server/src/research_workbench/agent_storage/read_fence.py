@@ -8,6 +8,7 @@ Weak entries retain no database content and disappear after the last observer.
 import sqlite3
 import threading
 import weakref
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
@@ -118,7 +119,7 @@ class _FencedConnection(sqlite3.Connection):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._bindings, self._operations = [], []
-        self._statements, self._authorizer, self._dirty = {}, None, False
+        self._statements, self._authorizer, self._dirty = OrderedDict(), None, False
         self._internal_probe, self._last_version = False, None
         super().set_authorizer(self._authorize)
 
@@ -205,8 +206,6 @@ class _FencedConnection(sqlite3.Connection):
             # Native pool validation may have prepared this SQL outside the view.
             # Reinstall only for an unknown statement, so SQLite classifies it;
             # repeated reads retain their prepared-statement cache and no fence.
-            if len(self._statements) >= 128:
-                self._statements.clear()
             super().set_authorizer(self._authorize)
         operation = dict(flags=0, stack=None)
         self._operations.append(operation)
@@ -217,6 +216,11 @@ class _FencedConnection(sqlite3.Connection):
         finally:
             if sql is not None:
                 self._statements[sql] = operation["flags"]
+                self._statements.move_to_end(sql)
+                # Evict only the coldest classification. Clearing the entire
+                # set makes each hot statement flush the native cache in turn.
+                if len(self._statements) > 256:
+                    self._statements.popitem(last=False)
             try:
                 if not self.in_transaction:
                     self._dirty = False

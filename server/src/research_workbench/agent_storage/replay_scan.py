@@ -1,6 +1,7 @@
 """Bounded replay projections and exact, typed provenance (never prose matching)."""
 
 import json
+import sqlite3
 
 PAGE_ROWS = 100
 CELL_BYTES = 256 * 1024
@@ -28,6 +29,40 @@ FIELD_KINDS = {
 }
 JSON_FIELDS = {"source_refs_json", "input_json", "output_json", "payload_json", "notepad_json"}
 REF_FIELDS = {"source_refs_json", "source_refs", "sourceRefs"}
+
+
+class ReplayIdentities:
+    """Exact duplicate detection per stream. Spill long logs to a private temp DB."""
+
+    def __init__(self):
+        self.entries = {}
+        self.size = 0
+        self.db = None
+
+    def accepts(self, key: str, value: bytes) -> bool:
+        if self.db is None:
+            if key in self.entries:
+                return self.entries[key] == value
+            self.size += len(key) + len(value)
+            if self.size <= 128 * 1024 and len(self.entries) < 256:
+                self.entries[key] = value
+                return True
+            self.db = sqlite3.connect("")
+            self.db.execute("PRAGMA cache_size=-64")
+            self.db.execute(
+                "CREATE TABLE seen(id TEXT PRIMARY KEY, decision BLOB NOT NULL) WITHOUT ROWID"
+            )
+            self.db.executemany("INSERT INTO seen VALUES(?,?)", self.entries.items())
+            self.entries.clear()
+        if self.db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)", (key, value)).rowcount:
+            return True
+        return (
+            self.db.execute("SELECT decision FROM seen WHERE id=?", (key,)).fetchone()[0] == value
+        )
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
 
 
 def _fail():

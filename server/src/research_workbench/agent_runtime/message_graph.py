@@ -59,13 +59,15 @@ class MessageGraph:
         ):
             links[target].add(parent)
         # History may have an FK row or just the signed content identity.
-        # Verify both the typed and raw tombstones even when the FK is absent.
+        # Separate probes keep the raw and typed identities indexable even
+        # when SQLite can't optimize an OR against a virtual JSON table.
         blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="k.value")
         for source in db.execute(
             f"""SELECT k.value AS ref,s.*,EXISTS({blocked}) OR EXISTS(
+                 SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND source_id=k.value
+                ) OR EXISTS(
                  SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
-                 AND (source_id=k.value OR (source_type='history'
-                     AND source_id=substr(k.value,9)))) AS revoked
+                 AND source_type='history' AND source_id=substr(k.value,9)) AS revoked
                 FROM json_each(?) k LEFT JOIN kb_sources s ON s.source_key=k.value""",
             (json.dumps(keys),),
         ):

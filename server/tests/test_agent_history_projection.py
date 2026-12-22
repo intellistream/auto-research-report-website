@@ -125,6 +125,38 @@ def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, mo
     assert not by_id[turns[-1] + ":assistant"]["body"]
 
 
+def test_title_checks_see_concurrent_revocation_of_an_indirect_message(env, runtime, monkeypatch):
+    session, turns, refs = dense_history(env, runtime, 3)
+    other = env.kb.create_session(OWNER, title="unrelated")
+    with env.kb.transaction(OWNER) as db:
+        runtime.journal.materialize_history_sources(OWNER, db, {refs[-1]})
+        env.kb._refs(db, [refs[-1]], "session", session, env.clock())
+    assert runtime.sessions.summaries(OWNER, [session])[0]["title"]
+    original = runtime.journal.verify_sources
+    revoked = False
+
+    def concurrent(*args, **kwargs):
+        nonlocal revoked
+        result = original(*args, **kwargs)
+        if not revoked:
+            path = kwargs["db"].execute("PRAGMA database_list").fetchone()[2]
+            writer = sqlite3.connect(path, timeout=1)
+            try:
+                with writer:
+                    writer.execute(
+                        "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+                        (turns[0] + ":user", env.clock()),
+                    )
+                revoked = True
+            finally:
+                writer.close()
+        return result
+
+    monkeypatch.setattr(runtime.journal, "verify_sources", concurrent)
+    linked, safe = runtime.sessions.summaries(OWNER, [session, other])
+    assert revoked and not linked["title"] and safe["title"]
+
+
 def test_index_append_preserves_unchanged_rows_and_revocation_crosses_shared_edges(env, runtime):
     session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
     report = harness.add_report(env)

@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from time import monotonic, time
 
 from ..agent_storage.cold_retention import iter_cold_session, load_cold_session
-from ..agent_storage.queries import read_stamp
+from ..agent_storage.queries import read_stamp, registered_sources
 from ..agent_storage.session_index import replace_session_nodes
 from ..feedback_lookup import (
     verify_feedback_source,
@@ -1163,11 +1163,7 @@ class AgentRuntimeService:
                     retained_source_ids=state.retained_source_ids,
                     control=control,
                 )
-                real_excerpts = {
-                    ref
-                    for ref in refs - state.retained_source_ids
-                    if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
-                }
+                real_excerpts = registered_sources(db, refs - state.retained_source_ids)
                 self.kb_store.append_message(
                     state.owner_user_id,
                     state.session_id,
@@ -1384,20 +1380,12 @@ class AgentRuntimeService:
                 # Derivative memories require FK-addressable identity provenance for
                 # their existing confirmation API. Materialize only verified identities,
                 # atomically with the derivative, never placeholders for missing rows.
-                for ref in sorted(refs):
-                    if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone():
-                        continue
+                for ref in sorted(refs - registered_sources(db, refs)):
                     kind, _, identity = ref.partition(":")
                     if kind not in {"memory", "note"}:
                         raise fail("stream_resume_unavailable")
                     own = self.journal.source_closure(db, (ref,)) - {ref}
-                    parents = [
-                        key
-                        for key in own
-                        if db.execute(
-                            "SELECT 1 FROM kb_sources WHERE source_key=?", (key,)
-                        ).fetchone()
-                    ]
+                    parents = registered_sources(db, own)
                     kb.upsert_kb_source(
                         owner,
                         identity,
@@ -1488,11 +1476,8 @@ class AgentRuntimeService:
                     refs.add(identity)
                     retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained, db=db, control=control)
-            if retained or any(
-                not ref.startswith("history:")
-                and not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
-                for ref in refs
-            ):
+            required = {ref for ref in refs if not ref.startswith("history:")}
+            if retained or registered_sources(db, required) != required:
                 # Keep the authoritative messages; do not turn retained summaries or
                 # identity-only evidence into ungraded derived excerpt nodes.
                 return
