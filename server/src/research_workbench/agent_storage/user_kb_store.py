@@ -20,6 +20,7 @@ from time import monotonic, sleep, time
 from typing import Any
 from uuid import UUID, uuid4
 
+from ..read_indexes import ReadIndexes
 from ..runtime import open_private_directory
 from .control_schema import (
     ControlPathError,
@@ -34,8 +35,8 @@ from .note_sync import (
     EXPIRY_MIGRATION,
     EXPORT_READ_INDEXES,
     MAX_NOTE_VERSION,
+    RETIRED_EXPORT_INDEXES,
     install_expiry_tracking,
-    install_export_sequence,
     install_repair_tracking,
     item_key,
     migrate_before_redaction,
@@ -311,7 +312,7 @@ _LOOKUP_INDEXES = {
     "txt_end_offsets": "local_file_locations(file_id,parse_version,json_extract(location_json,'$.originalEnd')) WHERE page_number IS NULL",
     "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
 }
-_READ_INDEXES = (*EXPORT_READ_INDEXES, *_LOOKUP_INDEXES)
+PRIVATE_INDEXES = ReadIndexes(EXPORT_READ_INDEXES | _LOOKUP_INDEXES, RETIRED_EXPORT_INDEXES)
 
 
 def _execute_schema(db):
@@ -843,13 +844,7 @@ class UserKBConnectionPool:
                             migrations,
                         ).fetchone()[0]
                         == len(migrations)
-                        and db.execute(
-                            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ("
-                            + ",".join("?" for _ in _READ_INDEXES)
-                            + ")",
-                            _READ_INDEXES,
-                        ).fetchone()[0]
-                        == len(_READ_INDEXES)
+                        and not PRIVATE_INDEXES.changes(db)
                     )
                     # Reopening an initialized owner is a read, including while
                     # another pool/process holds a reserved WAL writer lock.
@@ -882,7 +877,6 @@ class UserKBConnectionPool:
                                     )
                                 install_repair_tracking(db)
                                 install_expiry_tracking(db)
-                                install_export_sequence(db)
                                 from .memory_records import install_schema
 
                                 install_schema(db)
@@ -893,8 +887,7 @@ class UserKBConnectionPool:
                                 )
 
                                 install_local_files(db)
-                                for name, spec in _LOOKUP_INDEXES.items():
-                                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
+                                PRIVATE_INDEXES.install(db)
                                 db.commit()
                             except BaseException:
                                 db.rollback()

@@ -570,7 +570,7 @@ except (OSError, ValueError):
 """
 
 
-def _assert_no_writers(data):
+def _assert_no_writers(data, *, extra=()):
     """Query SQLite record locks from a short-lived, separate process.
 
     F_GETLK in this process ignores our own SQLite locks, and opening/closing
@@ -579,7 +579,7 @@ def _assert_no_writers(data):
     leaves DB/WAL/SHM bytes unchanged, and cannot release a parent's locks.
     """
     probes = []
-    for _, path in databases(data):
+    for path in [*(path for _, path in databases(data)), *extra]:
         shm = path.with_name(path.name + "-shm")
         checks = [(fcntl.F_RDLCK, 0, 0)]
         if not shm.exists():
@@ -645,7 +645,7 @@ def lock_file(path):
 
 
 @contextmanager
-def offline_fence(data, *, has_database=True):
+def offline_fence(data, *, has_database=True, extra_databases=()):
     data = safe_path(data)
     with directory(data):
         pass
@@ -664,7 +664,7 @@ def offline_fence(data, *, has_database=True):
             raise OperationError("lock_unavailable", 6) from None
         with lock_file(data / ".storage-v4.lock"):
             if has_database:
-                _assert_no_writers(data)
+                _assert_no_writers(data, extra=extra_databases)
             yield
     finally:
         try:
