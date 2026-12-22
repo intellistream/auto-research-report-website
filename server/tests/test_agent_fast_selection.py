@@ -17,7 +17,7 @@ from test_agent_runtime_and_sse import frames
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench import public_content_search
-from research_workbench.agent_runtime import engine
+from research_workbench.agent_runtime import skills
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     OpenAICompatibleAnswerLLMClient,
@@ -195,7 +195,7 @@ def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, bo
         )
     if boundary == "anchor":
         references[0] = dict(chip, anchor=selection.public.anchor("/intro/0", 0, 99999))
-    call = AsyncMock(return_value=engine.SkillOutput(dict(sources=[], warnings=[])))
+    call = AsyncMock(return_value=skills.SkillOutput(dict(sources=[], warnings=[])))
     monkeypatch.setattr(world.runtime.skills, "call", call)
     receipt = world.turn(query, tool="auto_retrieval", references=references, arguments=arguments)
     if boundary == "anchor":
@@ -289,19 +289,20 @@ def test_bounded_sources(monkeypatch, count, expected):
                     await asyncio.Event().wait()
                 finally:
                     stopped.set()
-            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+            return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
         runtime = SimpleNamespace(
             service=SimpleNamespace(answer_generator=generator, public_source_resolver=None),
             settings=lambda _: dict(use_public_daily=True),
             call=lookup,
-            reference_arguments=engine.SkillRuntime.reference_arguments,
+            reference_arguments=skills.SkillRuntime.reference_arguments,
         )
-        ctx = engine.SkillContext(runtime, SimpleNamespace(references=[]))
+        ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
         ctx.checkpoint = AsyncMock()
-        monkeypatch.setattr(engine, "SOURCE_SECONDS", 0.05)
+        ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
+        monkeypatch.setattr(skills, "SOURCE_SECONDS", 0.05)
         before = asyncio.all_tasks()
-        result = await engine.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
+        result = await skills.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
         assert calls == ["public_daily_search"] * expected
         assert before == asyncio.all_tasks()
         if count is None:
@@ -379,7 +380,7 @@ def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
     answer.plan_query = AsyncMock(return_value='{"queries":["absent","重复"]}')
     world.runtime.answer_generator = answer
     scan = Mock(wraps=search_publications)
-    monkeypatch.setattr(engine, "search_publications", scan)
+    monkeypatch.setattr(skills, "search_publications", scan)
     query = "请搜索公开资料 GPU"
     world.run_turn(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     answer.plan_query.assert_awaited_once()
@@ -400,7 +401,7 @@ def test_cancelled_scan_joins_reader():
             cancelled.wait(3)
             exited.set()
 
-        reader = asyncio.create_task(engine._joined_read(read, cancelled=stop))
+        reader = asyncio.create_task(skills._joined_read(read, cancelled=stop))
         while not entered.is_set():
             await asyncio.sleep(0)
         reader.cancel()
@@ -425,25 +426,25 @@ def test_late_version_conflict_aborts_answer(worlds, publication, monkeypatch, r
     world.runtime.answer_generator = answer
     joined = threading.Event()
 
-    joined_read = engine._joined_read
+    joined_read = skills._joined_read
 
     async def read(function, *args, **kwargs):
-        if function is not engine.search_publications:
+        if function is not skills.search_publications:
             return await joined_read(function, *args, **kwargs)
 
         loop = asyncio.get_running_loop()
-        deadline = engine._source_timeout.get()
+        deadline = skills._source_timeout.get()
 
         def conflict(*, cancelled):
             # Expire the actual source deadline only once the reader has started.
             loop.call_soon_threadsafe(deadline.reschedule, 0)
             if cancelled.wait(10):
                 joined.set()
-            raise engine.SourceResolutionError("version_mismatch")
+            raise skills.SourceResolutionError("version_mismatch")
 
         return await joined_read(conflict, cancelled=kwargs["cancelled"])
 
-    monkeypatch.setattr(engine, "_joined_read", read)
+    monkeypatch.setattr(skills, "_joined_read", read)
     query = "请搜索公开资料 GPU"
     turn = world.reserve(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     response = world.request("GET", turn["eventsUrl"])
@@ -458,9 +459,9 @@ def test_user_cancel_wins_over_late_conflict():
         def read(*, cancelled):
             started.set()
             cancelled.wait(3)
-            raise engine.SourceResolutionError("version_mismatch")
+            raise skills.SourceResolutionError("version_mismatch")
 
-        task = asyncio.create_task(engine._joined_read(read, cancelled=threading.Event()))
+        task = asyncio.create_task(skills._joined_read(read, cancelled=threading.Event()))
         while not started.is_set():
             await asyncio.sleep(0)
         task.cancel()
@@ -551,7 +552,7 @@ async def _source_calls(query, count):
 
     async def lookup(state, tool, args):
         calls.append(tool)
-        return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+        return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
     runtime = SimpleNamespace(
         service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
@@ -559,11 +560,12 @@ async def _source_calls(query, count):
             use_public_daily=True, use_reports=True, use_global_memory=True, use_notes=True
         ),
         call=lookup,
-        reference_arguments=engine.SkillRuntime.reference_arguments,
+        reference_arguments=skills.SkillRuntime.reference_arguments,
     )
-    ctx = engine.SkillContext(runtime, SimpleNamespace(references=[]))
+    ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
     ctx.checkpoint = AsyncMock()
-    await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
+    ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
+    await skills.SkillRuntime.auto_retrieval(runtime, ctx, query)
     return calls
 
 

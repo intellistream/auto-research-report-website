@@ -1,6 +1,7 @@
 """Silent v2 through the real HTTP/lease/source/ledger completion path."""
 
 import asyncio
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -33,7 +34,7 @@ class Extractor:
     async def stream(self, messages, *, before_send, **kwargs):
         if self.error == "not_sent":
             raise AnswerLLMError("endpoint_blocked", delivery_state="not_sent")
-        before_send()
+        await before_send()
         self.requests.append(messages)
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -71,9 +72,12 @@ def run_turn(
         app, runtime = app_for(
             env, answer_generator=generator, memory_client=extractor, memory_config=config
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json=session_body or {})).json()[
                 "sessionId"
             ]
@@ -208,7 +212,7 @@ env = runtime_tests.env
 
 
 def test_supported_research_commits_only_after_assistant_history_is_materializable(env):
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
     from research_workbench.agent_storage.memory_records import meta_readable
     from research_workbench.retrieval.tree_builder import build_search_text
 
@@ -256,7 +260,7 @@ def test_supported_research_commits_only_after_assistant_history_is_materializab
 def test_cancelled_optional_tail_preserves_persisted_answer(env):
     class CancelExtractor(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
-            before_send()
+            await before_send()
             asyncio.current_task().cancel()
             await asyncio.sleep(0)
             yield AnswerLLMStreamChunk(done=True)
@@ -311,9 +315,12 @@ def test_completed_silent_commit_recovers_settlement_without_model_reexecution(e
             raise RuntimeError("simulated settlement outage")
 
         monkeypatch.setattr(runtime.ledger, "settle_turn_if_reconciled", outage)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json={})).json()["sessionId"]
             turn = (
                 await client.post(

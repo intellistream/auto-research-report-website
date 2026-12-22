@@ -4,7 +4,7 @@ import asyncio
 import copy
 import json
 import threading
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from time import monotonic
 
 from ..agent_storage.user_kb_store import UserKBStore
@@ -34,8 +34,8 @@ class _Cancellation:
         return self.is_set()
 
 
-class StreamStores:
-    """Lease an entire private pool exclusively to one short stream operation.
+class WorkerStores:
+    """Lease an entire private pool exclusively to one short operation.
 
     The KB pool still checks inode, owner, sidecars and revocations on every
     outer checkout. Two concurrent operations never wait for the same handle
@@ -84,6 +84,41 @@ class StreamStores:
         store.pool.close_all()
 
 
+@contextmanager
+def worker_view(service, stores, states):
+    """A worker owns its KB handles and never sees another task's turn state."""
+    worker = copy.copy(service)
+    worker.states = states
+    worker.kb_store = stores.take(service)
+    components = []
+    success = False
+    try:
+        for name in ("sessions", "journal", "ledger", "skills", "references", "streams"):
+            component = copy.copy(getattr(service, name))
+            for attr, value in (
+                ("runtime", worker),
+                ("service", worker),
+                ("kb_store", worker.kb_store),
+            ):
+                if hasattr(component, attr):
+                    setattr(component, attr, value)
+            setattr(worker, name, component)
+            components.append(component)
+        yield worker
+        success = True
+    finally:
+        # Break cycles immediately. Never retain a turn, a document or a failed
+        # connection until the next GC cycle.
+        for component in components:
+            for name in ("runtime", "service"):
+                if getattr(component, name, None) is worker:
+                    setattr(component, name, None)
+        if success:
+            stores.put(worker.kb_store)
+        else:
+            worker.kb_store.pool.close_all()
+
+
 async def context_work(
     service,
     state,
@@ -92,9 +127,7 @@ async def context_work(
     publish=(),
     content=True,
     cancellable=True,
-    index=False,
     stream=False,
-    reuse_store=False,
 ):
     # One operation per turn; no mutable turn container is shared with the worker.
     slots = service._context_slots
@@ -102,7 +135,7 @@ async def context_work(
         # A blocked parser or embedding request must not starve lease checks.
         slots = service._slots.stream
     waiting = monotonic()
-    async with service._slots.index if index else slots:
+    async with slots:
         record("slot_wait_ms", (monotonic() - waiting) * 1000)
         if cancellable:
             check_cancelled(state)
@@ -138,50 +171,15 @@ async def context_work(
         def run():
             record("dep_queue_ms", (monotonic() - queued) * 1000)
             check_cancelled(snapshot)
-            worker = copy.copy(service)
-            worker.states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
-            # Never check a main-loop pooled connection out in another thread.
-            readers = service.streams.readers if stream or reuse_store else None
-            worker.kb_store = (
-                readers.take(service)
-                if readers
-                else UserKBStore(
-                    service.kb_store.data_dir,
-                    clock=service.clock,
-                    revocation_dir=service.kb_store.revocation_dir,
-                )
-            )
-            worker.sessions = copy.copy(service.sessions)
-            worker.sessions.runtime = worker
-            for name in ("journal", "ledger", "skills", "references", "streams"):
-                component = copy.copy(getattr(service, name))
-                if hasattr(component, "service"):
-                    component.service = worker
-                if hasattr(component, "kb_store"):
-                    component.kb_store = worker.kb_store
-                setattr(worker, name, component)
-            success = False
-            try:
+            states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
+            # Only active streams retain a bounded number of idle stores.
+            # The last stream drains them, including late work after cancellation.
+            with worker_view(service, service.streams.readers, states) as worker:
                 if serialized_files is not None:
                     snapshot.full_file_context = json.loads(serialized_files)
                 result = function(worker, snapshot, *args)
                 check_cancelled(snapshot)
-                success = True
                 return result
-            finally:
-                try:
-                    if readers and success:
-                        readers.put(worker.kb_store)
-                    else:
-                        worker.kb_store.pool.close_all()
-                finally:
-                    # Copies point back to this short-lived service. Break those
-                    # cycles now instead of retaining full documents until GC.
-                    worker.sessions.runtime = None
-                    for name in ("journal", "ledger", "skills", "references", "streams"):
-                        component = getattr(worker, name)
-                        if getattr(component, "service", None) is worker:
-                            component.service = None
 
         queued = monotonic()
         if stream:

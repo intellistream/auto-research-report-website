@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,17 +31,15 @@ from research_workbench.agent_runtime import (
     AgentLedgerManager,
     AgentRuntimeError,
     AgentRuntimeService,
-    build_agent_runtime_router,
-)
-from research_workbench.agent_runtime.engine import (
     SkillContext,
     SkillNotAllowedError,
     SkillOutput,
     SkillRegistry,
     SkillSpec,
-    public_url,
+    build_agent_runtime_router,
 )
 from research_workbench.agent_runtime.ledger import request_digests
+from research_workbench.agent_runtime.reference_contract import public_url
 from research_workbench.agent_runtime.sse import (
     MAX_FRAME_BYTES,
     SAFE_ERROR_MESSAGES,
@@ -205,7 +203,10 @@ def env(tmp_path):
             )
         studies[owner] = study
     ledger = AgentLedgerManager(control, kb, clock=clock)
+    resources = AsyncExitStack()
+    resources.callback(kb.pool.close_all)
     yield SimpleNamespace(
+        resources=resources,
         clock=clock,
         control=control,
         kb=kb,
@@ -215,7 +216,7 @@ def env(tmp_path):
         ledger=ledger,
         studies=studies,
     )
-    kb.pool.close_all()
+    asyncio.run(resources.aclose())
 
 
 def limits(env, **values):
@@ -269,6 +270,9 @@ def app_for(env, *, owner=OWNER, config=True, **options):
         heartbeat_seconds=0.03,
         **options,
     )
+    # ASGITransport skips lifespan. OfflineClient can also issue separate
+    # requests from different event loops against the same application.
+    env.resources.push_async_callback(router.service.requests.aclose)
     app.include_router(router)
     return app, router.service
 
@@ -2853,7 +2857,7 @@ def test_public_daily_lineage_is_rechecked_before_output_and_replay(env):
 
 
 def test_fts_index_closes_on_retrieval_exception(env, monkeypatch):
-    from research_workbench.agent_runtime import engine as module
+    from research_workbench.retrieval import decision_rag as module
 
     async def scenario():
         closed = []
@@ -3901,7 +3905,7 @@ def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
 @pytest.mark.parametrize("after_expiry", [1, 15, 3615])
 @pytest.mark.parametrize("reconcile", ["explicit", "watchdog"])
 def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
-    env, after_expiry, reconcile
+    env, after_expiry, reconcile, monkeypatch
 ):
     async def scenario():
         add_report(env)
@@ -3969,10 +3973,25 @@ def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
                 assert a.journal.metadata(db, sa.turn_id)["disconnectDeadline"] is None
             assert sa.allow_new_side_effects and sa.disconnect_deadline is None
             assert not sa.cancel_event.is_set()
+            # Force the producer to stop between the private terminal commit
+            # and settlement. The remote subscriber must still deliver exactly
+            # one durable terminal frame, without executing the model again.
+            release = threading.Event()
+            settle = a.ledger.settle_turn_if_reconciled
+
+            def paused_settlement(*args, **kwargs):
+                assert release.wait(5)
+                return settle(*args, **kwargs)
+
+            monkeypatch.setattr(a.ledger, "settle_turn_if_reconciled", paused_settlement)
             gate.set()
-            wire = await asyncio.wait_for(consume(resumed), 3)
+            try:
+                wire = await asyncio.wait_for(consume(resumed), 3)
+            finally:
+                release.set()
             await sa.task
             assert frames(wire)[-1]["payload"]["status"] == "completed"
+            assert wire.count(b"event: turn.completed") == 1 and model.calls == 1
             assert env.ledger.turn(sa.turn_id)["state"] == "settled"
             await c.aclose()
         else:
@@ -4290,11 +4309,17 @@ def test_injected_research_creator_owns_one_canonical_row_and_original_turn(
     asyncio.run(scenario())
 
 
-def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
+def test_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
     async def scenario():
         runtime = service(env)
         context, row = context_for(env, runtime)
-        query = PRIVATE + "\u2028研究"
+        # The web API and tool share normalization and reject line separators.
+        with pytest.raises(AgentRuntimeError) as error:
+            await runtime.skills.research_query_draft(
+                context, PRIVATE + "\u2028研究", 90, projectId=env.studies[OWNER]
+            )
+        assert error.value.code == "invalid_request"
+        query = PRIVATE + " 研究"
         output = await runtime.skills.call(
             context.state,
             "research_query_draft",

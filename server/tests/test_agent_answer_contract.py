@@ -555,8 +555,36 @@ def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(
     asyncio.run(scenario())
 
 
-def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(env):
+@pytest.mark.parametrize("writer_race", [False, True])
+def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(
+    env, monkeypatch, writer_race
+):
+    import sqlite3
+    from contextlib import closing, contextmanager
+
     from test_agent_memory_extraction import run_turn
+
+    from research_workbench.agent_runtime import answer_send
+
+    if writer_race:
+        begin = answer_send.writer_transaction
+        raced = False
+
+        @contextmanager
+        def competing_writer(db):
+            nonlocal raced
+            if not raced:
+                raced = True
+                # A lease writer wins the first BEGIN just after replay.
+                # Release its transaction when that attempt unwinds.
+                with closing(sqlite3.connect(env.control.database_path)) as lease:
+                    lease.execute("BEGIN IMMEDIATE")
+                    with begin(db):
+                        pytest.fail("overlapping writer admitted")
+            with begin(db):
+                yield db
+
+        monkeypatch.setattr(answer_send, "writer_transaction", competing_writer)
 
     usage = usage_frame(reasoning=256)
     usage["usage"]["completion_tokens"] = 256
@@ -576,6 +604,8 @@ def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(env):
     )
     try:
         runtime, turn, events = run_turn(env, client)
+        if writer_race:
+            assert raced
         with env.control.connection() as db:
             calls = [
                 dict(r)

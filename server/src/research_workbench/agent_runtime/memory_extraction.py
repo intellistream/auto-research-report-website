@@ -15,6 +15,7 @@ from ..blocking import drain_thread
 from ..retrieval.transport_security import bounded_integer
 from .answer_llm import ZDR_BASE_URLS, ZDR_MODELS, AnswerLLMError, build_configured_answer_client
 from .answer_send import authorize_answer_send
+from .context_work import context_work
 from .memory_policy import build_verified_claim_units, parse_candidates, user_assertions
 
 
@@ -101,7 +102,78 @@ async def extract(service, state, *, query, answer, evidence, cited):
         return ()
 
 
+def _verify(service, state):
+    service.check_side_effects(state)
+    service.verify_sources(state, state.source_ids)
+
+
+def _claim(service, state, query, answer, evidence, cited):
+    """Claim once under the KB writer. No connection survives provider I/O."""
+    config = service.memory_config
+    owner, now = state.owner_user_id, service.clock()
+    with service.control_store.connection() as control:
+        if control.execute(
+            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+            (state.turn_id,),
+        ).fetchone():
+            return ()
+    _verify(service, state)
+    with service.kb_store.transaction(owner) as db:
+        metadata = service.journal.metadata(db, state.turn_id)
+        if not metadata.get("answerPersisted"):
+            return ()
+        message = db.execute(
+            "SELECT * FROM agent_messages WHERE turn_id=? AND role='user'",
+            (state.turn_id,),
+        ).fetchone()
+        request = metadata.get("request", {})
+        own_refs = service.journal.source_closure(db, json.loads(message["source_refs_json"]))
+        independent = not own_refs and not request.get("references")
+        assertions = user_assertions(
+            query, refs=(history_ref(db, message),), independent=independent
+        )
+        claims = build_verified_claim_units(service, state, answer, evidence, cited)
+        for registry in (assertions, claims):
+            for identity, candidate in list(registry.items()):
+                if (
+                    suppressed(service.kb_store, db, owner, candidate, now)
+                    or db.execute(
+                        "SELECT 1 FROM agent_memories m JOIN agent_memory_meta x USING(memory_id) WHERE m.state='committed' AND x.slot_key=? AND x.condition_key=? AND x.scope=? AND x.study_id IS ? AND (m.body=? OR x.manual_lock=1)",
+                        (
+                            candidate.slot,
+                            candidate.condition,
+                            candidate.scope,
+                            candidate.study_id,
+                            candidate.body,
+                        ),
+                    ).fetchone()
+                ):
+                    del registry[identity]
+        if not assertions and not claims:
+            return ()
+        started = bool(
+            db.execute(
+                "INSERT OR IGNORE INTO agent_memory_runs(turn_id,policy_version,status,started_at,deadline_at) VALUES(?,?,'started',?,?)",
+                (state.turn_id, POLICY, now, now + config.timeout_seconds),
+            ).rowcount
+        )
+        if not started:
+            return ()
+        return assertions, claims
+
+
+def _finish(service, state):
+    with service.kb_store.transaction(state.owner_user_id) as db:
+        db.execute(
+            "UPDATE agent_memory_runs SET status='finished' WHERE turn_id=? AND status='started'",
+            (state.turn_id,),
+        )
+
+
 async def _extract(service, state, *, query, answer, evidence, cited):
+    # Recheck inode, ownership, leases and revocations at each checkout.
+    # Keep the bounded pool warm only while a stream holds it open.
+    work = partial(context_work, service, state, content=False)
     config, client = service.memory_config, service.memory_client
     if (
         not config.enabled
@@ -110,13 +182,6 @@ async def _extract(service, state, *, query, answer, evidence, cited):
         or not getattr(state, "main_answer_reconciled", False)
     ):
         return ()
-    owner, now = state.owner_user_id, service.clock()
-    with service.control_store.connection() as control:
-        if control.execute(
-            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-            (state.turn_id,),
-        ).fetchone():
-            return ()
     call = None
     routed = False
     admitted = False
@@ -125,50 +190,11 @@ async def _extract(service, state, *, query, answer, evidence, cited):
         async with asyncio.timeout_at(state.memory_deadline):
             async with state.lock:
                 await state.before_optional_io()
-                service.check_side_effects(state)
-                service.verify_sources(state, state.source_ids)
-                with service.kb_store.transaction(owner) as db:
-                    if not service.journal.metadata(db, state.turn_id).get("answerPersisted"):
-                        return ()
-                    message = db.execute(
-                        "SELECT * FROM agent_messages WHERE turn_id=? AND role='user'",
-                        (state.turn_id,),
-                    ).fetchone()
-                    request = service.journal.metadata(db, state.turn_id).get("request", {})
-                    own_refs = service.journal.source_closure(
-                        db, json.loads(message["source_refs_json"])
-                    )
-                    independent = not own_refs and not request.get("references")
-                    assertions = user_assertions(
-                        query, refs=(history_ref(db, message),), independent=independent
-                    )
-                    claims = build_verified_claim_units(service, state, answer, evidence, cited)
-                    for registry in (assertions, claims):
-                        for identity, candidate in list(registry.items()):
-                            if (
-                                suppressed(service.kb_store, db, owner, candidate, now)
-                                or db.execute(
-                                    "SELECT 1 FROM agent_memories m JOIN agent_memory_meta x USING(memory_id) WHERE m.state='committed' AND x.slot_key=? AND x.condition_key=? AND x.scope=? AND x.study_id IS ? AND (m.body=? OR x.manual_lock=1)",
-                                    (
-                                        candidate.slot,
-                                        candidate.condition,
-                                        candidate.scope,
-                                        candidate.study_id,
-                                        candidate.body,
-                                    ),
-                                ).fetchone()
-                            ):
-                                del registry[identity]
-                    if not assertions and not claims:
-                        return ()
-                    started = bool(
-                        db.execute(
-                            "INSERT OR IGNORE INTO agent_memory_runs(turn_id,policy_version,status,started_at,deadline_at) VALUES(?,?,'started',?,?)",
-                            (state.turn_id, POLICY, now, now + config.timeout_seconds),
-                        ).rowcount
-                    )
-                    if not started:
-                        return ()
+                selected = await work(_claim, query, answer, evidence, cited)
+                if not selected:
+                    return ()
+                started = True
+                assertions, claims = selected
             messages = [
                 dict(
                     role="system",
@@ -219,26 +245,38 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 if routed
                 else None
             )
-            call = service.ledger.prepare_optional_call(
-                state.turn_id,
-                site_tokens=tokens,
-                site_cost_nusd=cost,
-                model_id=client.config.model,
-                canonical_id="opencode/" + client.config.model,
-                attempt=physical,
-            )
+
+            def prepare(worker, snapshot, attempt=physical, *, first=True):
+                _verify(worker, snapshot)
+                prepared = worker.ledger.prepare_optional_call(
+                    snapshot.turn_id,
+                    site_tokens=tokens,
+                    site_cost_nusd=cost,
+                    model_id=client.config.model if first else attempt.model,
+                    canonical_id="opencode/" + client.config.model
+                    if first
+                    else attempt.canonical_id,
+                    attempt=attempt,
+                )
+                if first and prepared["created"]:
+                    with worker.kb_store.transaction(snapshot.owner_user_id) as db:
+                        db.execute(
+                            "UPDATE agent_memory_runs SET call_id=? WHERE turn_id=?",
+                            (prepared["call_id"], snapshot.turn_id),
+                        )
+                return prepared
+
+            call = await work(prepare)
             if not call["created"]:
                 return ()
-            with service.kb_store.transaction(owner) as db:
-                db.execute(
-                    "UPDATE agent_memory_runs SET call_id=? WHERE turn_id=?",
-                    (call["call_id"], state.turn_id),
-                )
 
-            def before_send():
+            def admit(worker, snapshot, call_id):
+                authorize_answer_send(worker, snapshot, call_id)
+                worker.ledger.mark_call_sent_unknown(call_id)
+
+            async def before_send():
                 nonlocal admitted
-                authorize_answer_send(service, state, call["call_id"])
-                service.ledger.mark_call_sent_unknown(call["call_id"])
+                await work(admit, call["call_id"])
                 admitted = True
 
             text, usage = [], None
@@ -255,23 +293,15 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                     await state.before_optional_io()
                     if state.cancel_event.is_set() or monotonic() >= state.memory_deadline:
                         raise asyncio.CancelledError
-                    service.check_side_effects(state)
-                    service.verify_sources(state, state.source_ids)
                     if attempt.sequence == 1:
-                        return call
-                    call = service.ledger.prepare_optional_call(
-                        state.turn_id,
-                        site_tokens=tokens,
-                        site_cost_nusd=cost,
-                        model_id=attempt.model,
-                        canonical_id=attempt.canonical_id,
-                        attempt=attempt,
-                    )
+                        await work(_verify)
+                    else:
+                        call = await work(partial(prepare, attempt=attempt, first=False))
                     return call
 
                 async def barrier(attempt, handle):
                     await state.before_optional_io()
-                    before_send()
+                    await before_send()
 
                 stream = client.metered_stream(
                     messages,
@@ -313,8 +343,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 "".join(text), assertions, claims, max_items=config.max_items
             )
             await state.before_optional_io()
-            service.check_side_effects(state)
-            service.verify_sources(state, state.source_ids)
+            await work(_verify)
             return candidates
     except (Exception, asyncio.CancelledError) as exc:
         if (
@@ -334,10 +363,6 @@ async def _extract(service, state, *, query, answer, evidence, cited):
     finally:
         if started:
             try:
-                with service.kb_store.transaction(owner) as db:
-                    db.execute(
-                        "UPDATE agent_memory_runs SET status='finished' WHERE turn_id=? AND status='started'",
-                        (state.turn_id,),
-                    )
-            except Exception:
+                await work(_finish, cancellable=False)
+            except (Exception, asyncio.CancelledError):
                 pass

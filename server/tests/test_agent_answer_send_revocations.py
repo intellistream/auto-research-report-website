@@ -96,7 +96,11 @@ def test_send_admission_with_already_replayed_deletion_finishes(env, kind):
             pass
         try:
             with watchdog():
-                authorize_answer_send(runtime, context.state, "test-call")
+                authorize_answer_send(runtime, context.state, "test-call", answer_input=True)
+            with env.kb.connection(OWNER) as db:
+                meta = runtime.journal.metadata(db, context.state.turn_id)
+            assert meta["answerContextSent"]
+            assert meta["answerSendGrant"] == meta["answerInputCallId"] == "test-call"
         finally:
             await runtime.aclose()
 

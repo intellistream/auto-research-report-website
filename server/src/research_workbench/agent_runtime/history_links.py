@@ -22,7 +22,8 @@ def index_cold_history_links(records):
 
 
 def restore_links(service, owner, session, message, *, cold_index=None, connection=None):
-    from .engine import SkillContext, public_url
+    from .reference_contract import public_url
+    from .skill_contract import SkillContext
 
     result = {"citations": [], "references": []}
     if message.get("source_redacted") or not message.get("turn_id"):

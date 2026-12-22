@@ -16,7 +16,7 @@ import stat
 import tempfile
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
-from time import time, time_ns
+from time import monotonic, sleep, time, time_ns
 from typing import Literal, TypedDict
 from uuid import UUID, uuid4
 
@@ -27,13 +27,32 @@ from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, rep
 from .writer_metrics import writer_transaction
 
 
-def _flock(fd, operation):
-    from .optional_work import checkpoint, deadline
+class _LockUnavailable(TimeoutError):
+    """A reader holds the authority lock. No filesystem integrity verdict."""
 
-    if operation != fcntl.LOCK_UN and deadline.get() is not None:
-        checkpoint()
-        operation |= fcntl.LOCK_NB
-    return fcntl.flock(fd, operation)
+
+def _flock(fd, operation):
+    from .optional_work import deadline, handoff_seconds
+
+    limit = deadline.get()
+    if operation == fcntl.LOCK_UN or limit is None:
+        return fcntl.flock(fd, operation)
+    # A message reader can be replaying the same owner's tombstones. Let
+    # background writers yield immediately. Optional memory workers may
+    # wait for one brief handoff, never past the enclosing turn deadline.
+    now = monotonic()
+    stop = now + handoff_seconds(limit, now)
+    delay = 0.0005
+    while monotonic() < limit:
+        try:
+            return fcntl.flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            remaining = stop - monotonic()
+            if remaining <= 0:
+                break
+            sleep(min(remaining, delay))
+            delay = min(delay * 2, 0.004)
+    raise _LockUnavailable("revocation_lock_busy")
 
 
 Pathish = str | os.PathLike[str]
@@ -572,7 +591,7 @@ def _directory(path, *, create=False, private=True):
             ):
                 raise RevocationIntegrityError("unsafe_path")
         yield fd
-    except FileNotFoundError:
+    except (FileNotFoundError, _LockUnavailable):
         raise
     except OSError:
         raise RevocationIntegrityError("unsafe_path") from None
@@ -2193,12 +2212,12 @@ def _owner_snapshot_apply(db, spool, cursors, data, owner):
 
 @contextmanager
 def _legacy_snapshot(path, *, owner=None, prefix_bytes=None):
-    """Validate legacy bytes, optionally a checkpointed prefix, into an on-disk snapshot."""
+    """Validate bytes or a checkpointed prefix, spilling larger snapshots to disk."""
     import io
 
     from ..research.journal import records
 
-    with tempfile.TemporaryFile(mode="w+b") as spool:
+    with tempfile.SpooledTemporaryFile(max_size=64 * 1024, mode="w+b") as spool:
         digest, count, size = hashlib.sha256(), 0, 0
         with _directory(path.parent, private=owner is not None) as directory:
             with os.fdopen(_file(directory, path.name, os.O_RDONLY), "rb") as stream:
@@ -2288,6 +2307,16 @@ def _private_legacy_paths(data):
 
 def _legacy_key(path, owner):
     return PREFIX + "legacy:" + hashlib.sha256(_json([owner, path.name])).hexdigest()
+
+
+def _private_journal_current(db, key, cursor, *, private=False):
+    # Send admission locks the private journal inode before its first
+    # append. An empty file does not advance the initial cursor. Never take
+    # a writer just to checkpoint it while a stream is admitting a call.
+    # Keep checking prior markers, even for a now-empty file, and distinguish
+    # whitespace (a real, hashed prefix) from zero bytes.
+    saved = _meta_get(db, key, private=private)
+    return saved == cursor or (saved is None and cursor["bytes"] == 0)
 
 
 def import_legacy_journals(
@@ -2548,7 +2577,7 @@ def _replay_control(
             for path, owner in _private_legacy_paths(data_dir):
                 with _legacy_snapshot(path, owner=owner) as (_, cursor):
                     key = _legacy_key(path, owner)
-                    if _meta_get(connection, key) != cursor:
+                    if not _private_journal_current(connection, key, cursor):
                         private_legacy_cursors.append((key, cursor))
             _, imported_deployment = _import_legacy_journals(
                 data_dir,
@@ -2702,7 +2731,7 @@ def _ensure_owner_revocations_replayed(
                     continue
                 with _legacy_snapshot(path, owner=owner) as (_, cursor):
                     key = _legacy_key(path, owner)
-                    if _meta_get(connection, key, private=True) != cursor:
+                    if not _private_journal_current(connection, key, cursor, private=True):
                         with writer_transaction(connection):
                             _meta_put(connection, key, cursor, private=True)
             return counts
@@ -3010,7 +3039,9 @@ def recovery_ready(
                     if who:
                         with _legacy_snapshot(path, owner=who) as (_, cursor):
                             pending += int(
-                                _meta_get(db, _legacy_key(path, who), private=True) != cursor
+                                not _private_journal_current(
+                                    db, _legacy_key(path, who), cursor, private=True
+                                )
                             )
         return RecoveryStatus(
             ready=pending == 0,

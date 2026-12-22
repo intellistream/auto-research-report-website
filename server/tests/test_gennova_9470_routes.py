@@ -70,7 +70,6 @@ def context_fixture(env, turn, monkeypatch):
     from research_workbench.agent_runtime.sse import TurnRuntimeState
 
     state = TurnRuntimeState(turn, OWNER, "session", authz_version=1, allow_new_side_effects=True)
-    state.local_context_turn = False
     state.main_answer_reconciled = False
     service = SimpleNamespace(
         ledger=env.ledger,
@@ -86,6 +85,17 @@ def context_fixture(env, turn, monkeypatch):
         if state.cancel_event.is_set() or state.cancelled:
             raise fail("cancelled")
 
+    from research_workbench.agent_runtime import context_work
+
+    @contextmanager
+    def portable_worker(worker, stores, states):
+        # Each portable SQL transaction already opens its own thread-local connection.
+        yield worker
+
+    monkeypatch.setattr(context_work, "worker_view", portable_worker)
+    service._context_slots = asyncio.Semaphore(2)
+    service.streams = SimpleNamespace(readers=None)
+    service.skills = SimpleNamespace(service=service)
     service.check_side_effects = service.verify_sources = verify
 
     async def emit(*args):
@@ -93,7 +103,7 @@ def context_fixture(env, turn, monkeypatch):
 
     service.emit = emit
 
-    def authorize(worker, snapshot, call_id):
+    def authorize(worker, snapshot, call_id, *, answer_input=False):
         verify()
         service.grants.append(call_id)
 

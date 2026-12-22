@@ -1,6 +1,7 @@
 """Feedback to production answer adapter; synthetic HTTP provider, no network."""
 
 # ruff: noqa: F811 -- shared application fixtures
+import asyncio
 import json
 
 import httpx
@@ -105,6 +106,14 @@ def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withd
         assert len(requests) == 1
         if withdraw_on_send:
             assert "SYNTHETIC_MODEL_FEEDBACK_ANSWER" not in response.text
+
+            # A revoked stream must close immediately, even while the producer
+            # is draining the usage receipt and persisting its failure.
+            async def wait_for_producer():
+                task = world.runtime.states[turn["turnId"]].task
+                await asyncio.wait_for(asyncio.shield(task), 3)
+
+            world.client.portal.call(wait_for_producer)
             state = world.private_rows(
                 "SELECT state FROM agent_turns WHERE turn_id=?", (turn["turnId"],)
             )[0]["state"]

@@ -517,41 +517,30 @@ class SessionService:
 
     async def delete(self, owner, session_id, epoch, session_hash):
         service = self.runtime
-        if hasattr(service, "interactive"):
-            tasks, targets = await asyncio.to_thread(
-                self._delete, owner, session_id, epoch, session_hash
-            )
-        else:
-            tasks, targets = self._delete(owner, session_id, epoch, session_hash)
-        # A new local stream may have entered while the first provider task was
-        # draining. The durable deletion now prevents further admission; drain
-        # that final set without trying to reopen the deleted session.
-        late_tasks = tasks
-        affected_sessions = {identity for kind, identity in targets if kind == "session"}
-        for state in list(service.states.values()):
-            if state.owner_user_id != owner or state.session_id not in affected_sessions:
-                continue
-            if not state.terminal:
-                state.terminal = state.cancelled = True
-            state.allow_new_side_effects = False
-            state.revoked_event.set()
-            state.superseded_event.set()
-            state.cancel_event.set()
-            state.thread_cancel_event.set()
-            state.connected.set()
-            for task in (state.task, state.monitor, state.watcher):
-                if task is not None and task is not asyncio.current_task():
-                    if not task.done():
-                        task.cancel()
-                    late_tasks.append(task)
-        if late_tasks:
-            await asyncio.gather(*late_tasks, return_exceptions=True)
-        if hasattr(service, "interactive"):
-            return await asyncio.to_thread(self._settle_delete, owner, session_id, targets)
-        return self._settle_delete(owner, session_id, targets)
+        loop = asyncio.get_running_loop()
+        tasks = set()
 
-    def _delete(self, owner, session_id, epoch, session_hash):
-        service, tasks = self.runtime, []
+        def notify(targets):
+            # Only the event loop may touch execution state or cancel Tasks.
+            loop.call_soon_threadsafe(self._cancel_states, owner, frozenset(targets), tasks)
+
+        async with service.requests.admitted(service, owner, "write") as dispatch:
+            targets = await dispatch(
+                lambda worker: worker.sessions._delete(
+                    owner, session_id, epoch, session_hash, notify
+                )
+            )
+            # Include streams admitted during the prepare phase. The denial is
+            # now durable, so no further execution can enter this closure.
+            self._cancel_states(owner, targets, tasks)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            return await dispatch(
+                lambda worker: worker.sessions._settle_delete(owner, session_id, targets)
+            )
+
+    def _delete(self, owner, session_id, epoch, session_hash, notify):
+        service = self.runtime
         with service.control_store.transaction() as control:
             service.ledger.authorize(
                 owner, epoch, write=True, auth_session_hash=session_hash, db=control
@@ -633,8 +622,7 @@ class SessionService:
                         (now, session_id),
                     )
                     _save_intent(db, _DELETE_INTENT + session_id, intent, now)
-                    if not hasattr(service, "interactive"):
-                        self._cancel_states(owner, targets, tasks)
+                    notify(targets)
                     # Retire the old derived summary sources now as well. Native
                     # cold recovery must not mistake a denied summary source for
                     # deletion of all independent records in its live session.
@@ -643,8 +631,7 @@ class SessionService:
                     )
                     intent.update(sourceKeys=sorted(source_keys), targets=sorted(targets))
                     _save_intent(db, _DELETE_INTENT + session_id, intent, now)
-                    if not hasattr(service, "interactive"):
-                        self._cancel_states(owner, targets, tasks)
+                    notify(targets)
                     # The target is being erased in full, so its SQL rewrite must
                     # never be replayed after its archive pointer is cleared.
                     db.execute(
@@ -667,13 +654,11 @@ class SessionService:
                     # Include every write committed since the prepare snapshot,
                     # retaining its edges even after native archive recovery.
                     source_keys, targets = self._provenance(db, session_id, archives, intent=intent)
-                    if not hasattr(service, "interactive"):
-                        self._cancel_states(owner, targets, tasks)
+                    notify(targets)
                     source_keys, targets = self._erase_closure(
                         db, session_id, now, archives, source_keys, targets
                     )
-                    if not hasattr(service, "interactive"):
-                        self._cancel_states(owner, targets, tasks)
+                    notify(targets)
                     db.execute(
                         "UPDATE agent_sessions SET deleted_at=?,title='',summary='',notepad_json='{}',cold_storage_key=NULL,cold_sha256=NULL WHERE session_id=?",
                         (now, session_id),
@@ -696,7 +681,7 @@ class SessionService:
                 # secure_delete removes old cells; checkpoint also discards their
                 # previous WAL images before reporting completed erasure.
                 private.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        return tasks, targets
+        return targets
 
     def _settle_delete(self, owner, session_id, targets):
         service = self.runtime
@@ -740,9 +725,10 @@ class SessionService:
             if not state.terminal:
                 state.terminal = state.cancelled = True
             for task in (state.task, state.monitor, state.watcher):
-                if task is not None and task is not asyncio.current_task():
-                    task.cancel()
-                    tasks.append(task)
+                if task is not None and task is not asyncio.current_task() and task not in tasks:
+                    if not task.done():
+                        task.cancel()
+                    tasks.add(task)
 
     def _archives(self, db, owner, *, deleting, cleanup):
         archives = []

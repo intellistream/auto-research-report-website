@@ -12,7 +12,6 @@ import inspect
 import json
 import logging
 import socket
-import sqlite3
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -34,6 +33,7 @@ from ..retrieval.transport_security import (
     validate_proxy,
 )
 from .answer_send import authorize_answer_send
+from .context_work import context_work
 from .conversation_history import conversation_history as conversation_history
 from .sse import AgentRuntimeError
 
@@ -966,17 +966,12 @@ def build_answer_generator(client, *, allow_fallback=True):
         service, state = context.runtime.service, context.state
         await context.checkpoint()
         async with state.lock:
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
 
-                def check(worker, snapshot):
-                    worker.check_side_effects(snapshot)
-                    worker.verify_sources(snapshot, snapshot.source_ids)
+            def check(worker, snapshot):
+                worker.check_side_effects(snapshot)
+                worker.verify_sources(snapshot, snapshot.source_ids)
 
-                await context_work(service, state, check, content=False)
-            else:
-                service.check_side_effects(state)
-                service.verify_sources(state, state.source_ids)
+            await context_work(service, state, check, content=False)
             messages = []
             if _planning:
                 messages = [
@@ -1051,8 +1046,6 @@ def build_answer_generator(client, *, allow_fallback=True):
                         site_tokens=site_tokens,
                         site_cost_nusd=site_cost,
                     )
-                    if not getattr(snapshot, "local_context_turn", False):
-                        worker.ledger.mark_call_sent_unknown(prepared["call_id"])
                     snapshot.inflight_calls.add(prepared["call_id"])
                     return prepared
                 with worker.control_store.connection() as db:
@@ -1077,23 +1070,16 @@ def build_answer_generator(client, *, allow_fallback=True):
                 )
                 if not prepared["created"]:
                     raise fail("provider_unavailable")
-                if not getattr(snapshot, "local_context_turn", False):
-                    worker.ledger.mark_call_sent_unknown(prepared["call_id"])
                 snapshot.inflight_calls.add(prepared["call_id"])
                 return prepared
 
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
-                call = await context_work(
-                    service,
-                    state,
-                    prepare_call,
-                    publish=("call_index", "inflight_calls"),
-                    content=False,
-                )
-            else:
-                call = prepare_call(service, state)
+            call = await context_work(
+                service,
+                state,
+                prepare_call,
+                publish=("call_index", "inflight_calls"),
+                content=False,
+            )
         emitted = False
         pieces = []
         last = AnswerLLMStreamChunk()
@@ -1114,22 +1100,16 @@ def build_answer_generator(client, *, allow_fallback=True):
                 metadata.update(error_code=error.code, error_kind=error.error_kind)
             if physical is not None:
                 metadata["provider"] = call["provider"]
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
 
-                await context_work(
-                    service,
-                    state,
-                    lambda worker, snapshot: worker.journal.update_metadata(
-                        snapshot.owner_user_id, snapshot.turn_id, answerDiagnostics=metadata
-                    ),
-                    content=False,
-                    cancellable=False,
-                )
-            else:
-                service.journal.update_metadata(
-                    state.owner_user_id, state.turn_id, answerDiagnostics=metadata
-                )
+            await context_work(
+                service,
+                state,
+                lambda worker, snapshot: worker.journal.update_metadata(
+                    snapshot.owner_user_id, snapshot.turn_id, answerDiagnostics=metadata
+                ),
+                content=False,
+                cancellable=False,
+            )
             return metadata
 
         async def record_usage(receipt):
@@ -1146,14 +1126,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     cost_nusd=receipt.cost_nusd,
                 )
 
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
-                completed = await context_work(
-                    service, state, settle, content=False, cancellable=False
-                )
-            else:
-                completed = settle(service, state)
+            completed = await context_work(service, state, settle, content=False, cancellable=False)
             reconciled = True
             # A paid optional tail still requires a fully completed main response.
             if receipt.done and not _planning:
@@ -1175,55 +1148,25 @@ def build_answer_generator(client, *, allow_fallback=True):
                     ),
                 )
 
-        def before_send_sync():
-            nonlocal send_error, send_admitted
-            try:
-                authorize_answer_send(service, state, call["call_id"])
-                send_admitted = True
-                if not _planning:
-                    service.journal.update_metadata(
-                        state.owner_user_id,
-                        state.turn_id,
-                        answerContextSent=True,
-                        answerInputCallId=call["call_id"],
-                    )
-            except AgentRuntimeError as exc:
-                send_error = exc
-                raise
+        async def record_unsent():
+            await context_work(
+                service,
+                state,
+                lambda worker, snapshot: worker.ledger.mark_call_provably_unsent(call["call_id"]),
+                content=False,
+                cancellable=False,
+            )
 
         async def before_send():
             nonlocal send_error, send_admitted
             try:
-                from .context_work import context_work
 
                 def admit(worker, snapshot, call_id):
                     from .context_work import check_cancelled
 
-                    if getattr(snapshot, "local_context_turn", False):
-                        check_cancelled(snapshot)
-                        worker.ledger.mark_call_sent_unknown(call_id)
-                    # SSE lease writers can briefly race this thread. Retry only
-                    # local, provably unsent admission after all fences/DBs close;
-                    # every attempt replays revocations and reads a fresh ACL.
-                    for attempt in range(20):
-                        check_cancelled(snapshot)
-                        try:
-                            authorize_answer_send(worker, snapshot, call_id)
-                            if not _planning:
-                                worker.journal.update_metadata(
-                                    snapshot.owner_user_id,
-                                    snapshot.turn_id,
-                                    answerContextSent=True,
-                                    answerInputCallId=call_id,
-                                )
-                            return
-                        except sqlite3.OperationalError as exc:
-                            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in {
-                                5,
-                                6,
-                            } or attempt == 19:
-                                raise
-                            snapshot.thread_cancel_event.wait(0.005)
+                    check_cancelled(snapshot)
+                    worker.ledger.mark_call_sent_unknown(call_id)
+                    authorize_answer_send(worker, snapshot, call_id, answer_input=not _planning)
 
                 await context_work(service, state, admit, call["call_id"], content=False)
                 send_admitted = True
@@ -1235,9 +1178,7 @@ def build_answer_generator(client, *, allow_fallback=True):
             messages,
             cancel_event=context.cancel_event,
             session_id=context.session_id,
-            before_send=before_send
-            if getattr(state, "local_context_turn", False)
-            else before_send_sync,
+            before_send=before_send,
             turn_id=state.turn_id,
             call_id=call["call_id"],
         )
@@ -1245,47 +1186,33 @@ def build_answer_generator(client, *, allow_fallback=True):
             from .provider_metering import LedgerMeteringHooks
 
             async def run_ledger(operation, *args, **kwargs):
-                if getattr(state, "local_context_turn", False):
-                    from .context_work import context_work
-
-                    return await context_work(
-                        service,
-                        state,
-                        lambda worker, snapshot: getattr(worker.ledger, operation.__name__)(
-                            *args, **kwargs
-                        ),
-                        content=False,
-                        cancellable=False,
-                    )
-                return operation(*args, **kwargs)
+                return await context_work(
+                    service,
+                    state,
+                    lambda worker, snapshot: getattr(worker.ledger, operation.__name__)(
+                        *args, **kwargs
+                    ),
+                    content=False,
+                    cancellable=False,
+                )
 
             async def prepare_attempt(attempt):
                 nonlocal call
                 if attempt.sequence == 1:
                     return call
                 async with state.lock:
-                    if getattr(state, "local_context_turn", False):
-                        from .context_work import context_work
-
-                        call = await context_work(
-                            service,
-                            state,
-                            lambda worker, snapshot: prepare_call(worker, snapshot, attempt),
-                            publish=("call_index", "inflight_calls"),
-                            content=False,
-                        )
-                    else:
-                        service.check_side_effects(state)
-                        service.verify_sources(state, state.source_ids)
-                        call = prepare_call(service, state, attempt)
+                    call = await context_work(
+                        service,
+                        state,
+                        lambda worker, snapshot: prepare_call(worker, snapshot, attempt),
+                        publish=("call_index", "inflight_calls"),
+                        content=False,
+                    )
                     physical_calls.add(call["call_id"])
                 return call
 
             async def barrier(attempt, handle):
-                if getattr(state, "local_context_turn", False):
-                    await before_send()
-                else:
-                    before_send_sync()
+                await before_send()
 
             hooks = LedgerMeteringHooks(service.ledger, prepare_attempt, barrier, run_ledger)
             stream = client.metered_stream(
@@ -1320,10 +1247,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     or chunk.done
                     or time.monotonic() - last_flush >= 0.5
                 ):
-                    if (
-                        not getattr(state, "local_context_turn", False)
-                        or not state.allow_new_side_effects
-                    ):
+                    if not state.allow_new_side_effects:
                         await context.checkpoint()
                     await verify_live_sources(service, state)
                     emitted = True
@@ -1337,10 +1261,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     # Exclude the consumer's disk-write time from the flush timer.
                     last_flush = time.monotonic()
             if buffered:
-                if (
-                    not getattr(state, "local_context_turn", False)
-                    or not state.allow_new_side_effects
-                ):
+                if not state.allow_new_side_effects:
                     await context.checkpoint()
                 await verify_live_sources(service, state)
                 emitted = True
@@ -1369,13 +1290,13 @@ def build_answer_generator(client, *, allow_fallback=True):
 
         except asyncio.CancelledError:
             if not send_admitted:
-                service.ledger.mark_call_provably_unsent(call["call_id"])
+                await record_unsent()
             raise
         except AnswerLLMError as exc:
-            if physical is not None and not send_admitted:
-                service.ledger.mark_call_provably_unsent(call["call_id"])
-            if exc.delivery_state == "not_sent" and physical is None:
-                service.ledger.mark_call_provably_unsent(call["call_id"])
+            if (physical is not None and not send_admitted) or (
+                physical is None and exc.delivery_state == "not_sent"
+            ):
+                await record_unsent()
             if send_error is not None:
                 raise send_error from None
             receipt = exc.usage or AnswerLLMStreamChunk()
@@ -1436,11 +1357,7 @@ def build_answer_generator(client, *, allow_fallback=True):
 
     async def assemble_context(context, query, evidence, *, preflight=False):
         from .answer_context import request_messages
-        from .context_work import context_work
-        from .engine import SkillContext
-
-        if not getattr(context.state, "local_context_turn", False):
-            return request_messages(client, context, query, evidence, preflight=preflight)
+        from .skill_contract import SkillContext
 
         def assemble(service, state):
             return request_messages(
@@ -1460,15 +1377,8 @@ def build_answer_generator(client, *, allow_fallback=True):
         )
 
     async def verify_live_sources(service, state):
-        from .context_work import context_work
-
-        if not getattr(state, "local_context_turn", False):
-            service.verify_sources(state, state.source_ids)
-            return
-
         def verify(worker, snapshot):
-            if getattr(snapshot, "local_context_turn", False):
-                worker.check_side_effects(snapshot)
+            worker.check_side_effects(snapshot)
             worker.verify_sources(snapshot, snapshot.source_ids)
 
         await context_work(

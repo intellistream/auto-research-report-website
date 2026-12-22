@@ -515,7 +515,7 @@ def test_four_private_databases(env, isolated):
 
 
 def test_hot_lease_and_external_wal(env, monkeypatch):
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
 
     row = reserve(env)
     _, service = app_for(env)

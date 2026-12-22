@@ -408,7 +408,7 @@ def stream_service(store, db):
     service = SimpleNamespace(
         kb_store=store,
         authorize_state=lambda *args, **kwargs: None,
-        journal=SimpleNamespace(page=page, frame=frame),
+        journal=SimpleNamespace(page=page, frame=frame, metadata=lambda db, turn: {}),
     )
     service.streams = StreamCoordinator(service)
 
@@ -670,30 +670,30 @@ def test_frame_handoff_observes_committed_write_before_connection_exit(
 def test_source_deadline_preserves_late_integrity_failure_and_drains_reader():
     import threading
 
-    from research_workbench.agent_runtime import engine
+    from research_workbench.agent_runtime import skills
 
     exited = threading.Event()
 
     def read(*, cancelled):
         assert cancelled.wait(1)
         exited.set()
-        raise engine.SourceResolutionError("version_mismatch")
+        raise skills.SourceResolutionError("version_mismatch")
 
     async def check():
         loop = asyncio.get_running_loop()
         unhandled = []
         loop.set_exception_handler(lambda _, context: unhandled.append(context))
         deadline = asyncio.timeout(0.01)
-        token = engine._source_timeout.set(deadline)
+        token = skills._source_timeout.set(deadline)
         try:
-            with pytest.raises(engine.SourceResolutionError, match="version_mismatch"):
+            with pytest.raises(skills.SourceResolutionError, match="version_mismatch"):
                 async with deadline:
-                    await engine._joined_read(read, cancelled=threading.Event())
+                    await skills._joined_read(read, cancelled=threading.Event())
             assert exited.is_set()
             await asyncio.sleep(0)
             assert unhandled == []
         finally:
-            engine._source_timeout.reset(token)
+            skills._source_timeout.reset(token)
 
     asyncio.run(check())
 
@@ -900,9 +900,8 @@ def test_cancelled_connection_cannot_hold_a_slot_or_release_its_successor(monkey
 
 
 @pytest.mark.parametrize("disconnect", ["during_read", "during_handoff"])
-def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
-    from research_workbench.agent_runtime import context_work
-    from research_workbench.agent_runtime.engine import AgentRuntimeService
+def test_lost_lease_pauses_admission_until_reconnect(tmp_path, monkeypatch, disconnect):
+    from research_workbench.agent_runtime import AgentRuntimeService, context_work
 
     async def scenario():
         state = TurnRuntimeState("turn", OWNER, "session", 1)
@@ -916,7 +915,11 @@ def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
             state.allow_new_side_effects = False
             paused.set()
 
-        service = SimpleNamespace(clock=lambda: 100, reconcile_disconnect_deadline=reconcile)
+        service = SimpleNamespace(
+            clock=lambda: 100,
+            reconcile_disconnect_deadline=reconcile,
+            control_store=SimpleNamespace(database_path=tmp_path / "control.db"),
+        )
         service.streams = StreamCoordinator(service)
 
         async def read(worker, snapshot, function, **kwargs):
