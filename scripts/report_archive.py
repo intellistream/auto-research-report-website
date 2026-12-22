@@ -95,6 +95,11 @@ def entry_search_text(entry, original_title=None):
 
 
 def flow_index(root, catalog, incoming=None):
+    # Use the same wheel-contained semantic gate as the live publisher.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
+    from research_workbench.daily_report_contract import validate_daily_structure
+
     search_titles = load_search_titles()
     rows = []
     chapters = []
@@ -107,6 +112,7 @@ def flow_index(root, catalog, incoming=None):
             report = json.loads(report_path.read_text(encoding="utf-8"))
         if (report["day"], report["sha256"]) != (day, version):
             raise ValueError("日报日期或版本与目录不一致")
+        validate_daily_structure(report)
         for section in report["sections"]:
             intro = reusable_intro(section.get("intro"))
             if intro is not None:

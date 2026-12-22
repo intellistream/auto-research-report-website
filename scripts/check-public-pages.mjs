@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 
 import { verifyReaderRelease } from "./public-feedback-release.mjs";
 import { checkPublicReaderNotes } from "./check-public-reader-notes.mjs";
+import { checkDailyReportStructure } from "./check-daily-report-structure.mjs";
 
 const root = new URL("../public/feedback-pages/", import.meta.url);
 const indexBytes = await readFile(new URL("index.json", root));
@@ -19,9 +20,12 @@ async function verified(relative, expected) {
 }
 const required = ["/", "/reports", "/topics", "/contributors", "/group-mods"];
 const catalog = JSON.parse(await readFile(new URL("../word-reports/catalog.json", root), "utf8"));
+await checkDailyReportStructure();
 for (const [day, record] of Object.entries(catalog.days)) {
   required.push("/reports/" + day);
-  for (const version of record.versions) required.push("/reports/" + day + "?version=" + version.sha256);
+  for (const version of record.versions) {
+    required.push("/reports/" + day + "?version=" + version.sha256);
+  }
 }
 const topics = JSON.parse(await readFile(new URL("../word-reports/topics.json", root), "utf8"));
 for (const topic of topics.topics) {

@@ -28,7 +28,7 @@
     "check:group-mods": "node scripts/check-group-research.mjs",
     "test:group-mods": "node --test scripts/tests/group-research-*.node.mjs scripts/tests/community-corpus.node.mjs scripts/tests/mod-pr-screening.node.mjs",
     "test:workbench-release": "node --test scripts/tests/workbench-release.node.mjs",
-    "test:scripts": "node --test scripts/tests/group-research-*.node.mjs scripts/tests/community-corpus.node.mjs scripts/tests/mod-pr-screening.node.mjs scripts/tests/workbench-release.node.mjs scripts/tests/public-reader-notes.node.mjs scripts/tests/prepare-feedback-snapshots.node.mjs",
+    "test:scripts": "node --test scripts/tests/group-research-*.node.mjs scripts/tests/community-corpus.node.mjs scripts/tests/mod-pr-screening.node.mjs scripts/tests/workbench-release.node.mjs scripts/tests/public-reader-notes.node.mjs scripts/tests/prepare-feedback-snapshots.node.mjs scripts/tests/daily-report-v2.node.mjs",
     "build:community-corpus": "node scripts/build-community-corpus.mjs",
     "screen:mod-prs": "node scripts/screen-mod-prs.mjs"
   },

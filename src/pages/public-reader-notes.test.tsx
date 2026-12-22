@@ -10,10 +10,10 @@ import PinnedPublicPage from "./PinnedPublicPage";
 import { projectDaily } from "./public-content-source";
 import { cleanReaderNote, isInternalReview, publicDailyIntro, publicPinnedBlocks } from "./public-reader-notes";
 import * as pageDom from "./public-page-dom";
-import type { Report } from "./report-preview-data";
+import type { LegacyReport, Report } from "./report-preview-data";
 import contract from "../../docs/contracts/public-reader-notes/cases.json";
 
-const original = archived as Report;
+const original = archived as LegacyReport;
 const summary = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对。";
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });

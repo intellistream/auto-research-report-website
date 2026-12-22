@@ -1,0 +1,605 @@
+{
+  "schema_version": "daily-report/0.5",
+  "day": "2026-12-21",
+  "synthetic": true,
+  "coverage_notice": "合成示例，仅用于契约联测。",
+  "reader_notes": [],
+  "summary": "本期为三段契约的合成验证示例，包含工程、短讯与论文资料。",
+  "chapters": [
+    {
+      "key": "startup",
+      "title": "三 服务启动与模型准备",
+      "groups": [
+        {
+          "title": "本日优化",
+          "entries": [
+            {
+              "number": "A1",
+              "card": {
+                "card_id": "sample-a",
+                "work_id": "001",
+                "source_type": "ascend",
+                "content": {
+                  "chapter": "startup",
+                  "title_zh": "复用启动准备结果",
+                  "presentation": "main",
+                  "structured": {
+                    "problem": "sample-a 的原路径重复处理相同数据。",
+                    "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+                    "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                  },
+                  "supplements": [],
+                  "source_links": [
+                    {
+                      "label": "合并改动",
+                      "url": "https://example.invalid/sample-a?a=1&b=2"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "startup"
+                  ],
+                  "paragraphs": [
+                    [
+                      {
+                        "text": "问题：sample-a 的原路径重复处理相同数据。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "优化方法：复用已完成的分块；保留 <边界>、[条件] 与 *原文*。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "效果与边界：仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "来源：（"
+                      },
+                      {
+                        "text": "合并改动",
+                        "href": "https://example.invalid/sample-a?a=1&b=2"
+                      },
+                      {
+                        "text": "）"
+                      }
+                    ]
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "intro": ""
+    },
+    {
+      "key": "scheduling",
+      "title": "四 请求接入与调度",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "prefill",
+      "title": "五 Prefill 输入上下文处理",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "pd_transfer",
+      "title": "六 P/D 分离部署的缓存交接",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "decode",
+      "title": "七 Decode 常规生成",
+      "groups": [
+        {
+          "title": "本日优化",
+          "entries": [
+            {
+              "number": "V1",
+              "card": {
+                "card_id": "sample-v1",
+                "work_id": "002",
+                "source_type": "upstream",
+                "content": {
+                  "chapter": "decode",
+                  "title_zh": "减少重复计算",
+                  "presentation": "main",
+                  "structured": {
+                    "problem": "sample-v1 的原路径重复处理相同数据。",
+                    "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+                    "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                  },
+                  "supplements": [],
+                  "source_links": [
+                    {
+                      "label": "合并改动",
+                      "url": "https://example.invalid/sample-v1?a=1&b=2"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "decode"
+                  ],
+                  "paragraphs": [
+                    [
+                      {
+                        "text": "问题：sample-v1 的原路径重复处理相同数据。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "优化方法：复用已完成的分块；保留 <边界>、[条件] 与 *原文*。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "效果与边界：仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "来源：（"
+                      },
+                      {
+                        "text": "合并改动",
+                        "href": "https://example.invalid/sample-v1?a=1&b=2"
+                      },
+                      {
+                        "text": "）"
+                      }
+                    ]
+                  ]
+                }
+              }
+            },
+            {
+              "number": "V2",
+              "card": {
+                "card_id": "sample-v2",
+                "work_id": "003",
+                "source_type": "upstream",
+                "content": {
+                  "chapter": "decode",
+                  "title_zh": "短讯也保留三个角色",
+                  "presentation": "brief",
+                  "structured": {
+                    "problem": "sample-v2 的原路径重复处理相同数据。",
+                    "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+                    "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                  },
+                  "supplements": [],
+                  "source_links": [
+                    {
+                      "label": "合并改动",
+                      "url": "https://example.invalid/sample-v2?a=1&b=2"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "decode"
+                  ],
+                  "paragraphs": [
+                    [
+                      {
+                        "text": "问题：sample-v2 的原路径重复处理相同数据。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "优化方法：复用已完成的分块；保留 <边界>、[条件] 与 *原文*。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "效果与边界：仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "来源：（"
+                      },
+                      {
+                        "text": "合并改动",
+                        "href": "https://example.invalid/sample-v2?a=1&b=2"
+                      },
+                      {
+                        "text": "）"
+                      }
+                    ]
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "intro": ""
+    },
+    {
+      "key": "speculative",
+      "title": "八 推测解码",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "output_return",
+      "title": "九 输出返回与状态更新",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "resource_reclaim",
+      "title": "十 资源回收与缓存保留",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "papers",
+      "title": "十一 论文",
+      "groups": [
+        {
+          "title": "论文",
+          "entries": [
+            {
+              "number": "P1",
+              "card": {
+                "card_id": "sample-p",
+                "work_id": "004",
+                "source_type": "paper",
+                "content": {
+                  "chapter": "papers",
+                  "title_zh": "分块复用的实验与边界",
+                  "presentation": "main",
+                  "structured": {
+                    "problem": "sample-p 的原路径重复处理相同数据。",
+                    "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+                    "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                  },
+                  "supplements": [
+                    {
+                      "kind": "paper_title",
+                      "text": "Synthetic Chunk Reuse",
+                      "position": "before"
+                    },
+                    {
+                      "kind": "authors",
+                      "text": "Example Author",
+                      "position": "before"
+                    },
+                    {
+                      "kind": "affiliations",
+                      "text": "Example Laboratory",
+                      "position": "before"
+                    },
+                    {
+                      "kind": "attribution_note",
+                      "text": "作者与机构信息仅为合成占位。",
+                      "position": "before"
+                    },
+                    {
+                      "kind": "beginner_guide",
+                      "text": "像保留算过的草稿，下一次直接复用。",
+                      "position": "before"
+                    },
+                    {
+                      "kind": "experiment_setup",
+                      "text": "合成环境，设备与真实收益未知。",
+                      "position": "after"
+                    }
+                  ],
+                  "source_links": [
+                    {
+                      "label": "论文原文",
+                      "url": "https://example.invalid/sample-p?a=1&b=2"
+                    },
+                    {
+                      "label": "公开代码",
+                      "url": "https://example.invalid/paper-code"
+                    }
+                  ],
+                  "diagram_nodes": [],
+                  "paragraphs": [
+                    [
+                      {
+                        "text": "Synthetic Chunk Reuse"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "Example Author"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "Example Laboratory"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "作者与机构信息仅为合成占位。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "像保留算过的草稿，下一次直接复用。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "问题：sample-p 的原路径重复处理相同数据。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "优化方法：复用已完成的分块；保留 <边界>、[条件] 与 *原文*。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "效果与边界：仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "合成环境，设备与真实收益未知。"
+                      }
+                    ],
+                    [
+                      {
+                        "text": "来源：（"
+                      },
+                      {
+                        "text": "论文原文",
+                        "href": "https://example.invalid/sample-p?a=1&b=2"
+                      },
+                      {
+                        "text": "；"
+                      },
+                      {
+                        "text": "公开代码",
+                        "href": "https://example.invalid/paper-code"
+                      },
+                      {
+                        "text": "）"
+                      }
+                    ]
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "intro": ""
+    }
+  ],
+  "numbers": {
+    "sample-a": "A1",
+    "sample-v1": "V1",
+    "sample-v2": "V2",
+    "sample-p": "P1"
+  },
+  "diagram_numbers": {
+    "startup": [
+      "A1"
+    ],
+    "scheduling": [],
+    "prefill": [],
+    "pd_transfer": [],
+    "decode": [
+      "V1",
+      "V2"
+    ],
+    "speculative": [],
+    "output_return": [],
+    "resource_reclaim": []
+  },
+  "editorial": {
+    "original_sha256": "cf3176627c9923dceb606da704f898708ddaafb32eee109c18fe2fb5ffc5b541",
+    "source_version": "synthetic-main-v1",
+    "shard_manifest": [
+      {
+        "shard_id": "eng-a",
+        "cards": [
+          {
+            "card_id": "sample-a",
+            "work_id": "001",
+            "source_type": "ascend",
+            "chapter": "startup",
+            "source_links": [
+              {
+                "label": "合并改动",
+                "url": "https://example.invalid/sample-a?a=1&b=2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "shard_id": "eng-b",
+        "cards": [
+          {
+            "card_id": "sample-v1",
+            "work_id": "002",
+            "source_type": "upstream",
+            "chapter": "decode",
+            "source_links": [
+              {
+                "label": "合并改动",
+                "url": "https://example.invalid/sample-v1?a=1&b=2"
+              }
+            ]
+          },
+          {
+            "card_id": "sample-v2",
+            "work_id": "003",
+            "source_type": "upstream",
+            "chapter": "decode",
+            "source_links": [
+              {
+                "label": "合并改动",
+                "url": "https://example.invalid/sample-v2?a=1&b=2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "shard_id": "papers",
+        "cards": [
+          {
+            "card_id": "sample-p",
+            "work_id": "004",
+            "source_type": "paper",
+            "chapter": "papers",
+            "source_links": [
+              {
+                "label": "论文原文",
+                "url": "https://example.invalid/sample-p?a=1&b=2"
+              },
+              {
+                "label": "公开代码",
+                "url": "https://example.invalid/paper-code"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "review_records": [
+      {
+        "reviewer": "合成审校者",
+        "note": "仅用于结构与格式联测，不是真实研究结论。"
+      },
+      {
+        "reviewer": "合成审校者",
+        "note": "仅用于结构与格式联测，不是真实研究结论。"
+      },
+      {
+        "reviewer": "合成审校者",
+        "note": "仅用于结构与格式联测，不是真实研究结论。"
+      }
+    ],
+    "decisions": [
+      {
+        "decision": "keep",
+        "card_id": "sample-a",
+        "work_id": "001",
+        "title_zh": "复用启动准备结果",
+        "presentation": "main",
+        "source_links": [
+          {
+            "label": "合并改动",
+            "url": "https://example.invalid/sample-a?a=1&b=2"
+          }
+        ],
+        "structured": {
+          "problem": "sample-a 的原路径重复处理相同数据。",
+          "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+          "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+        },
+        "supplements": [],
+        "basis": "由原稿三项字段建立编辑副本，须对照来源审校。"
+      },
+      {
+        "decision": "keep",
+        "card_id": "sample-p",
+        "work_id": "004",
+        "title_zh": "分块复用的实验与边界",
+        "presentation": "main",
+        "source_links": [
+          {
+            "label": "论文原文",
+            "url": "https://example.invalid/sample-p?a=1&b=2"
+          },
+          {
+            "label": "公开代码",
+            "url": "https://example.invalid/paper-code"
+          }
+        ],
+        "structured": {
+          "problem": "sample-p 的原路径重复处理相同数据。",
+          "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+          "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+        },
+        "supplements": [
+          {
+            "kind": "paper_title",
+            "text": "Synthetic Chunk Reuse",
+            "position": "before"
+          },
+          {
+            "kind": "authors",
+            "text": "Example Author",
+            "position": "before"
+          },
+          {
+            "kind": "affiliations",
+            "text": "Example Laboratory",
+            "position": "before"
+          },
+          {
+            "kind": "attribution_note",
+            "text": "作者与机构信息仅为合成占位。",
+            "position": "before"
+          },
+          {
+            "kind": "beginner_guide",
+            "text": "像保留算过的草稿，下一次直接复用。",
+            "position": "before"
+          },
+          {
+            "kind": "experiment_setup",
+            "text": "合成环境，设备与真实收益未知。",
+            "position": "after"
+          }
+        ],
+        "basis": "由原稿三项字段建立编辑副本，须对照来源审校。"
+      },
+      {
+        "decision": "keep",
+        "card_id": "sample-v1",
+        "work_id": "002",
+        "title_zh": "减少重复计算",
+        "presentation": "main",
+        "source_links": [
+          {
+            "label": "合并改动",
+            "url": "https://example.invalid/sample-v1?a=1&b=2"
+          }
+        ],
+        "structured": {
+          "problem": "sample-v1 的原路径重复处理相同数据。",
+          "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+          "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+        },
+        "supplements": [],
+        "basis": "由原稿三项字段建立编辑副本，须对照来源审校。"
+      },
+      {
+        "decision": "keep",
+        "card_id": "sample-v2",
+        "work_id": "003",
+        "title_zh": "短讯也保留三个角色",
+        "presentation": "brief",
+        "source_links": [
+          {
+            "label": "合并改动",
+            "url": "https://example.invalid/sample-v2?a=1&b=2"
+          }
+        ],
+        "structured": {
+          "problem": "sample-v2 的原路径重复处理相同数据。",
+          "method": "复用已完成的分块；保留 <边界>、[条件] 与 *原文*。",
+          "effect_and_boundary": "仅有合成测试，未报告端到端延迟；不据此推断实际收益。"
+        },
+        "supplements": [],
+        "basis": "由原稿三项字段建立编辑副本，须对照来源审校。"
+      }
+    ]
+  }
+}
