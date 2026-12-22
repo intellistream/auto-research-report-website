@@ -72,7 +72,7 @@ def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(en
         assert all(m["body"] for m in page["messages"])
         # Includes body, metadata, terminal event, title and retry verification.
         # Re-checking every ancestor separately quickly exceeds this budget.
-        assert cost[0] < 50 * len(page["messages"])
+        assert cost[0] < 10 * len(page["messages"])
     app, _ = harness.app_for(env)
     with harness.OfflineClient(
         app, base_url=harness.ORIGIN, headers=harness.headers(env)
@@ -93,6 +93,35 @@ def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(en
         for turn in turns[5:]:
             message = checked[turn + ":assistant"]
             assert message["sourceRedacted"] and not message["body"] and not message["citations"]
+
+
+def test_turn_notices_are_bounded_independently_and_rechecked(env, runtime):
+    session, turns = recovery.many_turns(env, runtime, 4)
+    page, _ = runtime.history_candidate(OWNER, session)
+    with env.kb.transaction(OWNER) as db:
+        for turn, count in zip(turns, (1, 102, 101, 0)):
+            for number in reversed(range(count)):
+                file_id = f"{turn}-{number:03d}"
+                db.execute(
+                    "INSERT INTO note_sync_cursors VALUES(?,?,?)",
+                    (
+                        f"@local-files:deleted:{turn}:{file_id}",
+                        json.dumps(dict(fileId=file_id, sourceState="deleted")),
+                        env.clock(),
+                    ),
+                )
+        db.execute(
+            "INSERT INTO kb_tombstones VALUES('turn',?,1,1,?)",
+            ("turn:" + turns[0], env.clock()),
+        )
+    runtime.revalidate_session_detail(OWNER, page)
+    items = {item["turnId"]: item for item in page["turns"]}
+    assert not items[turns[0]]["retryable"]
+    assert items[turns[0]]["referencesUnavailable"]
+    for turn, count in zip(turns, (1, 100, 100, 0)):
+        assert [entry["fileId"] for entry in items[turn]["sourceNotices"]] == [
+            f"{turn}-{number:03d}" for number in range(count)
+        ]
 
 
 def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, monkeypatch):

@@ -31,6 +31,8 @@ def source_snapshot(db, journal):
             yield graph
         finally:
             graph.messages.clear()
+            graph.previous.clear()
+            graph.session = None
             graph.db = None
 
 
@@ -38,12 +40,26 @@ class SourceGraph:
     def __init__(self, db, journal):
         self.db = db
         self.journal = journal
+        self.session = None
+        self.changes = db.total_changes
+        self.previous = {}
         self.messages = MessageGraph(db, journal.kb_store._session)
 
     def closure(self, source_ids, *, excerpt=False):
         """Include identity-only provenance even before it has a kb_sources row."""
         db = self.db
-        pending, found = set(source_ids), set()
+        if db.total_changes != self.changes:
+            raise ValueError("source snapshot changed")
+        roots = frozenset(source_ids)
+        pending, found = set(roots), set()
+        # Adjacent answers often share all earlier evidence. If all earlier
+        # roots are present, their entire closure is still reachable in this
+        # snapshot. Keep only the last expansion for each projection. Never
+        # reuse policy, grant, expiry or control decisions.
+        prior = self.previous.get(excerpt)
+        if prior and prior[0] <= roots:
+            found.update(prior[1])
+            pending.difference_update(found)
         while pending:
             key = pending.pop()
             if not isinstance(key, str) or not key:
@@ -121,6 +137,8 @@ class SourceGraph:
                         (kind, identity),
                     )
                 )
+        if len(roots) > 1:
+            self.previous[excerpt] = roots, frozenset(found)
         return found
 
     def check(self, owner, source_ids, *, excerpt, retained_source_ids, session_id, control):
@@ -135,7 +153,11 @@ class SourceGraph:
         session = None
         settings = DEFAULT_SETTINGS.copy()
         if session_id is not None:
-            session = self.journal.kb_store._session(db, session_id, writable=False)
+            # Session membership is stable inside this private snapshot.
+            # Project policy and all external grants remain live checks.
+            if self.session is None or self.session["session_id"] != session_id:
+                self.session = self.journal.kb_store._session(db, session_id, writable=False)
+            session = self.session
             if control is not None and session["study_id"]:
                 saved = control.execute(
                     "SELECT * FROM wb_project_settings WHERE owner_user_id=? AND study_id=?",
@@ -146,11 +168,15 @@ class SourceGraph:
         archived_any = False
         for key in refs:
             kind, _, identity = key.partition(":")
-            source = (
-                self.messages.live(key)
-                if kind == "history"
-                else self.journal.kb_store._live_source(db, key)
-            )
+            history = kind == "history"
+            if history:
+                source = self.messages.live(key)
+                # The identity, parents, membership and tombstones were
+                # verified together. Only materialized rows carry policy.
+                if source is None:
+                    continue
+            else:
+                source = self.journal.kb_store._live_source(db, key)
             if kind not in {"memory", "note", "history"}:
                 if source is None:
                     raise ValueError("missing source")
@@ -171,7 +197,7 @@ class SourceGraph:
                 ):
                     raise ValueError("unavailable sealed publication")
             if (
-                not key.startswith("history:")
+                not history
                 and db.execute(
                     "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type=? AND source_id=?))",
                     (key, kind, identity),

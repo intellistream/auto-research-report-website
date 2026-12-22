@@ -32,6 +32,7 @@ from ..retrieval.tree_cache import KBTreeCache
 from .conversation_history import message_sources
 from .execution import execute_turn
 from .ledger import AgentLedgerManager
+from .message_page import TurnFacts
 from .reference_contract import ReferenceResolver, clean_string, public_url
 from .session_history import HistoryPage, check_messages, ledger_rows
 from .session_service import VISIBLE_SESSION, SessionService, closing_cold_records, session_payload
@@ -859,19 +860,13 @@ class AgentRuntimeService:
             except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
                 data = dict(meta={}, user=None)
         with self.kb_store.connection(owner) as db:
-            self._check_turn(owner, session, payload, row, data, db)
+            key = payload["turnId"]
+            facts = TurnFacts.read(db, [key])
+            self._check_turn(owner, session, payload, row, data, facts[key])
         self._recovery_session(owner, payload["sessionId"])
 
-    def _check_turn(self, owner, session, payload, row, data, db):
-        key = payload["turnId"]
-        prefix = "@local-files:deleted:" + key + ":"
-        payload["sourceNotices"] = [
-            json.loads(entry[0])
-            for entry in db.execute(
-                "SELECT cursor FROM note_sync_cursors WHERE source_app>=? AND source_app<? ORDER BY source_app LIMIT 100",
-                (prefix, prefix[:-1] + ";"),
-            )
-        ]
+    def _check_turn(self, owner, session, payload, row, data, facts):
+        payload["sourceNotices"] = facts.notices
         payload["requestedSkill"] = None
         meta = data["meta"] if type(data["meta"]) is dict else {}
         request = meta.get("request")
@@ -880,10 +875,7 @@ class AgentRuntimeService:
         )
         if not request_unavailable:
             payload["requestedSkill"] = requested_skill(request)
-        if db.execute(
-            "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
-            (payload["turnId"], "turn:" + payload["turnId"]),
-        ).fetchone():
+        if facts.blocked:
             payload.update(
                 references=[],
                 referencesUnavailable=True,
@@ -1839,13 +1831,14 @@ class AgentRuntimeService:
                 self, owner, session_id, turns, first=False, recheck=result["turns"]
             )
         ledger = ledger_rows(self, owner, session_id, ids)
+        facts = TurnFacts.read(db, ids)
         for payload in result["turns"]:
             key = payload["turnId"]
             if payload["sessionId"] != session_id or (
                 page.data[key].get("turn", {}).get("session_id") != session_id
             ):
                 raise fail("not_found")
-            self._check_turn(owner, session, payload, ledger[key], page.data[key], db)
+            self._check_turn(owner, session, payload, ledger[key], page.data[key], facts[key])
         check_messages(self, owner, session, result, page, private=db)
         if self._recovery_session(owner, session_id, private=db)["study_id"] != session["study_id"]:
             raise fail("state_conflict")

@@ -11,11 +11,11 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 
 from .conversation_history import message_sources
-from .history_links import index_cold_history_links, restore_links
-from .message_citations import message_citations
+from .history_links import citation_events, index_cold_history_links, restore_links
+from .message_page import MessagePage, current_messages
 from .session_service import session_payload
 from .source_graph import source_snapshot
-from .sse import REPLAY_SECONDS, AgentRuntimeError, fail, json_line, utc_iso
+from .sse import REPLAY_SECONDS, AgentRuntimeError, fail, utc_iso
 
 
 def ledger_rows(runtime, owner, session_id, ids):
@@ -176,17 +176,26 @@ class HistoryPage:
             runtime.control_store.connection() as control,
             source_snapshot(db, runtime.journal) as graph,
         ):
+            facts = MessagePage.read(db, ((m["turn_id"], m["message_id"]) for m in self.messages))
             for m in self.messages:
                 entry = self.data.get(m["turn_id"], {})
                 meta = entry.get("meta", {})
                 redacted = bool(m.get("source_redacted"))
+                sources = json.loads(m["source_refs_json"])
                 try:
-                    refs, _ = message_sources(
-                        runtime, owner, session_id, db, m, control=control, graph=graph
+                    message_sources(
+                        runtime,
+                        owner,
+                        session_id,
+                        db,
+                        m,
+                        control=control,
+                        graph=graph,
+                        page=facts,
+                        source_ids=sources,
                     )
-                    _, notice = message_citations(runtime, db, m, refs)
                 except AgentRuntimeError:
-                    redacted, notice = True, None
+                    redacted = True
                 answer = meta.get("answerKind")
                 item = dict(
                     messageId=m["message_id"],
@@ -194,9 +203,9 @@ class HistoryPage:
                     sessionId=session_id,
                     role=m["role"] if m["role"] != "tool" else "system",
                     body="" if redacted else m["body"],
-                    sourceRefs=[] if redacted else json.loads(m["source_refs_json"]),
+                    sourceRefs=[] if redacted else sources,
                     citations=[],
-                    citationNotice=None if redacted else notice,
+                    citationNotice=None,
                     createdAt=utc_iso(m["created_at"]),
                     sourceRedacted=redacted,
                     requestedSkill=requested_skill(meta.get("request"))
@@ -243,29 +252,31 @@ def check_messages(runtime, owner, session, result, page, *, private=None):
             )
         except AgentRuntimeError:
             result["title"] = ""
-        for message in result.get("messages", ()):
+        messages = result.get("messages", ())
+        if not messages:
+            return
+        facts = MessagePage.read(db, ((m["turnId"], m["messageId"]) for m in messages))
+        if archived:
+            events, archived_meta = page.links
+        else:
+            originals = current_messages(db, session_id, (m["messageId"] for m in messages))
+            events = citation_events(
+                db, {m["turnId"] for m in messages if m["role"] == "assistant" and m["turnId"]}
+            )
+        for message in messages:
             source = dict(
                 turn_id=message["turnId"],
                 message_id=message["messageId"],
-                source_refs_json=json_line(message["sourceRefs"]),
                 role=message["role"],
                 source_redacted=message["sourceRedacted"],
                 body=message["body"],
             )
             try:
-                message_sources(
-                    runtime, owner, session_id, db, source, control=control, graph=graph
-                )
-                current = (
-                    originals.get(message["messageId"])
-                    if archived
-                    else db.execute(
-                        "SELECT body,source_refs_json,turn_id FROM agent_messages WHERE message_id=? AND session_id=?",
-                        (message["messageId"], session_id),
-                    ).fetchone()
-                )
+                current = originals.get(message["messageId"])
                 if (
                     current is None
+                    or ("system" if current["role"] == "tool" else current["role"])
+                    != message["role"]
                     or current["body"] != message["body"]
                     or (current["turn_id"] or "") != message["turnId"]
                     or json.loads(current["source_refs_json"]) != message["sourceRefs"]
@@ -273,9 +284,36 @@ def check_messages(runtime, owner, session, result, page, *, private=None):
                     or message["sourceRedacted"]
                 ):
                     raise fail("stream_resume_unavailable")
+                allowed, _ = message_sources(
+                    runtime,
+                    owner,
+                    session_id,
+                    db,
+                    source,
+                    control=control,
+                    graph=graph,
+                    page=facts,
+                    source_ids=message["sourceRefs"],
+                )
+                turn_id = source["turn_id"]
+                meta = (
+                    json.loads(archived_meta.get(turn_id) or "{}")
+                    if archived
+                    else facts.metadata.get(turn_id, {})
+                )
+                message["citationNotice"] = None
+                message.pop("paragraphs", None)
                 message.update(
                     restore_links(
-                        runtime, owner, session, source, cold_index=page.links, connection=db
+                        runtime,
+                        owner,
+                        session,
+                        source,
+                        connection=db,
+                        meta=meta,
+                        events=events.get(turn_id, ()),
+                        authorized_sources=allowed,
+                        archived=archived,
                     )
                 )
             except AgentRuntimeError:
