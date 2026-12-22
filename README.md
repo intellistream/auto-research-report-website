@@ -177,8 +177,10 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 - `npm test` 运行脚本测试和前端单元测试。开发时用 `npm run test:unit -- src/pages/comment-reactions.test.tsx` 等命令单独检查相关文件。
 - CI 另外运行 `npm run test:workbench-fullstack`，使用安装了 `server[dev]` 的 Linux Python 环境。手动执行时通过 `RESEARCH_WORKBENCH_PYTHON` 指定解释器。
-- 只改 `src/` 下的 TypeScript、TSX 或 CSS 时，CI 跳过独立后端回归分组。后端测试直接读取的 `WorkbenchResearchMarkdown.tsx` 除外。仅涉及工作台专属模块和前端测试时，还会跳过历史归档重新发布演练。构建、真实接口联调、浏览器恢复检查、公开归档校验和后端安装检查继续执行。
-- 手动触发、无法确认变更范围或涉及构建配置时执行全部检查。
+- 常规 PR 和主分支推送并行运行三组检查，分别负责单元测试、浏览器验收、前后端联调与打包。发布仍须全部通过。手动导入日报时在同一个工作目录依次完成，确保验收和发布使用同一份数据。
+- 只改 `src/` 下的 TypeScript、TSX 或 CSS 时，跳过独立后端回归分组。仅涉及工作台专属模块和前端测试时，也跳过历史归档重新发布演练。
+- 只改日报、公开反馈快照或同时修改上述前端文件时，后端检查集中在检索、原文、笔记、缓存和同步。各路径都保留后端安装检查。
+- 修改后端测试直接读取的 `WorkbenchResearchMarkdown.tsx`、其他未列入范围的文件、手动触发或无法确认差异时，执行全部后端检查。四组并行运行，随后核对完整收集清单。
 
 常规构建还在仓库外校验私人工作台产物与回执，
 不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
