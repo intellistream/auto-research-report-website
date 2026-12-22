@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import httpx
@@ -61,7 +62,7 @@ def test_old_schema_app_refuses_before_auth_bootstrap_or_sqlite_changes(tmp_path
     data = tmp_path / "old"
     data.mkdir(mode=0o700)
     database = data / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript(
             "CREATE TABLE wb_research_meta(version INT);INSERT INTO wb_research_meta VALUES(2);CREATE TABLE wb_auth_members(user_id TEXT);INSERT INTO wb_auth_members VALUES('unchanged');"
         )

@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Event
 
 import pytest
@@ -647,7 +648,12 @@ def test_old_archive_backup_replay_revokes_before_purge_and_preserves_accounting
     backup = tmp_path / "isolated-backup"
     backup.mkdir(mode=0o700)
     database = backup / "website.sqlite3"
-    with sqlite3.connect(env.store.path) as source, sqlite3.connect(database) as target:
+    with (
+        closing(sqlite3.connect(env.store.path)) as source,
+        source,
+        closing(sqlite3.connect(database)) as target,
+        target,
+    ):
         source.backup(target)
     database.chmod(0o600)
     root = backup / "report-artifacts"

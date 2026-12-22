@@ -57,7 +57,7 @@ export default function WorkbenchReportOverview({ api, available, conversationId
         {loading && <LoadingSkeleton layout="inline" label="正在读取本人报告…" />}{error && <Notice error>{error}<button onClick={() => setTick(value => value + 1)}>重新读取报告总览</button></Notice>}
         {!loading && !error && !visible.length && <div className="wb-conversation-empty"><FileText size={26} aria-hidden="true" /><h3>暂无在线报告</h3><p>报告生成后会出现在这里。</p></div>}
         <ul className="wb-report-overview-list">{visible.map(job => {
-          const labels = qualityLabels({ ...job, reviewOutcome: job.quality?.reviewOutcome ?? job.reviewOutcome, synthesisOutcome: job.quality?.synthesisOutcome ?? job.synthesisOutcome });
+          const labels = qualityLabels(job);
           return <li key={job.id}><button className="wb-overview-report" aria-pressed={job.id === jobId} title={job.query} onClick={() => onOpen(job.conversationId || "", job.id)}><FileText size={19} aria-hidden="true" /><span className="wb-overview-report-text"><strong>{reportJobTitle(job)}</strong><span>{job.projectName || "不加入项目"} · {job.conversationName || "来源对话历史已清理"}</span><span>报告 #{job.number} · 文件已生成{labels.length > 0 && " · " + labels.join(" · ")}</span></span><time dateTime={job.completedAt ?? job.createdAt}>{listDateText(job.completedAt ?? job.createdAt)}</time></button>{job.conversationId && <button className="wb-overview-source" aria-label={"来源对话：" + job.conversationName + " · 报告 #" + job.number} onClick={() => onSource(job.conversationId!, job.id)}>来源对话</button>}</li>;
         })}</ul>
         {cursor && <button disabled={loading} onClick={() => void more()}>加载更多报告</button>}

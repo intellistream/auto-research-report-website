@@ -6,6 +6,7 @@ The fixture contains only controlled identities, cookies and invented content.
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ class LegacyIdentityProvider:
 
 
 def rows(database):
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         names = connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
         ).fetchall()
@@ -60,7 +61,7 @@ def rows(database):
 def legacy(tmp_path):
     metadata = json.loads((FIXTURES / "legacy-auth-v1.json").read_text())
     database = tmp_path / "old-workbench.sqlite3"
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.executescript((FIXTURES / "legacy-auth-v1.sql").read_text())
     clock = [metadata["controlled_now"]]
     config = AuthConfig(
@@ -139,7 +140,7 @@ def test_initialization_keeps_every_old_row_table_and_user_version(legacy):
     old_members = before.pop("wb_auth_members")
     after.pop("wb_auth_members")
     assert after == before
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         assert (
             connection.execute(
                 "SELECT user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at FROM wb_auth_members ORDER BY rowid"

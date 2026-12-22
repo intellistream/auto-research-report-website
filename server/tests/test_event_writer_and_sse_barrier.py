@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -366,7 +366,7 @@ def test_real_process_exit_during_batch_leaves_no_partial_rows(env):
     )
     assert result.returncode == 23, result.stderr.decode()
     assert rows(env) == []
-    with sqlite3.connect(env.path / "events.sqlite3") as db:
+    with closing(sqlite3.connect(env.path / "events.sqlite3")) as db, db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -379,7 +379,7 @@ def test_paid_callback_observes_durable_intent_on_independent_connection(env):
 
     def send(ack):
         assert not env.db.in_transaction
-        with sqlite3.connect(env.path / "events.sqlite3") as db:
+        with closing(sqlite3.connect(env.path / "events.sqlite3")) as db, db:
             assert db.execute("SELECT COUNT(*) FROM agent_turn_events").fetchone()[0] == 1
             record = json.loads(
                 db.execute("SELECT output_json FROM agent_tool_calls").fetchone()[0]
@@ -1236,7 +1236,7 @@ def test_v3_tls_is_thread_local_and_cleans_exception_exit(canonical_env):
 def test_v3_native_sqlite_lock_defers_timer_without_poison(canonical_env, monkeypatch):
     env = canonical_env
     allowed, entered, attempted, timer = start_contended_timer(env, monkeypatch)
-    with sqlite3.connect(env.writer._db_path, isolation_level=None) as native:
+    with closing(sqlite3.connect(env.writer._db_path, isolation_level=None)) as native, native:
         native.execute("PRAGMA busy_timeout=10000")
         native.execute("BEGIN IMMEDIATE")
         native.execute("UPDATE agent_sessions SET title='native caller'")
@@ -1288,7 +1288,7 @@ def test_v3_timer_retries_only_confirmed_busy_rollback(canonical_env, monkeypatc
     try:
         assert confirmed.wait(1)
         assert not env.writer._failed and len(env.writer._pending) == 1
-        with sqlite3.connect(env.writer._db_path) as db:
+        with closing(sqlite3.connect(env.writer._db_path)) as db, db:
             assert db.execute("SELECT seq FROM agent_turn_events").fetchall() == [(1,)]
     finally:
         resume.set()

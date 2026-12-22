@@ -8,6 +8,7 @@ import stat
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 
 import httpx
@@ -496,7 +497,7 @@ def test_database_guards_are_read_only_and_temp_file_is_cleaned_on_transaction_f
         root = tmp_path / kind
         root.mkdir(mode=0o700)
         database = root / "workbench.sqlite3"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.executescript(
                 "CREATE TABLE jobs(id TEXT);"
                 if kind == "legacy"
@@ -516,14 +517,14 @@ def test_database_guards_are_read_only_and_temp_file_is_cleaned_on_transaction_f
     with pytest.raises(RuntimeError):
         manage_local_admin(tmp_path / "new", "IntelliStream", password_out=output)
     assert not output.exists() and not list(tmp_path.glob(".local-admin-*.tmp"))
-    with sqlite3.connect(tmp_path / "new/workbench.sqlite3") as connection:
+    with closing(sqlite3.connect(tmp_path / "new/workbench.sqlite3")) as connection, connection:
         assert connection.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("versions", [[0], [-1], [4], [1, 2], []])
 def test_unknown_auth_versions_never_mutate_database(tmp_path, versions):
     database = tmp_path / "future.sqlite3"
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE wb_auth_schema(version INTEGER)")
         connection.executemany("INSERT INTO wb_auth_schema VALUES(?)", [(v,) for v in versions])
     before = database.read_bytes()
@@ -647,7 +648,10 @@ def test_password_output_is_synced_before_transaction_and_atomically_replaced(
     def replace_output(source, destination, **kwargs):
         assert kwargs["src_dir_fd"] == kwargs["dst_dir_fd"]
         assert events[-1] == "file"
-        with sqlite3.connect(tmp_path / "site/workbench.sqlite3") as connection:
+        with (
+            closing(sqlite3.connect(tmp_path / "site/workbench.sqlite3")) as connection,
+            connection,
+        ):
             assert (
                 connection.execute("SELECT count(*) FROM wb_auth_local_credentials").fetchone()[0]
                 == 1

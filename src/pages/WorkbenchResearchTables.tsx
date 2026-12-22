@@ -1,5 +1,5 @@
 import { identityText } from "./workbench-admin-model";
-import { dateText, listDateText, workbenchStageLabels } from "./workbench-ui";
+import { dateText, listDateText, stageLabel } from "./workbench-ui";
 import { deadlineReached } from "./workbench-retention";
 
 /** Display models, not wire DTOs; all names and inputs come from authorized catalog responses. */
@@ -17,7 +17,7 @@ const memberName = (row: { githubLogin?: string | null; username?: string; owner
 export function AllGenerationTable({ entries, available, onRecord }: { entries: AdminGenerationRow[]; available: boolean; onRecord: (id: string) => void }) {
   return <div className="wb-admin-scroll" role="region" aria-label="全部生成记录，可横向滚动" tabIndex={0}><table className="wb-admin-table wb-research-record-table" aria-label="全部生成记录"><thead><tr><th scope="col">成员</th><th scope="col">研究</th><th scope="col">生成编号</th><th scope="col">提问</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col">操作</th></tr></thead>
     <tbody>{entries.map(row=><tr key={row.id} data-testid={`admin-generation-${row.id}`}><td>{memberName(row)}</td><td>{row.studyName || "研究"}<small className="wb-member-id">{row.studyId}</small></td><th scope="row"><span>#{row.number}</span><small className="wb-member-id">{row.id}</small></th><td className="wb-record-query">{row.query}</td>
-      <td><span className={`wb-status wb-status-${row.status}`}>{statusLabels[row.status]}</span>{row.status === "running" && row.stage && <small className="wb-member-id">{workbenchStageLabels[row.stage] || "执行阶段未提供"}</small>}{row.status === "failed" && row.error && <small className="wb-member-id">{row.error}</small>}</td>
+      <td><span className={`wb-status wb-status-${row.status}`}>{statusLabels[row.status]}</span>{row.status === "running" && row.stage && <small className="wb-member-id">{stageLabel(row.stage) || "执行阶段未提供"}</small>}{row.status === "failed" && row.error && <small className="wb-member-id">{row.error}</small>}</td>
       <td><time dateTime={row.createdAt} title={dateText(row.createdAt)}>{listDateText(row.createdAt)}</time></td><td><button disabled={!available} onClick={()=>onRecord(row.id)}>查看详情</button></td></tr>)}</tbody>
   </table></div>;
 }

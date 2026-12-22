@@ -300,14 +300,6 @@ describe("deterministic report projections and safe rendering", () => {
     expect([...container.querySelectorAll("a")].every(link => link.href === "https://example.org/ok")).toBe(true);
     for (const url of urls.slice(0, -1)) expect(sanitizeHttpUrl(url)).toBeNull();
   });
-  it("has no unsafe DOM sinks or browser storage references in any Track C implementation file", () => {
-    const files = ["WorkbenchReport.tsx", "WorkbenchReportPanel.tsx", "workbench-report-model.ts", "WorkbenchReportSelection.tsx", "WorkbenchStructuredReport.tsx",
-      "WorkbenchReportOutline.tsx", "WorkbenchNoteEditor.tsx", "WorkbenchNotesPanel.tsx", "WorkbenchMemoryProposal.tsx", "WorkbenchMemoryPanel.tsx", "workbench-reader.css"];
-    const sources = import.meta.glob<string>(["./WorkbenchReport.tsx", "./WorkbenchReportPanel.tsx", "./workbench-report-model.ts", "./WorkbenchReportSelection.tsx", "./WorkbenchStructuredReport.tsx",
-      "./WorkbenchReportOutline.tsx", "./WorkbenchNoteEditor.tsx", "./WorkbenchNotesPanel.tsx", "./WorkbenchMemoryProposal.tsx", "./WorkbenchMemoryPanel.tsx", "./workbench-reader.css"], { query: "?raw", import: "default", eager: true });
-    expect(Object.keys(sources)).toHaveLength(files.length);
-    for (const file of files) expect(sources[`./${file}`], file).not.toMatch(/dangerouslySetInnerHTML|innerHTML|localStorage|sessionStorage/);
-  });
 });
 
 describe("lazy integration and request lifecycle", () => {

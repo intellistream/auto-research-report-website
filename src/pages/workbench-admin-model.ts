@@ -26,7 +26,9 @@ export const systemEvent = (event: AuditItem) => event.actorType === "system" ||
 export function auditActor(event: AuditItem) {
   return systemEvent(event) ? "系统" : event.actorType === "unknown" ? "未记录" : identityText(event.actorUserId ?? event.userId, event.actorGithubLogin, event.actorUsername);
 }
-export const auditAction = (event: AuditItem) => auditActions[event.action] ?? "未识别的操作";
+export const auditAction = (event: AuditItem) => Object.hasOwn(auditActions, event.action)
+  ? auditActions[event.action] : "未识别的操作";
+const rejected: Record<string, string> = { invalid_credentials: "用户名或密码错误", account_locked: "账号暂时锁定", username_taken: "用户名已被使用", rate_limited: "操作过于频繁", local_disabled: "本地账号已停用", admin_required: "需要管理员权限", member_not_allowed: "未开通", member_disabled: "账号已停用", oauth_failed: "登录未完成", github_unavailable: "登录服务不可用", failed: "失败", denied: "已拒绝" };
 export function auditResult(event: AuditItem) {
   // These events describe the worker outcome, not whether its audit INSERT succeeded.
   if (event.action === "job.fail") return "失败";
@@ -44,8 +46,8 @@ export function auditResult(event: AuditItem) {
     if (["logout", "logout_all"].includes(event.action)) return "已退出";
     return "已完成";
   }
-  const rejected: Record<string, string> = { invalid_credentials: "用户名或密码错误", account_locked: "账号暂时锁定", username_taken: "用户名已被使用", rate_limited: "操作过于频繁", local_disabled: "本地账号已停用", admin_required: "需要管理员权限", member_not_allowed: "未开通", member_disabled: "账号已停用", oauth_failed: "登录未完成", github_unavailable: "登录服务不可用", failed: "失败", denied: "已拒绝" };
-  return rejected[event.result ?? ""] ?? (event.result ? "结果未识别" : "未提供");
+  if (!event.result) return "未提供";
+  return Object.hasOwn(rejected, event.result) ? rejected[event.result] : "结果未识别";
 }
 export function auditTarget(event: AuditItem) {
   const targetId = event.targetUserId ?? (systemEvent(event) ? event.userId : undefined);
@@ -57,7 +59,7 @@ export function auditFilterValues(draft: typeof emptyAuditFilters): AuditFilters
   const dates = catalogFilters({ ...emptyResearchFilters, fromDay: draft.fromDay, untilDay: draft.untilDay }, "records");
   const actor = draft.actor.trim().replace(/^@/, ""), target = draft.target.trim().replace(/^@/, "");
   if ((actor && actor !== "系统" && !/^[a-zA-Z0-9._-]{1,80}$/.test(actor)) || (target && !/^[a-zA-Z0-9._-]{1,80}$/.test(target))) throw new Error("请输入有效的用户名或成员编号，执行人也可填系统。");
-  if (draft.action && draft.action !== "member" && !auditActions[draft.action]) throw new Error("请选择有效的操作类型。");
+  if (draft.action && draft.action !== "member" && !Object.hasOwn(auditActions, draft.action)) throw new Error("请选择有效的操作类型。");
   if (draft.result && !["success", "failed", "denied", "unchanged", "unknown"].includes(draft.result)) throw new Error("请选择有效的操作结果。");
   return { action: draft.action || undefined, actor: actor || undefined, target: target || undefined, result: draft.result as AuditFilters["result"] || undefined, from: dates.from, until: dates.until };
 }

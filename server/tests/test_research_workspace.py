@@ -2,7 +2,7 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 import pytest
 from test_research import env as source_env
@@ -72,7 +72,7 @@ def test_legacy_reports_are_virtual_conversation_without_rewriting_id_or_questio
     assert item["id"] == "legacy-" + project["id"] and item["projectId"] == project["id"]
     assert item["name"] == "历史报告" and item["legacy"]
     assert env.store.get_conversation_job("A", item["id"], old["id"])["query"] == old["query"]
-    with sqlite3.connect(env.store.path) as conn:
+    with closing(sqlite3.connect(env.store.path)) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM wb_research_conversation_jobs").fetchone()[0] == 0
 
 
@@ -263,10 +263,20 @@ def test_http_routes_apply_csrf_owner_and_body_validation(env):
 def test_deleted_conversation_does_not_return_after_restoring_an_older_database(env, tmp_path):
     item = conversation(env, name="删除后不恢复的私人标题")
     old = tmp_path / "before-delete.sqlite3"
-    with sqlite3.connect(env.store.path) as source, sqlite3.connect(old) as target:
+    with (
+        closing(sqlite3.connect(env.store.path)) as source,
+        source,
+        closing(sqlite3.connect(old)) as target,
+        target,
+    ):
         source.backup(target)
     env.store.delete_conversation("A", item["id"])
-    with sqlite3.connect(old) as source, sqlite3.connect(env.store.path) as target:
+    with (
+        closing(sqlite3.connect(old)) as source,
+        source,
+        closing(sqlite3.connect(env.store.path)) as target,
+        target,
+    ):
         source.backup(target)
     reopened = ResearchStore(
         env.store.path,
