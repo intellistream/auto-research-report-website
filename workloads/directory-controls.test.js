@@ -151,6 +151,7 @@ it("remembers switch-specific ports, keeps diagnostic mode and invalidates a sta
   const draw=(mod,arm,goal="success:100")=>{
     root.replaceChildren();
     launch(root,{steps:[{arm,mod}],recipe:{pool:"A+B",max_new_tokens:1,mix:{options:{B:{max_new_tokens:2}}}}},goal);
+    root.querySelector('[data-mode="existing"]').click();
     return root.querySelector("form");
   };
   const first=draw("a","on");

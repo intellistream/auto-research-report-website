@@ -1,7 +1,7 @@
 import serverText from "./workload_mcp.py?raw";
 import {download,esc,copyButton} from "./shared.js";
 
-const revision="23033ec40f18be2337c7dfe8e7229a0a26b6162f";
+const revision="617c4042c761599d6c7a297a069a949ae17f909f";
 export const publicScript="https://raw.githubusercontent.com/intellistream/auto-research-report-website/"+revision+"/workloads/workload_mcp.py";
 const scriptPin="8cb0c099282f96e10521a2682106150e489c7dc0857586047e2116cbae175772";
 const textBytes=s=>new TextEncoder().encode(s);
@@ -92,7 +92,7 @@ export function setup(root){
   root.innerHTML='<h2>把负载工作台接入智能体</h2>'+
     '<p>将公开目录添加到常用的 AI 助手，支持 15 组、89 个研究方向，提供检索、MOD 双向查询和命令生成。无需私有仓库账号、API 密钥或推理服务器。</p>'+
     '<div class="client-set" role="group" aria-label="选择智能体">'+Object.entries(clients).map(([k,[title]])=>'<button type="button" class="minor" data-client="'+k+'">'+title+'</button>').join("")+'</div>'+
-    '<select id="edition" hidden><option value="local" selected>公开只读</option></select>'+
+    '<label class="mcp-mode">启动方式<select id="edition"><option value="public">自动获取固定版本</option><option value="local">使用已下载的脚本</option></select></label>'+
     '<label class="script-path" hidden><span></span><input type="text" maxlength="500" autocomplete="off"></label>'+
     '<div class="mcp-action" aria-live="polite"></div>'+
     '<p class="mcp-deps"></p>'+
@@ -114,8 +114,11 @@ export function setup(root){
       preinstalled?"客户端在本机启动现有工作台。请先确认该 Python 能运行工作台的 MCP 模块。":
       "先在智能体所在电脑安装 uv。"+(mode.value==="public"?"启动时读取固定公开脚本。无法访问 GitHub 时，请下载下方文件，切换到“已保存到本机”。":"脚本已含公开目录。")+"首次运行需要安装 Python 依赖。";
     box.replaceChildren();
+    const title=document.createElement("h3");
+    title.textContent=label+" · "+(mode.value==="local"?"本地脚本":"安装与配置");
+    box.append(title);
     let plan;
-    try{plan=installPlan(client,mode.value,field.value);}catch(e){box.textContent=e.message;return;}
+    try{plan=installPlan(client,mode.value,field.value);}catch(e){box.append(e.message);return;}
     const {cli,link,config,server}=plan;
     const controls=document.createElement("div");controls.className="site-line";box.append(controls);
     function action(text,handler){

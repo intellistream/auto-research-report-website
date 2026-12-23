@@ -382,6 +382,9 @@ async function checkWorkloadNavigation(browser, base) {
   await panel.locator("details.experiment-steps").evaluate(node => { node.open = true; });
   await panel.locator(".ex-mod").selectOption("pyramidkv-ascend-migration");
   const execution = panel.locator(".web-run");
+  assert.equal(await execution.locator('[name=path]').count(), 1);
+  assert.match(await execution.textContent(), /同机按顺序/);
+  await execution.getByRole("button",{name:"使用已有服务"}).click();
   assert.match(await execution.textContent(), /pyramidkv-ascend-migration 关闭端口/);
   assert.match(await execution.textContent(), /pyramidkv-ascend-migration 开启端口/);
   assert.equal(await execution.locator('input[name^="port"]').count(), 2);
@@ -428,6 +431,20 @@ async function checkWorkloadNavigation(browser, base) {
   await profile.locator("p").filter({ hasText: "PyramidKV 缓存压缩" }).getByRole("button", { name: "选入实验" }).click();
   assert.equal(await page.locator(".ex-mod").inputValue(), "pyramidkv-ascend-migration");
   await checkPairEnvironment(page, base);
+  await page.goto(base+"/workloads/guide");
+  const clients=page.locator(".guide-page [data-client]");
+  await clients.first().waitFor();
+  assert.equal(await clients.count(),7);
+  for (const client of await clients.all()){
+    await client.click();
+    assert.equal(await client.getAttribute("aria-pressed"),"true");
+    assert.ok((await page.locator(".guide-page .mcp-action h3").first().textContent()).includes(await client.innerText()));
+    assert.ok(await page.locator(".guide-page .mcp-action pre").count());
+  }
+  assert.equal(await page.locator(".guide-page .return-help").count(),0);
+  await page.goto(base+"/workloads/runs");
+  await page.locator(".return-help > summary").click();
+  await page.locator(".return-help h2").waitFor();
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -543,6 +560,14 @@ async function checkReturnedRecords(browser, base) {
     await page.locator(".portal-output .private-profile table").waitFor();
     assert.equal(build.preview, true);
     const run = page.locator(".portal-output .web-run");
+    await run.locator('[name=path]').fill("/models/private-local");
+    await run.locator('button[type=submit]').click();
+    await run.locator(".run-copy").waitFor();
+    assert.equal(build.managed, true);
+    assert.ok(!JSON.stringify(build).includes("private-local"));
+    assert.equal(build.model,"studio-local");
+    await run.getByRole("button",{name:"使用已有服务"}).click();
+    assert.equal(await run.locator(".run-copy").count(),0);
     await run.locator('[name=model]').fill("example");
     await run.locator('button[type=submit]').click();
     await run.locator(".run-copy").waitFor();

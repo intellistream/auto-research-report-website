@@ -11,7 +11,7 @@ export const sections = [
   { key: "recipe", title: "构造负载", icon: Box, group: "实验" },
   { key: "report", title: "分析流量", icon: Activity },
   { key: "runs", title: "实验记录", icon: Columns2 },
-  { key: "guide", title: "实验与 MCP", icon: BookOpen },
+  { key: "guide", title: "MCP 接入", icon: BookOpen },
 ];
 
 export function workspacePath(route = "") {

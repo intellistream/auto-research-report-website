@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from .build_provenance import read_build_commit
 
-RESEARCH = "e92c0574cfeb36d444a9c359e9b3a6efcb8ba683"
+RESEARCH = "4f3dbe5071343338e1b1307dbf7719d6ce5c9c51"
 SOURCES = ["GSM8K", "MBPP", "BIGCODEBENCH"]
 
 
