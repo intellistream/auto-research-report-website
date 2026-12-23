@@ -113,7 +113,7 @@ export function parseProgram(source: string) {
     const atlas = [...tools, "engine", "workloads", "instanceFinder", "expertPairs",
       "hybridPairs", "focusRestoredPair", "factorGuide", "factorViews", "directionIndex",
       "figures", "datasetCharts", "directPackage", "factorExplorer", "factorObservations",
-      "kvStudy", "lengthPair", "modEffects", "modRoutes", "atlasLibrary", "publicLimits",
+      "pyramidScreen", "kvStudy", "lengthPair", "modEffects", "modRoutes", "atlasLibrary", "publicLimits",
       "screen", "serviceStudies", "sessionObs", "topicHistory", "topics"];
     const include = new Set([...essential, ...(name === "growth" ? growth : name === "atlas" ? atlas : tools)]);
     const selected = name === "legacy" ? modules : modules.filter(item => item.names.some(key => include.has(key)));

@@ -108,7 +108,8 @@ export function traffic(root){
   let revision=0;
   const stop=collect($(".collect"),text=>{clear();show(text);});
   function clear(){stop();revision++;previous=null;forgetTrace();out.replaceChildren();paste.value="";file.value="";}
-  function show(text,example=false){
+  async function show(text,example=false){
+    const version=revision;
     try{
       const trace=readTrace(text),{data,events,layer}=trace;
       const series=new Map(),get=key=>data.map(row=>row[key]).filter(Number.isFinite);
@@ -152,7 +153,23 @@ export function traffic(root){
         (failed||ended.length&&ended.length<data.length?'<p>'+failed+' 条未成功，'+(data.length-ended.length)+' 条未记录终态或尚未结束。</p>':'');
       $("#clear-trace").onclick=clear;
       const blocker=events||layer===2||layer===1?"存在调用关系或网关事件":textReplayBlocker(data);
-      const mix=!blocker&&complete&&suggestMix(data,workspace.studioSnapshot.length_pair.sources);
+      let pools=workspace.studioSnapshot.length_pair.sources;
+      const hosted=!example&&!blocker&&complete&&location.origin==="https://workbench.sage.org.ai";
+      if(hosted){
+        // Fetch only site capabilities. No trace or chosen field goes into this request.
+        try {
+          const res=await fetch("/api/workloads/v1/sources",{cache:"no-store",credentials:"same-origin",redirect:"error",signal:AbortSignal.timeout(6000)});
+          if(!res.ok)throw Error();
+          const {sources}=await res.json();
+          pools=Object.fromEntries(Object.entries(pools).filter(([id])=>sources.includes(id)));
+        }catch{
+          if(version!==revision||!out.isConnected)return;
+          out.insertAdjacentHTML("beforeend","<p>分析已完成。暂时无法读取站点可用的材料，请登录后重试。</p>");
+          return;
+        }
+        if(version!==revision||!out.isConnected)return;
+      }
+      const mix=!blocker&&complete&&suggestMix(data,pools);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
         const timeline=timed===data.length?alignment(data,mix.selected):null;
@@ -170,6 +187,8 @@ export function traffic(root){
           card.querySelector(".site-line").append(save);
         }
         out.append(card);
+      }else if(hosted){
+        out.insertAdjacentHTML("beforeend","<p>已开放的数据中没有足够的匹配样本，无法按本批长度和数量构造。原始请求未上传。</p>");
       }else if(blocker){
         const p=document.createElement("p");
         p.textContent=blocker+"，不能按独立文本复现。仍可查看本批统计，请按原任务类型设计对照。";

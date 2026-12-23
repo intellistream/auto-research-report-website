@@ -19,6 +19,12 @@ export function selectionQuestion(text: string) {
 export interface AgentSelectionDraft {
   id: string; reference: StructuredReferenceChip; quote: string; question?: ReturnType<typeof selectionQuestion>;
 }
+// Excerpts belong to this open panel only. Keep them out of reference payloads
+// and match the exact selection when the server returns a fresh message object.
+export const SelectionExcerpts = createContext<ReadonlyMap<string, string> | undefined>(undefined);
+export function selectionKey({ id, dailyReportId, anchor }: StructuredReferenceChip) {
+  return JSON.stringify([id, dailyReportId, anchor]);
+}
 export interface AgentSelectionBridge {
   openSelection: (reference: StructuredReferenceChip, quote: string, question?: string) => boolean;
 }

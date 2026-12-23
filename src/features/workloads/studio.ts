@@ -9,7 +9,7 @@ import { connectDirectoryControls } from "../../../workloads/directory-controls.
 import { workspacePath } from "./navigation";
 import { readerLink } from "../reader/links";
 
-type Navigate = (path: string, replace?: boolean) => void;
+type Navigate = (path: string, replace?: boolean, reloadSeries?: boolean) => void;
 
 // Only the scientific views use the upstream DOM renderers. They get a private
 // event target, ID space and CSS scope. React Router owns the real location.
@@ -96,7 +96,7 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
     // load it before drawing, including changes made by the category menu.
     const factor = body.querySelector<HTMLSelectElement>("#fx-factor");
     if (factor) {
-      const select = () => history.replaceState(null, "", "#library/" + factor.value);
+      const select = () => navigate?.(workspacePath("library/" + factor.value), true, true);
       factor.onchange = select;
       const compare = body.querySelector<HTMLButtonElement>("#fx-compare");
       if (compare) compare.onclick = select;

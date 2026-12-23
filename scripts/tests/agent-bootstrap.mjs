@@ -96,7 +96,10 @@ export async function checkAgentStartup(browser, base) {
   await page.locator(".wb-agent-sidebar-footer button").click();
   await page.locator(".wb-agent-memory-drawer .page-recovery").waitFor();
   assert.equal(await draft.inputValue(), "留在输入框的草稿");
+  const beforeSelection = reads;
   await checkReaderNotes(page, base);
+  await checkSelectionPanel(page, base);
+  assert.equal(reads, beforeSelection, "a floating question must not fetch unrelated conversations");
   gate = new Promise(resolve => { release = resolve; });
   requests.length = 0;
   const preview = page.waitForResponse(response => messages(new URL(response.url())));
@@ -189,4 +192,41 @@ async function checkReaderNotes(page, base) {
     await drawer.waitFor({ state: "hidden" });
     assert(await tab.evaluate(element => document.activeElement === element));
   }
+}
+
+
+// Open the lazy workspace from a cold report, where its styles load after the
+// floating host. jsdom cannot detect a sidebar taking a second row in the grid.
+async function checkSelectionPanel(page, base) {
+  const viewport = page.viewportSize();
+  await page.goto(base + "/reports/latest", { waitUntil: "networkidle" });
+  const paragraph = page.locator(".reader-article [data-report-pointer]:visible").filter({ hasText: /\S/ }).first();
+  await paragraph.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+  });
+  await page.getByRole("button", { name: "问 AI", exact: true }).click();
+  await page.getByRole("button", { name: "放入AI助手" }).click();
+  const panel = page.getByRole("dialog", { name: "小马 AI 检索" });
+  const editor = panel.getByRole("textbox", { name: "消息" });
+  await panel.locator('[data-kind="public_selection"]').waitFor();
+  await editor.fill("解释选文");
+  assert.equal(await panel.locator(".wb-agent-sidebar, .wb-agent-drawer-toggle, .wb-agent-reader").count(), 0);
+  for (const size of [viewport, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const bounds = await panel.boundingBox();
+    const history = await panel.locator(".wb-message-history").boundingBox();
+    const input = await editor.boundingBox();
+    assert(history.height >= bounds.height / 2, "at least half the panel should be available for messages");
+    assert(history.y + history.height <= input.y && input.y + input.height <= bounds.y + bounds.height);
+    assert.equal(await editor.inputValue(), "解释选文");
+    assert(await panel.getByRole("link", { name: "打开研究助手" }).isVisible());
+  }
+  await editor.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await page.setViewportSize(viewport);
 }

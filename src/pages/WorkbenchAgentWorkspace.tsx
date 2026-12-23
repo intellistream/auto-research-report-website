@@ -40,7 +40,7 @@ import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } f
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
 import WorkbenchAgentConversation, { prepareConversation } from "./WorkbenchAgentConversation";
-import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
+import WorkbenchAgentComposer, { SelectionSuggestions } from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
@@ -77,8 +77,8 @@ export default function WorkbenchAgentWorkspace(props: WorkbenchAgentWorkspacePr
 }
 function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { api, session } = props;
-  const sidebarId = props.floating ? "wb-floating-agent-sidebar" : "wb-agent-sidebar";
-  const readerId = props.floating ? "wb-floating-agent-reader" : "wb-agent-reader";
+  const sidebarId = "wb-agent-sidebar";
+  const readerId = "wb-agent-reader";
   const [state, reactDispatch] = useReducer(agentWorkspaceReducer, undefined, createInitialAgentWorkspaceState);
   const current = useRef(state), propsRef = useRef(props); current.current = state; propsRef.current = props;
   const alive = useRef(true), cleared = useRef(false), generation = useRef(0), contextEpoch = useRef(0);
@@ -521,8 +521,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (current.current.activeSessionId === id && current.current.activeProjectId !== detail.studyId) return;
     if (current.current.quarantinedSessions.has(id)) dispatch({ type: "VERIFY_SESSION", sessionId: id });
   }, [dispatch]);
+  // Ordinary floating questions have no project navigator. Only request the
+  // index if an explicit action needs a project picker or source titles.
+  const needsIndex = !props.floating || !!dialogs.filesMode || !!movingSession || state.memoryDrawerOpen
+    || (dialogs.sourcesOpen && !!state.activeProjectId)
+    || !!state.localDraftResearchCard || state.researchCards.some(card => card.status === "pending_confirmation");
   const loadIndex = useCallback(async (checkProject: string | null = null) => {
-    if (cleared.current) return;
+    if (cleared.current || !needsIndex) return;
     if (indexFlight.current?.version === readVersions.current.index) return indexFlight.current.promise;
     const version = ++readVersions.current.index, epoch = generation.current;
     const additions = new Map<string, AgentSession>(), controller = new AbortController();
@@ -652,14 +657,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     });
     indexFlight.current = { version, promise, controller, additions };
     return promise;
-  }, [api, agentApi, request, dispatch, showReadError, finishSessionCheck, sessionGone]);
+  }, [api, agentApi, request, dispatch, showReadError, finishSessionCheck, sessionGone, needsIndex]);
   const readCards = useCallback(async (id: string, signal?: AbortSignal) => {
     const version = ++readVersions.current.cardList, mutation = readVersions.current.cards;
     const result = await request(next => agentApi.listSessionResearchCards(id, next), signal);
     return version === readVersions.current.cardList && mutation === readVersions.current.cards
       ? { ...result, cards: result.cards.filter(card => !supersededCards.current.has(card.callId)) } : undefined;
   }, [agentApi, request]);
-  useEffect(() => { if (props.available && !cleared.current) { if (!indexReady.current) void loadIndex(); void loadUsage(); } }, [props.available, loadIndex, loadUsage]);
+  useEffect(() => { if (props.available && !indexReady.current) void loadIndex(); }, [props.available, loadIndex]);
+  useEffect(() => { if (props.available && !cleared.current) void loadUsage(); }, [props.available, loadUsage]);
 
   const pagination = useWorkspacePages(state, current, dispatch, agentApi, props.available,
     readVersions.current.index, props.sessionValidation?.loginGeneration, request);
@@ -2087,7 +2093,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           references: upsertReference(current.current.composer.references, draft.reference) } } });
       } else dispatch({ type: "ADD_REFERENCE", reference: { ...draft.reference } });
       appliedSelection.current = draft.id;
-      setComposerNotice(awaitingTurn ? "已放入选文，核实原请求后可继续编辑。" : "已放入选文，请输入问题后发送。");
+      setComposerNotice(awaitingTurn ? "已放入选文，核实原请求后可继续编辑。" : props.floating ? "" : "已放入选文，请输入问题后发送。");
       focusComposer();
       return;
     }
@@ -2120,6 +2126,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   const composerTurnId = isTurnStreaming(state.activeTurn) ? state.activeTurn?.turnId
     : state.sessionDetail?.turns?.find(turn => turn.state === "prepared" || turn.state === "running")?.turnId;
+  const showOverview = !props.floating && params.overview && !overviewDismissed;
   const readerOpen = !props.floating && (state.reader.open || defaultReaderOpen);
   const readerDrawer = readerOpen && viewportWidth < 1280;
   useDrawerFocus(layout, state, readerDrawer, cleared, dispatch, closeReader);
@@ -2129,9 +2136,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (state.reader.jobId) openReport(state.reader.jobId, state.reader.sectionId);
     else dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
   }
-  const mobileTabs = <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
+  const mobileTabs = !props.floating && <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
     <button aria-pressed={!readerOpen && !state.drawerOpen} onClick={closeReader}>对话</button>
-    {!props.floating && <button aria-pressed={readerOpen} onClick={showReader}>阅读</button>}
+    <button aria-pressed={readerOpen} onClick={showReader}>阅读</button>
     <button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目</button>
   </div>;
   const foreignProject = foreignPendingProject();
@@ -2218,15 +2225,24 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "READER", patch: { jobId: undefined, job: undefined, error: undefined, open: true, fullscreen: false } });
     props.onNavigate(pathForReader({}, true));
   };
+  const openSources = () => { if (propsRef.current.available) setSourcesOpen(true); };
   const selectionPreviewSlot = selectionPreviewFor(props, state);
   const draft = props.initialSelection;
   const selectionLength = props.floating && props.available && draft?.reference.kind === "public_selection"
     && state.composer.references.some(ref => ref.id === draft.reference.id)
     ? Array.from(draft.quote).length : undefined;
+  const suggestions = selectionLength && !state.composer.text && !state.composer.selectedSkill
+    ? <SelectionSuggestions disabled={!canEditComposer() || !!composerTurnId} onChoose={text => {
+      if (!canEditComposer() || current.current.composer.text) return;
+      setComposerNotice("");
+      dispatch({ type: "COMPOSER", patch: { text } });
+      textareaRef.current?.focus();
+    }} /> : null;
   const fileProps = { dialogs, state, localFiles, localFilesApi, dispatch: dispatchFileDraft, setComposerNotice, prefillDisabled };
   return <section className={`wb-agent-workspace${state.drawerOpen ? " wb-agent-drawer-open" : ""}`} aria-label="个人 Agent 研究工作区"
     style={{ ...sidebarWidth.style, ...readerWidth.style }} data-reader-open={readerOpen} data-reader-fullscreen={state.reader.fullscreen} data-sidebar-collapsed={sidebarCollapsed && !state.drawerOpen}
     data-mobile-pane={state.reader.mobilePane} data-memory-open={state.memoryDrawerOpen}>
+    {!props.floating && <>
     <button className="wb-agent-drawer-backdrop" hidden={!state.drawerOpen} tabIndex={-1} aria-label="关闭项目抽屉" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     <aside id={sidebarId} ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
       <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
@@ -2264,21 +2280,22 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>
     <WorkbenchWorkspaceResize width={sidebarWidth.width} onChange={sidebarWidth.change} label="调整左侧栏宽度" min={184} max={360} edge="left" unit="px" ariaControls={sidebarId} />
+    </>}
     <div className="wb-agent-split" ref={splitRef} inert={state.drawerOpen || state.memoryDrawerOpen}>
       <main className="wb-agent-main" inert={readerDrawer}>{mobileTabs}
         {moveNotice && <p className="wb-agent-meta" role="status">{moveNotice}</p>}
         {Object.entries(confirmedSupersedes).filter(([, sessionId]) => sessionId === state.activeSessionId).map(([callId]) =>
           <p role="alert" key={callId}>原研究草案已确认执行，已保留原任务进度卡；请勿重复确认新草案以免二次扣费。草案：{callId}</p>)}
         {params.invalid && <p role="alert">链接包含无效参数，已忽略不安全的坐标。</p>}
-        {params.overview && !overviewDismissed && <><button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目与对话</button>
+        {showOverview && <><button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目与对话</button>
           <WorkbenchReportOverview api={readerApi} available={props.available} revision={revision} deletedReports={props.deletedReports}
             onOpen={(_conversation, jobId) => openReport(jobId)} onClose={closeReader} onSource={(conversation, job) => props.onNavigate(researchPath(new URLSearchParams({ conversation, ...(job ? { job } : {}) }).toString()))} onArchives={props.onArchives} /></>}
-        <WorkbenchAgentConversation researchTurns={nature.researchTurns} state={state} hidden={params.overview && !overviewDismissed} memberRole={session.member.role} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
+        <WorkbenchAgentConversation researchTurns={nature.researchTurns} state={state} hidden={showOverview} memberRole={session.member.role} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
           sourcesDisabled={!props.available}
-          hideReaderToggle={props.floating} sidebarId={sidebarId} readerId={readerId}
+          floating={props.floating} sidebarId={sidebarId} readerId={readerId}
           onOpenLocalFile={openLocalFile}
-          knowledgeCount={[projectSettings.use_reports, projectSettings.use_notes, projectSettings.use_public_daily, projectSettings.use_global_memory].filter(Boolean).length} onAvailableSources={() => { if (propsRef.current.available) setSourcesOpen(true); }} onRenameTitle={title => state.activeSessionId ? renameSession(state.activeSessionId, title) : Promise.resolve()}
-          examples={props.floating ? null : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
+          knowledgeCount={[projectSettings.use_reports, projectSettings.use_notes, projectSettings.use_public_daily, projectSettings.use_global_memory].filter(Boolean).length} onAvailableSources={openSources} onRenameTitle={title => state.activeSessionId ? renameSession(state.activeSessionId, title) : Promise.resolve()}
+          examples={props.floating ? suggestions : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
             projectName={state.activeProjectId ? state.projects.find(project => project.id === state.activeProjectId)?.name || state.activeProjectId : undefined}
             reports={exampleReports} draft={state.composer} disabled={prefillDisabled}
             status={state.projectsError || state.settingsError || state.reader.projectJobsStatus === "error" ? "error"
@@ -2292,7 +2309,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
                 (sidebar?.querySelector<HTMLElement>(".wb-agent-project-link") || sidebar?.querySelector<HTMLElement>('[aria-label="新建项目"]'))?.focus();
               });
             }}
-          onSources={() => { if (propsRef.current.available) setSourcesOpen(true); }} onRetry={() => setRevision(value => value + 1)}
+          onSources={openSources} onRetry={() => setRevision(value => value + 1)}
             onDraft={draft => { if (contextCurrent() && canPrefill()) { dispatch({ type: "COMPOSER", patch: draft }); focusComposer(); } }} />}
           onOpenReport={openReport} readerOpen={readerOpen} onToggleReader={readerOpen ? closeReader : showReader}
           onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })}
@@ -2308,7 +2325,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onPrepareResearch={(draft, card) => void prepareResearch(draft, card)} onConfirmResearch={(card, draft) => void confirmResearch(card, draft)} onRejectResearch={card => void rejectResearch(card)} onRefreshResearch={id => void refreshResearch(id)}
           onStartResearch={(draft, card) => void startResearch(draft, card)}
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
-        <div hidden={params.overview && !overviewDismissed} className="wb-agent-composer-slot">{selectionPreviewSlot}
+        <div hidden={showOverview} className="wb-agent-composer-slot">{selectionPreviewSlot}
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}
             {nature.notice ? <p role="alert">{nature.notice}</p> : !state.activeProjectId && !props.floating &&
               natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
@@ -2328,6 +2345,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer()}
           textDisabled={!props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
+          floatingMode={props.floating ? state.sessionDetail?.messages.length ? "followUp" : "welcome" : undefined}
+          onAvailableSources={props.floating ? openSources : undefined} sourcesDisabled={!props.available}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(fileReference)}
           streaming={!!composerTurnId} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onTextInput={editText}
@@ -2336,6 +2355,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
           }} onAddReference={reference => { if (!canEditComposer()) return; if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn(isTurnStreaming(state.activeTurn) ? undefined : composerTurnId)} /></div></div>
       </main>
+      {!props.floating && <>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div><header className="wb-agent-reader-heading" hidden={!!state.reader.jobId && nature.panelProps.activeTab === "当前成果" && (nature.panelProps.reportFocused || !nature.panelProps.data?.runIds.length)}><h2><FileText size={17} aria-hidden="true" />{nature.panelProps.activeTab === "当前成果" && nature.panelProps.reportFocused ? "项目报告" : "研究成果"}</h2><div className="wb-agent-actions">
         {!readerDrawer && !state.reader.fullscreen && <button type="button" className="wb-reader-preset"
@@ -2349,15 +2369,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           reports={{ api: readerApi, projectId: state.activeProjectId, jobs: slotProps.jobs, status: state.reader.projectJobsStatus,
             onRetry: refreshProjectJobs, available: props.available, onOpen: openReport, onDeleted: props.onReportDeleted }} />
       </section>
+      </>}
     </div>
-    <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />
+    {!props.floating && <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />}
     <button ref={memoryBackdropRef} className="wb-agent-memory-backdrop" hidden={!state.memoryDrawerOpen} tabIndex={-1} aria-label="关闭记忆抽屉" onClick={memoryPanelProps.onClose} />
     <div className="wb-agent-memory-drawer" ref={memoryDrawerRef} hidden={!state.memoryDrawerOpen} tabIndex={-1}>
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>
     {movingSession && <WorkbenchSessionProjectDialog pagination={pagination} title={movingSession.title} projects={state.projects} currentProjectId={state.sessionDetail?.sessionId === movingSession.sessionId ? state.sessionDetail.studyId : movingSession.studyId}
       onMove={(projectId, newProjectName) => moveSession(movingSession, projectId, newProjectName)} onClose={() => setMovingSession(null)} />}
-    <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings, setMovingSession }}
+    <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings }} setMovingSession={props.floating ? undefined : setMovingSession}
       available={props.available} disabled={busy || uncertain} />
     <WorkbenchFileDialogs {...fileProps} {...{ rawNotesApi, canWrite, focusComposer }} floating={props.floating}
       onNotesChanged={() => { if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId); }} />

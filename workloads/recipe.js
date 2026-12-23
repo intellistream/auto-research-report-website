@@ -282,7 +282,7 @@ export function build(root,selected,quick){
     for(const row of rows()){
       row.querySelector("button").hidden=single;
       const weight=row.querySelector(".weight");
-      weight.hidden=unit.value==="equal";weight.querySelector("input").disabled=weight.hidden;
+      weight.hidden=unit.value==="equal";weight.querySelector("input").disabled=!!trace||weight.hidden;
       weight.firstChild.textContent=unit.value==="percent"?"占比（%）":"请求条数";
     }
     const summary=$(".summary"), send=$('[type="submit"]');send.disabled=true;

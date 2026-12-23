@@ -154,6 +154,11 @@ def attach_launch(router, config, writer):
                     else "网站构造或独立回读未通过，请检查数据范围和服务配置。未发起推理。"
                 }
 
+    @router.get("/sources")
+    def available(member=Depends(writer)):
+        ids = os.getenv("STUDIO_WEB_PUBLIC_SOURCES", "").split(",")
+        return JSONResponse({"sources": [key for key in ids if key]}, headers=PRIVATE)
+
     @router.post("/build")
     async def start(request: Request, member=Depends(writer)):
         if (
