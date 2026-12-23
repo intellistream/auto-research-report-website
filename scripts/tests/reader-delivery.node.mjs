@@ -12,13 +12,14 @@ import { sealBuild } from "../build-workbench.mjs";
 import { checkAgentStartup } from "./agent-bootstrap.mjs";
 import { checkSessionHandoff } from "./session-handoff.mjs";
 
-async function fixture() {
-  if (process.env.WORKBENCH_OUT) return process.env.WORKBENCH_OUT;
-  const root = await mkdtemp(join(tmpdir(), "sealed-reader-"));
-  after(() => rm(root, { recursive: true, force: true }));
-  const web = join(root, "web");
-  await mkdir(join(root, "renderer"));
-  await symlink(process.execPath, join(root, "renderer/node"));
+let web = process.env.WORKBENCH_OUT;
+let owned;
+before(async () => {
+  if (web) return;
+  owned = await mkdtemp(join(tmpdir(), "sealed-reader-"));
+  web = join(owned, "web");
+  await mkdir(join(owned, "renderer"));
+  await symlink(process.execPath, join(owned, "renderer/node"));
   Object.assign(process.env, {
     VITE_BASE_PATH: "/",
     VITE_WORKBENCH_MODE: "enabled", VITE_WORKBENCH_ORIGIN: "",
@@ -27,11 +28,12 @@ async function fixture() {
   const { build } = await import("vite");
   await build({ mode: "workbench", logLevel: "error", build: { outDir: web } });
   await sealBuild(web, "a".repeat(40));
-  return web;
-}
-
-let web;
-before(async () => { web = await fixture(); });
+});
+// Register alongside before(). An after() inside that hook runs when the
+// hook itself finishes, before either browser test gets the sealed files.
+after(async () => {
+  if (owned) await rm(owned, { recursive: true, force: true });
+});
 
 test("a sealed publication is readable before scripts, hydrates in place and preserves old deep links",
   { timeout: 180000 }, async t => {
