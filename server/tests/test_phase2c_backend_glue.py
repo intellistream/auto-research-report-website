@@ -2203,17 +2203,22 @@ def test_stale_sql_rewrite_after_native_recovery_and_new_report_generation(env, 
     assert_private_bytes_erased(env, SECRET)
 
 
-def test_quota_does_not_steal_other_process_materialization_window(env, monkeypatch):
+@pytest.mark.parametrize("new_topic", [False, True])
+def test_quota_does_not_steal_other_process_materialization_window(env, monkeypatch, new_topic):
     env.limits(execution_limit=1)
     session_b = env.new_session()
     materialize = env.ledger._materialize
     observed = []
 
-    def pause_before_materialization(row, body, report_argument_versions=None):
+    def pause_before_materialization(row, *args, **kwargs):
         with env.kb.connection(OWNER) as db:
             assert not db.execute(
                 "SELECT 1 FROM agent_turns WHERE turn_id=?", (row["turn_id"],)
             ).fetchone()
+            exists = db.execute(
+                "SELECT 1 FROM agent_sessions WHERE session_id=?", (row["session_id"],)
+            ).fetchone()
+            assert bool(exists) != new_topic
         # A separate interpreter has its own _LEDGER_LOCK and SQLite pool.
         script = """
 import json, sys
@@ -2256,10 +2261,20 @@ finally:
         assert result.stdout.strip() == "quota_exceeded", result.stderr
         assert env.ledger.turn(row["turn_id"])["state"] == "reserved"
         observed.append(row["turn_id"])
-        return materialize(row, body, report_argument_versions)
+        return materialize(row, *args, **kwargs)
 
     monkeypatch.setattr(env.ledger, "_materialize", pause_before_materialization)
-    turn = env.reserve("A materializes successfully")
+    if new_topic:
+        response = env.request(
+            "POST",
+            "/api/agent/turns",
+            json={"message": "A materializes successfully"},
+            headers={"Idempotency-Key": "process-a"},
+        )
+        assert response.status_code == 201, response.text
+        turn = response.json()["turn"]
+    else:
+        turn = env.reserve("A materializes successfully")
     assert observed == [turn["turnId"]]
     with env.kb.connection(OWNER) as db:
         assert (
