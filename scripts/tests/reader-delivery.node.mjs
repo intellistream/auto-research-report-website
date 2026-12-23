@@ -560,6 +560,7 @@ async function checkReturnedRecords(browser, base) {
     await page.locator(".portal-output .private-profile table").waitFor();
     assert.equal(build.preview, true);
     const run = page.locator(".portal-output .web-run");
+    await page.locator(".portal-output").getByText(/默认由脚本在同一台服务器上依次运行/).waitFor({state:"attached"});
     await run.locator('[name=path]').fill("/models/private-local");
     await run.locator('button[type=submit]').click();
     await run.locator(".run-copy").waitFor();
