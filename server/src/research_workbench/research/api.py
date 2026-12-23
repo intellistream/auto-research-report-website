@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import re
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -12,6 +11,7 @@ from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
 from ..archive_contract import ADMIN_RECORDS, ADMIN_REPORTS, OWNER_ARCHIVES
+from ..http_ranges import byte_range
 from .errors import ResearchError, missing
 
 LOG = logging.getLogger(__name__)
@@ -129,14 +129,9 @@ def _report_response(store, user, report_id, fmt, request, *, study_id=None, adm
     if download not in {"0", "1", "false", "true"}:
         raise ResearchError("invalid_input", "下载参数无效。", 422)
     head = request.method == "HEAD"
-    stream, item = store.open_artifact(
-        user, report_id, fmt, study_id=study_id, admin=admin, head=head
-    )
     disposition = "attachment" if download in {"1", "true"} else "inline"
     headers = {
         "Content-Disposition": f'{disposition}; filename="research-{report_id}.{fmt}"',
-        "Content-Length": str(item["byte_length"]),
-        "ETag": '"' + item["sha256"] + '"',
         "Cache-Control": "no-store",
     }
     if fmt == "html":
@@ -145,41 +140,50 @@ def _report_response(store, user, report_id, fmt, request, *, study_id=None, adm
         )
     if fmt == "pdf":
         headers["Accept-Ranges"] = "bytes"
-    # Authorization, tombstones, cutoff and file integrity above take priority over caching.
-    if any(
-        tag.strip().removeprefix("W/") in {"*", headers["ETag"]}
-        for tag in request.headers.get("if-none-match", "").split(",")
-    ):
-        stream.close()
-        headers.pop("Content-Length")
-        return Response(status_code=304, headers=headers)
-    if head:
-        stream.close()
-        return Response(media_type=item["content_type"], headers=headers)
-
     status = 200
-    remaining = item["byte_length"]
-    requested = request.headers.get("range") if fmt == "pdf" else None
-    if_range = request.headers.get("if-range")
-    if requested and (if_range is None or if_range == headers["ETag"]):
-        # Multiple/malformed ranges are deliberately ignored (a full 200 is permitted).
-        match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", requested)
-        if match and any(match.groups()):
-            first, last = match.groups()
-            size = remaining
-            # Bound parsing before int() to avoid arbitrarily large request integers.
-            start = min(int(first[:20]), size) if first else max(0, size - int(last[:20]))
-            end = min(int(last[:20]), size - 1) if first and last else size - 1
-            if start >= size or end < start or not first and int(last[:20]) == 0:
-                stream.close()
+
+    def select(item):
+        # Decide which bytes to retain after authorization. Integrity and revocation
+        # checks still complete before we can send any response, including a 304.
+        nonlocal status
+        size = item["byte_length"]
+        etag = headers["ETag"] = '"' + item["sha256"] + '"'
+        if any(
+            tag.strip().removeprefix("W/") in {"*", etag}
+            for tag in request.headers.get("if-none-match", "").split(",")
+        ):
+            status = 304
+            return 0, 0
+        headers["Content-Length"] = str(size)
+        if head:
+            return 0, 0
+        if fmt == "pdf" and request.headers.get("if-range", etag) == etag:
+            ranges = request.headers.getlist("range")
+            selected = byte_range(ranges[0], size) if len(ranges) == 1 else None
+            if selected is False:
+                status = 416
                 headers["Content-Range"] = f"bytes */{size}"
                 headers["Content-Length"] = "0"
-                return Response(status_code=416, headers=headers)
-            stream.seek(start)
-            remaining = end - start + 1
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-            headers["Content-Length"] = str(remaining)
-            status = 206
+                return 0, 0
+            if selected:
+                start, end = selected
+                status = 206
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                headers["Content-Length"] = str(end - start + 1)
+                return start, end - start + 1
+        return 0, size
+
+    stream, item = store.open_artifact(
+        user, report_id, fmt, study_id=study_id, admin=admin, head=head, select=select
+    )
+    if head or status in (304, 416):
+        stream.close()
+        return Response(
+            status_code=status,
+            media_type=item["content_type"] if status == 200 else None,
+            headers=headers,
+        )
+    remaining = int(headers["Content-Length"])
 
     def chunks():
         left = remaining

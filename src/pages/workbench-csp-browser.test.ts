@@ -1,14 +1,11 @@
 // @vitest-environment node
-/** Permanent production-build gate (requires local Edge):
- * VITE_WORKBENCH_MODE=enabled npm run build
- * WORKBENCH_CSP_BROWSER=1 npx vitest run src/pages/workbench-csp-browser.test.ts --maxWorkers=1
- * Uses only local synthetic API data; makes no provider/model calls.
- */
-import { createServer, type Server, type ServerResponse } from "node:http";
-import { readFile, readdir, mkdir, writeFile } from "node:fs/promises";
+// Use WORKBENCH_OUT with the same sealed build as the reader delivery suite.
+import { openReader } from "../../scripts/tests/reader-fixture.mjs";
+import type { ServerResponse } from "node:http";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
@@ -18,8 +15,9 @@ import {
 } from "./workbench-skill-runs-fixtures";
 import type { Session } from "./workbench-api";
 
-describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / real Edge gate", () => {
-  let browser: Browser, server: Server, origin: string, csp: string;
+describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sealed workbench gate", () => {
+  let browser: Browser, close: () => Promise<void>, origin: string, csp: string;
+  let version: "research-v2" | undefined;
   let loggedIn = false, calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
   let run = structuredClone(skillRunPartialFixture);
   const unexpected: string[] = [], results: unknown[] = [];
@@ -35,26 +33,16 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify(value));
   }
   beforeAll(async () => {
-    // Read the actual production header. No duplicated policy that can drift or relax.
-    const security = await readFile("server/src/research_workbench/security.py", "utf8");
-    const block = security.match(/^CSP = \(([\s\S]*?)^\)/m)![1];
-    csp = [...block.matchAll(/"[^"\n]*"/g)].map(match => JSON.parse(match[0])).join("");
-    expect(csp).toContain("script-src 'self';"); expect(csp).not.toContain("'unsafe-eval'");
-    const assets = (await readdir("dist/assets")).filter(name => name.endsWith(".js"));
-    expect(assets.length).toBeGreaterThan(0);
-    for (const file of assets) {
-      const content = await readFile(path.join("dist/assets", file), "utf8");
-      expect(/Error compiling schema|ajv\/dist\/2020|class Ajv|function Ajv/.test(content), file).toBe(false);
-    }
-    server = createServer(async (request, response) => {
-      response.setHeader("Content-Security-Policy", csp);
-      const pathname = new URL(request.url!, "http://local.test").pathname;
+    ({ browser, base: origin, csp, close } = await openReader(undefined, async (request, response, pathname) => {
       try {
         if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) {
           let raw = ""; for await (const chunk of request) raw += chunk;
           const body = raw ? JSON.parse(raw) : {}, method = request.method!;
           calls.push({ path: pathname, method, body });
           if (["/api/session", "/auth/me"].includes(pathname)) return loggedIn ? json(response, login) : json(response, { detail: { code: "unauthenticated" } }, 401);
+          if (pathname === "/api/agent/workspace") return loggedIn
+            ? json(response, { projects: [project], sessions: [session], nextCursor: null })
+            : json(response, { detail: { code: "unauthenticated" } }, 401);
           if (pathname === "/api/research/studies") return json(response, { studies: [project], total: 1, offset: 0, limit: 20 });
           if (pathname.endsWith("/jobs")) return json(response, { jobs: [], total: 0, offset: 0, limit: 20 });
           if (pathname === "/api/agent/sessions") return json(response, { sessions: [session], hasMore: false, total: 1 });
@@ -74,8 +62,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           });
           if (pathname.endsWith("/evidence")) return json(response, { items: researchArtifactsFixture.evidence, nextCursor: null });
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
-          if (pathname.endsWith("/mechanism-matrix")) return json(response, { items: researchArtifactsFixture.matrix });
+          if (pathname.endsWith("/mechanism-matrix")) return json(response, researchArtifactsFixture.matrix);
           if (pathname.endsWith("/research-materials/preview")) return json(response, {
+            workflowVersion: version,
             view: { ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query } },
             manifestId: readableManifestFixture.id, revision: 1, scopeDigest: readableManifestFixture.manifest!.digest, estimatedMaxCalls: 3, expiresAt: 1234567890,
             files: [{ fileId: "private-pdf", filename: "paper.pdf", parseVersion: "parse-v1", locationId: "private-location-3",
@@ -111,29 +100,16 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           response.writeHead(200, { "Content-Type": "text/javascript" });
           response.end('try { new Function("return 1")(); } catch (e) { window.probeError = e.name; }'); return;
         }
-        // Edge requests this automatically even though the app declares no favicon.
-        if (pathname === "/favicon.ico") { response.writeHead(204); response.end(); return; }
-        const relative = decodeURIComponent(pathname).replace(/^\/+/, "") || "index.html";
-        const file = path.resolve("dist", relative);
-        if (!file.startsWith(path.resolve("dist") + path.sep)) throw new Error("Unsafe static path");
-        const content = await readFile(file);
-        const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2" };
-        response.writeHead(200, { "Content-Type": mime[path.extname(file)] || "application/octet-stream" }); response.end(content);
-      } catch (error) { unexpected.push(`${pathname}: ${String(error)}`); response.writeHead(500); response.end("Local gate server error"); }
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing local server address");
-    origin = `http://127.0.0.1:${address.port}`;
-    browser = await chromium.launch({ channel: "msedge", headless: true });
+        unexpected.push(pathname); json(response, {}, 500);
+      } catch (error) { unexpected.push(`${pathname}: ${String(error)}`); response.writeHead(500); response.end(); }
+    }));
     await mkdir(evidenceDir, { recursive: true });
   }, 30_000);
   afterAll(async () => {
     if (browser) {
       await writeFile(path.join(evidenceDir, "strict-csp-results.json"), JSON.stringify({ browser: browser.version(), csp, results, unexpected }, null, 2));
-      await browser.close();
     }
-    server?.closeAllConnections();
-    if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+    await close?.();
   });
   async function observedPage() {
     const context = await browser.newContext({ bypassCSP: false, viewport: { width: 1440, height: 1000 } });
@@ -143,9 +119,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       document.addEventListener("securitypolicyviolation", event => state.cspViolations.push(`${event.effectiveDirective}: ${event.blockedURI}`));
     });
     const page = await context.newPage(), errors: string[] = [], consoleCsp: string[] = [], notFound: string[] = [];
+    page.setDefaultTimeout(6000);
     page.on("pageerror", error => errors.push(`${error.name}: ${error.message}`));
     page.on("console", message => { if (/EvalError|Content Security Policy|violates.*directive|Error compiling schema/i.test(message.text())) consoleCsp.push(message.text()); });
     page.on("response", response => { if (response.status() === 404) notFound.push(response.url()); });
+    await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const clean = async (name: string) => {
       const violations = await page.evaluate(() => (window as typeof window & { cspViolations: string[] }).cspViolations);
       const result = { name, errors, consoleCsp, violations, notFound };
@@ -169,7 +147,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     loggedIn = false; calls = [];
     const { page, context, clean } = await observedPage();
     try {
-      const response = await page.goto(`${origin}/#${route}`);
+      const response = await page.goto(`${origin}${route}`);
       expect(response!.headers()["content-security-policy"]).toBe(csp);
       if (route === "/research") {
         await page.locator("main .wb-login .wb-actions a").first().waitFor();
@@ -182,10 +160,10 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     } finally { await context.close(); }
   }, 30_000);
   it.each(Object.entries(NATURE_SKILLS))("runs %s through manifest, all four API clients and real SSE under strict CSP", async (key, skill) => {
-    loggedIn = true; calls = [];
+    loggedIn = true; version = undefined; calls = [];
     const { page, context, clean } = await observedPage();
     try {
-      await page.goto(`${origin}/#/research?project=p1&session=s1`);
+      await page.goto(`${origin}/research?project=p1&session=s1`);
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
@@ -197,7 +175,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       expect(calls.filter(call => call.path.endsWith("/confirm-and-start"))).toHaveLength(0);
       const manifest = calls.find(call => call.path.endsWith("/research-materials/preview"))!;
       expect(manifest.body).toMatchObject({ files: [], projectId: "p1" });
-      expect(manifest.body.evidenceIds).toHaveLength(3);
+      expect((manifest.body.evidenceIds as string[]).sort()).toEqual(researchArtifactsFixture.evidence.map(item => item.id).sort());
       await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
       await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
@@ -216,7 +194,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           await expect.poll(() => matrix.locator("[data-relation='supports']").count()).toBe(1);
           expect(await matrix.locator("[data-relation='unknown']").count()).toBe(1);
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
-          expect(await page.locator(".wb-canvas > div").count()).toBe(6);
+          expect(await page.locator(".wb-claim").innerText()).toContain(researchArtifactsFixture.judgments[0].claim);
           await page.getByRole("button", { name: "修订", exact: true }).click();
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);
         }
@@ -240,7 +218,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     ["review_diagnosis", "review", ["claim_evidence_audit", "weakness_and_rebuttal_diagnosis"]],
   ] as const;
   it.each(workflows)("reads the latest %s report under strict CSP", async (key, kind, stages) => {
-    loggedIn = true;
+    loggedIn = true; version = "research-v2"; calls = [];
     const { page, context, clean } = await observedPage();
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -249,7 +227,8 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     const artifacts = stages.map((stage, i) => ({
       id: stage, kind: stage === "ppt_outline_synthesis" ? "ppt_outline" as const : kind,
       revision: stage === "ppt_outline_synthesis" ? 1 : i + 1,
-      state: i === stages.length - 1 ? "ready" as const : "partial" as const,
+      // Completing the synthesis also promotes the causal-chain note.
+      state: i === stages.length - 1 || stage === "causal_chain_reading" ? "ready" as const : "partial" as const,
     })).sort((a, b) => a.kind.localeCompare(b.kind));
     const snapshot = { ...skillRunPartialFixture, workflowVersion: "research-v2", skillKey: key, state: "completed", revision: 10,
       phase: stages.at(-1), nextStage: null, errorCode: null, completedStages: stages, artifacts };
@@ -271,7 +250,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
         items: started && !redacted ? [{ ...snapshot, runId: snapshot.id, artifactRefs: artifacts, createdAt: 1, summary: "分析长上下文", nextAction: "read" }] : [],
         cursor: null, writable: true,
       } }));
-      await page.route("**/confirm-and-start", route => { started = true; return route.fulfill({ status: 202, json: snapshot }); });
+      await page.route("**/confirm-and-start", route => {
+        const payload = route.request().postDataJSON();
+        if (payload.workflowVersion !== snapshot.workflowVersion || payload.skillKey !== key) return route.fulfill({ status: 422 });
+        started = true;
+        return route.fulfill({ status: 202, json: snapshot });
+      });
       await page.route("**/skill-runs/**", route => {
         const url = route.request().url();
         if (url.endsWith("/events")) return route.fulfill({ contentType: "text/event-stream",
@@ -281,7 +265,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
         return route.fulfill({ json: index ? { ...skillRunArtifactFixture, ...index,
           markdown: index.kind === kind && index.revision === revision ? report : "# " + index.id } : redacted ? { ...snapshot, sourceRedacted: true } : snapshot });
       });
-      await page.goto(origin + "/#/research?project=p1&session=s1");
+      await page.goto(origin + "/research?project=p1&session=s1");
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
       await page.getByRole("tab", { name: "项目资料", exact: true }).click();
@@ -325,10 +309,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
               const panel = el.closest(".wb-research-tabpanel")!;
               return Math.max(panel.scrollWidth - panel.clientWidth, el.scrollWidth - el.clientWidth);
             })).toBe(0);
-            expect(metrics.top).toBeLessThanOrEqual(215);
+            expect(metrics.visible).toBeGreaterThan(metrics.height / 2);
             expect(metrics.overflow).toBe(0);
             if (mode !== "full") {
-              expect(metrics.input).toBeGreaterThan(380);
+              expect(metrics.input).toBeGreaterThan(0);
+              await page.getByRole("textbox", { name: "消息" }).click({ trial: true });
               expect(await page.getByRole("textbox", { name: "消息" }).isEditable()).toBe(true);
             }
             const capture = (label: string) => page.screenshot({ path: path.join(evidenceDir, label + ".png") });

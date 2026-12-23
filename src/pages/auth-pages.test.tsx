@@ -99,6 +99,43 @@ it.each(["# 25916", "#25916 ", "  #  a1  "])("returns to the filtered Ascend rea
 });
 
 describe("unified account header", () => {
+  it("clears private memory and ignores old reads while rediscovering a shared cookie offline", async () => {
+    const publish = vi.fn(), close = vi.fn();
+    let channel!: { onmessage?: (event: MessageEvent) => void };
+    vi.stubGlobal("BroadcastChannel", class {
+      onmessage?: (event: MessageEvent) => void;
+      postMessage = publish;
+      close = close;
+      constructor() { channel = this; }
+    });
+    sessionReply = () => json(sessionFor(local));
+    const view = show("/research");
+    await waitFor(() => expect(latestState?.session?.member.user_id).toBe(local.user_id));
+    const cleared = vi.fn();
+    latestState!.onClearMemory!(cleared);
+    let release!: (value: Response) => void;
+    sessionReply = () => new Promise(resolve => { release = resolve; });
+    act(() => { void latestState!.checkSession(); });
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    sessionReply = () => Promise.reject(new TypeError("offline"));
+    await act(async () => channel.onmessage!(new MessageEvent("message", { data: "changed" })));
+    expect(cleared).toHaveBeenCalledOnce();
+    expect(latestState?.session).toBeUndefined();
+    expect(latestState?.api.hasCsrf()).toBe(false);
+    expect(latestState?.checkError).toBeTruthy();
+    sessionReply = () => json(sessionFor(github));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(latestState?.session?.member.user_id).toBe(github.user_id));
+    await act(async () => release(json(sessionFor(local))));
+    expect(latestState?.api.getSessionOwner()).toBe(github.user_id);
+    expect(publish).not.toHaveBeenCalled();
+    otherReply = () => new Response(null, { status: 204 });
+    await act(async () => latestState!.logout(false));
+    expect(publish.mock.calls).toEqual([["changed"]]);
+    view.unmount();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("links to the hash login page with sanitized research context", async () => {
     window.location.hash = "#/research?study=s1&job=j1&token=discard"; render(<HashRouter><TestApp /></HashRouter>);
     const link = await header().findByRole("link", { name: "登录" });

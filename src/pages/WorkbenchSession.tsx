@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
-import { sameAccess } from "./workbench-session-access";
+import { sameAccess, sessionNotifications } from "./workbench-session-access";
 import SiteToast from "../shell/SiteToast";
 import { adminLocation, loginLocation, registerLocation, loginRouteFor, researchPath, type ResearchContext } from "./workbench-navigation";
 
@@ -82,6 +82,11 @@ function SessionToast() {
 export function WorkbenchSessionProvider({ children }: { children: ReactNode }) {
   return import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? <EnabledSession>{children}</EnabledSession> : <>{children}</>;
 }
+function discardEarlyReads() {
+  window.readerWorkspace?.discard?.();
+  window.readerConversation?.discard?.();
+}
+
 function EnabledSession({ children }: { children: ReactNode }) {
   const location = useLocation(), navigate = useNavigate();
   const locationRef = useRef(location); locationRef.current = location;
@@ -93,6 +98,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const checkGeneration = useRef(0);
   const [validation, setValidation] = useState({ checkGeneration: 0, confirmedGeneration: 0 });
   const [message, setMessage] = useState(""), [checkError, setCheckError] = useState("");
+  const visit = useRef(location);
+  useLayoutEffect(() => {
+    const last = visit.current;
+    visit.current = location;
+    if (last.pathname === location.pathname && last.search === location.search) return;
+    discardEarlyReads();
+    if (location.pathname === "/research" && (!location.search || location.search === "?draft=new")
+      && !last.pathname.startsWith("/research") && !flight.current && session?.read_binding
+      && session.member.authz_version !== undefined && !checking && !validating
+      && !checkError && Date.parse(session.expires_at) > Date.now()) window.readerEnterWorkspace?.();
+  }, [location, checking, validating, session, checkError]);
   const [loginDiagnosticId, setLoginDiagnosticId] = useState<string>();
   const [logoutRetry, setLogoutRetry] = useState<boolean | null>(null);
   const logoutPending = useRef(false), logoutNeedsServerCheck = useRef(false), loginResult = useRef("");
@@ -103,6 +119,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
     loginResult.current = ""; setMessage(""); setLoginDiagnosticId(undefined);
   }, []);
   const authOp = useRef(0), authAbort = useRef<AbortController | null>(null);
+  const notifications = useRef<ReturnType<typeof sessionNotifications>>(undefined);
+  const afterAuth = useRef<(() => void) | undefined>(undefined);
   const clearListeners = useRef(new Set<() => void>());
   const [composerDraftStore] = useState(createComposerDraftStore);
   const onClearMemory = useCallback((listener: () => void) => {
@@ -110,6 +128,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     return () => { clearListeners.current.delete(listener); };
   }, []);
   const clearMemory = useCallback(() => {
+    discardEarlyReads();
     composerDraftStore.clear();
     for (const listener of [...clearListeners.current]) {
       try { listener(); } catch { /* One consumer cannot prevent the others from clearing. */ }
@@ -127,6 +146,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     clearLoginResult(); logoutPending.current = false; signingOut.current = false;
     setMessage(""); setCheckError(""); setLogoutRetry(null); setChecking(false); setValidating(false);
     api.adoptSession(next); current.current = next; setSession(next);
+    notifications.current?.publish();
   }, [api, clearMemory, clearLoginResult]);
   const authenticateLocal = useCallback(async (request: (signal: AbortSignal) => Promise<Session>) => {
     cancelLocalAuth();
@@ -140,7 +160,13 @@ function EnabledSession({ children }: { children: ReactNode }) {
       const next = await request(controller.signal);
       if (!alive.current || op !== authOp.current || controller.signal.aborted || signingOut.current || logoutPending.current) throw new DOMException("Aborted", "AbortError");
       acceptSession(next); return next;
-    } finally { if (authAbort.current === controller) authAbort.current = null; }
+    } finally {
+      if (authAbort.current === controller) authAbort.current = null;
+      if (!authAbort.current && afterAuth.current) {
+        const refresh = afterAuth.current; afterAuth.current = undefined;
+        refresh();
+      }
+    }
   }, [acceptSession, cancelLocalAuth, clearLoginResult]);
   const loginLocal = useCallback((username: string, password: string) => authenticateLocal(signal => api.localLogin(username, password, signal)), [api, authenticateLocal]);
   const registerLocal = useCallback((username: string, password: string, displayName?: string) => authenticateLocal(signal => api.localRegister(username, password, displayName, signal)), [api, authenticateLocal]);
@@ -179,7 +205,10 @@ function EnabledSession({ children }: { children: ReactNode }) {
         const next = await api.session();
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch()) return;
         if (current.current && (current.current.member.user_id !== next.member.user_id
-          || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
+          || current.current.member.authz_version !== next.member.authz_version)) {
+          generation.current++;
+          clearMemory();
+        }
         confirmed = next;
         clearLoginResult(); current.current = next; setSession(next); setCheckError("");
         setValidation({ checkGeneration: check, confirmedGeneration: check });
@@ -216,16 +245,41 @@ function EnabledSession({ children }: { children: ReactNode }) {
   useEffect(() => {
     alive.current = true; api.onSessionRejected = reject; void checkSession();
     const refresh = () => { if (!document.hidden) void checkSession(); };
+    const changed = () => {
+      if (!alive.current || signingOut.current || logoutPending.current) return;
+      if (authAbort.current) {
+        // Concurrent logins can complete in either order. Re-read the final
+        // cookie instead of interrupting a potentially committed login.
+        afterAuth.current = changed;
+        return;
+      }
+      // A previous check can already have a buffered body. Fence it and
+      // clear private views before waiting for the new cookie, even offline.
+      generation.current++; flight.current = null; api.clear();
+      if (current.current) clearMemory();
+      else discardEarlyReads();
+      current.current = undefined;
+      setSession(undefined); setChecking(true); setCheckError("");
+      void checkSession();
+    };
+    notifications.current = sessionNotifications(changed);
+    // Initial pageshow can fire well after the bootstrap read completes.
+    // Only BFCache restores resume a page without mounting this provider.
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
     const interval = setInterval(refresh, 15_000);
-    window.addEventListener("focus", refresh); window.addEventListener("pageshow", refresh); document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    window.addEventListener("focus", refresh); window.addEventListener("pageshow", restore); document.addEventListener("visibilitychange", refresh);
     return () => {
       alive.current = false; clearInterval(interval);
-      window.removeEventListener("focus", refresh); window.removeEventListener("pageshow", refresh); document.removeEventListener("visibilitychange", refresh);
+      notifications.current?.close(); notifications.current = undefined;
+      afterAuth.current = undefined;
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh); window.removeEventListener("pageshow", restore); document.removeEventListener("visibilitychange", refresh);
       // React StrictMode replays the effect synchronously. Reuse its in-flight request
       // so a one-use login notice cannot be consumed by an immediately aborted duplicate.
       queueMicrotask(() => { if (!alive.current) { generation.current++; cancelLocalAuth(); api.onSessionRejected = undefined; api.clear(); flight.current = null; } });
     };
-  }, [api, checkSession, reject, cancelLocalAuth]);
+  }, [api, checkSession, reject, cancelLocalAuth, clearMemory]);
   async function logout(all: boolean) {
     const hadInFlightAuth = authAbort.current !== null || api.hasPendingAuth();
     cancelLocalAuth();
@@ -254,6 +308,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
       }
       if (!alive.current) return;
       logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
+      if (needsRevocation) notifications.current?.publish();
       if (all && !revoked) {
         loginResult.current = "当前会话已失效，其他设备可能仍在线。请重新登录后再次退出所有设备。";
         setMessage(loginResult.current);

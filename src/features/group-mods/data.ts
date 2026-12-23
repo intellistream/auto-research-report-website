@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import validate from "virtual:group-research-validator";
-import { staticJsonFetchCache } from "../../pages/report-preview-data";
+import { useJson } from "../../pages/report-preview-data";
+import { publicResource } from "../reader/public-resource";
 import type { Bundle, GroupIndex } from "./types";
-import { snapshotRecord, validateIndex } from "./group-index";
-export { snapshotRecord, validateIndex } from "./group-index";
+import { publicUrl, snapshotRecord } from "./group-index";
+import { groupAsset, useGroupIndex } from "./group-manifest";
+export { validateIndex } from "./group-index";
 
-export const groupAsset=(file:string)=>import.meta.env.BASE_URL+"group-research/"+file;
 export const canonical=(v:unknown):string=>JSON.stringify(sort(v));
 function sort(v:unknown):unknown {
  if(Array.isArray(v)) return v.map(sort);
@@ -15,9 +16,6 @@ function sort(v:unknown):unknown {
 export async function digest(text:string) {
  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
  return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,"0")).join("");
-}
-export function publicUrl(value:string) {
- try { const u=new URL(value); return ["https:","http:"].includes(u.protocol)&&!u.username&&!u.password?u.href:undefined; } catch{return undefined;}
 }
 export async function decodeBundle(text:string,index:GroupIndex,snapshotId:string):Promise<Bundle> {
  const row=snapshotRecord(index,snapshotId);
@@ -33,35 +31,23 @@ export async function decodeBundle(text:string,index:GroupIndex,snapshotId:strin
  p.sourceSnapshots.some(s=>!publicUrl(s.url))) throw new Error("来源或实体关联不完整。");
  return bundle;
 }
-export function useGroupIndex() {
- const [state,setState]=useState<{data?:GroupIndex;error?:string}>({});
- useEffect(()=>{
-  const controller=new AbortController();
-  const url=groupAsset("index.json");
-  fetch(url,{signal:controller.signal,cache:staticJsonFetchCache(url)})
-  .then(r=>{if(!r.ok)throw new Error("组内 MOD 索引暂不可用（HTTP "+r.status+"）。");return r.json();})
-  .then(v=>{validateIndex(v);setState({data:v});})
-  .catch(e=>{if(!controller.signal.aborted)setState({error:String(e.message)});});
-  return ()=>controller.abort();
- },[]);
- return state;
-}
-export function useGroupData(requested:string|null) {
- const index=useGroupIndex();
- const snapshot=requested||index.data?.currentSnapshotId;
- const [state,setState]=useState<{snapshot:string;bundle?:Bundle;error?:string}>();
- useEffect(()=>{
-  if(!index.data||!snapshot)return;
-  const controller=new AbortController();
-  const row=snapshotRecord(index.data,snapshot);
-  if(!row||row.withdrawn||!row.bundlePath){setState({snapshot,error:row?.withdrawn?"该历史快照因公开范围调整，已撤回正文。":"该快照不存在，请选择有效版本。"});return;}
-  const url=groupAsset(row.bundlePath);
-  fetch(url,{signal:controller.signal,cache:staticJsonFetchCache(url)})
-  .then(r=>{if(!r.ok)throw new Error("快照加载失败（HTTP "+r.status+"）。");return r.text();})
-  .then(text=>decodeBundle(text,index.data!,snapshot))
-  .then(bundle=>setState({snapshot,bundle}))
-  .catch(e=>{if(!controller.signal.aborted)setState({snapshot,error:String(e.message)});});
-  return ()=>controller.abort();
- },[index.data,snapshot]);
- return {index:index.data,snapshot,bundle:state?.snapshot===snapshot?state?.bundle:undefined,error:index.error||(state?.snapshot===snapshot?state?.error:undefined)};
+
+export function useGroupData(requested: string | null) {
+  const { data: index, error: indexError } = useGroupIndex(requested);
+  const snapshot = requested || index?.currentSnapshotId;
+  const row = index && snapshot ? snapshotRecord(index, snapshot) : undefined;
+  const path = !row?.withdrawn && row?.bundlePath && row.bundleSha256
+    ? JSON.stringify([groupAsset(row.bundlePath), row.bundleSha256]) : undefined;
+  const load = useCallback((key: string, signal: AbortSignal) =>
+    publicResource("verified-mod:" + key, signal, async worker => {
+      if (!index || !snapshot || !row?.bundlePath || row.withdrawn) throw Error("快照不可用。");
+      const response = await fetch(groupAsset(row.bundlePath), { credentials: "omit", signal: worker });
+      if (!response.ok) throw Error("快照加载失败（HTTP " + response.status + "）。");
+      return decodeBundle(await response.text(), index, snapshot);
+    }, 600_000), [index, row, snapshot]);
+  const result = useJson<Bundle>(path, { load });
+  const unavailable = index && !path ? row?.withdrawn
+    ? "该历史快照因公开范围调整，已撤回正文。"
+    : "该快照不存在，请选择有效版本。" : undefined;
+  return { index, snapshot, bundle: result?.data, error: indexError ?? unavailable ?? result?.error };
 }

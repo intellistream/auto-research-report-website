@@ -128,7 +128,8 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
         assert single.status_code == 200
         assert set(single.json()) == TURN_FIELDS and "turns" not in single.json()
         detail = client.get(f"/api/agent/sessions/{session}").json()
-        assert len(detail["turns"]) == 50 and detail["turnsNextCursor"]
+        assert 0 < len(detail["turns"]) < 50 and detail["turnsNextCursor"]
+        first_size = len(detail["turns"])
         assert len(detail["messages"]) == len(detail["turns"])
         assert detail["messageCount"] == len(identities)
         messages = list(detail["messages"])
@@ -138,6 +139,8 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
                 f"/api/agent/sessions/{session}", params={"turns_cursor": cursor}
             ).json()
             assert 0 < len(page["turns"]) <= 50
+            if page["turnsNextCursor"]:
+                assert len(page["turns"]) > first_size
             assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
             messages.extend(page["messages"])
             seen.extend(page["turns"])
@@ -851,6 +854,13 @@ def test_detail_cannot_cross_project_or_archive_transitions(env, runtime):
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 500, inactive_seconds=0) == 1
     with pytest.raises(AgentRuntimeError, match="state_conflict"):
         runtime.revalidate_session_detail(OWNER, detail)
+    detail, page = runtime.history_candidate(OWNER, session)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=?", ("f" * 64, session)
+        )
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, detail, initial_page=page)
 
 
 def test_missing_revoked_user_message_cannot_fall_back_to_metadata(env, runtime):

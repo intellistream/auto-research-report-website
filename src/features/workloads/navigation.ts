@@ -17,13 +17,8 @@ export const sections = [
 export function workspacePath(route = "") {
   // A package ID can itself contain slashes. Use a reversible path segment
   // on the server, where encoded path separators are intentionally blocked.
-  const path = usesPaths() ? route.replaceAll("~", "~~").replaceAll("%", "~") : route;
+  const path = import.meta.env.SSR || usesPaths() ? route.replaceAll("~", "~~").replaceAll("%", "~") : route;
   return !route || route === "home" ? "/workloads" : "/workloads/" + path;
-}
-
-export function workspaceRoute(path: string) {
-  const route = path.replace(/^\/workloads\/?/, "").replace(/\/$/, "") || "home";
-  return usesPaths() ? route.replace(/~~|~(?=[a-f0-9]{2})/gi, token => token === "~~" ? "~" : "%") : route;
 }
 
 export function activeSection(key: string) {

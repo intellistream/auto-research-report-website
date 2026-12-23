@@ -389,6 +389,15 @@ describe("automatic session checks and failure-only retry", () => {
     expect(screen.getByRole("link", { name: "登录" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("仍可公开浏览");
   });
+  it("only rechecks the session on pageshow when restoring a persisted page", async () => {
+    show();
+    await screen.findByText("第二份报告问题");
+    const before = checks();
+    await act(async () => { window.dispatchEvent(new PageTransitionEvent("pageshow")); });
+    expect(checks()).toBe(before);
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    await waitFor(() => expect(checks()).toBe(before + 1));
+  });
   it("checks automatically on an authenticated return and coalesces focus/visibility/pageshow without losing a draft", async () => {
     show(); await screen.findByText("第二份报告问题");
     fireEvent.change(screen.getByRole("textbox", { name: "报告内容" }), { target: { value: "正在编辑的草稿" } });

@@ -1,7 +1,5 @@
 import { readerUrl } from "../features/reader/links";
-import LocalFileContentSelection, { type LocalContentSelectionProps } from "./LocalFileContentSelection";
 import { ChevronUp } from "lucide-react";
-import PublicNotesMarks from "./PublicNotesMarks";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { usesReportSelection } from "./public-page-dom";
@@ -13,7 +11,7 @@ import { workbenchLoginEntry } from "./workbench-api";
 import { capturePublicSelection, publicSelectionPath, resolvePublicSelection, sourceIdentity,
   type PublicProjection, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import "./public-content-selection.css";
-import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
+import { AnnotationBoundary, PublicNotesMarks, WorkbenchTopicSelection } from "./ReaderAnnotations";
 
 /** A source adapter may supply verified coordinates; presentation stays in this component. */
 export interface ExternalPublicSelection {
@@ -39,7 +37,7 @@ export interface PublicContentSelectionProps {
   onOpenNotes?: (ids: string[]) => void;
 }
 
-function PublicSourceSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
+export default function PublicContentSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const [textRange, setTextRange] = useState<Range>();
@@ -163,6 +161,19 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
         ? hint : "");
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
+  // The server-rendered article is already selectable before JavaScript arrives.
+  // Claim only a live native range on this initial mount. Reusing a prior
+  // selection after a version or authorization reset could cross a boundary.
+  useLayoutEffect(() => {
+    const container = root.current;
+    if (external || !enabled || anchor || !container ||
+      container.closest<HTMLElement>("#root[data-route]")?.dataset.route !== location.pathname + location.search) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (container.contains(range.commonAncestorContainer) && usesReportSelection(range, container)) capture();
+  }, []);
+
   // Touch selection handles may settle after pointerup, particularly when extending a quote.
   useEffect(() => {
     if (external || !enabled || !window.matchMedia?.("(pointer: coarse)").matches) return;
@@ -219,12 +230,12 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     else if (event.shiftKey && event.key.startsWith("Arrow") && !(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
-    <div className="public-selection-body">{children}{workbenchEnabled && onOpenNotes && <PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} />}</div>
-    {selectionRange && (active || message) && <WorkbenchTopicSelection
+    <div className="public-selection-body">{children}{workbenchEnabled && state?.session && onOpenNotes && <AnnotationBoundary><PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} /></AnnotationBoundary>}</div>
+    {selectionRange && (active || message) && <AnnotationBoundary pending={<span role="status" className="site-toast" data-selection-ignore="true">正在核对选文…</span>}><WorkbenchTopicSelection
       key={JSON.stringify([identity, active?.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
       feedbackOnly={external?.feedbackOnly} media={external?.media} imageUrl={external?.imageUrl} context={external?.context}
       range={selectionRange} selection={active} message={message} onDismiss={dismiss}
-      onCopy={() => active && void copy(active.target)} canNote={!!onAddNote} />}
+      onCopy={() => active && void copy(active.target)} canNote={!!onAddNote} /></AnnotationBoundary>}
     {workbenchEnabled && !external && !selectionRange && message && <p role="status">{message}</p>}
     {mirror && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
@@ -262,8 +273,4 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
       </aside>
     </div>}
   </div>;
-}
-
-export default function PublicContentSelection(props: PublicContentSelectionProps | LocalContentSelectionProps) {
-  return "local" in props ? <LocalFileContentSelection {...props} /> : <PublicSourceSelection {...props} />;
 }

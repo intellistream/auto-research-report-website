@@ -1,0 +1,54 @@
+{
+  "artifact_bytes": {
+    "flow.png": 105571,
+    "flow.svg": 4129,
+    "numbers.json": 198,
+    "report.docx": 126619,
+    "report.json": 19826,
+    "report.md": 3310
+  },
+  "artifacts": {
+    "flow.png": "a6588f8d9c1c9b1153ba49bcdeb0357b4adbbfe73271f030f1f88867a174f8ce",
+    "flow.svg": "b3b7aa76c818a3c9c0424a0ebf17122a7369d12c1363c0b9ff05ccfd6b6cd7e8",
+    "numbers.json": "015dc9155ea3e3988f0ce7761cfcafe7ec9fe54127d0b74ce046ef1ceeee7685",
+    "report.docx": "f63ccf2e214b479cbff8ea9ba8b6b79055931c7ed097b318f70c24a1e51084c2",
+    "report.json": "1e8393fdd6b8f172a04630f903fa76e4f3f7ecab04fec7d9be9e8359eabae480",
+    "report.md": "072ecf068e8dddc8e25cbe005739ca4d1491173f807b5cddfb2e0908e5cf875d"
+  },
+  "checks": {
+    "diagram_structure_positions_numbers": "passed",
+    "markdown_word_text_sources_image": "passed",
+    "page_layout": "not_checked_by_runtime",
+    "word_figure_alignment": "passed",
+    "word_font_settings": "passed"
+  },
+  "date": "2026-12-21",
+  "day": "2026-12-21",
+  "diagram_fonts": [
+    "msyh.ttc"
+  ],
+  "diagram_rendering": {
+    "canvas": [
+      2200,
+      2100
+    ],
+    "fonts": [
+      {
+        "name": "msyh.ttc",
+        "sha256": "c2ce69631a8100d77e8174da0f719ceff8c6196b9b2abba35e8feb4114138cc5"
+      }
+    ],
+    "renderer": "resvg-py",
+    "sans_serif_family": "Heiti SC",
+    "schema_version": "daily-diagram-render/1",
+    "skip_system_fonts": true,
+    "version": "0.5.0"
+  },
+  "human_signoff_required": true,
+  "publication_ready": false,
+  "report_date": "2026-12-21",
+  "report_json_sha256": "1e8393fdd6b8f172a04630f903fa76e4f3f7ecab04fec7d9be9e8359eabae480",
+  "schema_version": "daily-report-run/0.1",
+  "status": "completed_program_checks",
+  "synthetic": true
+}

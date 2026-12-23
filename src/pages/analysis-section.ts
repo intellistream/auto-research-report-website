@@ -7,3 +7,11 @@ export function analysisSection(query: URLSearchParams) {
     || (view === null && (query.has("read") || Boolean(part?.startsWith("survey-"))))
     ? "analysis" : "guide";
 }
+
+export function specDecSection(query: URLSearchParams) {
+  const view = query.get("view");
+  const part = query.get("part");
+  // Retired report/paper URLs resolve to active sections without exposing frozen readers.
+  const legacyReport = view === "report" || (!view && (query.has("read") || part?.startsWith("survey-")));
+  return view === "analysis" ? "analysis" : view === "evidence" || legacyReport ? "evidence" : "guide";
+}

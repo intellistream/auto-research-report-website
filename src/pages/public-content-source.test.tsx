@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import golden from "../../docs/contracts/public-content-selection/golden.json";
-import { capturePublicSelection, decodePublicAnchor, encodePublicAnchor, parseSourceIdentity, projectDaily, projectTopic, publicSelectionPath, resolvePublicSelection, sourceIdentity, type PublicSource } from "./public-content-source";
+import { capturePublicSelection, decodePublicAnchor, encodePublicAnchor, parseSourceIdentity, projectTopic, publicSelectionPath, resolvePublicSelection, sourceIdentity, type PublicSource } from "./public-content-source";
 import PublicContentSelection, { revealPublicSelection } from "./PublicContentSelection";
+import { prepareDaily } from "./daily-report-projection";
 import DailyReportReader from "./DailyReportReader";
 import TopicResearchReport from "./TopicResearchReport";
 import PublicTopicVersion from "./PublicTopicVersion";
@@ -19,7 +20,7 @@ const sources: Record<string, PublicSource> = {
   daily: { kind: "daily", id: daily.day, version: daily.sha256 },
   topic: { kind: "topic", id: "sample", version: topic.version },
 };
-const blocks = { daily: projectDaily(daily), topic: projectTopic(topic) };
+const blocks = { daily: prepareDaily(daily).blocks, topic: projectTopic(topic) };
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.getSelection()?.removeAllRanges(); });
 
 it("updates native daily/topic publication identity and removes it for the external adapter", () => {

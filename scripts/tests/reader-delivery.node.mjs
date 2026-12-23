@@ -2,25 +2,25 @@
 // the same supported runtime installed by the production release procedure.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { openReader } from "./reader-fixture.mjs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { chromium } from "playwright-core";
+import test, { before, after } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { sealBuild } from "../build-workbench.mjs";
 import { checkAgentStartup } from "./agent-bootstrap.mjs";
+import { checkSessionHandoff } from "./session-handoff.mjs";
 
-async function fixture(t) {
-  if (process.env.WORKBENCH_OUT) return process.env.WORKBENCH_OUT;
-  const root = await mkdtemp(join(tmpdir(), "sealed-reader-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const web = join(root, "web");
-  await mkdir(join(root, "renderer"));
-  await symlink(process.execPath, join(root, "renderer/node"));
+let web = process.env.WORKBENCH_OUT;
+let owned;
+before(async () => {
+  if (web) return;
+  owned = await mkdtemp(join(tmpdir(), "sealed-reader-"));
+  web = join(owned, "web");
+  await mkdir(join(owned, "renderer"));
+  await symlink(process.execPath, join(owned, "renderer/node"));
   Object.assign(process.env, {
     VITE_BASE_PATH: "/",
     VITE_WORKBENCH_MODE: "enabled", VITE_WORKBENCH_ORIGIN: "",
@@ -29,41 +29,65 @@ async function fixture(t) {
   const { build } = await import("vite");
   await build({ mode: "workbench", logLevel: "error", build: { outDir: web } });
   await sealBuild(web, "a".repeat(40));
-  return web;
-}
+});
+// Register alongside before(). An after() inside that hook runs when the
+// hook itself finishes, before either browser test gets the sealed files.
+after(async () => {
+  if (owned) await rm(owned, { recursive: true, force: true });
+});
 
 test("a sealed publication is readable before scripts, hydrates in place and preserves old deep links",
   { timeout: 180000 }, async t => {
-    const web = await fixture(t);
-    const child = spawn(process.env.RESEARCH_WORKBENCH_PYTHON || "python3", ["scripts/serve_reader_fixture.py"],
-      { env: { ...process.env, WORKBENCH_OUT: web }, stdio: ["ignore", "pipe", "inherit"] });
-    t.after(async () => {
-      if (child.exitCode === null && !child.signalCode) {
-        const closed = once(child, "close");
-        child.kill("SIGTERM");
-        await closed;
-      }
-    });
-    const lines = createInterface({ input: child.stdout });
-    const { value: base } = await lines[Symbol.asyncIterator]().next();
-    assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const executablePath = process.env.FEEDBACK_CHROMIUM ||
-      ["/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(path => existsSync(path));
-    const browser = await chromium.launch({ executablePath });
-    t.after(() => browser.close());
+    const { browser, base, close } = await openReader(web);
+    t.after(close);
 
     await checkAgentStartup(browser, base);
+    if (process.platform === "linux") await checkSessionHandoff(browser, web);
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
+    const sections = {
+      "/contributors": ".contributor-card a",
+      "/group-mods": ".gm-directory summary",
+      "/group-mods?researchMod=bidkv": ".gm-profile",
+      "/group-mods?researchMod=bidkv&section=compare": ".gm-profile",
+      "/topics/aclgraph?view=analysis": ".topic-page h1",
+      "/topics/speculative-decoding?view=analysis": ".topic-page h1",
+      "/workloads": ".wk-numbers a",
+      "/workloads/instances": "a[data-directory-item^='instances/detail/']",
+      "/workloads/library": "a[data-directory-item^='profiles/']",
+      "/topics/pipeline-reordering": ".topic-page h1",
+    };
+    const avatar = route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    await preview.route("https://avatars.githubusercontent.com/**", avatar);
+    await preview.goto(base + "/topics");
+    for (const href of await preview.locator("main a[href^='/topics/']").evaluateAll(links =>
+      [...new Set(links.filter(a => !a.search).map(a => a.pathname))])) {
+      sections[href] = ".topic-page h1";
+    }
     for (const [path, content] of [
       ["/", ".mx-stat"], ["/reports", "a[href='/reports/latest']"],
       ["/reports/latest", "[data-report-pointer]:visible"], ["/topics", "a[href^='/topics/']"],
+      ...Object.entries(sections),
     ]) {
       const response = await preview.goto(base + path);
       assert.equal(response.status(), 200);
       assert.match(response.headers()["cache-control"], /s-maxage=/);
       assert(!response.headers()["set-cookie"]);
-      assert(await preview.locator("main " + content).first().isVisible(), path);
+      const initial = preview.locator("main " + content).first();
+      assert(await initial.isVisible(), path);
+      assert.equal(await preview.locator("#root").getAttribute("data-route"), path);
+      if (path.startsWith("/group-mods?")) {
+        const selected = new URL(await preview.locator(".gm-tabs a[aria-current='page']").getAttribute("href"), base);
+        assert.equal(selected.pathname + selected.search, path);
+      }
+      if (path === "/workloads/instances") {
+        // Even before hydration the link must survive the server's encoded
+        // path separator policy and point at a usable experiment.
+        const target = new URL(await initial.getAttribute("href"), base);
+        const response = await preview.request.get(target.href);
+        assert.equal(response.status(), 200);
+        await response.dispose();
+      }
     }
     await scriptsOff.close();
     const page = await browser.newPage();
@@ -76,9 +100,13 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       if (response.status() >= 400 && response.status() !== 401) errors.push(response.status() + " " + response.url());
       requests.push(new URL(response.url()).pathname);
     });
-    await page.addInitScript(() => {
+    await page.route("https://avatars.githubusercontent.com/**", avatar);
+    await page.addInitScript(sections => {
       localStorage.setItem("sage-research-theme", "dark");
-      const initial = location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
+      if (location.pathname === "/workloads") sessionStorage.setItem("sage-workload-folded", "1");
+      const section = sections[location.pathname + location.search];
+      const initial = section ? "main " + section
+        : location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
         : location.pathname === "/" ? "main .mx-stat" : location.pathname === "/reports"
           ? "main .archive-story" : "main a[href^='/topics/']";
       new MutationObserver((_, observer) => {
@@ -90,8 +118,8 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
           observer.disconnect();
         }
       }).observe(document, { childList: true, subtree: true });
-    });
-    for (const path of ["/", "/reports", "/reports/latest", "/topics"]) {
+    }, sections);
+    for (const path of ["/", "/reports", "/reports/latest", "/topics", ...Object.keys(sections)]) {
       requests.length = 0;
       await page.goto(base + path, { waitUntil: "networkidle" });
       assert(await page.evaluate(() => document.querySelector("main") === window.initialMain &&
@@ -104,6 +132,43 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
+      // A guest can open a sign-in link without a second copy of the
+      // source text, a private list read, or an annotation lookup.
+      if (path === "/topics/aclgraph" || path === "/reports/latest") {
+        assert(!requests.some(url => url.startsWith("/feedback-pages/documents/") ||
+          url.startsWith("/api/notes/") || url === "/api/reader/query"), path);
+        await page.locator('[aria-controls="public-notes-drawer"]').click();
+        const link = page.locator("#public-notes-drawer a[href]");
+        await link.waitFor();
+        assert.equal(new URL(await link.getAttribute("href"), base).searchParams.get("next"), path);
+        await page.keyboard.press("Escape");
+      }
+      if (path.startsWith("/topics/")) {
+        assert(!requests.some(url => /\/word-reports\/(topics\.json|topic-index\/)/.test(url)), path);
+      }
+      if (path === "/topics/speculative-decoding") {
+        await page.locator('main a[href$="?view=analysis"]').first().click();
+        await page.locator("main [data-report-pointer]").first().waitFor({ state: "attached" });
+        assert(!requests.some(url => url.endsWith("/speculative-decoding.json")));
+        await page.locator('main a[href$="?view=evidence"]').first().click();
+        await page.locator(".topic-evidence-row").first().waitFor();
+        assert.equal(requests.filter(url => url.endsWith("/speculative-decoding.json")).length, 1);
+        await page.goBack();
+        await page.locator("main [data-report-pointer]").first().waitFor({ state: "attached" });
+        await page.goBack();
+        await page.locator("main .specdec-guide").waitFor();
+      }
+      if (path === "/workloads") {
+        const toggle = page.locator(".wk-rail-title button");
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        await toggle.click();
+        await page.waitForFunction(() => sessionStorage.getItem("sage-workload-folded") === "0");
+      }
+      if (path === "/group-mods") {
+        const entry = page.locator(".gm-directory details").first();
+        await entry.locator("summary").click();
+        assert(await entry.locator("a[href*='researchMod=']").first().isVisible());
+      }
     }
     await page.goto(base + "/index.html", { waitUntil: "domcontentloaded" });
     await page.waitForURL(base + "/");
@@ -123,6 +188,8 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
 
     await checkWorkloadNavigation(browser, base);
     await checkReturnedRecords(browser, base);
+
+    await checkCommandSearch(browser, base);
   });
 
 async function checkArchiveIntent(page, requests) {
@@ -148,6 +215,75 @@ async function checkArchiveIntent(page, requests) {
   assert.deepEqual(reports(), [path]);
 }
 
+async function checkCommandSearch(browser, base) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [], transfers = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const delayed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    await page.route("**/api/reader/query", async route => {
+      if (route.request().postDataJSON().query !== "#63483") return route.continue();
+      const response = await route.fetch();
+      delayed.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    page.on("response", response => transfers.push(new URL(response.url()).pathname));
+    await page.keyboard.press("Control+k");
+    const input = page.locator(".cmd-input-row input");
+    const modal = page.locator(".cmd-dialog");
+    await modal.getByRole("tab").last().click();
+    const old = page.waitForRequest(request => request.url().endsWith("/api/reader/query")
+      && request.postDataJSON().query === "#63483");
+    await input.fill("#63483");
+    await old;
+    await delayed.promise;
+    const replacement = page.waitForResponse(response => response.url().endsWith("/api/reader/query")
+      && response.request().postDataJSON().query === "ＢｉｄＫＶ");
+    await input.fill("ＢｉｄＫＶ");
+    const reply = await replacement;
+    assert.deepEqual((await reply.json()).matches, ["mod:bidkv"]);
+    assert.equal(await reply.request().headerValue("cookie"), null);
+    await modal.getByRole("option").first().waitFor();
+    release.resolve();
+    await page.waitForLoadState("networkidle");
+    assert(!transfers.some(url => /\/(?:flow-index|topics)\.json$|\/(?:group-research|reader\/[0-9a-f]{64})\//.test(url)));
+    await input.press("Enter");
+    await page.waitForURL(url => url.pathname === "/group-mods" && url.searchParams.get("researchMod") === "bidkv");
+    await page.locator(".gm-profile").waitFor();
+    await page.locator(".gm-back").first().click();
+    const directory = page.locator(".gm-directory");
+    await directory.locator("summary").first().waitFor();
+    let lookups = 0;
+    await page.route("**/api/reader/query", route => {
+      if (route.request().postDataJSON().category !== "directory") return route.fallback();
+      if (++lookups === 1) return route.fulfill({ status: 503 });
+      return route.continue();
+    });
+    const search = page.locator(".gm-filters input[type=search]");
+    await search.fill("ＢｉｄＫＶ 抢占");
+    await page.locator(".gm-page [role=alert] button").click();
+    const entry = directory.locator("#entry-bidkv");
+    await entry.waitFor();
+    assert.equal(await directory.locator("summary").count(), 1);
+    await entry.click();
+    await directory.locator("details[open] .gm-card-bottom a").first().click();
+    await page.locator(".gm-profile").waitFor();
+    await page.goBack();
+    await directory.locator("details[open] #entry-bidkv").waitFor();
+    assert.equal(await search.inputValue(), "ＢｉｄＫＶ 抢占");
+    assert.equal(lookups, 2);
+    assert(!transfers.some(path => /\/(?:group-research|reader\/[0-9a-f]{64})\//.test(path)));
+    assert.deepEqual(errors, []);
+  } finally {
+    release.resolve();
+    await page.close();
+  }
+}
+
 async function checkWorkloadNavigation(browser, base) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   page.setDefaultTimeout(8_000);
@@ -156,6 +292,10 @@ async function checkWorkloadNavigation(browser, base) {
   page.on("response", response => {
     if (response.status() >= 400 && response.status() !== 401) errors.push(response.url());
     transfers.push(response.request().sizes());
+  });
+  const dataRequests = [];
+  page.context().on("request", request => {
+    if (/\/assets\/workload-[0-9a-f]+\.json$/.test(request.url())) dataRequests.push(request.url());
   });
   const start = base + "/workloads/growth";
   await page.goto(start, { waitUntil: "networkidle" });
@@ -172,6 +312,49 @@ async function checkWorkloadNavigation(browser, base) {
     await page.locator("details:has(#fr-factor)").evaluate(section => { section.open = true; });
     await page.locator("#fr-factor").waitFor();
     assert.ok(await page.locator("#fr-factor").inputValue());
+  }
+
+  assert.ok(dataRequests.length);
+  assert.equal(dataRequests.length, new Set(dataRequests).size, "first load and topic changes share one distribution");
+
+  // A mismatched response may have the expected byte length and still
+  // contain valid JSON. It must not become visible or poison the next try.
+  const url = dataRequests[0];
+  const copy = await page.request.get(url);
+  const corrupted = Buffer.from(await copy.body());
+  await copy.dispose();
+  const at = corrupted.toString("latin1").search(/:"[A-Za-z]/);
+  assert.ok(at >= 0);
+  corrupted[at + 2] ^= 32;
+  JSON.parse(corrupted.toString());
+  await page.context().route(url, route => route.fulfill({
+    contentType: "application/json", body: corrupted,
+  }), { times: 1 });
+  await page.goto(start, { waitUntil: "commit" });
+  const retry = page.getByRole("alert").getByRole("button");
+  await retry.waitFor();
+  assert.equal(await page.locator("#fr-nav").count(), 0);
+  await retry.click();
+  await page.locator("#fr-nav").waitFor();
+
+  // Each comparison uses the URL as its identity. A selection must draw
+  // with the new sample table, even after starting in the directory.
+  await page.goto(base + "/workloads/library/explore");
+  await page.locator("#fx-compare").click();
+  const chart = page.locator("#fx-chart > *").first();
+  const factor = page.locator("#fx-factor");
+  await chart.waitFor({ state: "attached" });
+  const original = await factor.inputValue();
+  const next = await factor.locator("option").evaluateAll((opts, old) => opts.find(x => x.value !== old)?.value, original);
+  assert.ok(next);
+  for (const value of [next, original]) {
+    const previous = await chart.elementHandle();
+    await factor.selectOption(value);
+    await page.waitForURL(base + "/workloads/library/" + value);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    await previous.dispose();
+    await chart.waitFor({ state: "attached" });
+    assert.equal(await factor.inputValue(), value);
   }
 
   // Legacy links can contain encoded path separators. A shared detail
@@ -238,158 +421,15 @@ async function checkWorkloadNavigation(browser, base) {
 }
 
 // Records require the workbench origin. Intercept every request before opening
-// the page. Serve assets from the anonymous loopback fixture and mock both APIs.
-async function checkReturnedRecords(browser, base) {
-  const context = await browser.newContext({ serviceWorkers: "block" });
-  const origin = "https://workbench.sage.org.ai";
-  const sha = "a".repeat(64), id = "b".repeat(32);
-  const receipt = {
-    version: 2, study: id, run: id, config: sha, plan: sha, inputs: sha, environment: sha, conditions: sha, result: sha,
-    arm: "off", mod: "baseline", group: null, planned: 3, submitted: 3, finished: 3, success: 2, correct: null,
-    ttft_ms: 1, tpot_ms: null, tail_ms: 2, output_tokens: 3, elapsed_ns: 2000000, goal: "success:100",
-  };
-  const registered = {
-    ...receipt, run: "f".repeat(32), success: 3, arm: "on", mod: "pyramidkv-ascend-migration",
-    config: "077085830ecc897098508df3a999b6e870f4faa1cee5c295464e8d35916bec04", group: "baseline.requests.jsonl",
-  };
-  const items = [], accepted = [];
-  let proposal, build;
-  await context.route("**/*", async route => {
-    const req = route.request(), url = new URL(req.url());
-    if (url.origin !== origin) return route.abort();
-    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/accept") {
-      accepted.push(req.postDataJSON().challenge);
-      return route.fulfill({ json: { state: "saved" } });
-    }
-    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/suggest") {
-      return route.fulfill({ json: { recipe: proposal, reason: "fixture" } });
-    }
-    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/build") {
-      build = req.postDataJSON();
-      return route.fulfill({ status: 202, json: { id } });
-    }
-    if (req.method() === "GET" && url.pathname === "/api/workloads/v1/build/" + id) {
-      const { config } = build;
-      if (build.preview) return route.fulfill({ json: { state: "profile", config, profile: {
-        schema: "studio-local-profile/1", runtime: "not_executed", config_id: config, manifest_sha256: sha,
-        lengths: { GSM8K: [[50, 4]], LONGBENCH: [[4097, 4]] }, count: 8,
-        peaks: [{ width_ms: 1000, requests: 4 }],
-      } } });
-      return route.fulfill({ json: {
-        state: "ready", config, expires_in: 60, requests: 8, output: 512, tokenizer: sha,
-        groups: [{ requests: 8, min: 50, max: 4097, last_ms: 1750 }], command: "python3 -I -S -c fixture",
-      } });
-    }
-    if (req.method() !== "GET") return route.abort();
-    if (url.pathname === "/api/session") return route.fulfill({ json: { member: { user_id: "test" }, csrf_token: "fixture" } });
-    if (url.pathname === "/api/workloads/v1/records") return route.fulfill({ json: { items, before: null, reviewer: false } });
-    const response = await context.request.get(base + url.pathname + url.search, { maxRedirects: 0 });
-    return route.fulfill({ response });
+// Reuse the same sealed publication in CI. Vitest owns its isolated API
+// fixtures and CDP composition checks. Keep workers serial for small runners.
+test("the published workspace supports composition, citations and research workflows", { timeout: 300_000 }, async t => {
+  const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", "--maxWorkers", "1",
+    "src/pages/workbench-csp-browser.test.ts", "src/pages/WorkbenchSkillRunPanel.browser.test.ts",
+    "src/pages/workbench-ime-browser.test.ts"], {
+    env: { ...process.env, WORKBENCH_OUT: web, WORKBENCH_IME_BROWSER: "1", WORKBENCH_CSP_BROWSER: "1" },
+    stdio: "inherit", signal: t.signal,
   });
-  try {
-    const page = await context.newPage();
-    page.setDefaultTimeout(12000);
-    await page.goto(origin + "/workloads/runs");
-    await page.locator(".entries").getByText(/还没有实验记录/).waitFor();
-    items.push(...[receipt, registered].map((receipt, i) => ({ receipt, sequence: i + 1, mine: true, saved_ms: 1 })));
-    await page.locator(".records-list .refresh").click();
-    const cards = page.locator(".run-card");
-    await cards.nth(1).waitFor();
-    const custom = cards.filter({ hasText: "自定义负载" });
-    assert.equal(await custom.locator(".run-status").innerText(), "未达到预期");
-    assert.match(await custom.innerText(), /66.67%/);
-    const known = cards.filter({ hasText: "LOCOMO" });
-    assert.equal(await known.locator(".run-status").innerText(), "达到预期");
-    assert.match(await known.innerText(), /PyramidKV/);
-    assert.match(await known.getByRole("link", { name: /查看对应负载/ }).getAttribute("href"), /instances\/detail/);
-    await page.locator(".records-list .refresh").click();
-    await page.locator(".records-list .refresh:enabled").waitFor();
-    assert.equal(await cards.count(), 2);
-
-    const runs = origin + "/workloads/runs";
-    for (const decision of ["decline", "take"]) {
-      const challenge = (decision === "take" ? "a" : "b").repeat(64);
-      await page.goto(runs + "/receive/" + challenge);
-      await page.locator(".transfer ." + decision).click();
-      await page.waitForURL(runs);
-      await page.locator(".record-message").filter({ hasText: decision === "take" ? /已确认回传/ : /未回传/ }).waitFor();
-      await page.locator("#workload-navigation").getByRole("link", { name: "负载库", exact: true }).click();
-      await page.locator("a[data-directory-item]").first().waitFor();
-      await page.goBack();
-      await cards.nth(1).waitFor();
-      assert.equal(page.url(), runs);
-      assert.equal(await page.locator(".transfer:visible").count(), 0);
-      assert.deepEqual(accepted, decision === "take" ? [challenge] : []);
-    }
-
-    await page.goto(origin + "/workloads/recipe");
-    await page.locator("#natural").click();
-    const submit = page.locator('.builder button[type="submit"]');
-    for (const unit of ["个请求", "次", "条"]) {
-      const input = "GSM8K 和 LongBench 各 4" + unit + "，共8条，4 RPS，输出不超过64";
-      await page.locator("#request").fill(input);
-      await page.locator("#parse").click();
-      const summary = page.locator(".builder .summary");
-      assert.match(await summary.innerText(), /GSM8K · 4 条/);
-      assert.match(await summary.innerText(), /LONGBENCH · 4 条/);
-      await page.locator("#request").fill(input + "，模拟短问答");
-      await page.locator("#parse").click();
-      proposal = "GSM8K 25%，LongBench 75%，共8条，每秒4条，输出上限64";
-      await page.locator("#ai-send").click();
-      await page.locator("#intent").filter({ hasText: /建议与原要求不一致/ }).waitFor();
-      assert.ok(await submit.isDisabled());
-      assert.equal(await page.locator(".portal-output pre").count(), 0);
-    }
-    proposal = "GSM8K 50%，LongBench 50%，共8条，每秒4条，输出上限64";
-    await page.locator("#parse").click();
-    await page.locator("#ai-send").click();
-    await page.locator("#intent").filter({ hasText: /AI 建议/ }).waitFor();
-    await submit.click();
-    await page.locator(".portal-output .private-profile table").waitFor();
-    assert.equal(build.preview, true);
-    const run = page.locator(".portal-output .web-run");
-    await run.locator('[name=model]').fill("example");
-    await run.locator('button[type=submit]').click();
-    await run.locator(".run-copy").waitFor();
-    assert.equal(build.manifest, sha);
-    assert.equal(build.recipe.count, 8);
-    assert.equal(build.model, "example");
-    assert.equal(build.context, 32768);
-    assert.deepEqual(build.steps, [{ group: null, mod: "baseline", arm: "off", port: 8000 }]);
-    assert.equal(await run.locator("pre").textContent(), "python3 -I -S -c fixture");
-    await run.locator('[name=model]').fill("different");
-    assert.equal(await run.locator(".run-copy").count(), 0);
-  } finally {
-    await context.close();
-  }
-}
-
-// Deliberately reuse the conditions digest to isolate the environment check.
-async function checkPairEnvironment(page, base) {
-  const digest = "d".repeat(64);
-  const file = (arm, environment) => {
-    const payload = JSON.stringify({
-      schema: "studio-experiment/1", run: (arm === "on" ? "1" : "2").repeat(32),
-      arm, environment, mod: "pyramidkv-ascend-migration", group: "a",
-      config: digest, inputs: digest, plan: digest, conditions: digest, result_sha256: digest,
-      journal_sha256: digest, responses: digest, activation_verified: false, ranking_eligible: false,
-      columns: "input planned_ns submitted_ns first_ns last_ns finished_ns output cached status",
-      rows: [[42, 0, 1, 2, 3, 4, 2, 0, "ok"]], score: null,
-    });
-    const sha256 = createHash("sha256").update(payload).digest("hex");
-    return { name: arm + ".json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ payload, sha256 })) };
-  };
-  await page.goto(base + "/workloads/runs/compare");
-  const review = page.locator(".experiment-review");
-  for (const mode of ["auto", "optimization"]) {
-    await review.locator("select").selectOption(mode);
-    const input = review.locator("input[multiple]");
-    await input.setInputFiles([file("off", digest), file("on", "f".repeat(64))]);
-    await review.getByText(/无法比较.*环境/).first().waitFor();
-    assert.equal(await review.locator("table").count(), 0);
-    await review.getByRole("button", { name: "清空并重新选择" }).click();
-    await input.setInputFiles([file("off", digest), file("on", digest)]);
-    await review.locator("table").first().waitFor();
-    await review.getByRole("button", { name: "清空并重新选择" }).click();
-  }
-}
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+});

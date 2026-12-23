@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from ..agent_storage.queries import EXECUTING_FOR_OWNER
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research_contracts import (
@@ -296,8 +297,7 @@ class ArtifactStore(MaterialManifestStore):
         ledger_turns = {
             row[0]
             for row in control.execute(
-                "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') "
-                "AND turn_id!=? AND NOT EXISTS(SELECT 1 FROM wb_runtime_meta WHERE key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
+                "SELECT turn_id " + EXECUTING_FOR_OWNER + " AND turn_id!=?",
                 (owner, metered_turn or ""),
             )
         }

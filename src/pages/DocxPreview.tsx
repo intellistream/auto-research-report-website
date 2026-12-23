@@ -1,4 +1,4 @@
-import { Contributors, ResearchQuery, GroupMods, WorkloadAnalysis } from "./navigation-pages";
+import { ResearchQuery } from "./navigation-pages";
 import { revalidateReader, usePublication, type Publication } from "../features/reader/snapshot";
 import { useInteractive } from "../shell/useInteractive";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -8,11 +8,11 @@ import type { FlowIndex } from "./chapter-intros";
 import { canPrefetch, localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
-import { loadTopicIndex, topicKey } from "./topic-index";
+import { loadTopicIndex, topicKey, topicLanding } from "./topic-index";
 import TopicSkeleton from "./TopicSkeleton";
 import { RoutePending } from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
-import { ArchivePage, DailyReportReader, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
+import { ArchivePage, Contributors, DailyReportReader, GroupMods, OverviewPage, TopicDirectoryRoute, TopicLanding, WorkloadAnalysis } from "./reader-pages";
 import { Recovery } from "../shell/Controls";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
@@ -112,7 +112,8 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
   // Start the reader alongside its own index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
   const topicId = useMatch("/topics/:topicId")?.params.topicId;
-  const needsTopicIndex = topicRoute && topicId !== "pipeline-reordering" && (import.meta.env.DEV || !!topicId);
+  const landing = topicLanding(topicId, search, reader?.seed.server);
+  const needsTopicIndex = topicRoute && !landing && topicId !== "pipeline-reordering" && (import.meta.env.DEV || !!topicId);
   const topics = useJson<TopicIndex>(needsTopicIndex ? (import.meta.env.DEV ? "topics.json" : topicKey(topicId!)) : undefined, {
     transition: true, load: import.meta.env.DEV ? undefined : loadTopicIndex,
   });
@@ -144,6 +145,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
     if (topicRoute) {
       if (awaitingIndex) return fallback;
       if (topicDirectoryRoute) return <TopicDirectoryRoute index={reader?.seed.directory ?? topics?.data} error={topics?.error} />;
+      if (landing) return <Routes><Route path="/topics/:topicId" element={<TopicLanding directory={reader?.seed.directory} />} /></Routes>;
       return <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>;
     }
     if (!overview && !archive && !daily) {

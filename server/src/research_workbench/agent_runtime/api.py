@@ -9,7 +9,6 @@ its already verified session fingerprint in request.state.auth_session_hash.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from functools import lru_cache
 from time import monotonic, time
@@ -20,12 +19,13 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 
-from ..auth.security import cookie, csrf_token, fingerprint
+from ..auth.security import cookie, csrf_token, fingerprint, read_binding
 from ..request_timing import measure, observe, record
 from ..service_router import ServiceRouter
 from . import http_contracts as wire
 from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
+from .session_creation import SessionScope
 from .session_service import turns_query
 from .skill_contract import requested_skill
 from .source_graph import DEFAULT_SETTINGS
@@ -265,9 +265,7 @@ def build_agent_runtime_router(
                 for name in ("__Host-workbench_session", "workbench_session"):
                     token = cookie(detached, name)
                     if token and fingerprint(token) == detached.state.agent_auth_session_hash:
-                        response.headers["X-Workspace-Binding"] = hashlib.sha256(
-                            ("workspace-v1:" + csrf_token(token)).encode()
-                        ).hexdigest()
+                        response.headers["X-Workspace-Binding"] = read_binding(csrf_token(token))
                         break
             return response
 
@@ -299,60 +297,23 @@ def build_agent_runtime_router(
         )
 
     def insert_session(service, owner, epoch, session_hash, body, request):
-        kb_store = service.kb_store
         title = text_field(body.get("title", ""), maximum=200, minimum=0)
-        reuse_empty = body.get("reuseEmpty", False)
-        study = body.get("studyId")
-        if study is not None:
-            service.project_settings(owner, study)
+        scope = SessionScope(body.get("studyId"), session_hash)
         mode, consent = body.get("memoryMode", "confirm_first"), body.get("consentVersion")
         if mode == "auto_commit_with_undo":
             if consent is None or not consent.strip():
                 raise fail("invalid_request")
         elif consent is not None:
             raise fail("invalid_request")
-        with control_store.transaction() as control:
-            service.ledger.authorize(
-                owner, epoch, write=True, auth_session_hash=session_hash, db=control
-            )
-            if (
-                study is not None
-                and not control.execute(
-                    "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                    (study, owner),
-                ).fetchone()
-            ):
-                raise fail("not_found")
-            with kb_store.transaction(owner) as private:
-                reused = False
-                if reuse_empty and title in {"", "新对话"}:
-                    candidates = private.execute(
-                        "SELECT session_id FROM agent_sessions s WHERE study_id IS ? AND title_origin='pending' AND deleted_at IS NULL AND archived_at IS NULL AND memory_mode=? AND consent_version IS ? AND title IN ('','新对话') AND summary='' AND notepad_json='{}' AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=s.session_id AND k.permanently_blocked=1) AND NOT EXISTS (SELECT 1 FROM note_sync_cursors c WHERE c.source_app='@session-v1:delete:'||s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_memories m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.target_type='session' AND r.target_id=s.session_id) ORDER BY last_active_at DESC,session_id LIMIT 100",
-                        (study, mode, consent),
-                    ).fetchall()
-                    for candidate in candidates:
-                        sid = candidate[0]
-                        if control.execute(
-                            "SELECT 1 FROM wb_agent_usage_ledger WHERE session_id=? LIMIT 1", (sid,)
-                        ).fetchone():
-                            continue
-                        # Includes deletion intents/tombstones and live authorization checks.
-                        try:
-                            service.live_session(owner, sid)
-                        except HTTPException:
-                            continue
-                        reused = True
-                        session_id = sid
-                        break
-                if not reused:
-                    session_id = kb_store.create_session(
-                        owner, study_id=study, title=title, now=clock()
-                    )
-                    if mode != "confirm_first":
-                        kb_store.set_session_memory_mode(
-                            owner, session_id, mode, consent_version=consent, now=clock()
-                        )
+        draft = body.get("draftId")
+        session_id, reused = scope.create(service, owner, epoch, title, mode, consent, draft)
         payload = service.sessions.mutation_result(owner, session_id, epoch, session_hash)
+        if draft and (
+            payload["studyId"] != scope.study_id
+            or payload["archivedAt"] is not None
+            or payload.get("messageCount", 0)
+        ):
+            raise fail("state_conflict")
         return _response(request, payload, 200 if reused else 201)
 
     @router.get("/workspace", operation_id="getWorkspace", response_model=wire.WorkspacePage)
@@ -376,7 +337,7 @@ def build_agent_runtime_router(
             record("session_count", len(result["sessions"]))
             return result
 
-        return await private_query(request, member, read, bind_login=request.method == "GET")
+        return await private_query(request, member, read, bind_login=True)
 
     @router.get(
         "/sessions",
@@ -482,18 +443,40 @@ def build_agent_runtime_router(
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
                     result["composerFiles"] = composer_files(db, ctl, owner, session_id)
 
-        return await private_query(request, member, read, verify=verify, lane="history")
+        return await private_query(
+            request, member, read, verify=verify, lane="history", bind_login=first_page
+        )
+
+    @router.post("/turns", status_code=201)
+    async def start_conversation(request: Request, member=Depends(member_dependency)):
+        return await submit_turn(None, request, member)
 
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
-        owner, epoch, _ = await authenticate_async(request, member, session_id=session_id)
+        return await submit_turn(session_id, request, member)
+
+    async def submit_turn(session_id, request, member):
+        owner, epoch, login = await authenticate_async(
+            request, member, session_id=session_id, write=session_id is None
+        )
         keys = request.headers.getlist("idempotency-key")
         if len(keys) != 1:
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
-        body = await strict_body(
-            request, {"message", "tool", "arguments", "references", "excludedFileIds"}, {"message"}
-        )
+        fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
+        if session_id is None:
+            fields.add("studyId")
+        body = await strict_body(request, fields, {"message"})
+        first = None
+        if session_id is None:
+            study = body.pop("studyId", None)
+            if study is not None:
+                text_field(study, maximum=200)
+            # Attachments and selection chips require existing session grants.
+            if body.get("references", []) != [] or body.get("excludedFileIds", []) != []:
+                raise fail("invalid_request")
+            body.pop("excludedFileIds", None)
+            first = SessionScope(study, login)
         text_field(body["message"])
         if len(body["message"]) > 32000:
             raise fail("invalid_request")
@@ -551,24 +534,40 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-            return worker.ledger.reserve_turn(
+            row = worker.ledger.reserve_turn(
                 owner,
                 session_id,
                 normalized,
                 idempotency_key=key,
                 authz_version=epoch,
                 report_argument_versions=versions,
+                first=first,
             )
+            # Quota states (reserved, settled, released) are not conversation
+            # states. A late retry can arrive even after the answer finished.
+            if row["created"]:
+                row = dict(row, state="prepared", settlementState="pending")
+            else:
+                status = worker.turn_payload(owner, row["turn_id"])
+                row = dict(row, state=status["state"], settlementState=status["settlementState"])
+            if first:
+                payload = worker.sessions.mutation_result(owner, row["session_id"], epoch, login)
+                if payload["studyId"] != first.study_id or payload["archivedAt"] is not None:
+                    raise fail("state_conflict")
+                return row, payload
+            return row, None
 
-        row = await context_work(service, pending, reserve_local)
-        return dict(
+        row, session = await context_work(service, pending, reserve_local)
+        turn = dict(
             turnId=row["turn_id"],
-            sessionId=session_id,
+            sessionId=row["session_id"],
             state=row["state"],
+            settlementState=row["settlementState"],
             eventsUrl=f"/api/agent/turns/{row['turn_id']}/events",
             reservationId=row["turn_id"],
             requestedSkill=requested_skill(body),
         )
+        return dict(session=session, turn=turn) if first else turn
 
     async def turn_response(request, member, turn_id, status=200):
         def read(worker, owner, detached):

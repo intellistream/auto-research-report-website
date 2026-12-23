@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { inferenceStageNames, stageMappingVersion } from "./stages";
 import type { Bundle, GroupIndex } from "./types";
 

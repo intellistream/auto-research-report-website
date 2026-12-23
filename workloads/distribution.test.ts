@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { beforeAll, it } from "vitest";
 
 import { parseProgram } from "../scripts/workload-compiler";
@@ -29,17 +30,38 @@ function shard(key: string) {
 }
 
 it("round trips every measurement, including sub-second times and irregular weights", () => {
-  const full = materialize(selectShards("library/F-LEN-01@2").map(shard));
-  const { samples } = full.catalog.factor_guide as typeof snapshot.factor_guide;
-  for (const [ref, entries] of Object.entries(snapshot.factor_guide.samples)) {
-    const original = (entries as { counts: number[][] }[]).map(row => row.counts);
-    assert.deepEqual(samples[ref].map((s: { counts: number[][] }) => s.counts), original, ref);
-  }
+  const full = materialize(selectShards("catalog/legacy").map(shard));
+  // Check the entire reassembled archive. Report the table name rather
+  // than constructing an unbounded diff of millions of observations.
+  for (const [key, value] of Object.entries(snapshot))
+    assert.ok(isDeepStrictEqual(full.catalog[key], value), key);
+  for (const [key, value] of Object.entries(assets))
+    assert.ok(isDeepStrictEqual(full.assets[key], value), key);
   for (const rows of [
     [[1.2, 4], [0.001, 5], [0.001, 11]],
     [[-1, 2], [Number.MAX_VALUE, 1], [1 / 3, 2]], [],
   ] as [number, number][][]) assert.deepEqual(unpackCounts(packCounts(rows)), rows);
 }, 15_000);
+
+it("returns the selected evidence and preserves public sample positions on partial reads", () => {
+  const id = "AGENTBENCH";
+  const profile = materialize(selectShards("profiles/" + id).map(shard));
+  const selected = (profile.assets.datasetData as typeof snapshot).items;
+  const original = (assets.datasetData as typeof snapshot).items;
+  assert.deepEqual(selected[id], original[id]);
+  assert.ok(Object.keys(selected).length < Object.keys(original).length);
+  assert.deepEqual((profile.catalog.source_scope as typeof snapshot).rows[id], snapshot.source_scope.rows[id]);
+  assert.equal((profile.catalog.source_screen as typeof snapshot).digest, snapshot.source_screen.digest);
+  const ref = "F-LEN-01@2";
+  const { catalog } = materialize(selectShards("library/" + ref).map(shard));
+  const samples = (catalog.factor_guide as typeof snapshot).samples;
+  assert.deepEqual(samples[ref], snapshot.factor_guide.samples[ref]);
+  for (const key of Object.keys(snapshot.factor_guide.samples)) {
+    assert.deepEqual(samples[key].map((s: { source: string }) => s.source),
+      snapshot.factor_guide.samples[key].map((s: { source: string }) => s.source));
+  }
+  assert.ok(Object.values(samples).some(series => (series as object[]).some(s => !("counts" in s))));
+});
 
 it("retains package, group, metric and plan IDs for every published experiment", () => {
   const plots = assets.workloadData as { lookup: Record<string, number[]>; groups: {metrics: object}[]; samples: object[] };
@@ -67,6 +89,28 @@ it("retains package, group, metric and plan IDs for every published experiment",
     assert.ok(selectShards(route).includes(available.get(digest)!), route);
   }
 }, 15_000);
+
+it("retains the median and tail for every selectable instance without loading its distributions", () => {
+  type Metric = { p50: number; p95: number; bins?: unknown };
+  type Plots = { lookup: object; groups: { metrics: Record<string, number | Metric> }[]; samples: Metric[] };
+  const plots = assets.workloadData as Plots;
+  const menu = materialize(selectShards("instances").map(shard)).assets.workloadData as Plots;
+  for (const route of ["instances/source/AGENTBENCH", "instances/use/A03/main"]) {
+    const selection = materialize(selectShards(route).map(shard)).assets.workloadData as Plots;
+    assert.deepEqual(selection.lookup, plots.lookup);
+  }
+  const measurement = (p: Plots, id: number | Metric) => typeof id === "number" ? p.samples[id] : id;
+  assert.deepEqual(menu.lookup, plots.lookup);
+  assert.equal(menu.groups.length, plots.groups.length);
+  plots.groups.forEach((group, i) => {
+    const display = menu.groups[i];
+    assert.deepEqual(Object.keys(display.metrics), Object.keys(group.metrics));
+    for (const [key, value] of Object.entries(group.metrics)) {
+      const { p50, p95 } = measurement(plots, value);
+      assert.deepEqual(measurement(menu, display.metrics[key]), { p50, p95 });
+    }
+  });
+});
 
 it("keeps the growth view independent of the experiment corpus", () => {
   const keys = selectShards("growth/topic/context");

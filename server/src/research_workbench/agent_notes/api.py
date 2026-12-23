@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ..agent_storage.control_schema import ControlStoreError
+from ..public_content_source import SourceResolutionError, parse_source_identity
 from ..service_router import ServiceRouter
 from .hmac_auth import (
     HMACAuthenticator,
@@ -36,6 +37,27 @@ from .validation import (
     validate_batch,
     validate_note_event,
 )
+
+
+def _target_bounds(params):
+    if "dailyReportId" in params:
+        require("fileId" not in params and "sessionId" not in params)
+        include = params.get("includeOtherVersions", "false")
+        require(include in {"true", "false"})
+        try:
+            kind, key, version = parse_source_identity(params["dailyReportId"])
+        except SourceResolutionError:
+            raise NotesError(400, "invalid_request") from None
+        prefix = f"public:{kind}:{key}@"
+        if include == "true":
+            return prefix + "0" * 64, prefix + "f" * 64
+        return (prefix + version,) * 2
+    require("includeOtherVersions" not in params)
+    if "fileId" in params:
+        # The owner's library uses the original grant when no session is
+        # selected. A supplied session is always checked by the projection.
+        return ("file:" + uuid_value(params["fileId"]),) * 2
+    return None
 
 
 class NotesRoute(APIRoute):
@@ -148,6 +170,9 @@ def build_agent_notes_router(
                 "projectId",
                 "reportId",
                 "includeTombstones",
+                "dailyReportId",
+                "includeOtherVersions",
+                "fileId",
                 "limit",
                 "cursor",
                 "sessionId",
@@ -168,6 +193,7 @@ def build_agent_notes_router(
             project=project,
             report=report,
             tombstones=tombstones == "true",
+            target_bounds=_target_bounds(params),
             limit=query_integer(params.get("limit"), 50),
             cursor=params.get("cursor"),
             session_id=uuid_value(params["sessionId"]) if "sessionId" in params else None,

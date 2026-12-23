@@ -30040,8 +30040,14 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    };
  }
  const pct=(x,k)=>x.length?[...x].sort((a,b)=>a-b)[Math.ceil(x.length*k)-1]:null;
- function stats(rows){
-   const ok=rows.filter(r=>r[8]==="ok"),sent=rows.filter(r=>r[2]!=null),known=ok.filter(r=>r[7]!=null);
+ // Only an explicitly tagged, valid one-token diagnostic can count a capped response.
+ const observed=(r,diagnostic)=>r[8]==="ok"||(diagnostic==="prefill-1"&&r[8]==="truncated");
+ function stats(rows,diagnostic){
+   if(diagnostic!==undefined){
+     check(diagnostic==="prefill-1");
+     check(rows.every(r=>!observed(r,diagnostic)||(r[6]===1&&r[3]===r[4])));
+   }
+   const ok=rows.filter(r=>observed(r,diagnostic)),sent=rows.filter(r=>r[2]!=null),known=ok.filter(r=>r[7]!=null);
    const ttft=ok.map(r=>(r[3]-r[2])/1e6),tpot=ok.filter(r=>r[6]>1&&r[4]!=null).map(r=>(r[4]-r[3])/1e6/(r[6]-1));
    const span=sent.length?Math.max(...sent.map(r=>r[5]))-Math.min(...sent.map(r=>r[2])):0;
    return {n:rows.length,ok:ok.length,cacheN:known.length,tpotN:tpot.length,ttft:pct(ttft,.5),tail:pct(ok.map(r=>(r[5]-r[2])/1e6),.95),
@@ -30097,6 +30103,10 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        check(cache===null||(int(cache)&&cache<=input));
      }
    }
+   if(Object.hasOwn(r,"diagnostic")){
+     check(r.diagnostic==="prefill-1"&&r.score===null);
+     stats(r.rows,r.diagnostic);
+   }
    validateScore(r.score,r.rows);
    return r;
  }
@@ -30108,7 +30118,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        !a.rows.every((r,i)=>r[0]===b.rows[i][0]&&r[1]===b.rows[i][1])||a.score?.extractor!==b.score?.extractor)
        throw Error("两份报告无法配对。请使用相同计划、模型、环境、预算和 MOD 下的基线与开启组。");
    }
-   const records=b?[a,b]:[a],ms=records.map(x=>stats(x.rows));
+   const records=b?[a,b]:[a],ms=records.map(x=>stats(x.rows,x.diagnostic));
    const name=Studio.research.db().mod_routes.rows.find(x=>x.id===a.mod);
    const table=(headers,rows)=>'<div class="ex-table"><table><thead><tr>'+headers.map(x=>'<th>'+h(x)+'</th>').join("")+
      '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+h(x)+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
@@ -30117,23 +30127,28 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    const metrics=[["成功请求","ok"],["首字 P50 · ms","ttft"],["逐 token P50 · ms","tpot"],["端到端 P95 · ms","tail"],
      ["成功输出 · token/s","rate"],["发送偏差 P95 · ms","lag"],["已报告缓存占比 · %","cache"]];
    const results=metrics.map(([label,key])=>[label,...ms.map(x=>n(x[key])),...(b?[delta(ms[0][key],ms[1][key])]:[])]);
+   if(a.diagnostic){
+     results.splice(0,1,["有效观测",...ms.map(x=>x.ok+" / "+x.n),...(b?["—"]:[])]);
+     results.splice(4,1);
+     results.splice(2,1);
+   }
    if(a.score)results.push(["任务正确率",...records.map(r=>n(r.score.correct_fraction*100)+"%"),...(b?[n((b.score.correct_fraction-a.score.correct_fraction)*100)+" 个百分点"]:[])]);
-   const coverage=records.map((x,i)=>title[x.arm]+"共 "+ms[i].n+" 次计划，"+Object.entries(modes).map(([key,val])=>val+" "+x.rows.filter(row=>row[8]===key).length).join("、")+
+   const coverage=records.map((x,i)=>a.diagnostic?title[x.arm]+" · 只测首字，达到输出上限 "+x.rows.filter(r=>r[8]==="truncated").length+" 条，未获得有效首字 "+(ms[i].n-ms[i].ok)+" 条。":title[x.arm]+"共 "+ms[i].n+" 次计划，"+Object.entries(modes).map(([key,val])=>val+" "+x.rows.filter(row=>row[8]===key).length).join("、")+
     "。逐 token 可计算 "+ms[i].tpotN+" 条，含缓存计数 "+ms[i].cacheN+" 条。");
    let paired="";
    if(b){
-     const both=a.rows.flatMap((r,i)=>r[8]==="ok"&&b.rows[i][8]==="ok"?[[r,b.rows[i]]]:[]);
+     const both=a.rows.flatMap((r,i)=>observed(r,a.diagnostic)&&observed(b.rows[i],b.diagnostic)?[[r,b.rows[i]]]:[]);
      const change=both.map(([x,y])=>((y[3]-y[2])-(x[3]-x[2]))/1e6);
-     paired="<h4>同一请求的首字等待变化</h4><p>两组都成功 "+both.length+" / "+a.rows.length+" 条。"+
+     paired="<h4>同一请求的首字等待变化</h4><p>两组都有有效观测 "+both.length+" / "+a.rows.length+" 条。"+
        (both.length?"开启后更快 "+change.filter(x=>x<0).length+" 条，更慢 "+change.filter(x=>x>0).length+
-       " 条，持平 "+change.filter(x=>x===0).length+" 条。逐条差值中位数 "+n(pct(change,.5))+" ms，负值表示更快。":"无成功配对，不能判断性能变化。")+"</p>";
+       " 条，持平 "+change.filter(x=>x===0).length+" 条。逐条差值中位数 "+n(pct(change,.5))+" ms，负值表示更快。":"无有效配对，不能判断性能变化。")+"</p>";
    }
    root.innerHTML="<h3>"+h(name?.name||"单组运行")+" · "+h(a.config.slice(0,10))+"</h3>"+
      (name?"<p>"+h(name.mechanism)+" · "+h(name.hypothesis)+"</p>":"")+
      coverage.map(x=>"<p>"+h(x)+"</p>").join("")+
      table(["指标",...headings,...(b?["相对基线变化"]:[])],results)+paired+
-     "<p>耗时取成功请求。吞吐按首个提交至最后一次结束计算，失败耗时保留。发送偏差是实际提交晚于计划的时间。缓存占比只统计服务报告的缓存 token 与对应输入。</p>"+
-     (a.score?"":"<p>本批没有任务质量评分。"+(b?(a.responses===b.responses?"两次输出摘要一致。":"两次输出摘要有变化，请另核答案质量。"):"")+"</p>")+
+     (a.diagnostic?"<p>只统计收到一个 token 的首字观测，包含达到输出上限的请求。不能据此判断生成质量。</p>":"<p>耗时取成功请求。吞吐按首个提交至最后一次结束计算，失败耗时保留。发送偏差是实际提交晚于计划的时间。缓存占比只统计服务报告的缓存 token 与对应输入。</p>")+
+     (a.score||a.diagnostic?"":"<p>本批没有任务质量评分。"+(b?(a.responses===b.responses?"两次输出摘要一致。":"两次输出摘要有变化，请另核答案质量。"):"")+"</p>")+
      '<h3>哪些请求等待更久？</h3><label>按负载因素分组<select><option value="len">输入长度</option><option value="arrival">计划同秒请求量</option><option value="cache">服务报告的缓存 token</option></select></label><div class="ex-bands"></div>'+
      "<p>缺失值显示为 —。一次对照只描述本批差异。工作台未核实开关实际触发、运行来源或硬件一致性，不计入实测排名。</p>";
    const choice=root.querySelector("select");
@@ -30152,10 +30167,10 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
         ranges[0]=["< "+n(median),x=>x!=null&&x<median];ranges[1]=[n(median),x=>x===median];
      }
      for(const [label,test] of ranges)for(const x of records){
-       const s=stats(x.rows.filter(r=>test(value(r))));
+       const s=stats(x.rows.filter(r=>test(value(r))),x.diagnostic);
        mix.push([label,title[x.arm],s.ok+" / "+s.n,n(s.lag),n(s.ttft),n(s.tail),n(s.cache)]);
      }
-     root.querySelector(".ex-bands").innerHTML=table(["范围","组别","成功 / 计划","发送偏差 P95 · ms","首字 P50 · ms","端到端 P95 · ms","缓存占比 %"],mix)+
+     root.querySelector(".ex-bands").innerHTML=table(["范围","组别",a.diagnostic?"有效观测 / 计划":"成功 / 计划","发送偏差 P95 · ms","首字 P50 · ms","端到端 P95 · ms","缓存占比 %"],mix)+
        (axis==="cache"?"<p>缓存是运行时观测，缺失计数的请求未分组。两次运行的组内成员可能不同。</p>":"")+
        (distinct.size===1?"<p>本批该因素只有一个值，无法比较不同档位。</p>":"");
    };
@@ -30174,6 +30189,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        fail("每组都需要同一输入、同一 MOD 的关闭和开启报告。");
      return x.arm==="off"?[x,y]:[y,x];
    };
+   if(rows.some(x=>x.diagnostic!==a.diagnostic))fail("只测首字与普通生成的统计口径不同，请分别比较。");
    if(rows.some(x=>x.score?.extractor!==a.score?.extractor))fail("请使用相同评分方式。");
    // Opposite switches on different loads are the diagonal of a possible 2 × 2.
    const partial=expected==="interaction"||size>=3||
@@ -30214,8 +30230,9 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      }
      ordered=groups.flatMap(([off,on])=>checkPair(off,on));
    }
-   const m=ordered.map(r=>stats(r.rows));
+   const m=ordered.map(r=>stats(r.rows,r.diagnostic));
    const metrics=[["输入 P50 · token","input"],["首字 P50 · ms","ttft"],["逐 token P50 · ms","tpot"],["端到端 P95 · ms","tail"],["成功输出 · token/s","rate"],["已报告缓存 · %","cache"]];
+   if(a.diagnostic){metrics.splice(4,1);metrics.splice(2,1);}
    if(a.score){m.forEach((s,i)=>s.grade=100*ordered[i].score.correct_fraction);metrics.push(["任务正确率 · %","grade"]);}
    const delta=(x,y)=>x==null||y==null?null:y-x;
    const lines=metrics.map(([title,key])=>{
@@ -30224,10 +30241,10 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    });
    const head=["指标",..."ABCD".slice(0,size),"B−A",...(size===4?["D−C","两次变化之差"]:[])];
    const tr=(v,tag)=>"<tr>"+v.map(x=>"<"+tag+">"+h(x)+"</"+tag+">").join("")+"</tr>";
-   out.innerHTML="<h3>"+types[kind]+"</h3>"+ordered.map((r,i)=>"<p><b>"+"ABCD"[i]+"</b> · "+h(r.group||"自定义组")+" · "+h(r.config.slice(0,10))+" · "+h(r.mod)+" "+(r.arm==="on"?"开启":"关闭")+" · 成功 "+m[i].ok+" / "+m[i].n+"</p>").join("")+
+   out.innerHTML="<h3>"+types[kind]+"</h3>"+ordered.map((r,i)=>"<p><b>"+"ABCD"[i]+"</b> · "+h(r.group||"自定义组")+" · "+h(r.config.slice(0,10))+" · "+h(r.mod)+" "+(r.arm==="on"?"开启":"关闭")+(a.diagnostic?" · 只测首字 · 有效观测 ":" · 成功 ")+m[i].ok+" / "+m[i].n+"</p>").join("")+
      '<div class="ex-table"><table>'+tr(head,"th")+lines.map(v=>tr(v,"td")).join("")+"</table></div>"+
      (size===4?"<p>A、B 为第一组关闭和开启，C、D 为第二组关闭和开启。最后一列为 (D−C)−(B−A)，表示两组的开关效果相差多少。</p>":"")+
-     (m.some(s=>s.ok<s.n)?"<p>有请求未成功，延迟只统计成功请求。请先核对失败差异。</p>":"")+
+     (!a.diagnostic&&m.some(s=>s.ok<s.n)?"<p>有请求未成功，延迟只统计成功请求。请先核对失败差异。</p>":"")+
      (a.score?"<p>正确率按全部计划请求计算，差值单位为百分点。</p>":"<p>未提供任务评分，无法判断质量变化。</p>")+
      "<p>执行器未核实机制是否触发。请核对引擎计数与实际配置，单次差值不计入实测排名。</p>";
    return {kind,ordered};
@@ -30288,7 +30305,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
            samples:completed.ordered.map(r=>({
              config:r.config,group:r.group,arm:r.arm,mod:r.mod,run:r.run,
              plan:r.plan,result:r.result_sha256,environment:r.environment,
-             ...stats(r.rows),accuracy:r.score?.correct_fraction??null
+             ...stats(r.rows,r.diagnostic),accuracy:r.score?.correct_fraction??null
            }))
          });
        }
@@ -30300,7 +30317,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      }
    };
  }
- Studio.experiment={filesFor,mount,intake,readReport:parse};
+ Studio.experiment={filesFor,mount,intake,readReport:parse,stats};
 })();
 
 ;

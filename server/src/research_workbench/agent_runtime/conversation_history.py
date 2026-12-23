@@ -3,31 +3,25 @@
 import json
 
 from ..retrieval.tree_builder import estimate_tokens
+from .message_page import MessagePage
 from .sse import AgentRuntimeError, fail
 
 TRUNCATED = "\n[History truncated]"
 MESSAGE_TOKENS = 4  # Allow for role/message framing as well as estimated body tokens.
 
 
-def message_sources(service, owner, session_id, db, message, *, control=None, graph=None):
+def message_sources(
+    service, owner, session_id, db, message, *, control=None, graph=None, page=None, source_ids=None
+):
     """Validate the body, including retained-summary exceptions, without replaying evidence."""
-    if db.execute(
-        "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 "
-        "AND ((source_type='turn' AND source_id IN (?,?)) OR (source_type='message' AND source_id IN (?,?)))",
-        (
-            message["turn_id"],
-            "turn:" + (message["turn_id"] or ""),
-            message["message_id"],
-            "message:" + message["message_id"],
-        ),
-    ).fetchone():
+    turn_id, message_id = message["turn_id"], message["message_id"]
+    if page is None:
+        page = MessagePage.read(db, [(turn_id, message_id)])
+    if page.denied(turn_id, message_id):
         raise fail("stream_resume_unavailable")
-    retained = (
-        service.journal.metadata(db, message["turn_id"])
-        .get("retainedMessages", {})
-        .get(message["message_id"], [])
-    )
-    source_ids = json.loads(message["source_refs_json"])
+    retained = page.metadata.get(turn_id, {}).get("retainedMessages", {}).get(message_id, [])
+    if source_ids is None:
+        source_ids = json.loads(message["source_refs_json"])
     checked = service.journal.checked_sources(
         owner,
         source_ids,

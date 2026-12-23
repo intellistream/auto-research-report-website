@@ -3,7 +3,7 @@ import { AgentHttpClient, agentPathId, agentQuery } from "./workbench-agent-http
 
 export type AgentSession = { "sessionId": string; "title": string; "studyId": (string | null); "memoryMode": "confirm_first" | "auto_commit_with_undo"; "consentVersion"?: (string | null); "createdAt"?: string; "lastActiveAt"?: string; "archivedAt"?: (string | null); "messageCount"?: number; };
 export type AgentSessionListPage = { "sessions": Array<AgentSession>; "total"?: number; "limit"?: number; "offset"?: number; "hasMore"?: boolean; };
-export type CreateSession = { "title"?: string; "studyId"?: (string | null); "memoryMode"?: "confirm_first" | "auto_commit_with_undo"; "consentVersion"?: (string | null); "reuseEmpty"?: boolean; };
+export type CreateSession = { "title"?: string; "studyId"?: (string | null); "memoryMode"?: "confirm_first" | "auto_commit_with_undo"; "consentVersion"?: (string | null); "draftId"?: string; "reuseEmpty"?: boolean; };
 export type MoveSession = { "studyId": (string | null); "expectedStudyId"?: (string | null); };
 export type ProjectKnowledgeSettings = { "use_reports": boolean; "use_notes": boolean; "use_global_memory": boolean; "use_public_daily": boolean; };
 export type ProjectSettingsPatch = { "use_reports"?: boolean; "use_notes"?: boolean; "use_global_memory"?: boolean; "use_public_daily"?: boolean; };

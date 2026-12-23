@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { DeferredDetails } from "./DeferredDetails";
+import { memo, useMemo, useRef, useState } from "react";
 import { AgentApiError } from "./workbench-agent-contracts";
-import { judgmentFieldErrors } from "./workbench-project-judgments-api";
+import { judgmentFieldErrors, type JudgmentPage } from "./workbench-project-judgments-api";
 import type { Conditions, ExperimentPlan, FalsifiableJudgmentCard, ProjectEvidenceItem, RouteFields, WriteJudgment } from "./workbench-research-contracts";
 import "./workbench-project-judgments.css";
 
@@ -9,20 +10,28 @@ const experiments = { baseline: "基线", intervention: "干预", metric: "指�
 const conditionLabels = { hardware: "硬件", model: "模型", precision: "精度", parallelism: "并行方式", workload: "负载", memoryBudget: "内存预算", baselineTuning: "基线调优", metric: "对比指标" };
 const conditionFields = ["hardware", "model", "precision", "parallelism", "workload", "memoryBudget", "baselineTuning", "metric"] as const;
 type Props = {
-  card: FalsifiableJudgmentCard; evidence: readonly ProjectEvidenceItem[]; history?: readonly FalsifiableJudgmentCard[];
+  card: FalsifiableJudgmentCard;
+  evidence: readonly ProjectEvidenceItem[];
+  loadHistory?: (id: string, cursor?: string) => Promise<JudgmentPage>;
+  resolveEvidence?: (ids: readonly string[]) => Promise<ProjectEvidenceItem[]>;
   onSave: (input: WriteJudgment, expectedRevision: number) => Promise<unknown>;
   onDelete: (expectedRevision: number) => Promise<unknown>; readOnly?: boolean;
 };
 export function WorkbenchFalsifiableCard(props: Props) {
   return <CardEditor key={`${props.card.projectId}:${props.card.id}:${props.card.revision}`} {...props} />;
 }
-function CardEditor({ card, evidence, history = [], onSave, onDelete, readOnly = false }: Props) {
+function CardEditor({ card, evidence: pins, loadHistory, resolveEvidence, onSave, onDelete, readOnly = false }: Props) {
   const [editing, setEditing] = useState(false);
   const [claim, setClaim] = useState(card.claim);
   const [route, setRoute] = useState<RouteFields>(card.route);
   const [experiment, setExperiment] = useState<ExperimentPlan>(card.experiment ?? { baseline: "", intervention: "", metric: "", decisionRule: "", executionEvidenceIds: [] });
   const [conditions, setConditions] = useState<Conditions>(card.conditions);
-  const [supporting, setSupporting] = useState(card.supportingEvidenceIds.filter(id => evidence.some(item => item.id === id && item.projectId === card.projectId)));
+  // Selected evidence can be on a later page. Never infer that it has
+  // been removed just because the editor has not fetched that page.
+  const [supporting, setSupporting] = useState(() => card.supportingEvidenceIds);
+  const [extra, setExtra] = useState<ProjectEvidenceItem[]>([]);
+  const evidence = useMemo(() => extra.length
+    ? [...new Map([...extra, ...pins].map(item => [item.id, item])).values()] : pins, [extra, pins]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
@@ -30,6 +39,25 @@ function CardEditor({ card, evidence, history = [], onSave, onDelete, readOnly =
   const [deleted, setDeleted] = useState(false);
   const [status, setStatus] = useState(card.epistemicStatus);
   const disabled = readOnly || pending;
+  async function toggleEditor() {
+    if (editing) { setEditing(false); return; }
+    const available = new Set(evidence.filter(pin => pin.projectId === card.projectId).map(pin => pin.id));
+    const missing = supporting.filter(id => !available.has(id));
+    if (missing.length && resolveEvidence) {
+      setMessage(""); setPending(true);
+      try {
+        const loaded = await resolveEvidence(missing);
+        if (new Set(loaded.map(pin => pin.id)).size !== missing.length || loaded.some(pin => pin.projectId !== card.projectId || !missing.includes(pin.id))) {
+          throw new Error("Missing evidence");
+        }
+        setExtra(previous => [...previous, ...loaded]);
+      } catch {
+        setMessage("原有引用暂时无法核对，请刷新资料后重试。");
+        return;
+      } finally { setPending(false); }
+    }
+    setMessage(""); setEditing(true);
+  }
   function input(readiness: "draft" | "ready", lifecycle = card.lifecycle): WriteJudgment {
     return { mechanismKey: card.mechanismKey, claim, route, experiment, conditions, supportingEvidenceIds: supporting,
       counterEvidenceIds: card.counterEvidenceIds, epistemicStatus: status, lifecycle, readiness };
@@ -70,18 +98,10 @@ function CardEditor({ card, evidence, history = [], onSave, onDelete, readOnly =
       <span className="wb-state" data-state={card.lifecycle === "retracted" ? "retracted" : card.epistemicStatus}>
         {card.lifecycle === "retracted" ? "已科学撤回" : { hypothesis: "待验证", supported_in_scope: "已验证 · 限当前条件", refuted: "已被反证", inconclusive: "尚无定论" }[card.epistemicStatus]}
       </span>
-      <button disabled={disabled} onClick={() => setEditing(!editing)}>{editing ? "查看原稿" : "修订"}</button>
+      <button disabled={disabled} onClick={() => void toggleEditor()}>{editing ? "查看原稿" : "修订"}</button>
     </header>
     {card.needsReview && <p role="alert">来源关联已变化，待复核</p>}
-    {!editing ? <>
-      <p className="wb-claim">{card.claim || "尚未填写研究判断"}</p>
-      <dl className="wb-canvas">{(Object.keys(fields) as (keyof RouteFields)[]).map((field, index) =>
-        <div key={field}><dt>0{index + 1}　{fields[field]}</dt><dd>{card.route[field] || "待补充"}</dd></div>)}</dl>
-      <details><summary>实验设计与条件 · 修订 {card.revision}</summary>
-        {Object.entries(experiments).map(([key, title]) => <p key={key}>{title} · {card.experiment?.[key as keyof typeof experiments] || "待补充"}</p>)}
-        {conditionFields.map(key => <p key={key}>{conditionLabels[key]} · {card.conditions[key] || "未知"}</p>)}
-      </details>
-    </> : <>
+    {!editing ? <Summary card={card} /> : <>
     <fieldset disabled={disabled}><legend>判断与六个标准字段</legend>
       <label>判断内容<textarea value={claim} onChange={e => setClaim(e.target.value)} aria-invalid={!!errors.claim} aria-describedby={describedBy("claim")} /></label>{errorFor("claim")}
       {(Object.keys(fields) as (keyof RouteFields)[]).map(field => <div key={field}><label>{fields[field]}<textarea value={route[field] ?? ""} onChange={e => setRoute({ ...route, [field]: e.target.value })} aria-invalid={!!errors[`route.${field}`]} aria-describedby={describedBy(`route.${field}`)} /></label>{errorFor(`route.${field}`)}</div>)}
@@ -95,9 +115,62 @@ function CardEditor({ card, evidence, history = [], onSave, onDelete, readOnly =
     <div className="wb-judgment-actions"><button disabled={disabled} onClick={() => save("draft")}>保存草稿</button><button disabled={disabled} onClick={() => save("ready")}>提交判断</button><button disabled={disabled || card.lifecycle === "retracted"} onClick={() => save(card.readiness ?? "draft", "retracted")}>科学撤回（保留历史）</button></div>
     </>}
     {!!card.unlinkedEvidence?.length && <details><summary>已取消项目关联的来源（待复核）</summary>{card.unlinkedEvidence.map(item => <p key={item.id}>{item.sourceKey} · 版本 {item.pinnedRevision} · 页 {item.locator.page ?? "未知"} {item.locator.section ?? item.locator.locationId}</p>)}{card.unlinkedRelations?.map(item => <p key={item.evidenceId}>{item.evidenceId} · 原关系 {item.relation} {item.unknownReason}</p>)}</details>}
-    <details><summary>科学修订历史</summary><p>科学反证和撤回保留记录及可访问来源。隐私删除会清除所有修订。</p>{history.filter(item => item.id === card.id && item.projectId === card.projectId).map(item => <article key={item.revision}><h3>修订 {item.revision} · {item.lifecycle} · {item.epistemicStatus}</h3><p>{item.claim}</p><dl>{(Object.keys(fields) as (keyof RouteFields)[]).map(field => <div key={field}><dt>{fields[field]}</dt><dd>{item.route[field]}</dd></div>)}</dl><p>支持证据：{item.supportingEvidenceIds.join("、") || "无"}</p></article>)}</details>
+    <RevisionHistory card={card} loadHistory={loadHistory} />
     <button disabled={disabled} onClick={() => setConfirmDelete(true)}>隐私彻底删除</button>
-    {confirmDelete && <div role="dialog" aria-label="确认隐私删除"><p>这会永久删除所有修订、矩阵引用和关联记忆，无法恢复。</p><button disabled={pending} onClick={() => void perform(erase, "已永久删除")}>永久删除</button><button disabled={pending} onClick={() => setConfirmDelete(false)}>取消</button></div>}
+    {confirmDelete && <div role="dialog" aria-label="确认隐私删除"><p>这会永久删除所有修订、矩阵引用和关联记忆，无法恢复。</p><button disabled={disabled} onClick={() => void perform(erase, "已永久删除")}>永久删除</button><button disabled={pending} onClick={() => setConfirmDelete(false)}>取消</button></div>}
     {message && <p role="status">{message}</p>}
   </section>;
+}
+
+const Summary = memo(function Summary({ card }: Pick<Props, "card">) {
+  return <>
+      <p className="wb-claim">{card.claim || "尚未填写研究判断"}</p>
+      <dl className="wb-canvas">{(Object.keys(fields) as (keyof RouteFields)[]).map((field, index) =>
+        <div key={field}><dt>0{index + 1}　{fields[field]}</dt><dd>{card.route[field] || "待补充"}</dd></div>)}</dl>
+      <DeferredDetails title={<>实验设计与条件 · 修订 {card.revision}</>}>{() => <>
+        {Object.entries(experiments).map(([key, title]) => <p key={key}>{title} · {card.experiment?.[key as keyof typeof experiments] || "待补充"}</p>)}
+        {conditionFields.map(key => <p key={key}>{conditionLabels[key]} · {card.conditions[key] || "未知"}</p>)}
+      </>}</DeferredDetails>
+  </>;
+});
+
+function RevisionHistory({ card, loadHistory }: Pick<Props, "card" | "loadHistory">) {
+  const [page, setPage] = useState<JudgmentPage>();
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const inFlight = useRef(false);
+  async function load() {
+    if (inFlight.current || page?.nextCursor === null) return;
+    if (!loadHistory || card.revision === 1) { setPage({ items: [card], nextCursor: null }); return; }
+    inFlight.current = true; setError(false); setLoading(true);
+    try {
+      const result = await loadHistory(card.id, page?.nextCursor);
+      if (result.nextCursor && result.nextCursor === page?.nextCursor) throw new Error("Repeated history cursor");
+      const prior = page?.items ?? [];
+      let through = prior.at(-1)?.revision ?? 0;
+      const items = result.items.filter(item => item.revision <= card.revision);
+      for (const item of items) {
+        if (item.id !== card.id || item.projectId !== card.projectId || item.revision !== ++through) {
+          throw new Error("Unrelated revision");
+        }
+      }
+      if (!items.length || !result.nextCursor && through < card.revision) throw new Error("Incomplete revision history");
+      setPage({ items: [...prior, ...items], nextCursor: through < card.revision ? result.nextCursor : null });
+    } catch {
+      setPage(undefined); setError(true);
+    } finally { inFlight.current = false; setLoading(false); }
+  }
+  return <details onToggle={event => { if (event.currentTarget.open && !page) void load(); }}>
+    <summary>科学修订历史</summary>
+    <p>科学反证和撤回保留记录及可访问来源。隐私删除会清除所有修订。</p>
+    {page?.items.map(item => <article key={item.revision}>
+      <h3>修订 {item.revision} · {item.lifecycle} · {item.epistemicStatus}</h3><p>{item.claim}</p>
+      <dl>{(Object.keys(fields) as (keyof RouteFields)[]).map(field =>
+        <div key={field}><dt>{fields[field]}</dt><dd>{item.route[field]}</dd></div>)}</dl>
+      <p>支持证据：{item.supportingEvidenceIds.join("、") || "无"}</p>
+    </article>)}
+    {loading && <p role="status">正在读取历史…</p>}
+    {(error || page?.nextCursor) && <button type="button" disabled={loading} onClick={() => void load()}>
+      {error ? "重新读取历史" : "加载更多修订记录"}</button>}
+  </details>;
 }

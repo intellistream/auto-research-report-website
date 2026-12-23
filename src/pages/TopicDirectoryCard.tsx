@@ -27,7 +27,7 @@ export default function TopicDirectoryCard({
   const preload = useCallback((target: HTMLElement) => {
     if (!path) return;
     preloadTopicReader(path, target.dataset.search);
-    prefetchTopicIndex(path);
+    prefetchTopicIndex(path, target.dataset.search);
   }, [path]);
   const intent = {
     ...useReaderIntent(preload),

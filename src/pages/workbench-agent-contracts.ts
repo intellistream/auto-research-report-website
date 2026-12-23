@@ -55,6 +55,7 @@ export interface AgentClientAuthProvider {
   requestVersion?: WorkbenchApi["requestVersion"];
   pendingSessionCheck?: () => Promise<boolean> | undefined;
   getCsrfToken(): string;
+  getReadBinding?(): string;
   currentAuthEpoch?: () => number;
   onAuthLost?: (error: AgentApiError) => void;
 }
@@ -66,6 +67,7 @@ export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: 
     requestVersion: api.requestVersion,
     pendingSessionCheck: api.pendingSessionCheck,
     getCsrfToken: () => api.getCsrfToken(),
+    getReadBinding: () => api.getReadBinding?.() ?? "",
     currentAuthEpoch: () => {
       const current: [number, number, string, string] = [api.currentAuthEpoch(), api.sessionRevision?.() ?? 0, api.getSessionOwner(), api.getCsrfToken()];
       if (previous && current.some((value, index) => value !== previous![index])) epoch++;
@@ -271,7 +273,7 @@ export interface AgentMemoryItem {
 export interface AgentMemoryListPage { items: AgentMemoryItem[]; limit: number; offset: number; hasMore: boolean; }
 export interface AgentMemoryPatchInput { body: string; version: number; confirm?: boolean; memoryType?: AgentMemoryType; }
 export interface SessionMemoryModeResult { sessionId: string; memoryMode: MemoryMode; consentVersion: string | null; }
-export interface NotesListParams { sourceApp?: string; projectId?: string; reportId?: string; fileId?: string; sessionId?: string; includeTombstones?: boolean; limit?: number; cursor?: string; }
+export interface NotesListParams { sourceApp?: string; projectId?: string; reportId?: string; fileId?: string; dailyReportId?: string; includeOtherVersions?: boolean; sessionId?: string; includeTombstones?: boolean; limit?: number; cursor?: string; }
 export interface MemoryListParams { status?: "proposed" | "committed" | "confirmed" | "retracted"; studyId?: string; projectId?: string; limit?: number; offset?: number; q?: string; kind?: "preference" | "research_finding"; }
 export interface AgentWriteOptions { idempotencyKey: string; signal?: AbortSignal; }
 export interface NotesClientLike {

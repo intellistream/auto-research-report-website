@@ -7,13 +7,13 @@ import december13 from "../../public/word-reports/2026-12-13/37178dd0b1a025faacb
 import frozen from "../../public/feedback-pages/documents/86c6b70c66a8177dc6350c77f1e4e025a81761ee0a505b6bffa465bc7454e10f.json";
 import DailyReportReader from "./DailyReportReader";
 import PinnedPublicPage from "./PinnedPublicPage";
-import { projectDaily } from "./public-content-source";
+import { prepareDaily } from "./daily-report-projection";
 import { cleanReaderNote, isInternalReview, publicDailyIntro, publicPinnedBlocks } from "./public-reader-notes";
 import * as pageDom from "./public-page-dom";
-import type { Report } from "./report-preview-data";
+import type { LegacyReport, Report } from "./report-preview-data";
 import contract from "../../docs/contracts/public-reader-notes/cases.json";
 
-const original = archived as Report;
+const original = archived as LegacyReport;
 const summary = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对。";
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -75,7 +75,7 @@ it.each(contract.cases)("matches the shared policy and public projection: $id", 
   expect(isInternalReview(row.text)).toBe(row.internal);
   expect(cleanReaderNote(row.text)).toBe(row.internal ? null : row.text);
   const report = { ...original, intro: [[{ text: row.text }]] };
-  expect(projectDaily(report).get("/intro/0")).toBe(row.internal ? summary : row.text);
+  expect(prepareDaily(report).blocks.get("/intro/0")).toBe(row.internal ? summary : row.text);
 });
 
 it.each(contract.cases.filter(row => row.id.startsWith("audit-")))("renders the audit probe safely: $id", row => {
@@ -100,7 +100,7 @@ it("preserves safe notes and legal source links", () => {
 
 it("projects a contaminated Report using actual body counts without mutating entries or review state", () => {
   const before = JSON.stringify(original);
-  const projection = projectDaily(original);
+  const projection = prepareDaily(original).blocks;
   expect([...projection].filter(([pointer]) => pointer.startsWith("/intro/"))).toEqual([["/intro/0", summary]]);
   expect([...projection.values()].some(isInternalReview)).toBe(false);
   expect(original.counts).toEqual({ upstream: 17, ascend: 11, papers: 10 });

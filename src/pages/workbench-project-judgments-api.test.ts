@@ -31,7 +31,7 @@ describe("project judgments API", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
   it("reads matrix without merging relations or conditions", async () => {
-    const { api, fetchImpl } = setup({ items: [entry] });
+    const { api, fetchImpl } = setup({ projectId: card.projectId, items: [entry], evidenceSections: { [entry.evidenceId]: null }, nextCursor: "more" });
     expect((await api.matrix(card.projectId, { hardware: "gpu", includeHistory: true })).items).toEqual([entry]);
     expect(fetchImpl.mock.calls[0][0]).toContain("mechanism-matrix?hardware=gpu");
     expect(fetchImpl.mock.calls[0][0]).toContain("includeHistory=true");
@@ -51,4 +51,12 @@ describe("project judgments API", () => {
     const matrix = setup({ items: [{ ...entry, relation: false }] });
     await expect(matrix.api.matrix(card.projectId)).rejects.toMatchObject({ code: "invalid_response" });
   });
+});
+
+it("rejects foreign, unjoined or unexpected private revisions even with a valid row schema", async () => {
+  const page = { projectId: card.projectId, items: [entry], evidenceSections: { [entry.evidenceId]: null }, nextCursor: null };
+  for (const bad of [{ projectId: "other" }, { evidenceSections: {} }, { nextCursor: 1 }]) {
+    await expect(setup({ ...page, ...bad }).api.matrix(card.projectId)).rejects.toThrow();
+  }
+  await expect(setup({ items: [card], nextCursor: null }).api.list(card.projectId, { judgmentId: "other", includeHistory: true })).rejects.toThrow();
 });

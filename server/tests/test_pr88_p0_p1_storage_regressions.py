@@ -1,5 +1,6 @@
 """PR88 storage safety contracts: real SQLite/files, controlled clocks and no model calls."""
 
+import errno
 import hashlib
 import io
 import json
@@ -597,6 +598,47 @@ def test_p1_hot_reads_single_pass_strict_and_head_no_payload(env, monkeypatch):
     assert len(snapshots) == 2
 
 
+def test_transient_snapshot_error_does_not_retire_artifact(env, monkeypatch):
+    from research_workbench.research import files
+
+    study = env.study()
+    job = env.job(study)
+    raw = env.finish(job)
+    env.store.files._verified.clear()
+
+    def out_of_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "temporary storage full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.tempfile, "TemporaryFile", out_of_space)
+        with pytest.raises(ResearchError, match="artifact_unavailable"):
+            env.store.open_artifact("A", job["id"], "html", study_id=study["id"])
+    stream, _ = env.store.open_artifact("A", job["id"], "html", study_id=study["id"])
+    with stream:
+        assert stream.read() == raw["html"]
+
+
+def test_cold_pdf_range_verifies_bytes_outside_window(env):
+    study = env.study()
+    job = env.job(study)
+    raw = env.finish(job)["pdf"]
+    make, _ = website(env)
+    url = f"/api/research/studies/{study['id']}/jobs/{job['id']}/report.pdf"
+    path = (
+        env.store.files.root
+        / rows(env, "SELECT storage_key FROM wb_research_artifacts WHERE format='pdf'")[0][
+            "storage_key"
+        ]
+    )
+    with make() as client:
+        env.store.files._verified.clear()
+        for _ in range(2):
+            response = client.get(url, headers={"Range": "bytes=1-3"})
+            assert response.status_code == 206 and response.content == raw[1:4]
+        path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        assert client.get(url, headers={"Range": "bytes=1-3"}).status_code == 503
+
+
 def test_p1_etag_range_privacy_and_authorization_precedence(env):
     study = env.study()
     job = env.job(study)
@@ -607,6 +649,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
         full = client.get(url)
         etag = full.headers["etag"]
         for tag in (etag, "W/" + etag, "*", '"irrelevant", ' + etag):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"If-None-Match": tag})
             assert response.status_code == 304 and response.content == b""
             assert response.headers["cache-control"] == "no-store"
@@ -615,6 +658,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
             ("bytes=3-", 3, len(raw) - 1),
             ("bytes=-4", len(raw) - 4, len(raw) - 1),
         ):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"Range": header})
             assert response.status_code == 206
             assert response.content == raw[start : end + 1]
@@ -623,6 +667,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
             assert response.headers["accept-ranges"] == "bytes" and response.headers["etag"] == etag
             assert response.headers["cache-control"] == "no-store"
         for header in (f"bytes={len(raw)}-", "bytes=9-2", "bytes=-0"):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"Range": header})
             assert (
                 response.status_code == 416

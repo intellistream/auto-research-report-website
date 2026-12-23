@@ -939,8 +939,8 @@ describe("SSE active cancellation", () => {
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
   it.each([true, false])("consumes a first page only under its confirmed login (same login %s)", async same => {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("workspace-v1:" + (same ? CSRF : "old")));
-    const binding = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
+    const confirmed = "a".repeat(64);
+    const binding = same ? confirmed : "b".repeat(64);
     const page = { projects: [], sessions: [session], nextCursor: null };
     const pending = json(page, 200, { "X-Workspace-Binding": binding });
     const decode = vi.spyOn(pending, "json");
@@ -948,11 +948,53 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     vi.stubGlobal("window", { readerWorkspace: () => Promise.resolve(pending) });
     vi.stubGlobal("fetch", fresh);
     try {
-      const api = new WorkbenchAgentApi(authFixture().auth);
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
       const first = await api.workspace();
       expect(first.sessions).toHaveLength(same ? 1 : 0);
       expect(fresh).toHaveBeenCalledTimes(same ? 0 : 1);
+      if (!same) expect(new Headers(fresh.mock.calls[0][1]?.headers).get("X-Workspace-Binding")).toBe(confirmed);
       expect(decode).toHaveBeenCalledTimes(same ? 1 : 0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["same", "other-account", "other-thread", "earlier-page"])("guards first thread reads against scope changes (%s)", async scope => {
+    const confirmed = "a".repeat(64);
+    const path = "/api/agent/sessions/" + session.sessionId;
+    const preload = json({ ...session, title: "in-flight", messages: [] }, 200, {
+      "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : confirmed,
+    });
+    const decode = vi.spyOn(preload, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(preload), { path: scope === "other-thread" ? path + "-other" : path });
+    const fresh = fetchMock().mockResolvedValue(json({ ...session, title: "confirmed", messages: [] }));
+    vi.stubGlobal("window", { readerConversation: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
+      const detail = await api.getSession(session.sessionId, undefined, scope === "earlier-page" ? { turnsCursor: "older" } : undefined);
+      expect(detail.title).toBe(scope === "same" ? "in-flight" : "confirmed");
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["same", "other-account", "other-thread", "search"])("uses only the matching read-only workspace preview (%s)", async scope => {
+    const binding = "a".repeat(64);
+    const initial = { projectId: "project", sessionId: "thread" };
+    const data = { projects: [], sessions: [], nextCursor: null };
+    const response = json(data, 200, { "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : binding });
+    const decode = vi.spyOn(response, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(response), { body: JSON.stringify(initial) });
+    const fresh = fetchMock().mockResolvedValue(json(data));
+    vi.stubGlobal("window", { readerWorkspace: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => binding });
+      await api.workspace(scope === "search" ? { search: "term" } :
+        scope === "other-thread" ? { ...initial, sessionId: "unrelated" } : initial);
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
     } finally { vi.unstubAllGlobals(); }
   });
 

@@ -32,6 +32,41 @@ describe("shared public reads", () => {
     expect(await publicResource("two", signal, async () => 1)).toBe(1);
   });
 
+  it("expires a stuck loader for every subscriber and ignores a late completion after retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const signal = new AbortController().signal;
+      let finish!: (value: number) => void;
+      const load = vi.fn(() => new Promise<number>(resolve => { finish = resolve; }));
+      const results = Promise.allSettled([publicResource("slow", signal, load), publicResource("slow", signal, load)]);
+      await vi.runAllTimersAsync();
+      expect(load).toHaveBeenCalledOnce();
+      const failure = { status: "rejected", reason: { name: "TimeoutError" } };
+      expect(await results).toMatchObject([failure, failure]);
+      expect(await publicResource("slow", signal, async () => 2)).toBe(2);
+      finish(1);
+      await vi.runAllTimersAsync();
+      expect(readyResource("slow")).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("limits a burst of unfinished work without blocking shared reads or a later retry", async () => {
+    const signal = new AbortController().signal;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const load = vi.fn(() => pending);
+    const burst = Array.from({ length: 256 }, (_, i) => publicResource("burst-" + i, signal, load));
+    const results = Promise.allSettled(burst);
+    const shared = publicResource("burst-0", signal, load);
+    release();
+    await shared;
+    const replies = await results;
+    expect(load.mock.calls.length).toBeGreaterThan(0);
+    expect(load.mock.calls.length).toBeLessThan(burst.length);
+    expect(replies.filter(x => x.status === "fulfilled")).toHaveLength(load.mock.calls.length);
+    expect(await publicResource("burst-255", signal, async () => 7)).toBe(7);
+  });
+
   it("bounds retained results by size and does not retain mutable resources", async () => {
     const { signal } = new AbortController();
     await publicResource("mutable", signal, async () => true, 0);

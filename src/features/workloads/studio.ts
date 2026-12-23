@@ -92,6 +92,15 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
       if (original) link.setAttribute("href", original);
     }
     studio.router.render();
+    // A factor change crosses editions of the sample table. Let the router
+    // load it before drawing, including changes made by the category menu.
+    const factor = body.querySelector<HTMLSelectElement>("#fx-factor");
+    if (factor) {
+      const select = () => history.replaceState(null, "", "#library/" + factor.value);
+      factor.onchange = select;
+      const compare = body.querySelector<HTMLButtonElement>("#fx-compare");
+      if (compare) compare.onclick = select;
+    }
     updateLinks(body);
   }
   const links = new MutationObserver(records => {

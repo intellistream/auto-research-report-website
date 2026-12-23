@@ -429,7 +429,7 @@ export function build(root,selected,quick){
     }
     form.classList.add("trace-bound");
     if(trace.example&&trace.timeline.length===12)form.querySelector('[type="submit"]').textContent="查看构造结果与实验命令";
-    for(const el of form.querySelectorAll("input,select,button[type=button]"))el.disabled=true;
+    for(const el of form.querySelectorAll("input:not(.share-slots),select,button[type=button]"))el.disabled=true;
     for(const el of form.querySelectorAll(".main-params, .share, #more, #parts details, #parts button, #ratio"))el.hidden=true;
     for(const title of form.querySelectorAll("h2:not(#r-pool-scope)"))title.hidden=true;
     note.querySelector("button").onclick=()=>{forgetTrace();build(root);};

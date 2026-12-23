@@ -8,7 +8,7 @@ import json
 import math
 import os
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from heapq import nlargest
 
@@ -37,7 +37,9 @@ from ..agent_storage.session_provenance import (
 from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
 from .reference_contract import uuid_id
+from .source_graph import source_snapshot
 from .sse import AgentRuntimeError, fail, utc_iso
+from .validation import stable_validation
 
 _DELETE_INTENT = "@session-v1:delete:"
 _REWRITE_INTENT = "@session-v1:rewrite:"
@@ -104,7 +106,9 @@ def turns_query(params):
     values = dict(pairs)
     if len(values) != len(pairs) or values.keys() - {"turns_cursor", "turns_limit"}:
         raise fail("invalid_request")
-    limit = values.get("turns_limit", "50")
+    # A direct open needs only recent context. An explicit history traversal
+    # can amortize subsequent round trips over larger pages.
+    limit = values.get("turns_limit", "50" if "turns_cursor" in values else "12")
     if not re.fullmatch(r"[0-9]{1,7}", limit) or int(limit) < 1:
         raise fail("invalid_request")
     return dict(turns_cursor=values.get("turns_cursor"), turns_limit=min(int(limit), 100))
@@ -259,8 +263,9 @@ class SessionService:
             f"""SELECT r.target_id,r.source_id,s.source_version,s.state,s.updated_at,
                 s.study_id,s.readable_until,s.source_type,s.source_id,
                 EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
-                    AND (t.source_id=r.source_id OR
-                        (t.source_type=s.source_type AND t.source_id=s.source_id)))
+                    AND t.source_id=r.source_id) OR
+                EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
+                    AND t.source_type=s.source_type AND t.source_id=s.source_id)
                 FROM agent_source_refs r LEFT JOIN kb_sources s ON s.source_key=r.source_id
                 WHERE r.target_type='session' AND r.target_id IN ({marks})""",
             ids,
@@ -325,35 +330,62 @@ class SessionService:
             policies = self.project_policies(control, owner, projects, settings=linked)
         return selected, policies
 
-    def summaries(self, owner, ids, *, retry=True, hidden=frozenset(), counts=True, selected=None):
+    def summaries(self, owner, ids, *, counts=True, selected=None):
         if not ids:
             return []
+        hidden, archives = set(), {}
+        for reserved in (False, False, True):
+            with stable_validation(self.runtime.kb_store, owner) if reserved else nullcontext():
+                result = self._summaries(owner, ids, counts, selected, hidden, archives, reserved)
+                if result is not None:
+                    return result
+            selected = None
+        raise fail("state_conflict")
+
+    def _summaries(self, owner, ids, counts, selected, hidden, archives, reserved):
         page, policies = self._checked_page(owner, ids, selected, None, counts)
         rows, refs = page.rows, page.sources
-        hidden = set(hidden)
         runtime = self.runtime
         totals = {sid: row.get("message_count", 0) for sid, row in rows.items()}
         for sid, row in rows.items():
             if counts and row["archived_at"] is not None:
+                key = (sid, row["cold_storage_key"], row["cold_sha256"])
+                if reserved:
+                    if not key[2] or key not in archives:
+                        raise fail("state_conflict")
+                    totals[sid] = archives[key]
+                    continue
                 with iter_cold_session(
                     runtime.kb_store, owner, sid, now=runtime.clock()
                 ) as records:
                     totals[sid] = sum(r["table"] == "agent_messages" for r in records)
+                    archives[key] = totals[sid]
         # Validate each distinct source graph under its live session policy.
         # A failure redacts only that session, never its neighbours.
+        changed = False
         if any(refs.values()):
             with (
                 runtime.kb_store.connection(owner) as db,
                 runtime.control_store.connection() as control,
             ):
-                for sid, keys in refs.items():
-                    if keys:
+                before = read_stamp(db)
+                # The same evidence can feed several sessions. Resolve each
+                # history identity once within a single, bounded snapshot.
+                # Check study policy and control grants for every session.
+                with source_snapshot(db, runtime.journal) as graph:
+                    for sid, keys in refs.items():
+                        if not keys:
+                            continue
                         try:
                             runtime.journal.verify_sources(
-                                owner, keys, session_id=sid, db=db, control=control
+                                owner, keys, session_id=sid, db=db, control=control, graph=graph
                             )
                         except AgentRuntimeError:
                             hidden.add(sid)
+                        graph.trim()
+                # Denying an ancestor message needn't change a title or a
+                # direct link. A concurrent commit must recheck the lineage.
+                changed = read_stamp(db) != before
         current, current_policies = self._checked_page(owner, ids, None, page, counts)
         final, current_refs = current.rows, current.sources
         if any(final[sid]["study_id"] != rows[sid]["study_id"] for sid in ids):
@@ -367,10 +399,8 @@ class SessionService:
             if refs[sid].keys() - current_refs[sid].keys():
                 # A removed link can no longer prove the original title safe.
                 hidden.add(sid)
-        if rows != final or refs != current_refs:
-            if not retry:
-                raise fail("state_conflict")
-            return self.summaries(owner, ids, retry=False, hidden=hidden, counts=counts)
+        if changed or rows != final or refs != current_refs:
+            return None
         return [
             session_payload(
                 dict(rows[sid], title="" if sid in hidden else rows[sid]["title"]),

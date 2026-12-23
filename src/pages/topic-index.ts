@@ -1,12 +1,26 @@
-import builtBatch from "virtual:topic-index-batch";
 import { publicJson, publicResource } from "../features/reader/public-resource";
 import { publication } from "../features/reader/snapshot";
 import { queryReader } from "../features/reader/query";
 import type { TopicIndex } from "./TopicPages";
+import { dedicatedCards } from "./topic-directory-model";
+import { specDecSection } from "./analysis-section";
 import { canPrefetch, readJson, reportAsset } from "./report-preview-data";
 
 export function topicKey(id: string) {
-  return (publication()?.seed.topicBatch ?? builtBatch) + "/" + id;
+  return (publication()?.seed.topicBatch ?? "") + "/" + id;
+}
+
+export function topicLanding(id: string | undefined, search: string, server?: boolean) {
+  if (!server || !id) return false;
+  if (id === "pipeline-reordering") return true;
+  if (!dedicatedCards.has(id)) return false;
+  if (!search) return true;
+  const query = new URLSearchParams(search);
+  const view = query.get("view");
+  if (view === "analysis-source" || (view === "report" && query.has("version"))) return false;
+  // The two largest indexes contain archived papers and individual PRs.
+  // Their guides and interactive analyses use only the current card.
+  return id === "aclgraph" || (id === "speculative-decoding" && specDecSection(query) !== "evidence");
 }
 
 async function readShard(key: string, signal: AbortSignal) {
@@ -21,9 +35,10 @@ async function readShard(key: string, signal: AbortSignal) {
 }
 
 let intent: AbortController | undefined;
-export function prefetchTopicIndex(path: string) {
+export function prefetchTopicIndex(path: string, search = "") {
   const id = /^\/topics\/([a-z0-9][a-z0-9-]*)\/?$/.exec(path)?.[1];
-  if (!builtBatch || !id || id === "pipeline-reordering" || !canPrefetch()) return;
+  if (!publication()?.seed.topicBatch || !id || id === "pipeline-reordering" || !canPrefetch()
+      || topicLanding(id, search, publication()?.seed.server)) return;
   intent?.abort();
   intent = new AbortController();
   void readShard(topicKey(id), intent.signal).catch(() => {});

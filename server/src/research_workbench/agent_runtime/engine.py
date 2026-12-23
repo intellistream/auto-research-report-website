@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from time import monotonic, time
 
 from ..agent_storage.cold_retention import iter_cold_session, load_cold_session
-from ..agent_storage.queries import read_stamp
+from ..agent_storage.queries import read_stamp, registered_sources
 from ..agent_storage.session_index import replace_session_nodes
 from ..feedback_lookup import (
     verify_feedback_source,
@@ -32,6 +32,7 @@ from ..retrieval.tree_cache import KBTreeCache
 from .conversation_history import message_sources
 from .execution import execute_turn
 from .ledger import AgentLedgerManager
+from .message_page import TurnFacts
 from .reference_contract import ReferenceResolver, clean_string, public_url
 from .session_history import HistoryPage, check_messages, ledger_rows
 from .session_service import VISIBLE_SESSION, SessionService, closing_cold_records, session_payload
@@ -57,6 +58,7 @@ from .sse import (
     safe_error_payload,
     utc_iso,
 )
+from .validation import stable_validation
 
 _RETRYABLE_TURN_ERRORS = frozenset(
     {
@@ -859,19 +861,13 @@ class AgentRuntimeService:
             except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
                 data = dict(meta={}, user=None)
         with self.kb_store.connection(owner) as db:
-            self._check_turn(owner, session, payload, row, data, db)
+            key = payload["turnId"]
+            facts = TurnFacts.read(db, [key])
+            self._check_turn(owner, session, payload, row, data, facts[key])
         self._recovery_session(owner, payload["sessionId"])
 
-    def _check_turn(self, owner, session, payload, row, data, db):
-        key = payload["turnId"]
-        prefix = "@local-files:deleted:" + key + ":"
-        payload["sourceNotices"] = [
-            json.loads(entry[0])
-            for entry in db.execute(
-                "SELECT cursor FROM note_sync_cursors WHERE source_app>=? AND source_app<? ORDER BY source_app LIMIT 100",
-                (prefix, prefix[:-1] + ";"),
-            )
-        ]
+    def _check_turn(self, owner, session, payload, row, data, facts):
+        payload["sourceNotices"] = facts.notices
         payload["requestedSkill"] = None
         meta = data["meta"] if type(data["meta"]) is dict else {}
         request = meta.get("request")
@@ -880,10 +876,7 @@ class AgentRuntimeService:
         )
         if not request_unavailable:
             payload["requestedSkill"] = requested_skill(request)
-        if db.execute(
-            "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
-            (payload["turnId"], "turn:" + payload["turnId"]),
-        ).fetchone():
+        if facts.blocked:
             payload.update(
                 references=[],
                 referencesUnavailable=True,
@@ -1163,11 +1156,7 @@ class AgentRuntimeService:
                     retained_source_ids=state.retained_source_ids,
                     control=control,
                 )
-                real_excerpts = {
-                    ref
-                    for ref in refs - state.retained_source_ids
-                    if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
-                }
+                real_excerpts = registered_sources(db, refs - state.retained_source_ids)
                 self.kb_store.append_message(
                     state.owner_user_id,
                     state.session_id,
@@ -1384,20 +1373,12 @@ class AgentRuntimeService:
                 # Derivative memories require FK-addressable identity provenance for
                 # their existing confirmation API. Materialize only verified identities,
                 # atomically with the derivative, never placeholders for missing rows.
-                for ref in sorted(refs):
-                    if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone():
-                        continue
+                for ref in sorted(refs - registered_sources(db, refs)):
                     kind, _, identity = ref.partition(":")
                     if kind not in {"memory", "note"}:
                         raise fail("stream_resume_unavailable")
                     own = self.journal.source_closure(db, (ref,)) - {ref}
-                    parents = [
-                        key
-                        for key in own
-                        if db.execute(
-                            "SELECT 1 FROM kb_sources WHERE source_key=?", (key,)
-                        ).fetchone()
-                    ]
+                    parents = registered_sources(db, own)
                     kb.upsert_kb_source(
                         owner,
                         identity,
@@ -1488,11 +1469,8 @@ class AgentRuntimeService:
                     refs.add(identity)
                     retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained, db=db, control=control)
-            if retained or any(
-                not ref.startswith("history:")
-                and not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
-                for ref in refs
-            ):
+            required = {ref for ref in refs if not ref.startswith("history:")}
+            if retained or registered_sources(db, required) != required:
                 # Keep the authoritative messages; do not turn retained summaries or
                 # identity-only evidence into ungraded derived excerpt nodes.
                 return
@@ -1806,7 +1784,7 @@ class AgentRuntimeService:
                         turns_limit=turns_limit,
                         records=records,
                     )
-                    page = HistoryPage.cold(self, records, turns, first=first)
+                    page = HistoryPage.cold(self, records, turns, first=first, session=session)
             else:
                 turns, cursor = self.sessions.turn_page(
                     db, session_id, turns_cursor=turns_cursor, turns_limit=turns_limit
@@ -1826,11 +1804,12 @@ class AgentRuntimeService:
         for _ in range(2):
             with self.kb_store.connection(owner) as db:
                 stamp = read_stamp(db)
-                self._validate_detail(owner, result, initial_page, db)
+                page = self._validate_detail(owner, result, initial_page, db)
                 if stamp == read_stamp(db):
                     return
                 initial_page = None
-        raise fail("state_conflict")
+        with stable_validation(self.kb_store, owner) as db:
+            self._validate_detail(owner, result, page, db)
 
     def _validate_detail(self, owner, result, initial_page, db):
         session_id = result["sessionId"]
@@ -1843,24 +1822,31 @@ class AgentRuntimeService:
         turns = [{"turn_id": key} for key in ids]
         if session["archived_at"] is not None:
             if initial_page is not None and initial_page.links is not None:
+                # No decompression while reserving a private writer. Verify
+                # the archive identity on every path that reuses a cold page.
+                archive = (session["cold_storage_key"], session["cold_sha256"])
+                if not archive[1] or initial_page.archive != archive:
+                    raise fail("state_conflict")
                 page = initial_page
             else:
                 with closing_cold_records(
                     load_cold_session(self.kb_store, owner, session_id, now=self.clock())
                 ) as records:
-                    page = HistoryPage.cold(self, records, turns, first=True)
+                    page = HistoryPage.cold(self, records, turns, first=True, session=session)
         else:
             page = HistoryPage.hot(
                 self, owner, session_id, turns, first=False, recheck=result["turns"]
             )
         ledger = ledger_rows(self, owner, session_id, ids)
+        facts = TurnFacts.read(db, ids)
         for payload in result["turns"]:
             key = payload["turnId"]
             if payload["sessionId"] != session_id or (
                 page.data[key].get("turn", {}).get("session_id") != session_id
             ):
                 raise fail("not_found")
-            self._check_turn(owner, session, payload, ledger[key], page.data[key], db)
+            self._check_turn(owner, session, payload, ledger[key], page.data[key], facts[key])
         check_messages(self, owner, session, result, page, private=db)
         if self._recovery_session(owner, session_id, private=db)["study_id"] != session["study_id"]:
             raise fail("state_conflict")
+        return page

@@ -25,7 +25,7 @@ if __name__ == "__main__":
         encode(
             {
                 "seed": reader.seed,
-                "topics": reader.topics,
+                "recent": reader.command("", 40)["entries"],
                 "observations": reader.entries,
                 "chapters": reader.chapters,
             }

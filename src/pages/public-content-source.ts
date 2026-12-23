@@ -1,9 +1,7 @@
-import type { Report } from "./report-preview-data";
 import type { ResearchReport } from "./topic-report";
 import { codePointLength, encodeReportSelectionAnchor, sliceByCodePoints } from "./workbench-text-anchors";
 
 import { paragraphAt, paragraphOffset, paragraphRange, paragraphText } from "./public-selection-dom";
-import { publicDailyIntro } from "./public-reader-notes";
 
 export const PUBLIC_PROJECTION = "public-text-v1";
 const HASH = /^[a-f0-9]{64}$/;
@@ -18,48 +16,6 @@ export function readerKind(source: PublicSource): PublicSource["kind"] {
 export type PublicTarget = { dailyReportId: string; anchor: string; title?: string };
 export type PublicSelection = { source: PublicSource; target: PublicTarget; highlightText: string; blockPointer: string; endBlockPointer?: string; start: number; end: number };
 export type PublicProjection = ReadonlyMap<string, string>;
-type Part = { text: string; url?: string };
-export type ParsedPublicRow =
-  | { kind: "labeled"; tag: string; tone: "problem" | "method" | "effect"; parts: Part[] }
-  | { kind: "source"; parts: Part[] }
-  | { kind: "plain"; parts: Part[] };
-
-// Keep the explicit whitespace set identical to public_content_source.py.
-const SPACE = "[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*";
-export function parsePublicEntryParagraph(parts: Part[]): ParsedPublicRow {
-  const first = parts[0];
-  if (!first || first.url) return { kind: "plain", parts };
-  const rules = [
-    ["问题|背景与问题", "问题", "problem"],
-    ["优化方法|核心方法|方法", "方法", "method"],
-    ["效果与边界|实验与边界|效果", "边界", "effect"],
-    ["来源|参考来源", "", "source"],
-  ] as const;
-  for (const [labels, tag, tone] of rules) {
-    const match = first.text.match(new RegExp(`^(${labels})[：:]${SPACE}`));
-    if (!match) continue;
-    const text = first.text.slice(match[0].length);
-    const rest = text ? [{ ...first, text }, ...parts.slice(1)] : parts.slice(1);
-    return tone === "source" ? { kind: "source", parts: rest } : { kind: "labeled", tag, tone, parts: rest };
-  }
-  return { kind: "plain", parts };
-}
-export function projectDaily(report: Report): PublicProjection {
-  const blocks = new Map<string, string>();
-  publicDailyIntro(report).forEach(({ parts, index }) => blocks.set(`/intro/${index}`, parts.map(p => p.text).join("")));
-  report.sections.forEach((section, s) => section.blocks.forEach((block, b) => {
-    const ptr = `/sections/${s}/blocks/${b}`;
-    if (block.kind === "paragraph") blocks.set(`${ptr}/parts`, block.parts.map(p => p.text).join(""));
-    if (block.kind === "entry") {
-      const rows = block.paragraphs.map((parts, index) => ({ index, row: parsePublicEntryParagraph(parts) }));
-      // Match the reader's body followed by its original-source footer.
-      for (const { index, row } of [...rows.filter(r => r.row.kind !== "source"), ...rows.filter(r => r.row.kind === "source")]) {
-        blocks.set(`${ptr}/paragraphs/${index}`, row.parts.map(v => v.text).join(""));
-      }
-    }
-  }));
-  return blocks;
-}
 export function projectTopic(report: ResearchReport): PublicProjection {
   const blocks = new Map<string, string>([["/abstract", report.abstract]]);
   report.sections.forEach((section, s) => {

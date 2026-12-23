@@ -9,6 +9,24 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(
 describe("unified local authentication contract", () => {
   const local = { ...member, auth_provider: "local", github_id: null, github_login: null, username: "Alice.dev_1", display_name: "Alice" };
   const localSession = { ...session, member: local, csrf_token: "a".repeat(64) };
+  it("pins private reads to the confirmed login while allowing cookie rediscovery", async () => {
+    const api = new WorkbenchApi();
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(json({ ...localSession, read_binding: "b".repeat(64) }))
+      .mockResolvedValueOnce(json(study))
+      .mockResolvedValueOnce(json({ ...localSession, read_binding: "c".repeat(64), csrf_token: "d".repeat(64) }))
+      .mockResolvedValueOnce(json(study));
+    vi.stubGlobal("fetch", fetcher);
+    await api.session();
+    await api.study("s1");
+    await api.session();
+    await api.study("s1");
+    const headers = fetcher.mock.calls.map(([, init]) => new Headers(init.headers));
+    expect(headers.map(h => h.get("X-Workspace-Binding"))).toEqual([null, "b".repeat(64), null, "c".repeat(64)]);
+    expect(headers.every(h => !h.has("X-CSRF-Token"))).toBe(true);
+    api.clear();
+    expect(api.getReadBinding()).toBe("");
+  });
   it.each(["\uFEFF", "   ", "", "\u200B\u200C\u200D\u2060", "\u200E", "\u2061", "\u034F", "\u00A0", "\u3000"])("falls back to username for visually empty member display name %j", async display_name => {
     const raw = { ...local, display_name };
     expect(parseMember(raw).display_name).toBe(local.username);

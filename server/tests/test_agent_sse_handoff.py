@@ -154,6 +154,25 @@ def test_readonly_queries_keep_revision_and_prepared_cache(memory_store):
         db.set_authorizer(None)
 
 
+def test_cache_pressure_cannot_hide_a_write_or_turn_a_read_into_a_writer(memory_store):
+    store, _ = memory_store
+    fence = store.validation_fence(OWNER)
+    with store.connection(OWNER) as db:
+        observed = []
+        db.create_function("probe", 1, lambda value: observed.append(fence.snapshot()) or value)
+        write = (
+            "WITH new_value AS (SELECT probe(?)) UPDATE evidence SET live=(SELECT * FROM new_value)"
+        )
+        db.execute(write, (0,)).close()
+        revision = fence.snapshot()
+        for i in range(600):
+            assert db.execute(f"SELECT live, {i} FROM evidence").fetchone()[0] == 0
+        assert fence.unchanged(revision)
+        db.execute(write, (1,)).close()
+        assert observed == [None, None]
+        assert not fence.unchanged(revision)
+
+
 def test_parallel_readonly_connections_never_advertise_active_writers(tmp_path):
     import threading
     from concurrent.futures import ThreadPoolExecutor

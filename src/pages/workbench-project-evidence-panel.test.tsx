@@ -9,15 +9,15 @@ const props = (patch: Partial<ProjectEvidencePanelProps> = {}): ProjectEvidenceP
   projectId: "p1", items: [item], canWrite: true, onKindChange: vi.fn(), onRemove: vi.fn().mockResolvedValue(undefined), ...patch,
 });
 describe("independent project evidence panel", () => {
-  it("renders fixed versions, read depth, identities, conditions and unknowns", () => {
-    render(<WorkbenchProjectEvidencePanel {...props()} />);
-    expect(screen.getByText("arXiv:2610.35868v2")).toBeTruthy();
-    expect(screen.getByText("固定版本 v2")).toBeTruthy();
-    expect(screen.getByText("已读部分章节")).toBeTruthy();
-    expect(screen.getByText("Ascend")).toBeTruthy();
-    expect(screen.getAllByText("未知").length).toBe(7);
-    expect(screen.getByText("待核查：metric")).toBeTruthy();
-    expect(screen.getByText("尚未验证长尾延迟")).toBeTruthy();
+  it("mounts private conditions and limitations only while inspecting a pin", async () => {
+    const { container } = render(<WorkbenchProjectEvidencePanel {...props()} />);
+    const summary = container.querySelector("summary")!;
+    expect(screen.queryByText(item.limitations[0])).toBeNull();
+    fireEvent.click(summary);
+    expect(await screen.findByText(item.limitations[0])).toBeTruthy();
+    expect(screen.getByText(item.conditions.hardware!)).toBeTruthy();
+    fireEvent.click(summary);
+    await waitFor(() => expect(screen.queryByText(item.limitations[0])).toBeNull());
   });
   it("injects filtering and removal, disables a pending removal and passes its revision", async () => {
     let finish!: () => void;
@@ -45,7 +45,7 @@ describe("independent project evidence panel", () => {
     const view = render(<WorkbenchProjectEvidencePanel {...value} />);
     expect(screen.getByRole("status")).toBeTruthy();
     view.rerender(<WorkbenchProjectEvidencePanel {...value} loading={false} />);
-    expect(screen.getByText(/还没有收藏证据/)).toBeTruthy();
+    expect(screen.queryByRole("listitem")).toBeNull();
     view.rerender(<WorkbenchProjectEvidencePanel {...value} loading={false} error="读取失败" />);
     expect(screen.getByRole("alert").textContent).toContain("读取失败");
     const load = vi.fn();
@@ -55,6 +55,6 @@ describe("independent project evidence panel", () => {
   });
   it("hides old-project items and resets local errors when switching projects", () => {
     render(<WorkbenchProjectEvidencePanel {...props({ projectId: "p2" })} />);
-    expect(screen.queryByText("arXiv:2610.35868v2")).toBeNull();
+    expect(screen.queryByRole("listitem")).toBeNull();
   });
 });

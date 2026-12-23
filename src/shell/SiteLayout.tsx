@@ -334,6 +334,7 @@ export default function SiteLayout({
         <ReaderTools>
           <main
             className={wide ? "docx-main docx-main-wide" : "docx-main"}
+            data-workload={inWorkloads ? "" : undefined}
             id="main-content"
             ref={mainRef}
             onClickCapture={capture}

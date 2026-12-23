@@ -19,7 +19,17 @@ _SEQUENCES = {
     for size in range(len(EXPORT_FILTER_FIELDS) + 1)
     for filters in combinations(EXPORT_FILTER_FIELDS, size)
 }
-EXPORT_READ_INDEXES = (*_SEQUENCES.values(), "notes_tombstone_source")
+# The wire is already updated/redacted in the note transaction. Index only its
+# locator, so a move or source deletion cannot leave a stale second mapping.
+_TARGET = (
+    "CASE WHEN json_valid(body) THEN "
+    "coalesce('file:'||json_extract(body,'$.target.fileId'),"
+    "'public:'||json_extract(body,'$.target.dailyReportId')) END"
+)
+_WIRE = "kind='notes_wire_metadata' AND note_id IS NOT NULL"
+_ACTIVE = "source_app GLOB '@notes-v1:item:*' AND json_extract(cursor,'$.operation')='upsert'"
+# Match kb_nodes.note_id's TEXT affinity or SQLite can scan all heads per match.
+_HEAD_ID = "CAST(json_extract(cursor,'$.noteId') AS TEXT)"
 
 
 def encoded(value):
@@ -72,26 +82,58 @@ def migrate_before_redaction(db, note, wire, record):
             record.update(digest=digest, semanticDigestVersion=SEMANTIC_DIGEST_VERSION)
 
 
-def install_export_sequence(db):
+def _export_indexes():
     """Filter and operation equalities precede the monotonically increasing sequence."""
+    current = {
+        "notes_tombstone_source": "kb_tombstones(source_id,source_type,permanently_blocked)",
+        "notes_wire_target": f"kb_nodes(({_TARGET}),note_id) WHERE {_WIRE}",
+        "notes_active_identity": f"note_sync_cursors({_HEAD_ID},updated_at) WHERE {_ACTIVE}",
+    }
+    predicate = "WHERE source_app GLOB '@notes-v1:item:*'"
+    retired = {
+        "notes_record_report": f"note_sync_cursors(json_extract(cursor,'$.reportId')) {predicate}",
+    }
     for filters, index in _SEQUENCES.items():
-        columns = [f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')" for field in filters]
-        # Rows already contain the 80-byte identity. The sequence is the
-        # export cursor, so duplicating the identity in every tree is wasteful.
-        columns.extend(("json_extract(cursor,'$.operation')", "updated_at"))
-        db.execute(
-            f"CREATE INDEX IF NOT EXISTS {index} ON note_sync_cursors({','.join(columns)}) "
-            "WHERE source_app GLOB '@notes-v1:item:*'"
+        prefix = "".join(
+            f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')," for field in filters
         )
-        for old in ("active", "export"):
-            db.execute(f"DROP INDEX IF EXISTS {index.replace('notes_head', 'notes_' + old)}")
-    # The report tree also serves as the repair queue's report lookup.
-    db.execute("DROP INDEX IF EXISTS notes_record_report")
-    # Rendering an active note checks source IDs across tombstone types. Keep
-    # that guard bounded too when unrelated deleted notes accumulate.
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS notes_tombstone_source "
-        "ON kb_tombstones(source_id,source_type,permanently_blocked)"
+        current[index] = (
+            f"note_sync_cursors({prefix}json_extract(cursor,'$.operation'),updated_at) {predicate}"
+        )
+        old = f"note_sync_cursors({prefix}updated_at,source_app) {predicate}"
+        retired[index.replace("notes_head", "notes_export")] = old
+        retired[index.replace("notes_head", "notes_active")] = (
+            old + " AND json_extract(cursor,'$.operation')!='delete'"
+        )
+    return current, retired
+
+
+EXPORT_READ_INDEXES, RETIRED_EXPORT_INDEXES = _export_indexes()
+
+
+def seek_target(db, after, *, source, bounds):
+    """Start with the document, then seek its active heads in export order.
+
+    CROSS JOIN fixes the outer loop even on owner databases without statistics.
+    Only matches get sorted and passed through the normal visibility checks.
+    """
+    clauses = [
+        _WIRE,
+        f"({_TARGET}) BETWEEN ? AND ?",
+        "node_id='note:'||note_id||':wire'",
+        _ACTIVE,
+        f"{_HEAD_ID}=note_id",
+        "h.updated_at>?",
+    ]
+    params = [*bounds, after]
+    if source is not None:
+        clauses.append("json_extract(cursor,'$.sourceApp')=?")
+        params.append(source)
+    return db.execute(
+        "SELECT h.source_app,h.cursor,h.updated_at FROM kb_nodes INDEXED BY notes_wire_target "
+        "CROSS JOIN note_sync_cursors AS h INDEXED BY notes_active_identity "
+        f"WHERE {' AND '.join(clauses)} ORDER BY h.updated_at",
+        params,
     )
 
 

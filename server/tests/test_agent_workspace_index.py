@@ -47,6 +47,23 @@ def seed(env, count=121):
     return studies, ids
 
 
+def test_only_an_authorized_detail_can_join_the_confirmed_login(env):
+    _, ids = seed(env, 1)
+    foreign = env.kb.create_session(OTHER, title="OTHER_THREAD")
+    app, _ = app_for(env)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        response = client.get(f"/api/agent/sessions/{ids[0]}")
+        assert response.status_code == 200
+        assert "no-store" in response.headers["Cache-Control"]
+        preview = client.post(PATH, json={"sessionId": ids[0]})
+        assert preview.status_code == 200
+        assert response.headers["X-Workspace-Binding"] == preview.headers["X-Workspace-Binding"]
+        denied = client.get(f"/api/agent/sessions/{foreign}")
+        assert denied.status_code == 404
+        assert "X-Workspace-Binding" not in denied.headers
+        assert "OTHER_THREAD" not in denied.text
+
+
 def test_authenticated_workspace_is_bounded_and_never_counts_archives(env, monkeypatch):
     studies, ids = seed(env)
     env.kb.create_session(OTHER, title="NOT_SHARED")

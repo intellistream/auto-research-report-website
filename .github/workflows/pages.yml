@@ -316,8 +316,6 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: python3 -m unittest discover -s scripts
-        if: matrix.lane == 'package' || matrix.lane == 'all'
       - name: Install website backend for full-stack workbench E2E tests
         if: matrix.lane == 'package' || matrix.lane == 'all'
         run: |
@@ -325,6 +323,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/backend-venv"
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
+      - name: Verify import and publication scripts with declared backend dependencies
+        if: matrix.lane == 'package' || matrix.lane == 'all'
+        run: '"$RUNNER_TEMP/backend-venv/bin/python" -m unittest discover -s scripts'
       - run: npm ci
       - run: npm test
         if: matrix.lane == 'unit' || matrix.lane == 'all'

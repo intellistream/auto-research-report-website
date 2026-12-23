@@ -662,8 +662,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 raise conflict(error.detail.get("reason", "source_unavailable")) from None
             raise
 
-    def create(self, request, member, session, body: CreateMaterialManifest):
-        owner, epoch, session_hash = self._context(request, member, body.projectId, write=True)
+    def create(self, actor, session, body: CreateMaterialManifest):
+        self.open_project(actor, body.projectId, write=True)
+        owner, epoch, session_hash = actor
         if len({item.evidenceId for item in body.selections}) != len(body.selections):
             raise fail(422, "duplicate_evidence")
         with self.kb.transaction(owner) as db, self.control.connection() as control:

@@ -9,6 +9,16 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
+from research_workbench.daily_report_contract import (
+    derived_paragraphs,
+    validate_daily_structure,
+    validate_pipeline_v05,
+    validate_legacy_snapshot,
+)
+
+from research_workbench.daily_bundle_verify import ARTIFACTS, validate_manifest, verify_bundle
+
 from public_reader_notes import clean_reader_notes, reader_summary
 from report_archive import CHAPTERS, flow_index, reusable_intro, write_bytes, write_json
 
@@ -78,7 +88,7 @@ def source_parts(links, work_id):
     return parts
 
 
-def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
+def project_entry(entry, chapter, counts, numbers, diagram, work_ids, *, structured=False):
     number, card = entry["number"], entry["card"]
     content = card["content"]
     source = card["source_type"]
@@ -88,7 +98,11 @@ def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
         "条目与所属章节不一致",
     )
     work_id = card["work_id"]
-    require(re.fullmatch(pattern, work_id), f"{number} 来源身份无效")
+    require(
+        isinstance(work_id, str) and bool(work_id.strip())
+        if structured else re.fullmatch(pattern, work_id),
+        f"{number} 来源身份无效",
+    )
     require(work_id not in work_ids, f"重复 PR 或论文：{work_id}")
     work_ids.add(work_id)
     count_key = "papers" if source == "paper" else source
@@ -105,7 +119,12 @@ def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
 
     title = text(content["title_zh"], number)
     brief = content.get("presentation") == "brief"
-    if content.get("body") is not None:
+    if structured:
+        paragraphs = derived_paragraphs(content)
+        # Retain the legacy canonical-PR check where an upstream work ID is used.
+        if work_id.startswith("github:"):
+            source_parts(content["source_links"], work_id)
+    elif content.get("body") is not None:
         paragraphs = [paragraph(text(content["body"], number))]
     else:
         paragraphs = [
@@ -116,7 +135,8 @@ def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
                 ("effects_and_limits", "效果与边界："),
             )
         ]
-    paragraphs.append(source_parts(content["source_links"], work_id))
+    if not structured:
+        paragraphs.append(source_parts(content["source_links"], work_id))
     needs_review = card.get("needs_review", False)
     require(type(needs_review) is bool, f"{number} 核查标记无效")
     return {
@@ -124,6 +144,7 @@ def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
         "number": number,
         "title": title,
         "workId": work_id,
+        **({key: content[key] for key in ("structured", "supplements", "source_links")} if structured else {}),
         "paragraphs": paragraphs,
         "needsReview": needs_review,
         "provisionalLocation": content.get("location_basis")
@@ -133,13 +154,25 @@ def project_entry(entry, chapter, counts, numbers, diagram, work_ids):
     }
 
 
+def strict_json(raw):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            require(key not in result, f"重复 JSON 字段：{key}")
+            result[key] = value
+        return result
+    def constant(value):
+        raise ValueError(f"非有限 JSON 数字：{value}")
+
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=constant)
+
+
 def load_run(directory, *, expected_day=None):
     manifest_bytes = artifact(directory, "manifest.json")
-    manifest = json.loads(manifest_bytes)
+    manifest = strict_json(manifest_bytes)
     require(manifest["schema_version"] == "daily-report-run/0.1", "不支持的运行清单版本")
     status = manifest["status"]
     require(status in STATUSES, "运行尚未交付可预览日报")
-    require(manifest["synthetic"] is False, "合成样例不进入日报预览")
     raw = artifact(directory, "report.json")
     figure = artifact(directory, "flow.png")
     digests = {
@@ -156,9 +189,22 @@ def load_run(directory, *, expected_day=None):
             f"产物哈希与 manifest 不一致：{filename}",
         )
     require(figure.startswith(b"\x89PNG\r\n\x1a\n"), "流程图不是 PNG")
-    report = json.loads(raw)
-    require(report["schema_version"] == "daily-report/0.4", "不支持的日报契约版本")
-    require(report["synthetic"] is False, "合成样例不进入日报预览")
+    report = strict_json(raw)
+    structured = report["schema_version"] == "daily-report/0.5"
+    require(structured or report["schema_version"] == "daily-report/0.4", "不支持的日报契约版本")
+    if structured:
+        validate_pipeline_v05(report)
+        artifacts = {name: artifact(directory, name) for name in sorted(ARTIFACTS)}
+        validate_manifest(manifest, report, artifacts)
+        verify_bundle(artifacts, report, strict_json)
+        digests.update({name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()})
+    else:
+        require(manifest["synthetic"] is False and report["synthetic"] is False, "合成样例不进入日报预览")
+        require("editorial" not in report, "daily-report/0.5 不得伪降为 0.4")
+        for chapter in report["chapters"]:
+            for group in chapter["groups"]:
+                for entry in group["entries"]:
+                    require(not {"structured", "supplements", "paragraphs"} & entry["card"]["content"].keys(), "daily-report/0.5 字段不得伪降为 0.4")
     day = report["day"]
     require(date.fromisoformat(day).isoformat() == day, "日报日期须为 YYYY-MM-DD")
     require(
@@ -175,7 +221,7 @@ def load_run(directory, *, expected_day=None):
     ).hexdigest()
     # Include the view format so an earlier preview keeps its original version and URL.
     digest = hashlib.sha256(
-        b"pipeline-report-view/4\x00"
+        (b"pipeline-report-view/5\x00" if structured else b"pipeline-report-view/4\x00")
         + raw
         + bytes.fromhex(digests["flow.png"])
         + status.encode("ascii")
@@ -213,7 +259,7 @@ def load_run(directory, *, expected_day=None):
             if key != "papers":
                 blocks.append({"kind": "group", "title": text(group["title"], "分组")})
             blocks.extend(
-                project_entry(entry, key, counts, numbers, diagram, work_ids)
+                project_entry(entry, key, counts, numbers, diagram, work_ids, structured=structured)
                 for entry in group["entries"]
             )
         section = {"key": key, "title": text(chapter["title"], "章节"), "blocks": blocks}
@@ -245,7 +291,7 @@ def load_run(directory, *, expected_day=None):
         else [paragraph(reader_summary(counts, pending))]
     )
     projected = {
-        "schemaVersion": 1,
+        "schemaVersion": 2 if structured else 1,
         "day": day,
         "sha256": digest,
         "title": "vLLM 与 vLLM Ascend 性能优化日报",
@@ -262,6 +308,7 @@ def load_run(directory, *, expected_day=None):
         "status": status,
         "counts": counts,
         "artifacts": digests,
+        **({"schemaVersion": 2, "view_format": "pipeline-report-view/5", "synthetic": report["synthetic"]} if structured else {}),
     }
     return projected, figure, metadata
 
@@ -274,6 +321,7 @@ def require_review(metadata, reviewed_sha256):
 
 
 def save_report(root, report, figure, *, promote=False, reviewed=False):
+    validate_daily_structure(report)
     root = root.resolve()
     index_path = root / "catalog.json"
     catalog = (
@@ -282,6 +330,27 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
         else {"schemaVersion": 1, "days": {}}
     )
     require(catalog["schemaVersion"] == 1, "网站目录版本不受支持")
+    # Revalidate all retained v1 snapshots before mutating catalog or any file.
+    # Hash the actual bytes, never a JSON reserialization.
+    for old_day, old_record in catalog["days"].items():
+        versions = old_record["versions"]
+        require(type(versions) is list and bool(versions), "catalog_current：既有 versions 须为非空列表")
+        hashes = [version["sha256"] for version in versions]
+        require(all(type(value) is str and value for value in hashes) and len(set(hashes)) == len(hashes), "catalog_current：既有版本 ID 必须唯一")
+        require(type(old_record["current"]) is str and bool(old_record["current"]) and old_record["current"] in hashes, "catalog_current：current 必须精确命中 versions")
+        for old_version in versions:
+            old_sha = old_version["sha256"]
+            expected = f"{old_day}/{old_sha}/report.json"
+            require(old_version["path"] == expected, "既有日报目录路径不一致")
+            path = root / expected
+            require(path.resolve().is_relative_to(root), "既有日报路径越界")
+            raw = path.read_bytes()
+            old_report = strict_json(raw)
+            require((old_report["day"], old_report["sha256"]) == (old_day, old_sha), "既有日报身份不一致")
+            if old_report["schemaVersion"] == 1:
+                validate_legacy_snapshot(old_report, raw)
+            else:
+                validate_daily_structure(old_report)
 
     day, digest = report["day"], report["sha256"]
     prefix = f"{day}/{digest}"
@@ -289,6 +358,8 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
     require(snapshot.resolve() == snapshot, "日报版本目录不能是符号链接")
     snapshot_path, figure_path = snapshot / "report.json", snapshot / "flow.png"
     projected = {**report, "publicationStatus": "reviewed" if reviewed else "preview"}
+    if projected["schemaVersion"] == 1:
+        validate_legacy_snapshot(projected, (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode())
     record = catalog["days"].setdefault(day, {"current": digest, "versions": []})
     versions = record["versions"]
     version = {"sha256": digest, "path": f"{prefix}/report.json", "counts": report["counts"]}
@@ -364,6 +435,7 @@ def main(argv=None):
         report, figure, metadata = load_run(args.run_dir, expected_day=args.expected_day)
         if not args.inspect:
             if args.publish:
+                require(not metadata.get("synthetic"), "合成样例仅供离线检查，禁止发布")
                 require_review(metadata, args.reviewed_sha256)
                 output = PUBLIC / "word-reports"
             else:

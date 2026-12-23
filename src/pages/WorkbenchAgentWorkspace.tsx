@@ -1,4 +1,4 @@
-import { agentAbortable } from "./workbench-agent-http";
+import { abortable, abortError, sleepWithAbort } from "../abort";
 import "./workbench-base.css";
 import "./workbench.css";
 import "./workbench-agent.css";
@@ -20,7 +20,7 @@ import { WorkbenchError, errorMessage, validId, type Job, type Study, type Workb
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
-import { MAX_REVALIDATION_EVENTS, sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
+import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
@@ -31,8 +31,8 @@ import {
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, agentWorkspaceReducer, collectComposerDrafts, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
-  liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
+  agentFailure, replayFailure, agentWorkspaceReducer, collectComposerDrafts, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
@@ -43,7 +43,6 @@ import WorkbenchAgentConversation, { prepareConversation } from "./WorkbenchAgen
 import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
-import WorkbenchProjectReports from "./WorkbenchProjectReports";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
@@ -62,7 +61,6 @@ function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
     && (error.status === 401 || error.status === 403 || error.code === "authz_stale" || error.code === "source_revoked" || (error instanceof AgentApiError && error.authLost));
 }
 function clearClient(client: object) { const clear = (client as { clear?: () => void }).clear; if (typeof clear === "function") clear.call(client); }
-function abortError() { return new DOMException("Aborted", "AbortError"); }
 // Bound the write acknowledgement and each verification read, including clients
 // that do not settle their promise when their signal is aborted.
 async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, work: (signal: AbortSignal) => Promise<T>) {
@@ -71,7 +69,7 @@ async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, wo
   const abort = () => controller.abort();
   parent.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, timeoutMs);
-  try { return await agentAbortable(work(controller.signal), controller.signal); }
+  try { return await abortable(work(controller.signal), controller.signal); }
   finally { clearTimeout(timer); parent.removeEventListener("abort", abort); }
 }
 export default function WorkbenchAgentWorkspace(props: WorkbenchAgentWorkspaceProps) {
@@ -668,11 +666,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   // Only the session endpoint can establish deletion. Cards, usage, turns
   // and other sibling reads may independently return 404/410.
-  const readSession = useCallback(async (id: string, version: number, signal?: AbortSignal) => {
+  const readSession = useCallback(async (id: string, version: number, signal?: AbortSignal, turnsLimit?: number) => {
     const currentRead = () => version === readVersions.current.detail && current.current.activeSessionId === id;
     try {
       prepareConversation();
-      const detail = await request(next => agentApi.getSession(id, next), signal);
+      const detail = await request(next => agentApi.getSession(id, next, { turnsLimit }), signal);
       if (!currentRead()) throw abortError();
       finishSessionCheck(detail);
       return detail;
@@ -927,13 +925,27 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       return selected.activeSessionId;
     }
     const projectId = selected.activeProjectId;
-    const reuseEmpty = !selected.parkedDrafts.some(draft => draft.projectId === projectId && draft.page.startsWith("session:"));
-    const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty }, next), signal);
+    // File and skill grants need a session before the first question. Recover
+    // this draft after a lost response without claiming a different tab's files.
+    const draftId = selected.draftId ?? crypto.randomUUID();
+    if (!selected.draftId) dispatch({ type: "PATCH", patch: { draftId } });
+    try {
+      const item = await request(next => agentApi.createSession({ studyId: projectId, draftId }, next), signal);
+      if (current.current.draftId !== draftId) throw abortError();
+      return adoptCreatedSession(item, projectId, signal, onCreated);
+    } catch (error) {
+      if (!signal.aborted && current.current.draftId === draftId && error instanceof AgentApiError
+        && (error.status === 404 || error.code === "state_conflict"))
+        dispatch({ type: "PATCH", patch: { draftId: undefined } });
+      throw error;
+    }
+  }
+  function adoptCreatedSession(item: AgentSession, projectId: string | null, signal: AbortSignal, onCreated?: (id: string) => void) {
     if (signal.aborted || !canWrite() || current.current.activeProjectId !== projectId || current.current.activeSessionId
       || item.studyId !== projectId) throw abortError();
     // Only the request that created this session may adopt it before publication.
     onCreated?.(item.sessionId);
-    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
+    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, draftId: undefined, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     indexFlight.current?.additions.set(item.sessionId, item);
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
     const reader = current.current.reader;
@@ -1030,7 +1042,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         || (left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0);
     };
     return request(async signal => {
-      const detail = await readSession(sessionId, readVersions.current.detail, signal);
+      // Keep already visible history covered on a routine refresh. The first
+      // visit gets only recent turns, later pages have a wider window.
+      const limit = previousTurns.length && current.current.sessionDetail?.turnsNextCursor
+        ? Math.min(100, previousTurns.length) : undefined;
+      const detail = await readSession(sessionId, readVersions.current.detail, signal, limit);
       let messages = detail.messages;
       const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
       for (const turnId of turns.keys()) remainingTurnIds.delete(turnId);
@@ -1507,6 +1523,41 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const failure = Object.values(unresolvedBySessionRef.current.get(id) ?? {}).find(item => item.projectId !== undefined && item.projectId !== selected.activeProjectId);
     return failure?.projectId;
   }
+  async function acceptTurn(turn: AgentTurn, input: CreateAgentTurnInput) {
+    const sessionId = turn.sessionId;
+    dispatch({ type: "TURN_START", turn, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
+      ? undefined : { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
+        role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
+    connectTurn(turn);
+    if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
+  }
+  async function submitFirstTurn(operation: PendingFirstTurn) {
+    const { input, projectId, idempotencyKey } = operation;
+    const selected = current.current;
+    if (selected.activeSessionId || selected.activeProjectId !== projectId || !sessionConfirmed(selected)
+      || (selected.composer.pendingStart && selected.composer.pendingStart !== operation)) return;
+    await perform(async signal => {
+      readVersions.current.detail++;
+      prepareConversation();
+      dispatch({ type: "PATCH", patch: { composer: { ...selected.composer, pendingStart: operation } } });
+      const { session: item, turn } = await request(next =>
+        agentApi.startConversation(projectId, input, { idempotencyKey, signal: next }), signal);
+      if (current.current.composer.pendingStart !== operation) throw abortError();
+      adoptCreatedSession(item, projectId, signal);
+      dispatch({ type: "PATCH", patch: { composer: { ...current.current.composer, pendingStart: undefined } } });
+      dispatch({ type: "CLEAR_FAILURE", key: operation.failure.key });
+      clearAcknowledgedInput(operation);
+      await acceptTurn(turn, input);
+    }, error => {
+      const composer = current.current.composer;
+      if (composer.pendingStart !== operation) return;
+      const failure = selected.composer.pendingStart ? replayFailure(operation.failure, error)
+        : { ...operation.failure, ...agentFailure(error), key: operation.failure.key };
+      const pendingStart = failure.category === "status_unknown" ? { ...operation, failure } : undefined;
+      dispatch({ type: "PATCH", patch: { composer: { ...composer, pendingStart } } });
+      dispatch({ type: "TURN_FAILURE", failure });
+    });
+  }
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
@@ -1528,6 +1579,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       setComposerNotice("段落引用仅用于科研技能，请选择科研技能或移除段落引用。"); return;
     }
     const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
+    if (!selected.activeSessionId && !selected.draftId && !retryInput && !input.references?.length && !input.excludedFileIds?.length) {
+      const idempotencyKey = crypto.randomUUID(), projectId = selected.activeProjectId;
+      return submitFirstTurn({ idempotencyKey, projectId, input, requestFingerprint: JSON.stringify(input), failure: {
+        ...agentFailure(new AgentApiError("发送结果尚未确认。", "network_error", 0, { write: true })),
+        key: "turn:new", operationKind: "turn", requestedSkill: input.tool ?? null, projectId, idempotencyKey,
+      } });
+    }
     await perform(async signal => {
       readVersions.current.detail++;
       prepareConversation();
@@ -1541,13 +1599,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
-        role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
       if (!retryInput && current.current.composer === selected.composer)
         dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
       else if (!retryInput && props.floating) clearAcknowledgedInput(operation);
-      connectTurn(turn);
-      if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
+      await acceptTurn(turn, input);
     }, error => {
       const sessionId = current.current.activeSessionId, operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : undefined;
       const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId: sessionId || undefined, ...(operation ? {
@@ -1560,7 +1615,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "TURN_FAILURE", failure });
     });
   }
-  async function retryUncertainTurn(sessionId: string) {
+  async function retryUncertainTurn(sessionId?: string) {
+    if (!sessionId) {
+      const pending = current.current.composer.pendingStart;
+      if (pending) await submitFirstTurn(pending);
+      return;
+    }
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
     if (!sessionConfirmed(selected) || !operation || operation.projectId !== selected.activeProjectId
       || selected.activeSessionId !== sessionId || isTurnStreaming(selected.activeTurn)) return;
@@ -1570,28 +1630,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       clearAcknowledgedInput(operation);
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
-        ? undefined : { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
-          role: "user", body: operation.input.message, references: operation.input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
-      activeHandle.current?.abort(); connectTurn(turn);
-      if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
+      await acceptTurn(turn, operation.input);
     }, error => {
-      const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: operation.input.tool ?? null, sessionId, projectId: operation.projectId, idempotencyKey: operation.idempotencyKey };
-      if (error instanceof AgentApiError && [400, 403, 404, 410, 413, 422, 429].includes(error.status)
-        && error.code !== "idempotency_conflict" && error.code !== "stream_conflict" && failure.category !== "status_unknown")
-        pendingTurnOpRef.current.delete(operation.sessionId);
-      else {
-        failure.category = "status_unknown"; failure.canResendDraft = false; failure.inspected = false; failure.retryable = false;
-        if (error instanceof AgentApiError && (error.status === 409 || ["idempotency_conflict", "stream_conflict"].includes(error.code)))
-          failure.message = `服务端原请求仍在对账或执行中（${error.status}），已保留原幂等键与锁定状态；请刷新状态或继续用原幂等键重试，切勿重复提交。`;
-        operation.failure = failure;
-      }
+      const failure = replayFailure(operation.failure, error);
+      if (failure.category === "status_unknown") operation.failure = failure;
+      else pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "SET_FAILURE", failure });
     });
   }
   function turnUncertain() {
     const selected = current.current;
-    return Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
+    return !!selected.composer.pendingStart || Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
       || (!!selected.activeSessionId && pendingTurnOpRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId);
   }
   function hasActiveServerTurn() { return current.current.sessionDetail?.turns?.some(turn => ["prepared", "running"].includes(turn.state)) === true; }
@@ -2297,7 +2346,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
         <WorkbenchResearchArtifactsPanel {...nature.panelProps} onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
           renderReportPanel={() => props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : null}
-          renderProjectReports={() => <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} status={state.reader.projectJobsStatus} onRetry={refreshProjectJobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />} />
+          reports={{ api: readerApi, projectId: state.activeProjectId, jobs: slotProps.jobs, status: state.reader.projectJobsStatus,
+            onRetry: refreshProjectJobs, available: props.available, onOpen: openReport, onDeleted: props.onReportDeleted }} />
       </section>
     </div>
     <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />

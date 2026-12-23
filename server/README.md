@@ -302,3 +302,13 @@ and reject stale files. The production documentation endpoint stays disabled.
 Use the independent event, upload, document and turn recovery codecs for their
 respective streams. They enforce size, sequencing and identity checks beyond
 the JSON object shapes.
+
+## Private workload build
+
+Run the normal reviewed backend release command on a trusted build host. In addition to uv, the host needs Python 3.12, Git with noninteractive read access to the private research repository, and access to GitHub, the configured Python package index and the pinned Hugging Face files. No repository credentials are passed to the HTTP worker. Do not build unreviewed branches with production credentials.
+
+The normal build prepares a private `workload-runtime/` next to the server wheel. This directory includes the isolated worker environment, pinned dependencies, verified source slices, tokenizer and two offline probes. It must stay outside the static site, public CI artifacts and version control. The public Website workflow automatically selects code-only mode (also available locally as `--code-only`) for isolated wheel tests. That artifact alone is not a private deployment.
+
+Keep the entire private output together on the same OS, architecture and Python 3.12 layout with the same system interpreter path. Install from the final wheel path using pip in a fresh environment. The application discovers its companion next to the installed wheel's recorded file URL, under the environment prefix, or under a sibling `backend-release` directory. Preserve ownership for the service account and deny writes to other users. Keep /api/workloads/v1 on a single worker. No additional port or Studio service is needed.
+
+Run the usual research-workbench --check with the private site config before traffic cutover. Missing dependencies, source access failures or mismatched probes block the build or startup. Retain the previous complete release for rollback. The two probes build 6 mixed requests and 32 registered requests, without contacting any model. Never promote public CI output as a substitute for a private release.

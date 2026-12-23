@@ -20,6 +20,7 @@ from time import monotonic, sleep, time
 from typing import Any
 from uuid import UUID, uuid4
 
+from ..read_indexes import ReadIndexes
 from ..runtime import open_private_directory
 from .control_schema import (
     ControlPathError,
@@ -34,18 +35,18 @@ from .note_sync import (
     EXPIRY_MIGRATION,
     EXPORT_READ_INDEXES,
     MAX_NOTE_VERSION,
+    RETIRED_EXPORT_INDEXES,
     install_expiry_tracking,
-    install_export_sequence,
     install_repair_tracking,
     item_key,
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
-from .queries import bind_groups
+from .queries import bind_groups, registered_sources
 from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
-from .writer_metrics import writer_attempt
+from .writer_metrics import writer_attempt, writer_transaction
 
 Pathish = str | os.PathLike[str]
 
@@ -302,14 +303,25 @@ CREATE TABLE note_write_receipts (
 # These indexes have no on-disk data contract. Install them on both new and
 # existing owner stores, in the same one-time transaction as other migrations.
 _LOOKUP_INDEXES = {
+    # Raw provenance references can be denied without a known source type.
+    "blocked_identity": "kb_tombstones(source_id,source_type) WHERE permanently_blocked=1",
     "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
+    "session_memories": "agent_memories(session_id)",
     "session_messages": "agent_messages(session_id,created_at,message_id)",
     "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
     "session_turns": "agent_turns(session_id,created_at,turn_id)",
     "txt_end_offsets": "local_file_locations(file_id,parse_version,json_extract(location_json,'$.originalEnd')) WHERE page_number IS NULL",
     "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
 }
-_READ_INDEXES = (*EXPORT_READ_INDEXES, *_LOOKUP_INDEXES)
+PRIVATE_INDEXES = ReadIndexes(EXPORT_READ_INDEXES | _LOOKUP_INDEXES, RETIRED_EXPORT_INDEXES)
+# Research tables are created independently of the v4 core. Keep these
+# secondary indexes out of the structural schema used to verify old backups.
+PROJECT_INDEXES = ReadIndexes(
+    {
+        "project_evidence_page": "agent_project_evidence(study_id,evidence_id)",
+        "project_judgments_page": "agent_research_judgments(study_id,judgment_id,revision)",
+    }
+)
 
 
 def _execute_schema(db):
@@ -495,13 +507,7 @@ def _source_keys(db, identities):
         return {_source_key(db, key) for key in identities}
     if any(not isinstance(key, str) or not key for key in identities):
         raise ValueError("source key required")
-    known = {
-        row[0]
-        for slots, group in bind_groups(identities)
-        for row in db.execute(
-            f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
-        )
-    }
+    known = registered_sources(db, identities)
     return known | {_source_key(db, key) for key in identities - known}
 
 
@@ -847,13 +853,7 @@ class UserKBConnectionPool:
                             migrations,
                         ).fetchone()[0]
                         == len(migrations)
-                        and db.execute(
-                            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ("
-                            + ",".join("?" for _ in _READ_INDEXES)
-                            + ")",
-                            _READ_INDEXES,
-                        ).fetchone()[0]
-                        == len(_READ_INDEXES)
+                        and not PRIVATE_INDEXES.changes(db)
                     )
                     # Reopening an initialized owner is a read, including while
                     # another pool/process holds a reserved WAL writer lock.
@@ -886,7 +886,6 @@ class UserKBConnectionPool:
                                     )
                                 install_repair_tracking(db)
                                 install_expiry_tracking(db)
-                                install_export_sequence(db)
                                 from .memory_records import install_schema
 
                                 install_schema(db)
@@ -897,13 +896,15 @@ class UserKBConnectionPool:
                                 )
 
                                 install_local_files(db)
-                                for name, spec in _LOOKUP_INDEXES.items():
-                                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
+                                PRIVATE_INDEXES.install(db)
                                 db.commit()
                             except BaseException:
                                 db.rollback()
                                 raise
                     ensure_research_schema(db)
+                    if PROJECT_INDEXES.changes(db):
+                        with writer_transaction(db):
+                            PROJECT_INDEXES.install(db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
                     _sidecars(
                         directory,
@@ -983,11 +984,14 @@ class UserKBConnectionPool:
                         self._opening.add(owner)
                         opening = outer = True
                         break
-                remaining = deadline - monotonic()
                 from .optional_work import deadline as optional_deadline
+                from .optional_work import handoff_seconds
 
-                if optional_deadline.get() is not None:
-                    remaining = 0
+                now = monotonic()
+                if (limit := optional_deadline.get()) is not None:
+                    # A wakeup for another owner must not restart the wait.
+                    deadline = min(deadline, now + handoff_seconds(limit, now))
+                remaining = deadline - now
                 if remaining <= 0:
                     raise ConnectionPoolExhaustedError("all private connections are busy")
                 self._condition.wait(remaining)

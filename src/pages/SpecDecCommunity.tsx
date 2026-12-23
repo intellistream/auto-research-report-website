@@ -1,3 +1,4 @@
+import SpecDecLayout from "./SpecDecLayout";
 import { SearchField } from "../shell/Controls";
 import { normalizeTerms } from "../navigation-terms";
 import { useSearchParams } from "react-router-dom";
@@ -44,4 +45,8 @@ export default function SpecDecCommunity({ topic }: { topic: Topic }) {
     <EvidenceTimeline topic={{ ...topic, entries: filtered }} scrollable selectedDay={day} onSelectDay={selectDay} />
     <EvidenceList entries={rows} labels={topic.labels} />
   </section>;
+}
+
+export function SpecDecCommunityPage({ topic }: { topic: Topic }) {
+  return <SpecDecLayout><SpecDecCommunity topic={topic} /></SpecDecLayout>;
 }

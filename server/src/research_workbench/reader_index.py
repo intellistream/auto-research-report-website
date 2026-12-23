@@ -103,10 +103,10 @@ def _searchable(entry):
 class ReaderIndex:
     """An immutable, release-scoped materialized view. Build before activation."""
 
-    def __init__(self, read, labels, related, built_topics=None, dedicated=()):
+    def __init__(self, read, labels, related, built_topics=None, dedicated=(), terms=None):
         raw = [read(path) for path in (*REPORTS, PAGES)]
         self.key = hashlib.sha256(
-            encode([labels, related, built_topics, dedicated]) + b"\0".join(raw)
+            encode([labels, related, built_topics, dedicated, terms]) + b"\0".join(raw)
         ).hexdigest()
         catalog, flow, topics, self.pages = map(json.loads, raw)
         self.labels = labels
@@ -177,9 +177,7 @@ class ReaderIndex:
         self.topic_by_id = {t["id"]: t for t in topics["topics"]}
         if len(self.topic_by_id) != len(topics["topics"]):
             raise ValueError("duplicate_topic")
-        self.topics = [
-            {k: t.get(k, "") for k in ("id", "title", "description")} for t in topics["topics"]
-        ]
+        self.terms = terms or {}
         self.seed = dict(
             schema=1,
             key=self.key,
@@ -206,7 +204,31 @@ class ReaderIndex:
                 directory.append(card)
             self.seed["directory"] = dict(schemaVersion=self.topic_schema, topics=directory)
 
-    def command(self, query, limit):
+    def command(self, query, limit, category="all"):
+        """Return IDs for website cards and a bounded projection of daily PRs."""
+        full = normalize(query.strip())
+        if category == "directory":
+            words = full.split()
+            return dict(
+                matches=[
+                    key
+                    for key, text in self.terms.get("directory", {}).items()
+                    if words and all(word in text for word in words)
+                ],
+                entries=[],
+            )
+        query = re.sub(r"^#\s*", "", full)
+        matches = []
+        for group in ("topic", "pr", "mod"):
+            if category not in ("all", group) and not (category == "topic" and group == "pr"):
+                continue
+            token = full if group == "mod" else query
+            if token:
+                matches.extend(
+                    key for key, text in self.terms.get(group, {}).items() if token in text
+                )
+        if category not in ("pr", "all"):
+            return dict(matches=matches, entries=[])
         needle = command_text(query)
         entries = []
         for key, row in self.unique.items():
@@ -214,7 +236,7 @@ class ReaderIndex:
                 entries.append(_visible(row))
                 if len(entries) == limit:
                     break
-        return dict(entries=entries)
+        return dict(entries=entries, matches=matches)
 
     def evidence(self, *, start, end, day, source, stage, query, offset, limit):
         def selected(row):

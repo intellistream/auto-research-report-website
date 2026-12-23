@@ -117,7 +117,7 @@ for (const sheet of ["KvReuseTopic", "topics"]) {
   test("a failed " + sheet + " stylesheet cannot silently render an unstyled reader", async t => {
     const page = await reader(t);
     const css = "**/assets/" + sheet + "-*.css";
-    await page.route(css, route => route.fulfill({ status: 404 }), { times: 1 });
+    await page.route(css, route => route.fulfill({ status: 404 }));
     // Let the speculative import fail before the catalog allows React.lazy to mount.
     const failed = page.waitForResponse(r => r.status() === 404 && r.url().endsWith(".css"));
     await page.route(shard("kv-reuse"), async route => {
@@ -125,6 +125,9 @@ for (const sheet of ["KvReuseTopic", "topics"]) {
       await route.fallback();
     }, { times: 1 });
     await page.goto(origin + "/#/topics/kv-reuse");
+    await retryButton(page).waitFor();
+    assert.equal(await page.locator(".kv-layer-map").count(), 0);
+    await page.unroute(css);
     await retryButton(page).click();
     await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
     await appliedSheet(page, sheet);
@@ -187,7 +190,12 @@ test("the ACL Graph guide defers analysis and problem data until the section is 
   await page.locator('.topic-detail-nav a[href="#/topics/aclgraph?view=analysis"]').press("Enter");
   await page.getByTestId("aclgraph-analysis").waitFor();
   assert.ok(loaded.has("AclGraphAnalysisPage"));
-  assert.ok(loaded.has("aclgraph-problems"));
+  // Rollup may co-locate the problems with their only consumer. Verify
+  // that a selected problem actually opens with its attached evidence.
+  await page.getByTestId("aclgraph-analysis").locator('a[href*="problem="]').first().click();
+  await page.locator("[data-card-id]").first().waitFor({ state: "attached" });
+  await page.goBack();
+  await page.getByTestId("aclgraph-analysis").waitFor();
   await page.goBack();
   await page.getByTestId("aclgraph-guide").waitFor();
 });
@@ -304,18 +312,20 @@ test("leaving an in-flight detail cannot trigger the full fallback or replace it
 
 async function failOnFocus(page, sheet) {
   await page.goto(origin + "/#/topics");
-  await page.route("**/assets/" + sheet + "-*.css", route => route.fulfill({ status: 404 }), { times: 1 });
+  const css = "**/assets/" + sheet + "-*.css";
+  await page.route(css, route => route.fulfill({ status: 404 }));
   // Wait for the speculative import to actually reject before the second reader starts.
   await page.evaluate(() => {
     window.addEventListener("vite:preloadError", () => { window.preloadFailed = true; }, { once: true });
   });
   await directoryLink(page, "kv-reuse").focus();
   await page.waitForFunction(() => window.preloadFailed);
+  return () => page.unroute(css);
 }
 
 test("failed analysis CSS spares the guide but blocks live and pinned analysis until reload", async t => {
   const page = await reader(t);
-  await failOnFocus(page, "AnalysisSelection");
+  const restore = await failOnFocus(page, "AnalysisSelection");
   await directoryLink(page, "aclgraph").click();
   await page.getByTestId("aclgraph-guide").waitFor();
   await page.locator('.topic-detail-nav a[href="#/topics/aclgraph?view=analysis"]').click();
@@ -326,6 +336,7 @@ test("failed analysis CSS spares the guide but blocks live and pinned analysis u
   await navigate(page, pinned);
   await retryButton(page).waitFor();
   await navigate(page, "/topics/aclgraph?view=analysis&problem=p4");
+  await restore();
   await retryButton(page).click();
   await page.locator('[data-card-id="paper-aimuyo2025flashmoe"]').first().click();
   await page.locator(".acl-card-modal").waitFor();
@@ -346,7 +357,7 @@ test("a second reader awaits in-flight layout CSS and recovers on reload", async
   await page.route(css, async route => {
     await paused.promise;
     await route.fulfill({ status: 404 });
-  }, { times: 1 });
+  });
   const started = page.waitForRequest(css);
   await directoryLink(page, "kv-reuse").focus();
   await started;
@@ -360,20 +371,27 @@ test("a second reader awaits in-flight layout CSS and recovers on reload", async
   await navigate(page, "/topics/aclgraph?view=report&version=6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66");
   await retryButton(page).waitFor();
   await navigate(page, "/topics/kv-quantization");
+  await page.unroute(css);
   await retryButton(page).click();
   await appliedSheet(page, "TopicDetailLayout");
   await page.locator(".topic-detail-nav").first().waitFor();
 });
 
-test("the directory cannot mount without the shared stylesheet after a failed detail load", async t => {
+test("a brief outage during a detail preload recovers the shared sheet without replacing the document", async t => {
   const page = await reader(t);
-  await page.route("**/assets/topics-*.css", route => route.fulfill({ status: 404 }), { times: 1 });
+  let interrupted = false;
+  await page.route("**/assets/topics-*.css", route => {
+    interrupted = true;
+    return route.abort("internetdisconnected");
+  }, { times: 1 });
   await page.goto(origin + "/#/topics/kv-reuse");
-  await retryButton(page).waitFor();
+  await page.locator(".topic-detail-nav").first().waitFor();
+  assert(interrupted);
+  await appliedSheet(page, "topics");
   await navigate(page, "/topics");
-  await retryButton(page).click();
   await appliedSheet(page, "topics");
   await directoryLink(page, "kv-reuse").waitFor();
+  assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation").length), 1);
 });
 
 test("a cold shell CSS failure leaves a working reload action instead of a blank app", async t => {

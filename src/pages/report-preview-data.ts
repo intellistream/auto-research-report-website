@@ -1,7 +1,18 @@
 import { publicJson, publicResource, readyResource } from "../features/reader/public-resource";
 import { startTransition, useEffect, useState } from "react";
 
-type Part = { text: string; url?: string };
+export type Part = { text: string; url?: string };
+export type StructuredProse = { problem: string; method: string; effect_and_boundary: string };
+export type Supplement = {
+  kind: "paper_title" | "authors" | "affiliations" | "attribution_note" | "beginner_guide" | "experiment_setup";
+  text: string; position: "before" | "after";
+};
+export type Entry = { kind: "entry"; number: string; title: string; workId?: string; paragraphs: Part[][];
+  structured?: StructuredProse; supplements?: Supplement[]; source_links?: { label: string; url: string }[];
+  needsReview?: boolean; provisionalLocation?: boolean; titlePending?: boolean; brief?: boolean;
+  sourceReview?: SourceReview };
+export type V2Entry = Entry & { workId: string; structured: StructuredProse; supplements: Supplement[];
+  source_links: { label: string; url: string }[] };
 export type Counts = { upstream: number; ascend: number; papers: number };
 export type SourceReview = {
   reviewer: string; reviewedAt: string; status: "passed" | "corrected" | "unverified";
@@ -10,16 +21,14 @@ export type SourceReview = {
 type Block =
   | { kind: "paragraph"; parts: Part[]; chapterIntro?: boolean }
   | { kind: "group"; title: string }
-  | { kind: "entry"; number: string; title: string; workId?: string; paragraphs: Part[][];
-      needsReview?: boolean; provisionalLocation?: boolean; titlePending?: boolean; brief?: boolean;
-      sourceReview?: SourceReview };
+  | Entry;
 export const pipelineStatuses = {
   completed_program_checks: "程序检查通过",
   complete_with_pending: "含待核对条目",
   partial_draft: "部分完成",
   no_cards: "无入稿条目",
 } as const;
-export type Report = {
+type ReportBody = {
   title: string;
   day: string;
   sha256: string;
@@ -32,8 +41,11 @@ export type Report = {
     counts: Partial<Record<SourceReview["status"], number>> };
   counts: Counts;
   warnings: string[];
-  sections: { key: string; title: string; figure?: string; intro?: string; blocks: Block[] }[];
 };
+type Section<B> = { key: string; title: string; figure?: string; intro?: string; blocks: B[] };
+export type LegacyReport = ReportBody & { schemaVersion?: 1; sections: Section<Block>[] };
+export type StructuredReport = ReportBody & { schemaVersion: 2; sections: Section<Exclude<Block, Entry> | V2Entry>[] };
+export type Report = LegacyReport | StructuredReport;
 export type Version = { sha256: string; path: string; counts: Counts };
 export type Catalog = {
   schemaVersion: 1;
@@ -89,7 +101,11 @@ export function staticJsonFetchCache(input: string, baseUrl: string = import.met
 export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const url = reportAsset(path);
   const cache = staticJsonFetchCache(url);
-  return publicResource(url, signal, worker => publicJson<T>(url, worker, cache), cache === "default" ? 600_000 : 0);
+  // Use the page's HTTP/2 connection for sealed daily articles. Chrome otherwise
+  // opens a separate anonymous connection on the first click into a report.
+  const daily = cache === "default" && /^\d{4}-\d{2}-\d{2}\/[a-f0-9]{64}\/report\.json$/.test(path);
+  return publicResource(url, signal, worker => publicJson<T>(url, worker, cache, daily ? "same-origin" : "omit"),
+    cache === "default" ? 600_000 : 0);
 }
 
 export function canPrefetch() {

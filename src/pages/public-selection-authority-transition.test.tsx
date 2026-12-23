@@ -30,22 +30,28 @@ it("preserves immediate expansion after verification and resets it when the pinn
   const range = document.createRange();
   range.selectNodeContents(root);
 
-  function FirstInteraction({ ready, updated }: { ready: boolean; updated: boolean }) {
+  function FirstInteraction({ ready, updated, immediate }: { ready: boolean; updated: boolean; immediate: boolean }) {
     // Lock the timing to the first committed trigger, before passive effects run.
     // A delayed authority reset must not erase an interaction with that new snapshot.
     useLayoutEffect(() => {
-      if (ready) (screen.getByRole("button", { name: "问 AI" }) as HTMLButtonElement).click();
-    }, [ready]);
+      if (ready && immediate) (screen.getByRole("button", { name: "问 AI" }) as HTMLButtonElement).click();
+    }, [ready, immediate]);
     return <PublicContentSelection source={ready ? updated ? next : first : pending} blocks={ready ? blocks : empty}
       external={{ container: root, selection: ready ? updated ? nextSelection : initialSelection : null,
         message: "", onDismiss: vi.fn(), onMessage: vi.fn(), range }}>{null}</PublicContentSelection>;
   }
-  const app = (ready: boolean, updated = false) => <MemoryRouter>
-    <AgentSelectionProvider value={{ openSelection }}><FirstInteraction ready={ready} updated={updated} /></AgentSelectionProvider>
+  const app = (ready: boolean, updated = false, immediate = true) => <MemoryRouter>
+    <AgentSelectionProvider value={{ openSelection }}><FirstInteraction ready={ready} updated={updated} immediate={immediate} /></AgentSelectionProvider>
   </MemoryRouter>;
 
   try {
-    const view = render(app(false));
+    // Load the real editor through its first public selection. Exercise the
+    // synchronous interaction on the next verified selection in the same tab.
+    const view = render(app(true, false, false));
+    fireEvent.click(await screen.findByRole("button", { name: "问 AI" }));
+    expect(screen.getByRole("textbox", { name: "向小马 AI 提问" })).toBeTruthy();
+    await act(async () => { view.rerender(app(false)); });
+    expect(screen.queryByRole("textbox", { name: "向小马 AI 提问" })).toBeNull();
     await act(async () => { view.rerender(app(true)); });
     expect(screen.getByRole("button", { name: "问 AI" }).getAttribute("aria-pressed")).toBe("true");
     const panel = screen.getByRole("complementary", { name: "专题选文" });

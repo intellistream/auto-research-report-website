@@ -56,7 +56,7 @@ def build_material_manifest_router(
         response_model=MaterialManifestView,
     )
     async def create(sessionId: str, request: Request, member=Depends(member_dependency)):
-        await run_in_threadpool(service.authenticate, request, member, write=True)
+        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
         parameters(request, set())
         raw = await strict_body(
             request,
@@ -64,7 +64,7 @@ def build_material_manifest_router(
             set(CreateMaterialManifest.model_fields),
         )
         body = CreateMaterialManifest.model_validate(raw)
-        return await run_in_threadpool(service.create, request, member, sessionId, body)
+        return await run_in_threadpool(service.create, actor, sessionId, body)
 
     @router.post(
         "/sessions/{sessionId}/material-manifests/{manifestId}/confirm",

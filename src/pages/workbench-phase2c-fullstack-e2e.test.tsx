@@ -133,17 +133,25 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     const before = jar.requests(/\/turns$/, "POST").length;
     fireEvent.change(input, { target: { value: "@检索公开资料 重复" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
-    await within(dialog).findByText(/公开资料的关键词检索结果（未调用回答模型）/, {}, { timeout: 15000 });
-    const answer = within(dialog).getByRole("article", { name: "助手消息" });
-    expect(answer.textContent).toContain("重复 重复");
-    await waitFor(() => expect(within(answer).getAllByRole("link").length).toBeGreaterThanOrEqual(2));
+    // A live answer can be replaced by its saved history entry between
+    // deltas. Check the currently displayed answer and both pinned sources.
+    await waitFor(() => {
+      const answer = within(dialog).getByRole("article", { name: "助手消息" });
+      expect(answer.getAttribute("aria-busy")).not.toBe("true");
+      expect(answer.textContent).toContain(golden.topicBlocks["/sections/0/paragraphs/0"]);
+      const targets = within(answer).getAllByRole("link").map(link => {
+        const url = new URL((link as HTMLAnchorElement).href);
+        return [url.pathname, url.searchParams.get("version"), !!url.searchParams.get("selection")];
+      });
+      expect(targets).toContainEqual([`/reports/${golden.daily.day}`, golden.daily.sha256, true]);
+      expect(targets).toContainEqual(["/topics/sample", golden.topic.version, true]);
+    }, { timeout: 15000 });
     const sent = jar.requests(/\/turns$/, "POST").slice(before);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ status: 201, hasCookie: true, hasCsrf: true });
     const reference = JSON.parse(sent[0].body!).references[0];
     expect(reference).toMatchObject({ kind: "public_selection", anchor, dailyReportId: `${kind}:${source.id}@${source.version}` });
     expect(reference).not.toHaveProperty("quote");
-    expect(within(dialog).getAllByRole("link").some(link => link.getAttribute("href")?.includes("selection="))).toBe(true);
   // Allow the cold workspace load plus the existing 15s live search wait.
   }, 30000);
   it("keeps retrieval-only material and its sources after remount without resending (#238)", async () => {
@@ -255,14 +263,22 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     fireEvent.change(composer(), { target: { value: "@检索公开资料 重复" } });
     await click("发送");
     await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
-    const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
-    expect(sent.path).not.toContain(parked.sessionId);
-    await screen.findByText("检索材料已返回", { selector: '[role="status"]' }, { timeout: 15000 });
+    await readyAgent(LIVE_UI_TIMEOUT);
+    const location = new URL(screen.getByTestId("phase2c-location").textContent!, v4.origin);
+    const sent = location.searchParams.get("session");
+    expect(sent).toBeTruthy();
+    expect(sent).not.toBe(parked.sessionId);
+    await waitFor(async () => {
+      const { turns, messages } = await agent.getSession(sent!);
+      expect(turns?.map(turn => turn.state)).toEqual(["completed"]);
+      expect(messages.filter(message => message.role === "user")).toHaveLength(1);
+    }, { timeout: LIVE_UI_TIMEOUT, interval: 100 });
     fireEvent.click(parkedLink);
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
     expect(composer().value).toBe("留在原对话的草稿");
-    await agent.deleteSession(sent.path.split("/").at(-2)!);
+    expect((await agent.getSession(parked.sessionId)).messages).toHaveLength(0);
+    await agent.deleteSession(sent!);
     await agent.deleteSession(parked.sessionId);
   }, 30000);
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {

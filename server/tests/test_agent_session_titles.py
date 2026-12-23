@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import pytest
 import test_agent_runtime_and_sse as fixtures
@@ -102,10 +103,10 @@ def test_titles_are_bounded_single_line(text):
     assert not any(ord(char) < 32 for char in title)
 
 
-def test_reuse_is_atomic_scoped_and_opt_in(env):
+def test_only_the_same_owner_and_draft_recover_one_empty_session(env):
     app, _ = app_for(env)
     client = OfflineClient(app, base_url=ORIGIN, headers=headers(env))
-    body = {"title": "新对话", "reuseEmpty": True}
+    body = {"draftId": str(uuid4())}
     with ThreadPoolExecutor(max_workers=6) as pool:
         replies = list(pool.map(lambda _: client.post("/api/agent/sessions", json=body), range(12)))
     assert all(reply.status_code in (200, 201) for reply in replies)
@@ -117,25 +118,59 @@ def test_reuse_is_atomic_scoped_and_opt_in(env):
         "/api/agent/sessions", json=body
     )
     assert other.json()["sessionId"] != sid
-    project = client.post("/api/agent/sessions", json=body | {"studyId": env.studies[OWNER]})
-    assert project.json()["sessionId"] != sid
-    assert client.post("/api/agent/sessions", json={"title": "新对话"}).json()["sessionId"] != sid
-    assert client.post("/api/agent/sessions", json=body | {"reuseEmpty": "true"}).status_code == 400
+    assert (
+        client.post("/api/agent/sessions", json=body | {"studyId": env.studies[OWNER]}).status_code
+        == 409
+    )
+    for extra in (
+        {"draftId": ""},
+        {"draftId": "not-a-uuid"},
+        {"title": "custom"},
+        {"memoryMode": "auto_commit_with_undo", "consentVersion": "v1"},
+    ):
+        assert client.post("/api/agent/sessions", json=body | extra).status_code == 400
+    assert (
+        client.post("/api/agent/sessions", json=body | {"studyId": env.studies[OTHER]}).status_code
+        == 404
+    )
+    assert sum(r.status_code == 201 for r in replies) == 1
+    # Another tab may be using the same project and an older build.
+    creates = [
+        client.post("/api/agent/sessions", json=value).json()["sessionId"]
+        for value in ({"draftId": str(uuid4())}, {"reuseEmpty": True}, {"reuseEmpty": True}, {})
+    ]
+    assert len(set(creates + [sid])) == 5
 
 
-def test_active_or_named_sessions_are_never_reused(env):
+@pytest.mark.parametrize("change", ["started", "named", "attached", "deleted"])
+def test_a_claimed_draft_is_never_re_adopted_as_blank(env, change):
     app, _ = app_for(env)
     client = OfflineClient(app, base_url=ORIGIN, headers=headers(env))
-    body = {"title": "新对话", "reuseEmpty": True}
-    first = client.post("/api/agent/sessions", json=body).json()["sessionId"]
-    reserve(env, session=first)
-    second = client.post("/api/agent/sessions", json=body).json()["sessionId"]
-    assert first != second
-    assert (
-        client.patch(f"/api/agent/sessions/{second}", json={"title": "新对话"}).status_code == 200
-    )
-    third = client.post("/api/agent/sessions", json=body).json()["sessionId"]
-    assert third not in (first, second)
+    body = {"draftId": str(uuid4())}
+    path = "/api/agent/sessions"
+    sid = client.post(path, json=body).json()["sessionId"]
+    if change == "started":
+        reserve(env, session=sid)
+    elif change == "named":
+        assert client.patch(f"{path}/{sid}", json={"title": "新对话"}).status_code == 200
+    elif change == "deleted":
+        assert client.request("DELETE", f"{path}/{sid}").status_code == 200
+    else:
+        with env.kb.transaction(OWNER) as db:
+            fid = str(uuid4())
+            db.execute(
+                "INSERT INTO local_files(file_id,filename,format,byte_length,sha256,state,phase,created_at,updated_at) VALUES(?, 'x.txt', 'txt', 1, ?, 'queued', 'queued', 1, 1)",
+                (fid, "a" * 64),
+            )
+            db.execute(
+                "INSERT INTO local_file_bindings VALUES(?,?,'session',?,1)",
+                (str(uuid4()), fid, sid),
+            )
+    assert client.post(path, json=body).status_code == (404 if change == "deleted" else 409)
+    with env.kb.connection(OWNER) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM agent_sessions WHERE deleted_at IS NULL"
+        ).fetchone()[0] == (0 if change == "deleted" else 1)
 
 
 def test_legacy_titles_are_derived_in_summary_and_detail_without_read_writes(env):

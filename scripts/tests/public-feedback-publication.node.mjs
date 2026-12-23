@@ -233,20 +233,19 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     for (const path of [
       "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
       "server/src/research_workbench/comment_emoji.json", "server/src/research_workbench/reader_index.py",
-      "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
-      "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
+      "server/src/research_workbench/daily_text_rules.json",
+      "server/src/research_workbench/legacy_daily_v1.json",
+      "data/group-research",
     ])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
-    await mkdir(join(dir, "scripts"));
-    for (const file of [
-      "freeze-public-pages.mjs", "check-public-pages.mjs", "check-public-reader-notes.mjs",
-      "public-feedback-release.mjs", "local-file-upload-proxy.ts", "workload-modules.ts", "workload-data.ts", "workload-compiler.ts",
-      "reader-publication.ts", "reader-bootstrap.js", "reader-routes.ts", "reader-renderer.ts",
-      "render-reader.tsx", "compile_reader.py",
-    ])
-      await cp(join(root, "scripts", file), join(dir, "scripts", file));
+    // Use the real compiler dependency tree. A junction would resolve the publisher's
+    // import.meta.url back into the checkout and write to the real publication.
+    await cp(join(root, "scripts"), join(dir, "scripts"), {
+      recursive: true,
+      filter: path => path !== join(root, "scripts", "tests"),
+    });
     await write("src/main.tsx", shell);
     await write("src/publication-history-fixture.json", JSON.stringify(historyFixture()));
     await write("src/publication-history-fixture.css", historyCss);

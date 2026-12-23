@@ -1,7 +1,9 @@
 """The page, catalog, search results and citations must agree on one publication."""
 
+import gzip
 import hashlib
 import json
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -12,11 +14,22 @@ from test_static_cache_and_live_reports import (
     VERSION,
     activate,
     snapshot_build,
+    v2_snapshot_build,
     web_build,
 )
 
 from research_workbench.app import _BoundaryFastAPI
-from research_workbench.reader_delivery import END, START, inline_style, reader_router
+from research_workbench.daily_report_contract import derived_paragraphs
+from research_workbench.public_content_search import PublicationIndex
+from research_workbench.reader_delivery import (
+    END,
+    START,
+    DocumentPrefix,
+    ReaderPublication,
+    inline_style,
+    reader_router,
+    route_assets,
+)
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
 from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
 from research_workbench.security import StaticCacheToken
@@ -71,7 +84,16 @@ def fixture():
 def reader(tmp_path):
     root = tmp_path / "web"
     files = fixture()
-    config = dict(labels={"decode": "D", "prefill": "P"}, related=[])
+    config = dict(
+        labels={"decode": "D", "prefill": "P"},
+        related=[],
+        terms={
+            "directory": {"a": "bidkv reference 抢占", "b": "bidkv"},
+            "pr": {"card:p4/pr": "proof #77241"},
+            "topic": {"acl:graph": "proof background"},
+            "mod": {"mod:v": "proof #77241"},
+        },
+    )
     seed = ReaderIndex(files.__getitem__, **config).seed
     files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
     files["reader/config.json"] = encode(config)
@@ -94,6 +116,89 @@ def reader(tmp_path):
         manager.close()
 
 
+@pytest.mark.parametrize("overlay", [False, True])
+def test_startup_prepares_only_the_served_edition(tmp_path, monkeypatch, overlay):
+    reports = tmp_path / "reports"
+    _, sealed = v2_snapshot_build(reports, text="First edition")
+    files = {
+        path.relative_to(sealed).as_posix(): path.read_bytes()
+        for folder in ("word-reports", "feedback-pages")
+        for path in (sealed / folder).rglob("*")
+        if path.is_file()
+    }
+    config = dict(labels={}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
+    files["reader/config.json"] = encode(config)
+    web = tmp_path / "web"
+    web_build(web, files)
+    if overlay:
+        active, _ = v2_snapshot_build(reports, text="New edition")
+        activate(reports, active)
+    built = []
+    build = PublicationIndex.build
+
+    def track(*args, **kwargs):
+        built.append(build(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(PublicationIndex, "build", track)
+    settings = SimpleNamespace(web_dir=web, reports_dir=reports)
+    static = WorkbenchStaticFiles.for_server(settings)
+    with closing(LiveReportsManager(reports, prepare_reader=static.reader.prepare)) as manager:
+        manager.initialize()
+        static.live_reports = manager
+        publication = static.publication()
+        assert len(built) == 1 and publication.search is built[0]
+        assert (publication.index.key != seed["key"]) is overlay
+        activate(reports, "c" * 64)
+        manager.reload_if_changed()
+        assert manager.summary()["degraded"] and static.publication() is publication
+
+    # A valid overlay never waives the independent binding of HTML to sealed data.
+    files["index.html"] = files["index.html"].replace(seed["key"].encode(), b"e" * 64)
+    web_build(web, files)
+    with pytest.raises(ReleaseValidationError, match="reader_batch"):
+        WorkbenchStaticFiles.for_server(settings)
+
+
+@pytest.mark.parametrize(
+    ("route", "assets"),
+    [
+        ("/research?session=xyz", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a&redirect=1", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a", ["assets/missing.js"]),
+        ("/topics/aclgraph?view=analysis", ["assets/public-x.js", "reader/render.cjs"]),
+        ("/topics/aclgraph?view=analysis", ["assets/invalid-quote'file.js"]),
+    ],
+)
+def test_private_links_and_unsealed_or_unsafe_variants_never_become_module_hints(route, assets):
+    files = {"assets/public-x.js": {}, "reader/render.cjs": {}, "assets/invalid-quote'file.js": {}}
+    with pytest.raises(ReleaseValidationError, match="reader_variant"):
+        route_assets(None, files, {}, {route: assets})
+
+
+def test_only_exact_public_links_can_select_a_rendered_variant():
+    route = "/group-mods"
+    section = "researchMod=bidkv&section=compare"
+    shell, directory, detail, private = object(), object(), object(), object()
+    pages = {route: directory, route + "?" + section: detail, "/research": private}
+    publication = ReaderPublication(None, shell, pages, None)
+    assert publication.entry(route, None) is directory
+    assert publication.entry(route, section.encode()) is detail
+    assert publication.entry("/research", b"session=abc") is private
+    for query in (
+        b"researchMod=bidkv&section=compare&version=other",
+        b"researchMod=bidkv&section=compare&section=compare",
+        b"section=compare&researchMod=bidkv",
+        b"researchMod=%62idkv&section=compare",
+        b"researchMod=unknown",
+        b"q=" + b"x" * 256,
+        bytes([255]),
+    ):
+        assert publication.entry(route, query) is shell
+
+
 def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     path = "assets/reader-aa.css"
     css = b"article { display:block }"
@@ -106,6 +211,22 @@ def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     files[path] = {"sha256": hashlib.sha256(css).hexdigest(), "size": len(css)}
     with pytest.raises(ReleaseValidationError, match="reader_style"):
         inline_style(root, files, path)
+
+
+def test_shared_headers_keep_independent_bytes_and_validators():
+    # Make the prefix larger than the compressor window and exercise both
+    # a repetitive and an incompressible region before the documents diverge.
+    header = b"common" * 6000 + hashlib.shake_128(b"seed").digest(64000)
+    template = DocumentPrefix(header)
+    a = template.finish(b"first")
+    b = template.finish(b"second")
+    for document, content in ((a, b"first"), (b, b"second")):
+        expected = header + content
+        assert document.identity.body == gzip.decompress(document.compressed.body) == expected
+        for variant in (document.identity, document.compressed):
+            assert variant.size == len(variant.body)
+            assert variant.etag == '"sha256-' + hashlib.sha256(variant.body).hexdigest() + '"'
+    assert template.finish(b"first") == a
 
 
 def test_initial_response_is_public_escaped_and_revalidates(reader):
@@ -127,6 +248,25 @@ def test_initial_response_is_public_escaped_and_revalidates(reader):
     assert cached.headers["etag"] == fresh.headers["etag"]
     segment = client.get("/", headers={"Range": "bytes=4-7", "Accept-Encoding": "identity"})
     assert segment.status_code == 206 and segment.content == html.content[4:8]
+
+
+def test_command_uses_scoped_ids_keeps_evidence_server_side_and_preserves_multiword_search(reader):
+    client, seed, _, _ = reader
+
+    def command(category, query):
+        response = client.post(
+            "/api/reader/query",
+            json=dict(kind="command", category=category, key=seed["key"], query=query),
+        )
+        assert response.status_code == 200 and "reference" not in response.text
+        return response.json()
+
+    assert command("directory", "抢占 ＢＩＤＫＶ") == dict(matches=["a"], entries=[])
+    assert command("topic", "PROOF") == dict(matches=["acl:graph", "card:p4/pr"], entries=[])
+    assert command("mod", "#77241") == dict(matches=["mod:v"], entries=[])
+    assert command("pr", "#77241") == dict(matches=["card:p4/pr"], entries=[])
+    assert command("topic", "bidkv") == dict(matches=[], entries=[])
+    assert "terms" not in seed
 
 
 def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
@@ -160,7 +300,36 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
 def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reader):
     client, seed, manager, reports = reader
     old = client.get("/")
-    identity, _ = snapshot_build(reports)
+    expected = entry(DAY, "decode", 1, "实时缓存更新")
+
+    def with_entry(data, _manifest):
+        # The shared snapshot is a valid empty v2 report. This scenario needs
+        # one real entry, with matching prose, catalog counts and flow index.
+        block = dict(
+            kind="entry",
+            number=expected["number"],
+            title=expected["title"],
+            workId=expected["workId"],
+            structured=dict(
+                problem="重复读取缓存增加开销。",
+                method="复用已经加载的缓存。",
+                effect_and_boundary="合成样例仅验证发布切换。",
+            ),
+            supplements=[],
+            source_links=[dict(label="原文", url="https://github.com/vllm-project/vllm/pull/1")],
+        )
+        block["paragraphs"] = derived_paragraphs(block)
+        path = f"word-reports/{DAY}/{VERSION}/report.json"
+        report = json.loads(data[path])
+        report["counts"] = dict(upstream=1, ascend=0, papers=0)
+        report["sections"] = [dict(key="decode", title="解码", blocks=[block])]
+        data[path] = encode(report)
+        catalog = json.loads(data[REPORTS[0]])
+        catalog["days"][DAY]["versions"][0]["counts"] = report["counts"]
+        data[REPORTS[0]] = encode(catalog)
+        data[REPORTS[1]] = encode(dict(schemaVersion=1, entries=[expected]))
+
+    identity, _ = snapshot_build(reports, mutate=with_entry)
     activate(reports, identity)
     manager.reload_if_changed()
     assert manager.summary()["activeSnapshotId"] == identity
@@ -175,7 +344,7 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
     rows = client.post("/api/reader/query", json=dict(kind="command", key=active["key"])).json()[
         "entries"
     ]
-    assert len(rows) == 1 and rows[0]["day"] == DAY
+    assert rows == [expected]
     activate(reports, "c" * 64)
     manager.reload_if_changed()
     assert manager.summary()["degraded"]
@@ -184,7 +353,6 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
 
 def test_research_entry_serves_a_private_shell_in_one_request(tmp_path, monkeypatch):
     import sqlite3
-    from contextlib import closing
 
     from fastapi import APIRouter
 

@@ -7,9 +7,13 @@ artifacts through the existing live-snapshot lease / SafeDirectory boundary.
 import hashlib
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
+from functools import lru_cache
 from urllib.parse import quote, unquote
 
+from .public_daily_projection import SPACE, _reader_summary
+from .public_daily_projection import project_daily as project_daily
 from .public_reader_note_policy import is_internal_review as _internal_review
 from .report_release import (
     MAX_JSON_BYTES,
@@ -21,38 +25,30 @@ from .report_release import (
 )
 
 PUBLIC_PROJECTION = "public-text-v1"
-SPACE = "[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
-LABEL = re.compile(
-    "^(问题|背景与问题|优化方法|核心方法|方法|效果与边界|实验与边界|效果|来源|参考来源)[：:]"
-    + SPACE
-)
+
+_evidence_documents = ContextVar("verified_evidence_documents", default=None)
 
 
-def _reader_summary(total, papers, pending):
-    suffix = "；部分条目仍待核对。" if pending else "。"
-    return f"本期共 {total} 条更新，含 {papers} 篇论文{suffix}"
+@contextmanager
+def evidence_documents():
+    """Share only decoding and block projection during one synchronous project read.
 
+    The cache key contains the exact bytes verified on that read. A new lease,
+    digest check, coordinate validation and media checks are still required
+    for every reference. Do not retain selection text or authorization results.
+    """
 
-def _daily_intro(report):
-    # Match publicDailyIntro in public-reader-notes.ts, including stable pointers.
-    intro = {f"/intro/{i}": _parts(parts) for i, parts in enumerate(report["intro"])}
-    if (
-        intro
-        and all(text.strip() and not _internal_review(text) for text in intro.values())
-        and sum(len(text.encode("utf-16-le")) // 2 for text in intro.values()) <= 280
-    ):
-        return intro
-    entries = [b for s in report["sections"] for b in s["blocks"] if b["kind"] == "entry"]
-    # Numbers are reader labels, not required identity metadata in legacy sealed
-    # sources. Counting a missing label must not block a valid body selection.
-    papers = sum(
-        isinstance(number, str) and number.startswith("P")
-        for number in (block.get("number") for block in entries)
-    )
-    pending = report.get("pipelineStatus") == "complete_with_pending" or any(
-        b.get("needsReview") for b in entries
-    )
-    return {"/intro/0": _reader_summary(len(entries), papers, pending)}
+    @lru_cache(maxsize=4)
+    def decode(identity, analysis, raw):
+        document = strict_json_loads(raw)
+        return document, project_document(identity, document, analysis=analysis)
+
+    token = _evidence_documents.set(decode)
+    try:
+        yield
+    finally:
+        _evidence_documents.reset(token)
+        decode.cache_clear()
 
 
 def _page_blocks(document):
@@ -144,35 +140,6 @@ def decode_public_anchor(anchor):
     return pointer(first), start, pointer(last) if last else None, end
 
 
-def _parts(parts, *, strip_label=False):
-    texts = [part["text"] for part in parts]
-    if strip_label and parts and not parts[0].get("url"):
-        texts[0] = LABEL.sub("", texts[0], count=1)
-    return "".join(texts)
-
-
-def project_daily(report):
-    blocks = _daily_intro(report)
-    for s, section in enumerate(report["sections"]):
-        for b, block in enumerate(section["blocks"]):
-            pointer = f"/sections/{s}/blocks/{b}"
-            if block["kind"] == "paragraph":
-                blocks[pointer + "/parts"] = _parts(block["parts"])
-            elif block["kind"] == "entry":
-                # The daily reader moves source rows into the entry footer.
-                def is_source(row):
-                    parts = row[1]
-                    return bool(
-                        parts
-                        and not parts[0].get("url")
-                        and re.match(r"^(?:来源|参考来源)[：:]", parts[0]["text"])
-                    )
-
-                for p, parts in sorted(enumerate(block["paragraphs"]), key=is_source):
-                    blocks[f"{pointer}/paragraphs/{p}"] = _parts(parts, strip_label=True)
-    return blocks
-
-
 def project_topic(report):
     blocks = {"/abstract": report["abstract"]}
     for s, section in enumerate(report["sections"]):
@@ -249,13 +216,18 @@ def _excerpt(blocks, pointer, start, last, end, expected_text=None):
 
 def resolve_document(identity, anchor, document, expected_text=None):
     kind, _, _ = parse_source_identity(identity)
-    pointer, start, last, end = decode_public_anchor(anchor)
+    selection = decode_public_anchor(anchor)
     blocks = project_document(
-        identity, document, analysis=kind == "topic" and pointer.startswith("/analysis/")
+        identity, document, analysis=kind == "topic" and selection[0].startswith("/analysis/")
     )
+    return _from_projection(identity, anchor, selection, document, blocks, expected_text)
+
+
+def _from_projection(identity, anchor, selection, document, blocks, expected_text):
+    pointer, start, last, end = selection
     excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
     extra = {}
-    if kind == "page":
+    if identity.startswith("page:"):
         first_row = document["blocks"][int(pointer.split("/")[-1])]
         extra["pageTitle"] = document["title"]
         extra["context"] = first_row["context"]
@@ -333,17 +305,20 @@ class PublicSourceResolver:
 
     def resolve_for_evidence(self, target):
         """Return the validated excerpt and its document from one publication lease."""
-        return self._resolve(target)
+        return self._resolve(target, documents=_evidence_documents.get())
 
     def verified_text(self, target, expected_text=None):
         """Verify bytes on every read. Reuse only the sealed, exact text projection."""
         resolved, _ = self._resolve(target, expected_text, text_only=True)
         return resolved["highlightText"]
 
-    def _resolve(self, target, expected_text=None, *, for_generation=False, text_only=False):
+    def _resolve(
+        self, target, expected_text=None, *, for_generation=False, text_only=False, documents=None
+    ):
         identity, anchor = target.get("dailyReportId"), target.get("anchor")
         kind, key, version = parse_source_identity(identity)
-        pointer, start, last, end = decode_public_anchor(anchor)
+        selection = decode_public_anchor(anchor)
+        pointer, start, last, end = selection
         analysis = kind == "topic" and pointer.startswith("/analysis/")
         folder = key if kind == "daily" else f"topic-reports/{key}"
         path = f"word-reports/{folder}/{version}/report.json"
@@ -372,8 +347,14 @@ class PublicSourceResolver:
                 if blocks is not None:
                     excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
                     return {"highlightText": excerpt}, None
-            document = strict_json_loads(raw)
-            result = resolve_document(identity, anchor, document, expected_text)
+            if documents is not None and len(raw) <= 512 * 1024:
+                document, blocks = documents(identity, analysis, raw)
+                result = _from_projection(
+                    identity, anchor, selection, document, blocks, expected_text
+                )
+            else:
+                document = strict_json_loads(raw)
+                result = resolve_document(identity, anchor, document, expected_text)
             if for_generation and kind == "page":
                 route = document.get("route", "").partition("?")[0]
                 if not re.fullmatch(

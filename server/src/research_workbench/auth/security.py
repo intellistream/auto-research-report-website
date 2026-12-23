@@ -21,6 +21,25 @@ def csrf_token(session_secret):
     ).hexdigest()
 
 
+def read_binding(csrf):
+    """Match an in-memory page to its browser cookie. Grants no authority."""
+    return hashlib.sha256(("workspace-v1:" + csrf).encode()).hexdigest()
+
+
+def check_read_binding(request, session_secret):
+    # Direct downloads and the two speculative reads can precede session
+    # discovery. A confirmed tab sends its expected login on private reads.
+    # Reject a switched cookie before looking up or touching the new member.
+    values = request.headers.getlist("x-workspace-binding")
+    if values and (
+        len(values) != 1
+        or len(values[0]) != 64
+        or not values[0].isascii()
+        or not hmac.compare_digest(values[0], read_binding(csrf_token(session_secret)))
+    ):
+        raise AuthError(401, "session_changed", "登录状态已变化，请重新确认。")
+
+
 def cookie(request, name):
     values = []
     for header in request.headers.getlist("cookie"):
@@ -65,6 +84,7 @@ def check_csrf(request, config, session_secret, *, allow_same_origin_fetch_get=F
         or request.headers.get("sec-fetch-site") == "cross-site"
         or len(tokens) != 1
         or len(tokens[0]) != 64
+        or not tokens[0].isascii()
         or not hmac.compare_digest(tokens[0], csrf_token(session_secret))
     ):
         raise AuthError(403, "csrf_failed", "请求验证未通过，请刷新页面后重试。")

@@ -496,6 +496,11 @@
                     ],
                     "title": "Consentversion"
                   },
+                  "draftId": {
+                    "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+                    "title": "Draftid",
+                    "type": "string"
+                  },
                   "memoryMode": {
                     "enum": [
                       "confirm_first",
@@ -505,6 +510,7 @@
                     "type": "string"
                   },
                   "reuseEmpty": {
+                    "deprecated": true,
                     "title": "Reuseempty",
                     "type": "boolean"
                   },

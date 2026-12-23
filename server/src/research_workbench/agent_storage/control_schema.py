@@ -37,8 +37,10 @@ from ..archive_contract import (
     OPTIONAL_PRE_LOCAL_AUTH_TABLES,
 )
 from ..auth.store import AUTH_SCHEMA_VERSION
+from ..read_indexes import ReadIndexes
 from ..research import schema as research_schema
 from ..research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
+from .queries import UNSETTLED, active_execution_count
 from .writer_metrics import writer_attempt, writer_transaction
 
 Pathish = str | os.PathLike[str]
@@ -134,6 +136,17 @@ class ControlPlaneMigrationResult:
     sessions_total: int = 0
     sessions_invalidated: int = 0
     session_epochs_reset: int = 0
+
+
+# Keep derived lookups outside the required v4 schema. An existing backup
+# must verify before we open a writer or consider adding a read index.
+CONTROL_INDEXES = ReadIndexes(
+    {
+        "wb_calls_by_turn": "wb_agent_calls(turn_id)",
+        "wb_session_usage": "wb_agent_usage_ledger(session_id)",
+        "wb_unsettled_usage": f"wb_agent_usage_ledger(state,owner_user_id,turn_id) WHERE {UNSETTLED}",
+    }
+)
 
 
 CONTROL_DDL = """
@@ -1357,6 +1370,10 @@ class ControlPlaneStore:
         self.connections = None
         self.migrate_memory_defaults()
         self.migrate_local_file_member_limits()
+        with _open_control(self.database_path) as db:
+            if CONTROL_INDEXES.changes(db):
+                with writer_transaction(db):
+                    CONTROL_INDEXES.install(db)
 
     def migrate_memory_defaults(self):
         """Owner-approved one-time reset; later explicit choices are never reset."""
@@ -1767,9 +1784,15 @@ class ControlPlaneStore:
                 (owner_user_id, idempotency_digest),
             ).fetchone()
             if old:
-                if old["request_digest"] != request_digest or old["session_id"] != session_id:
+                if old["request_digest"] != request_digest or (
+                    session_id is not None and old["session_id"] != session_id
+                ):
                     raise IdempotencyConflictError()
                 return dict(old)
+            # Starting a conversation reserves both identifiers in the same
+            # authoritative receipt. A replay above recovers the original pair.
+            if session_id is None:
+                session_id = str(uuid4())
             day = utc_day_for_timestamp(now)
             wallet = getattr(self, "site_budget", None)
             if wallet is not None:
@@ -1780,10 +1803,7 @@ class ControlPlaneStore:
                 except SiteBudgetError as exc:
                     raise ControlStoreError(exc.code, 429) from None
             usage = self._usage(db, owner_user_id, day)
-            active = db.execute(
-                "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-                (owner_user_id,),
-            ).fetchone()[0]
+            active = active_execution_count(db, owner_user_id)
             if (
                 usage["turns"] + 1 > meta["daily_turn_limit"]
                 or usage["tokens"] + reserved_tokens > meta["daily_token_limit"]
@@ -2058,18 +2078,6 @@ class ControlPlaneStore:
                 (self.clock(), turn_id),
             )
             return True
-
-    def get_admin_agent_metrics(self):
-        with self.connection() as db:
-            row = db.execute(
-                "SELECT count(*) turn_count,COALESCE(SUM(actual_tokens),0) actual_tokens,COALESCE(SUM(actual_cost_nusd),0) actual_cost_nusd,COALESCE(SUM(state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)),0) active_executions,COALESCE(SUM(error_code IS NOT NULL),0) error_count FROM wb_agent_usage_ledger"
-            ).fetchone()
-            return dict(row) | {
-                "active_streams": db.execute(
-                    "SELECT count(*) FROM wb_agent_stream_leases WHERE lease_until>?",
-                    (self.clock(),),
-                ).fetchone()[0]
-            }
 
     def upsert_project_settings(
         self,

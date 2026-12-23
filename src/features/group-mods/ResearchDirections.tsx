@@ -1,8 +1,8 @@
 import { navigationTerm } from "../../navigation-terms";
 import { useDonutPreview } from "../../useDonutPreview";
 import { donutArc, donutColor } from "../../donut";
-import { comparisonLabels, comparisonTypes, countResearchComparisons } from "./research-comparisons";
-import { researchAtlas } from "./research-atlas";
+import { comparisonLabels, comparisonTypes, countResearchComparisons } from "./research-directory";
+import researchAtlas from "virtual:mod-catalog";
 
 const colors = ["#648d74", "#397f70", "#8e80b3", "#bb8361", "#b39459", "#7296ba", "#a57765", "#7b958d", "#81889a", "#9c987f"];
 const total = researchAtlas.mods.length;
@@ -10,7 +10,7 @@ const directions = researchAtlas.categories.map((category, index) => {
   const mods = researchAtlas.mods.filter(mod => mod.classification === category.id);
   const ours = mods.filter(mod => mod.team === "ours").length;
   const other = mods.filter(mod => mod.team === "other").length;
-  const comparisons = countResearchComparisons(mods.map(mod => mod.id));
+  const comparisons = countResearchComparisons(mods);
   return { ...category, count: mods.length, ours, other, unknown: mods.length - ours - other, color: donutColor(index, colors[index]), share: 100 * mods.length / total, comparisons };
 });
 

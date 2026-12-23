@@ -6,7 +6,9 @@ import base64
 import gzip
 import hashlib
 import re
+import zlib
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -16,7 +18,7 @@ from starlette.responses import Response
 from .public_content_search import PublicationIndex
 from .reader_index import PAGES, ReaderIndex, encode
 from .reader_render import render
-from .report_release import MAX_JSON_BYTES, ReleaseValidationError, strict_json_loads
+from .report_release import MAX_JSON_BYTES, ReleaseValidationError, SafeDirectory, strict_json_loads
 from .security import CSP, error_response
 
 START = b'<script type="application/json" id="reader-seed">'
@@ -34,16 +36,31 @@ ROUTE = re.compile(
     r"|research(?:/archives|/admin)?|login|register)/?"
 )
 PRIVATE = {"/research", "/research/admin", "/research/archives", "/login", "/register", "/feedback"}
+VARIANT = re.compile(
+    r"/group-mods\?researchMod=[a-z0-9][a-z0-9-]{0,63}(?:&section=compare)?"
+    r"|/topics/(?:aclgraph|speculative-decoding)\?view=analysis"
+)
 
 
 @dataclass(frozen=True)
 class Representation:
-    body: bytes
+    tail: bytes
     etag: str
+    prefix: bytes = b""
+
+    @property
+    def size(self):
+        return len(self.prefix) + len(self.tail)
+
+    @property
+    def body(self):
+        return self.prefix + self.tail
 
     @classmethod
-    def of(cls, data):
-        return cls(data, '"sha256-' + hashlib.sha256(data).hexdigest() + '"')
+    def of(cls, tail, prefix=b""):
+        digest = hashlib.sha256(prefix)
+        digest.update(tail)
+        return cls(tail, '"sha256-' + digest.hexdigest() + '"', prefix)
 
 
 @dataclass(frozen=True)
@@ -51,12 +68,21 @@ class Document:
     identity: Representation
     compressed: Representation
 
-    @classmethod
-    def of(cls, data):
-        return cls(
-            Representation.of(data),
-            Representation.of(gzip.compress(data, compresslevel=6, mtime=0)),
-        )
+
+class DocumentPrefix:
+    """Reuse a public header across documents without combining gzip members."""
+
+    def __init__(self, header):
+        self.header = header
+        self.encoder = zlib.compressobj(level=6, wbits=31)
+        self.compressed = self.encoder.compress(header)
+
+    def finish(self, tail):
+        # The copy retains the sliding dictionary and CRC of the common
+        # header. Store the wire response whole for the hot, compressed path.
+        encoder = self.encoder.copy()
+        wire = self.compressed + encoder.compress(tail) + encoder.flush()
+        return Document(Representation.of(tail, self.header), Representation.of(wire))
 
 
 @dataclass(frozen=True)
@@ -70,7 +96,9 @@ class ReaderPublication:
         # Never hand a link to a pinned revision or a filter the default markup.
         path = "/" if path == "/index.html" else path.rstrip("/") or "/"
         if query and path not in PRIVATE:
-            return self.shell
+            if len(query) > 128 or not query.isascii():
+                return self.shell
+            path += "?" + query.decode("ascii")
         return self.pages.get(path, self.shell)
 
 
@@ -92,12 +120,55 @@ def inline_style(root, files, asset):
     return b'<style data-site-href="/' + asset.encode("ascii") + b'">' + body + b"</style>"
 
 
+def route_assets(root, files, defaults, variants):
+    """Share sealed styles and retain only exact, public module hints."""
+    if not isinstance(variants, dict) or len(variants) > 256:
+        raise ReleaseValidationError("reader_variants")
+    sheets, groups = {}, {}
+
+    def styles(assets):
+        names = tuple(asset for asset in assets if asset.endswith(".css"))
+        if names not in groups:
+            for name in names:
+                if name not in sheets:
+                    sheets[name] = inline_style(root, files, name)
+            groups[names] = b"".join(sheets[name] for name in names)
+        return groups[names]
+
+    routes = {route: styles(assets) for route, assets in defaults.items()}
+    preloads = {}
+    for route, assets in variants.items():
+        if (
+            not VARIANT.fullmatch(route)
+            or not isinstance(assets, list)
+            or not 1 <= len(assets) <= 96
+        ):
+            raise ReleaseValidationError("reader_variant")
+        links = []
+        for asset in assets:
+            if (
+                not isinstance(asset, str)
+                or asset not in files
+                or not re.fullmatch(r"assets/[\w.-]+\.(?:js|css)", asset, re.ASCII)
+            ):
+                raise ReleaseValidationError("reader_variant_asset")
+            if asset.endswith(".js"):
+                links.append(
+                    b'<link rel="modulepreload" crossorigin href="/' + asset.encode("ascii") + b'">'
+                )
+        preloads[route] = b"".join(links)
+        routes[route] = styles(assets)
+    return routes, preloads
+
+
 class ReaderTemplate:
     """Only an audited website contributes markup. An overlay supplies JSON, never HTML."""
 
-    def __init__(self, root, files, *, prepare_search=False):
+    def __init__(self, root, files, *, prepare_search=False, defer_fallback=False):
         self.prepare_search = prepare_search
         self.config = strict_json_loads(verified(root, files, "reader/config.json"))
+        variants = self.config.pop("variants", {})
+        self.preloads = {}
         self.pages = verified(root, files, PAGES)
         self.before, start, tail = verified(root, files, "index.html").partition(START)
         original, end, self.after = tail.partition(END)
@@ -126,20 +197,24 @@ class ReaderTemplate:
             self.before = STYLE.sub(
                 lambda m: inline_style(root, files, m[1].decode("ascii")), self.before
             )
-            for route, assets in strict_json_loads(raw).items():
-                self.styles[route] = b"".join(
-                    inline_style(root, files, asset) for asset in assets if asset.endswith(".css")
-                )
+            self.styles, self.preloads = route_assets(root, files, strict_json_loads(raw), variants)
+        self._sealed = root.path, files
         self._baseline_files = {}
-        self.fallback = self.build(root, files, record=self._baseline_files)
-        if self.fallback.index.key != self.baseline:
-            raise ReleaseValidationError("reader_batch")
+        # Always bind the seed to the sealed index. If a publication manager
+        # owns startup, it selects which edition needs SSR and full-text search.
+        self.fallback = self.build(root, files, baseline=True, index_only=defer_fallback)
 
     def prepare(self, snapshot):
+        if snapshot is None:
+            if self.fallback is None:
+                directory, files = self._sealed
+                with SafeDirectory(directory) as root:
+                    self.fallback = self.build(root, files, baseline=True)
+            return self.fallback
         # Live snapshots are already hash-verified. Reuse the sealed release's
         # immutable objects only when every consumed asset is byte-identical,
         # including the current reports embedded in the pre-rendered pages.
-        if all(
+        if self.fallback is not None and all(
             snapshot.files.get(path, {}).get("sha256") == digest
             or (path == PAGES and path not in snapshot.files)
             for path, digest in self._baseline_files.items()
@@ -147,35 +222,65 @@ class ReaderTemplate:
             return self.fallback
         return self.build(snapshot.root, snapshot.files)
 
-    def build(self, root, files, record=None):
+    def build(self, root, files, *, baseline=False, index_only=False):
         def read(path):
-            if record is not None:
-                record[path] = files[path]["sha256"]
+            if baseline:
+                self._baseline_files[path] = files[path]["sha256"]
             return (
                 self.pages if path == PAGES and path not in files else verified(root, files, path)
             )
 
         try:
             index = ReaderIndex(read, **self.config)
+            if baseline and index.key != self.baseline:
+                raise ReleaseValidationError("reader_batch")
+            if index_only:
+                return None
             seed = dict(index.seed, server=True)
-            head = self.before + START + encode(seed) + END
+            shared = START + encode(seed) + END
+            shell = DocumentPrefix(self.before).finish(shared + self.after)
+            rendered = self.before.replace(b"<html ", b'<html data-rendered="" ', 1)
             documents = {}
 
+            @lru_cache(maxsize=4)
+            def template(styles):
+                return DocumentPrefix(rendered + styles)
+
             def styled(path, route, body):
-                marked = head.replace(
-                    b"<html ", b'<html data-rendered-path="' + path.encode("ascii") + b'" ', 1
-                )
-                return Document.of(marked + self.styles.get(route, b"") + body)
+                # A direct visit knows its own annotation revision. Keep it
+                # in this document only; navigations use the bounded query.
+                local = shared
+                if path in index.pages and path not in PRIVATE:
+                    local = START + encode(dict(seed, page=[path, index.pages[path]])) + END
+                prefix = template(self.styles.get(route, b""))
+                return prefix.finish(self.preloads.get(path, b"") + local + body)
 
             # Private routes share only build-time CSS. Identity and content
             # are supplied by separate, authorised no-store requests.
             for path in PRIVATE.intersection(self.styles):
                 documents[path] = styled(path, path, self.after)
             if self.program and self.node.is_file():
-                for path, content, report in render(self.node, self.program, seed, read):
+                # Guide paths must be known by the sealed application and
+                # present in this publication. The pipeline guide is static.
+                guides = [
+                    path
+                    for path in self.styles
+                    if path.startswith("/topics/")
+                    and "?" not in path
+                    and (path == "/topics/pipeline-reordering" or path[8:] in index.topic_by_id)
+                ]
+                variants = [
+                    path
+                    for path in self.preloads
+                    if path.startswith("/group-mods?")
+                    or path.partition("?")[0][8:] in index.topic_by_id
+                ]
+                for path, content, report in render(
+                    self.node, self.program, seed, read, guides=guides, variants=variants
+                ):
                     markup = (
                         b'<div id="root" data-route="'
-                        + path.encode("ascii")
+                        + path.replace("&", "&amp;").encode("ascii")
                         + b'">'
                         + content
                         + b"</div>"
@@ -187,11 +292,13 @@ class ReaderTemplate:
                             + END
                         )
                     route = "daily" if path.startswith("/reports/") else path
+                    if path.startswith("/workloads/"):
+                        route = "/workloads"
                     documents[path] = styled(path, route, self.after.replace(MOUNT, markup))
             search = None
             if self.prepare_search and PAGES in files:
                 search = PublicationIndex.build(files, lambda path: strict_json_loads(read(path)))
-            return ReaderPublication(index, Document.of(head + self.after), documents, search)
+            return ReaderPublication(index, shell, documents, search)
         except ReleaseValidationError:
             raise
         except (
@@ -208,7 +315,8 @@ class ReaderTemplate:
 class ReaderQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     key: str = Field(pattern=r"^[a-f0-9]{64}$")
-    kind: Literal["command", "archive", "evidence", "page", "topics", "topic"]
+    kind: Literal["command", "archive", "evidence", "page", "topic"]
+    category: Literal["all", "topic", "pr", "mod", "directory"] = "all"
     id: str = Field(default="", pattern=r"^[a-z0-9][a-z0-9-]{0,127}$")
     query: str = Field(default="", max_length=512)
     source: str = Field(default="", max_length=128)
@@ -225,7 +333,7 @@ class ReaderQuery(BaseModel):
     def execute(self, index):
         needle = self.query.strip()
         if self.kind == "command":
-            return index.command(needle, min(self.limit, 40))
+            return index.command(needle, min(self.limit, 40), self.category)
         if self.kind == "evidence":
             return index.evidence(
                 start=self.start,
@@ -246,8 +354,6 @@ class ReaderQuery(BaseModel):
                 offset=self.offset,
                 limit=self.limit,
             )
-        if self.kind == "topics":
-            return dict(schemaVersion=index.topic_schema, topics=index.topics)
         if self.kind == "topic":
             topic = index.topic_by_id.get(self.id)
             return dict(schemaVersion=index.topic_schema, topics=[topic] if topic else [])

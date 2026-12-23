@@ -197,8 +197,9 @@ def test_new_file_revocation_during_session_write_does_not_wait_for_itself(
     from research_workbench.agent_storage.revocation_log import record_revocation
 
     api = client(env)
-    sid = env.kb.create_session(OWNER, title="")
     path = "/api/agent/sessions"
+    draft = {"draftId": str(uuid4())}
+    sid = api.post(path, json=draft).json()["sessionId"]
     published = []
     transaction = env.control.transaction
     connect = sqlite3.connect
@@ -223,7 +224,7 @@ def test_new_file_revocation_during_session_write_does_not_wait_for_itself(
     monkeypatch.setattr(sqlite3, "connect", impatient)
     monkeypatch.setattr(env.control, "transaction", publish)
     if operation == "reuse":
-        response = api.post(path, json={"reuseEmpty": True})
+        response = api.post(path, json=draft)
     elif operation == "rename":
         response = api.patch(f"{path}/{sid}", json={"title": "Changed"})
     else:

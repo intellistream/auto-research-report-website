@@ -2,13 +2,18 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
+import { JSDOM } from "jsdom";
 import pins from "./assets.json";
 
 it("ships a matched shell and aggregate catalog without local service dependencies", () => {
   const read = name => readFileSync("workloads/assets/" + name);
   const entry = readFileSync("workloads/index.html", "utf8");
-  expect(entry).toContain("./portal.js");
-  expect(entry).not.toContain("/studio/");
+  const page = JSDOM.fragment(entry);
+  const scripts = [...page.querySelectorAll('script[type="module"]')];
+  expect(scripts).toHaveLength(1);
+  const source = scripts[0].getAttribute("src");
+  expect(source).toMatch(/^\.\/[a-zA-Z0-9._-]+\.js$/);
+  expect(readFileSync(new URL(source, import.meta.url)).length).toBeGreaterThan(0);
   for (const [name, hash] of Object.entries(pins)) {
     expect(createHash("sha256").update(read(name)).digest("hex")).toBe(hash);
   }

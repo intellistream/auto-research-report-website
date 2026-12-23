@@ -4,8 +4,15 @@ import { AgentApiError } from "./workbench-agent-contracts";
 import type { Conditions, FalsifiableJudgmentCard, JudgmentValidationError, MechanismMatrixEntry, WriteJudgment } from "./workbench-research-contracts";
 
 export type JudgmentPage = { items: FalsifiableJudgmentCard[]; nextCursor: string | null };
-export type JudgmentFilters = { cursor?: string; limit?: number; mechanismKey?: string; lifecycle?: FalsifiableJudgmentCard["lifecycle"]; epistemicStatus?: FalsifiableJudgmentCard["epistemicStatus"]; includeHistory?: boolean };
-export type MatrixFilters = { mechanismKey?: string; includeHistory?: boolean } & Partial<Omit<Conditions, "unknownFields">>;
+type Selection = { judgmentId?: string; cursor?: string; limit?: number; mechanismKey?: string; includeHistory?: boolean };
+export type JudgmentFilters = Selection & { lifecycle?: FalsifiableJudgmentCard["lifecycle"]; epistemicStatus?: FalsifiableJudgmentCard["epistemicStatus"] };
+export type MatrixPage = {
+  projectId: string;
+  evidenceSections: Readonly<Record<string, string | null>>;
+  items: readonly MechanismMatrixEntry[];
+  nextCursor: string | null;
+};
+export type MatrixFilters = Selection & Partial<Omit<Conditions, "unknownFields">>;
 export type JudgmentFieldError = Pick<JudgmentValidationError, "field" | "message"> & { code: string };
 export function judgmentFieldErrors(error: unknown): JudgmentFieldError[] {
   if (!(error instanceof AgentApiError) || error.status !== 422 || !Array.isArray(error.details?.errors)) return [];
@@ -27,7 +34,9 @@ export class WorkbenchProjectJudgmentsApi extends AgentHttpClient {
   list(project: string, filters: JudgmentFilters = {}, signal?: AbortSignal): Promise<JudgmentPage> {
     return this.request(`${root(project)}/judgments${agentQuery(filters)}`, { signal, parse: value => {
       if (!agentObject(value) || !Array.isArray(value.items) || (value.nextCursor !== null && typeof value.nextCursor !== "string")) throw new Error("Invalid judgments page");
-      return { items: value.items.map(item => card(item, project)), nextCursor: value.nextCursor as string | null };
+      const items = value.items.map(item => card(item, project));
+      if (filters.judgmentId && items.some(item => item.id !== filters.judgmentId)) throw new Error("Unrelated judgment");
+      return { items, nextCursor: value.nextCursor as string | null };
     } });
   }
   create(project: string, input: WriteJudgment, signal?: AbortSignal): Promise<FalsifiableJudgmentCard> {
@@ -43,10 +52,22 @@ export class WorkbenchProjectJudgmentsApi extends AgentHttpClient {
   remove(project: string, id: string, revision: number, signal?: AbortSignal): Promise<void> {
     return this.request(`${root(project)}/judgments/${agentPathId(id)}`, { method: "DELETE", headers: match(revision), responseType: "none", signal });
   }
-  matrix(project: string, filters: MatrixFilters = {}, signal?: AbortSignal): Promise<{ items: MechanismMatrixEntry[] }> {
+  matrix(project: string, filters: MatrixFilters = {}, signal?: AbortSignal): Promise<MatrixPage> {
     return this.request(`${root(project)}/mechanism-matrix${agentQuery(filters)}`, { signal, parse: value => {
-      if (!agentObject(value) || !Array.isArray(value.items) || !value.items.every(item => validateEntry(item))) throw new Error("Invalid mechanism matrix");
-      return { items: value.items as MechanismMatrixEntry[] };
+      if (!agentObject(value) || value.projectId !== project || !Array.isArray(value.items)
+        || (value.nextCursor !== null && typeof value.nextCursor !== "string")
+        || !agentObject(value.evidenceSections)) throw new Error("Invalid comparison page");
+      const sections = value.evidenceSections;
+      const items = value.items.map(item => {
+        if (!validateEntry(item) || (filters.judgmentId && item.judgmentId !== filters.judgmentId)
+          || !Object.hasOwn(sections, item.evidenceId)
+          || (sections[item.evidenceId] !== null && typeof sections[item.evidenceId] !== "string")) {
+          throw new Error("Unscoped comparison");
+        }
+        return item;
+      });
+      return { projectId: project, items, nextCursor: value.nextCursor as string | null,
+        evidenceSections: sections as Record<string, string | null> };
     } });
   }
 }

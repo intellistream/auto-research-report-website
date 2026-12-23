@@ -556,10 +556,33 @@ def test_reservation_idempotency_settlement_dedup_and_unknown_send(control):
     with pytest.raises(IdempotencyConflictError):
         store.settle_agent_turn(turn["turn_id"], actual_tokens=30, actual_cost_nusd=78)
     assert store.get_daily_usage_summary(OWNER) == dict(turns=1, tokens=30, cost_nusd=77)
-    metrics = store.get_admin_agent_metrics()
+    metrics = AuthStore(store.database_path, clock=store.clock).agent_metrics(ADMIN, 1)
     assert all(type(value) is int for value in metrics.values())
     assert metrics["actual_cost_nusd"] == 77 and metrics["turn_count"] == 1
     assert not {"owner_user_id", "session_id", "prompt", "response", "body"} & metrics.keys()
+
+
+def test_metrics_revalidate_admin_and_exclude_finished_execution_markers(control):
+    from research_workbench.auth.models import AuthError
+
+    store, _ = control
+    auth = AuthStore(store.database_path, clock=store.clock)
+    pending = reserve(store)
+    assert auth.agent_metrics(ADMIN, 1)["active_executions"] == 1
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO wb_runtime_meta VALUES(?,?)",
+            (
+                "agent_execution_finished:" + pending["turn_id"],
+                "1",
+            ),
+        )
+        db.execute("UPDATE wb_auth_members SET authz_version=2 WHERE user_id=?", (ADMIN,))
+    with pytest.raises(AuthError) as denied:
+        auth.agent_metrics(ADMIN, 1)
+    assert denied.value.status_code == 401 and denied.value.detail["code"] == "authz_stale"
+    metrics = auth.agent_metrics(ADMIN, 2)
+    assert metrics["active_executions"] == 0 and metrics["turn_count"] == 1
 
 
 def test_release_float_denial_disabled_and_viewer_quota(control):

@@ -45,23 +45,18 @@ export function checkRecord(r){
 function compact(report){
   const diagnostic=Object.hasOwn(report,"diagnostic");
   if(diagnostic)ensure(report.diagnostic==="prefill-1"&&report.score===null);
-  const ok=report.rows.filter(r=>r[8]==="ok"||(diagnostic&&r[8]==="truncated")), sent=report.rows.filter(r=>r[2]!=null);
-  if(diagnostic)ensure(ok.every(r=>r[6]===1&&r[3]===r[4]));
-  const pct=(numbers,p)=>{
-    if(!numbers.length)return null;
-    const v=numbers.sort((x,y)=>x-y)[Math.ceil(p*numbers.length)-1];
-    return Number((v/1e6).toFixed(4));
-  };
+  const stats=workspace.Studio.experiment.stats(report.rows,report.diagnostic);
+  const sent=report.rows.filter(r=>r[2]!=null);
+  const ms=value=>value==null?null:Number(value.toFixed(4));
   return checkRecord({
     ...(Object.hasOwn(report,"goal")?{goal:report.goal}:{}),
-    ...(diagnostic?{version:3,diagnostic:"prefill-1",at_limit:ok.filter(r=>r[8]==="truncated").length,input_tokens:ok.reduce((n,r)=>n+r[0],0)}:{version:2}),
+    ...(diagnostic?{version:3,diagnostic:"prefill-1",at_limit:report.rows.filter(r=>r[8]==="truncated").length,input_tokens:report.rows.filter(r=>r[8]==="ok"||r[8]==="truncated").reduce((n,r)=>n+r[0],0)}:{version:2}),
     submitted:sent.length,finished:sent.filter(r=>r[5]!=null).length,study:report.study||report.run,run:report.run,config:report.config,plan:report.plan,
     inputs:report.inputs,environment:report.environment,conditions:report.conditions,result:report.result_sha256,
-    arm:report.arm,mod:report.mod,group:report.group,planned:report.rows.length,success:ok.length,
+    arm:report.arm,mod:report.mod,group:report.group,planned:report.rows.length,success:stats.ok,
     correct:report.score?(report.score.outcomes.correct??0):null,
-    ttft_ms:pct(ok.map(r=>r[3]-r[2]),.5),tail_ms:pct(ok.map(r=>r[5]-r[2]),.95),
-    tpot_ms:pct(ok.filter(r=>r[6]>1&&r[4]!=null).map(r=>(r[4]-r[3])/(r[6]-1)),.5),
-    output_tokens:ok.reduce((n,r)=>n+r[6],0),
+    ttft_ms:ms(stats.ttft),tail_ms:ms(stats.tail),tpot_ms:ms(stats.tpot),
+    output_tokens:report.rows.filter(r=>r[8]==="ok"||(diagnostic&&r[8]==="truncated")).reduce((n,r)=>n+r[6],0),
     elapsed_ns:sent.length?Math.max(...sent.map(r=>r[5]))-Math.min(...sent.map(r=>r[2])):0
   });
 }

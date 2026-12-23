@@ -2,8 +2,12 @@ import { createHash } from "node:crypto";
 import type { Snapshot, Recipe } from "./workload-modules";
 import type { parseProgram } from "./workload-compiler";
 
-type Sample = { source: string; supply_route?: string; n: number; counts: [number, number][] };
-type Catalog = Snapshot & {
+type Sample = {
+  source: string; supply_route?: string; n: number;
+  counts: [number, number][]; continuation?: { kind: string };
+};
+type Factor = Snapshot["factor_index"]["factors"][number] & { legacy: { profiles: object[] }[] };
+type Catalog = Omit<Snapshot, "factor_index"> & {
   [field: string]: unknown;
   use_coverage: { version: string; records: (Recipe & { key: string })[] };
   factor_guide: { samples: Record<string, Sample[]> };
@@ -12,14 +16,26 @@ type Catalog = Snapshot & {
     growth: { sources: { AZURE_LLM: { series: string; file: string }[] } };
   };
   mod_routes: Record<string, unknown>;
+  relation_evidence: Record<string, unknown> & {
+    records: Record<string, Record<string, { facts: object }>>;
+  };
+  factor_index: { factors: Factor[] };
+  length_pair: Record<string, unknown>;
+  deep_profiles: Record<string, unknown> & {
+    sources: Record<string, { revision: string; views: Record<string, unknown>[] }>;
+  };
+  source_scope: Record<string, unknown> & { rows: Record<string, unknown> };
+  source_uses: Record<string, unknown>;
 };
 type Plots = {
   schema: string;
-  groups: { file: string; n: number; sha: string; metrics: Record<string, number | object> }[];
+  groups: { file: string; n: number; label: string; sha: string; metrics: Record<string, number | Percentiles> }[];
   lookup: Record<string, number[]>;
-  samples: object[];
+  samples: Percentiles[];
 };
-type Chunk = { catalog?: object; assets?: object; histograms?: [string, number, PackedCounts][] };
+type Percentiles = { p50: number; p95: number };
+export type Histogram = [ref: string, row: number, counts: PackedCounts, continuation?: Sample["continuation"]];
+type Chunk = { catalog?: object; assets?: object; histograms?: Histogram[] };
 export type PackedCounts = [scale: number, values: number[], frequencies: number[]];
 
 // Consecutive values in a frequency table often differ by one. Store the
@@ -104,30 +120,87 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
     configurations: entries, length_pair: data.length_pair, project_five: data.project_five,
   }, assets: { experimentIndex: tables.experimentIndex } });
 
-  const core = ["sources", "direction_index", "factor_index", "default_packages", "use_coverage",
-    "recipe_reuse", "casebook", "longbench_qasper", "relation_evidence", "length_pair",
-    "public_limits", "public_trace_sources", "prefix_pair", "evolution", "project_five",
-    "expert_pair", "hybrid_pair", "offer_pair", "pulse_pair"];
-  const evidence = ["directions", "factors", "deep_profiles", "source_scope",
-    "source_uses", "native_receipts", "visual_profiles", "split_command", "split_sampling", "split_tokens",
-    "service_studies", "historical_mod_effects", "alpaca_capacity", "pro_pair", "xsum_splits",
-    "retrieval_pair", "reuse_pair", "visual_control_pair", "constructible_views", "document_pools"];
+  const related: Record<string, string[]> = Object.create(null);
   const { growth, ...screen } = data.source_screen;
-  const commonScreen = ["assessments", "rows", "boundaries", "asset_review"];
+  const commonScreen = ["assessments", "rows", "boundaries", "asset_review", "digest"];
   const { datasetData, workloadData, planRelations, ...shared } = tables;
+  const core = ["sources", "direction_index", "use_coverage", "recipe_reuse",
+    "casebook", "longbench_qasper", "public_trace_sources", "prefix_pair",
+    "expert_pair", "hybrid_pair"];
+  const relations = ["rules", "unpaired"];
+  // A transition to the report importer may reuse the current renderer.
+  const modIndex = ["config_ids", "rows"];
+  const config = ["default_packages", "project_five"];
+  const history = ["evolution"];
+  const research = ["service_studies", "historical_mod_effects"];
+  const compare = ["directions", "factors", "offer_pair", "pulse_pair"];
+  const evidence = ["native_receipts", "visual_profiles", "split_command", "split_sampling", "split_tokens",
+    "public_limits", "alpaca_capacity", "pro_pair", "xsum_splits", "retrieval_pair", "reuse_pair",
+    "visual_control_pair", "constructible_views", "document_pools"];
+  const atlas = [...core, ...config, ...history, ...research, ...compare, ...evidence, "deep_profiles",
+    "source_scope", "source_uses", "factor_guide", "mod_routes", "relation_evidence", "source_screen",
+    "length_pair"];
+  // The atlas displays the historical citations and the observed facts.
+  // Detailed proof manifests and derivations remain in the offline archive.
+  const records = Object.fromEntries(Object.entries(data.relation_evidence.records).map(([key, entries]) =>
+    [key, Object.fromEntries(Object.entries(entries).map(([id, { facts }]) => [id, { facts }]))]));
+  const references = data.factor_index.factors.map(({ legacy, ...fields }) => ({
+    ...fields, legacy: legacy.map(({ profiles }) => ({ profiles })),
+  }));
   emit("core", { catalog: { ...pick(data, core), factor_guide: { ...guide, samples: {} },
-    source_screen: pick(screen, commonScreen), mod_routes: data.mod_routes }, assets: shared });
+    source_screen: pick(screen, commonScreen), mod_routes: pick(data.mod_routes, modIndex),
+    factor_index: { ...data.factor_index, factors: references },
+    length_pair: except(data.length_pair, ["views"]),
+    relation_evidence: { ...pick(data.relation_evidence, relations), records } }, assets: shared });
+  emit("config", { catalog: pick(data, config) });
+  emit("mods", { catalog: { mod_routes: except(data.mod_routes, modIndex) } });
+  emit("compare", { catalog: pick(data, compare) });
+  emit("research", { catalog: pick(data, research) });
   const azure = growth.sources.AZURE_LLM.map(({ series, file }) => ({ series, file }));
-  emit("evidence", { catalog: { ...pick(data, evidence),
-    source_screen: { growth: { sources: { AZURE_LLM: azure } } } }, assets: { datasetData } });
+  emit("history", { catalog: { ...pick(data, history),
+    source_screen: { growth: { sources: { AZURE_LLM: azure } } } } });
+  emit("profiles", { catalog: { ...pick(data, evidence), source_uses: pick(data.source_uses, ["links"]),
+    deep_profiles: except(data.deep_profiles, ["sources"]), source_scope: except(data.source_scope, ["rows"]),
+  }, assets: { datasetData: except(datasetData, ["items"]) } });
+  emit("pools", { catalog: { length_pair: pick(data.length_pair, ["views"]) } });
   emit("other", { catalog: {
-    ...except(data, [...core, ...evidence, "factor_guide", "mod_routes", "source_screen"]),
+    ...except(data, atlas), source_uses: except(data.source_uses, ["links"]),
+    relation_evidence: except(data.relation_evidence, relations),
     source_screen: { ...except(screen, commonScreen), growth },
   } });
 
+  // Join each dataset's receipt, chart and scope by its existing source ID.
+  // The comparison and archive views can reconstruct all of them without a
+  // duplicate monolithic download. Keep a bounded number of HTTP requests.
+  const items = datasetData.items as Record<string, Record<string, unknown>>;
+  // Comparing one factor requires coverage across every source, never the
+  // detailed per-source charts. Retain the original view and receipt IDs.
+  emit("coverage", { catalog: {
+    source_scope: { rows: data.source_scope.rows },
+    deep_profiles: { sources: Object.fromEntries(Object.entries(data.deep_profiles.sources)
+      .map(([id, { revision, views }]) => [id, { revision,
+        views: views.map(view => pick(view, ["id", "label", "receipt_sha256"])),
+      }])) },
+  }, assets: { datasetData: { items: Object.fromEntries(Object.entries(items)
+    .map(([id, { kind }]) => [id, { kind, items: [] }])) } } });
+  const ids = new Set([ ...data.sources.map(s => s.id), ...Object.keys(items),
+    ...Object.keys(data.deep_profiles.sources), ...Object.keys(data.source_scope.rows) ]);
+  const bySource = new Map<string, string[]>();
+  for (const id of ids) {
+    const bucket = "source/" + (createHash("sha256").update(id).digest()[0] % 12);
+    if (!bySource.has(bucket)) bySource.set(bucket, []);
+    bySource.get(bucket)!.push(id);
+    related["profiles/" + id] = [bucket];
+  }
+  for (const [bucket, sources] of bySource) {
+    emit(bucket, { catalog: {
+      deep_profiles: { sources: pick(data.deep_profiles.sources, sources) },
+      source_scope: { rows: pick(data.source_scope.rows, sources) },
+    }, assets: { datasetData: { items: pick(items, sources) } } });
+  }
+
   // A sample's full histogram is only needed for the matching dataset or
   // factor. The registry's original order is also its public link identity.
-  const related: Record<string, string[]> = Object.create(null);
   const byReference = new Map<string, Set<string>>();
   const registry = Object.fromEntries(Object.entries(samples).map(([ref, entries]) => {
     const heavy: NonNullable<Chunk["histograms"]> = [];
@@ -135,13 +208,17 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
     const index = entries.map((row, i) => {
       // Small tables are cheaper inline. Preserve input-pool histograms for
       // the renderer's cross-source duplicate check, even on another page.
-      if (row.counts.length < 2000 || row.supply_route?.startsWith("catalog/D03/main/length-")) return row;
-      const { counts, ...fields } = row;
-      heavy.push([ref, i, packCounts(counts)]);
+      if (!row.continuation && (row.counts.length < 96 || row.supply_route?.startsWith("catalog/D03/main/length-"))) return row;
+      const { counts, continuation, ...fields } = row;
+      const series: Histogram = [ref, i, packCounts(counts)];
+      if (continuation) series.push(continuation);
+      heavy.push(series);
       if (!byReference.has(ref)) byReference.set(ref, new Set());
-      byReference.get(ref)!.add(row.source);
+      const sources = byReference.get(ref)!;
+      sources.add(row.source);
+      for (const id of row.source.split(" × ")) sources.add(id);
       const n = counts.reduce((sum, [, frequency]) => sum + Math.max(0, frequency), 0);
-      return { ...fields, measured: n > 0 && n === row.n };
+      return { ...fields, continuation: continuation && { kind: continuation.kind }, measured: n > 0 && n === row.n };
     });
     if (heavy.length) {
       emit(key, { histograms: heavy });
@@ -151,8 +228,8 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
   }));
   emit("registry", { catalog: { factor_guide: { samples: registry } } });
   for (const factor of factors) {
-    if (byReference.has(factor.ref))
-      related["factors/" + factor.id] = related["factors/" + factor.ref] = ["series/" + factor.ref];
+    const group = byReference.has(factor.ref) ? ["series/" + factor.ref] : [];
+    related["factors/" + factor.id] = related["factors/" + factor.ref] = group;
   }
   for (const direction of directions) for (const use of direction.uses) {
     const sources = new Set(rows.filter(row => row.stage === "verified_generation" &&
@@ -197,6 +274,18 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
     assets: { workloadData: { lookup, groups } },
   });
 
+  // The instance directory allows changing the group on any visible card.
+  // Retain order and metric identities so the renderer itself picks the
+  // representative measurement. Only a detail view needs its full series.
+  const percentiles = ({ p50, p95 }: Percentiles) => ({ p50, p95 });
+  emit("summaries", { assets: { workloadData: {
+    lookup: plots.lookup,
+    groups: plots.groups.map(({ file, label, sha, metrics }) => ({
+      file, label, sha, metrics: Object.fromEntries(Object.entries(metrics)
+        .map(([key, value]) => [key, typeof value === "number" ? value : percentiles(value)])),
+    })),
+    samples: plots.samples.map(percentiles),
+  } } });
   const buckets = new Map<string, string[]>();
   const bucketFor = (digest: string) => "plots/" + (parseInt(digest.slice(0, 2), 16) % 24);
   for (const digest of Object.keys(plots.lookup)) {

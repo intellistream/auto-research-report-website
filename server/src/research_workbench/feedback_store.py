@@ -11,6 +11,15 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from . import feedback_batches as batches
 from . import feedback_recovery as recovery
 from .public_content_source import SourceResolutionError
+from .read_indexes import ReadIndexes
+
+# SQLite appends rowid for peer name pagination and MAX(rowid) by revision.
+FEEDBACK_INDEXES = ReadIndexes(
+    {
+        "reaction_authors": "topic_comment_reactions(comment_id,emoji)",
+        "decisions_revision": "decisions(id,revision)",
+    }
+)
 
 POSITIVE = {"clear", "well_supported"}
 NEGATIVE = {"factual_error", "missing_condition", "citation_mismatch", "hard_to_follow", "other"}
@@ -151,15 +160,7 @@ class FeedbackStore:
                         PRIMARY KEY(comment_id, emoji, owner)
                     )""")
                     db.execute("PRAGMA user_version=8")
-                # Rowid is the last implicit key for seek pagination of peer names.
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS reaction_authors ON topic_comment_reactions(comment_id,emoji)"
-                )
-                # The latest decision is MAX(rowid) for one revision. SQLite
-                # already appends rowid to this index, including on old stores.
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS decisions_revision ON decisions(id,revision)"
-                )
+                FEEDBACK_INDEXES.install(db)
         initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager

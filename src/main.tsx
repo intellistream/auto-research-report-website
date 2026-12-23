@@ -32,7 +32,7 @@ const app = (
   </React.StrictMode>
 );
 async function start() {
-  if (restored) await prepareHydration(location.pathname);
+  if (restored) await prepareHydration(location.pathname, location.search);
   if (restored && root.dataset.route === location.pathname + location.search) {
     hydrateRoot(root, app);
   } else {

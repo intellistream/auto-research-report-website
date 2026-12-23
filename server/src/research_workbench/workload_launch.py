@@ -71,6 +71,8 @@ async def construct(data):
         )
         if k in os.environ
     }
+    if home := os.getenv("STUDIO_WEB_HOME"):
+        env.update(HOME=home, LOCALAPPDATA=home, HF_HOME=str(Path(home) / ".cache/huggingface"))
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
     with TemporaryDirectory(prefix="studio-build-") as td:
         env["TMPDIR"] = td

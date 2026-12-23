@@ -39,12 +39,13 @@ it("keeps the active category and native input handling across studio view chang
     input.value = "x";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const status = () => root.querySelector('[role="status"]').textContent;
-    expect(status()).toContain("0 个匹配领域");
+    const count = () => Number(status().match(/\d+/)?.[0]);
+    expect(count()).toBe(0);
     const escape = isComposing => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing }));
     escape(true);
     expect(input.value).toBe("x");
     escape(false);
-    expect(status()).toContain("1 个匹配领域");
+    expect(count()).toBe(1);
     expect(document.activeElement).toBe(input);
 
     root.innerHTML = '<div class="view"><button data-family aria-pressed="true">KV</button>' +
@@ -57,7 +58,8 @@ it("keeps the active category and native input handling across studio view chang
     root.querySelector(".portal-clear").click();
     expect(next.value).toBe("");
     expect(document.activeElement).toBe(next);
-    expect(status()).toContain("KV · 已显示 1 组负载");
+    expect(status()).toContain(root.querySelector("[data-family]").textContent);
+    expect(count()).toBe(1);
   } finally {
     root.remove();
   }
@@ -118,4 +120,26 @@ it("blocks empty input limits in the whole recipe and individual source override
   } finally {
     release();
   }
+});
+
+it("locks the arrival plan without locking the user's opt-in", async () => {
+  const {activate} = await import("./workspace-context.js");
+  const {build, useSpec, forgetTrace} = await import("./recipe.js");
+  const release = activate({Studio:{router:{go(){}}},studioSnapshot:{length_pair:{sources:{},views:{}}}});
+  const root=document.createElement("div");
+  document.body.append(root);
+  try{
+    const timeline=[[0,0,20],[500,0,55]];
+    useSpec({mode:"pool_recipe",pool:"GSM8K",filters:{},count:2,max_new_tokens:128,seed:42,
+      timing:"uniform",rate_rps:1,mix:{unit:"count",values:{GSM8K:2},timeline}},"",{timeline});
+    build(root);
+    const consent=root.querySelector(".share-slots");
+    expect(consent.disabled).toBe(false);
+    expect(consent.checked).toBe(false);
+    consent.click();
+    expect(consent.checked).toBe(true);
+    expect(root.querySelector("#parts select").disabled).toBe(true);
+    consent.click();
+    expect(consent.checked).toBe(false);
+  } finally {forgetTrace();release();root.remove();}
 });

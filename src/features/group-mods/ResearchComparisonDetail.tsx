@@ -1,15 +1,9 @@
 import { Link } from "react-router-dom";
-import { researchTopicLinks } from "./research-topics";
+import type { ModProfile } from "./research-projection";
 import { useEffect } from "react";
-import { Badge, Empty, External } from "./components";
-import { comparisonDescriptions, comparisonLabels } from "./research-comparisons";
+import { Badge, ComparisonStatusBadge, Empty, External } from "./ModElements";
+import { comparisonDescriptions, comparisonLabels } from "./research-directory";
 import type { ComparisonSource, ResearchComparison } from "./research-comparisons";
-import type { ResearchMod } from "./research-atlas";
-
-export function ComparisonStatusBadge({ comparison }: { comparison?: ResearchComparison }) {
-  if (!comparison) return <Badge tone="warn">待核查</Badge>;
-  return <Badge tone={comparison.kind === "context" || comparison.kind === "no" ? "warn" : ""}>{comparisonLabels[comparison.kind]}</Badge>;
-}
 
 function SourceRecord({ source }: { source: ComparisonSource }) {
   return <li id={source.relationId} className="gm-atlas-source">
@@ -21,7 +15,7 @@ function SourceRecord({ source }: { source: ComparisonSource }) {
 }
 
 export function ResearchComparisonDetail({ mod, comparison, relation }: {
-  mod: ResearchMod; comparison?: ResearchComparison; relation?: string | null;
+  mod: ModProfile; comparison?: ResearchComparison; relation?: string | null;
 }) {
   useEffect(() => {
     if (relation) document.getElementById(relation)?.scrollIntoView?.({ block: "start" });
@@ -29,7 +23,8 @@ export function ResearchComparisonDetail({ mod, comparison, relation }: {
 
   if (!comparison) return <Empty>尚未登记该 MOD 的复核记录。</Empty>;
   const { entry } = comparison;
-  const { topics } = researchTopicLinks(mod.id);
+  const { topics } = mod;
+
   const decisive = comparison.sources.filter(source => source.decisive);
   const supplementary = comparison.sources.filter(source => !source.decisive);
   return <article className="gm-profile" aria-label={mod.displayName + "社区对照"}>

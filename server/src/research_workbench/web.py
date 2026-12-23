@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response, StreamingResponse
 
 from .blocking import drain_thread
+from .http_ranges import byte_range
 from .reader_delivery import PRIVATE, ROUTE, ReaderTemplate
 from .report_release import (
     CHUNK_SIZE,
@@ -26,6 +27,7 @@ from .report_release import (
     strict_json_loads,
     validate_encodings,
     validate_schema,
+    verify_stream,
 )
 from .security import (
     CANONICAL_PATH_KEY,
@@ -144,24 +146,25 @@ def _not_modified(values, etag):
     return False
 
 
-def _byte_range(value, size):
-    """None means ignore unsupported/malformed ranges; False means unsatisfiable."""
-    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value.strip())
-    if not match or not any(match.groups()):
-        return None
-    left, right = match.groups()
-    if len(left) > 20 or len(right) > 20:
-        return False
-    if not left:
-        suffix = int(right)
-        return (max(0, size - suffix), size - 1) if size and suffix else False
-    start = int(left)
-    end = min(int(right), size - 1) if right else size - 1
-    return (start, end) if start < size and start <= end else False
-
-
 class WorkbenchStaticFiles:
-    def __init__(self, directory, *, cache_token=None, live_reports=None, prepare_search=False):
+    @classmethod
+    def for_server(cls, config, *, cache_token=None):
+        return cls(
+            config.web_dir,
+            cache_token=cache_token,
+            prepare_search=True,
+            defer_fallback=config.reports_dir is not None,
+        )
+
+    def __init__(
+        self,
+        directory,
+        *,
+        cache_token=None,
+        live_reports=None,
+        prepare_search=False,
+        defer_fallback=False,
+    ):
         self.directory = Path(directory).absolute()
         self.cache_token = cache_token
         self.live_reports = live_reports
@@ -190,19 +193,14 @@ class WorkbenchStaticFiles:
                         or not re.fullmatch(HEX64, expected)
                     ):
                         raise ValueError("workbench static artifact verification failed")
-                    digest = hashlib.sha256()
-                    size = 0
+                    if name.startswith("encoded/"):
+                        # The encodings manifest must cover this path. Its
+                        # compressed bytes and identity are checked together.
+                        files[name] = {"sha256": expected}
+                        continue
                     with os.fdopen(root.open(name), "rb") as stream:
-                        sealed_size = os.fstat(stream.fileno()).st_size
-                        while chunk := stream.read(CHUNK_SIZE):
-                            size += len(chunk)
-                            if size > sealed_size:
-                                raise ValueError(
-                                    "workbench static artifact changed during verification"
-                                )
-                            digest.update(chunk)
-                    if digest.hexdigest() != expected:
-                        raise ValueError("workbench static artifact verification failed")
+                        size = os.fstat(stream.fileno()).st_size
+                        verify_stream(stream, size, expected)
                     files[name] = {"sha256": expected, "size": size}
                 self.encodings, self.immutable_assets = self._encodings(root, files)
                 self._assets = _startup_assets(
@@ -212,7 +210,9 @@ class WorkbenchStaticFiles:
                     self.immutable_assets.difference(receipt.get("retainedAssets", {})),
                 )
                 self.reader = (
-                    ReaderTemplate(root, files, prepare_search=prepare_search)
+                    ReaderTemplate(
+                        root, files, prepare_search=prepare_search, defer_fallback=defer_fallback
+                    )
                     if "reader/config.json" in files
                     else None
                 )
@@ -261,11 +261,10 @@ class WorkbenchStaticFiles:
         if covered != declared:
             raise ValueError("unsealed encoding sidecars")
         for encoding in encodings.values():
-            if files[encoding["gzipPath"]] != {
-                "sha256": encoding["gzipSha256"],
-                "size": encoding["gzipSize"],
-            }:
+            sidecar = files[encoding["gzipPath"]]
+            if sidecar["sha256"] != encoding["gzipSha256"]:
                 raise ValueError("encoding receipt mismatch")
+            sidecar["size"] = encoding["gzipSize"]
         actual = set()
         if encoded_present:
             with root.child("encoded") as encoded:
@@ -343,8 +342,8 @@ class WorkbenchStaticFiles:
             compressed = selected == "gzip"
             if publication is not None:
                 memory = publication.compressed if compressed else publication.identity
-                body = memory.body
-                size, etag = len(body), memory.etag
+                size, etag = memory.size, memory.etag
+                body = None
             else:
                 identity = files[name]
                 wire = encoding["gzipPath"] if compressed else name
@@ -394,7 +393,7 @@ class WorkbenchStaticFiles:
                 ranges = _header_values(scope, b"range")
                 if_range = _header_values(scope, b"if-range")
                 if len(ranges) == 1 and (not if_range or if_range == [etag]):
-                    selected_range = _byte_range(ranges[0], size)
+                    selected_range = byte_range(ranges[0], size)
                     if selected_range is False:
                         status = 416
                         headers["Content-Range"] = f"bytes */{size}"
@@ -452,7 +451,9 @@ class WorkbenchStaticFiles:
 
             if scope["method"] == "HEAD" or status in {304, 416}:
                 response = Response(status_code=status, headers=headers)
-            elif body is not None:
+            elif body is not None or publication is not None:
+                if publication is not None:
+                    body = memory.body
                 response = Response(
                     body[start : start + length], status_code=status, headers=headers
                 )

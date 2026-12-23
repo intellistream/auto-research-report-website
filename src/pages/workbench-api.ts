@@ -1,5 +1,6 @@
 import type { WorkspaceProject } from "./workbench-workspace-client";
-import { abortable, abortError, fetchRead, RequestGroup } from "./workbench-requests";
+import { abortable, abortError } from "../abort";
+import { fetchRead, RequestGroup } from "./workbench-requests";
 import { isResearchStage, type ResearchStage } from "./workbench-job-stages";
 import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
 
@@ -14,7 +15,7 @@ export type Member = {
   daily_generation_limit: number; active_job_limit: number; created_at?: number; last_login_at?: number | null;
 };
 export type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number; local_file_bytes_limit?: number; local_file_count_limit?: number };
-export type Session = { authenticated: true; member: Member; csrf_token: string; expires_at: string };
+export type Session = { authenticated: true; member: Member; csrf_token: string; read_binding?: string; expires_at: string };
 export type Study = WorkspaceProject & { evidenceCount?: number };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
@@ -309,6 +310,7 @@ function researchFilterQuery(filters: ResearchFilters, cursor?: string) {
 export class WorkbenchApi {
   constructor(readonly pendingSessionCheck?: () => Promise<boolean> | undefined) {}
   private csrf = "";
+  private readBinding = "";
   private sessionOwner = "";
   private epoch = 0;
   private authEpoch = 0;
@@ -327,10 +329,12 @@ export class WorkbenchApi {
     }
     this.sessionOwner = next.member.user_id;
     this.csrf = next.csrf_token;
+    this.readBinding = next.read_binding ?? "";
   }
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
+  getReadBinding(): string { return this.readBinding; }
   feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
     if (!/^(access|receipt|topic-comments(?:\/[a-f0-9-]{36}\/reaction)?|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
       throw new Error("反馈接口路径无效。");
@@ -346,6 +350,7 @@ export class WorkbenchApi {
     if (this.csrf || this.sessionOwner) this.identityRevision++;
     this.cancelPending();
     this.csrf = "";
+    this.readBinding = "";
     this.sessionOwner = "";
   }
   private async request(path: string, method = "GET", body?: unknown, key?: string, signal?: AbortSignal, file = false, localAuth = false): Promise<any> {
@@ -372,6 +377,8 @@ export class WorkbenchApi {
       };
       const headers: Record<string, string> = {};
       if (write) { if (!localAuth) headers["X-CSRF-Token"] = this.csrf; headers["Content-Type"] = "application/json"; }
+      if (!write && this.readBinding && path !== "/api/session" && path !== "/auth/me")
+        headers["X-Workspace-Binding"] = this.readBinding;
       if (key) headers["Idempotency-Key"] = key;
       try {
         if (pending && !await abortable(pending, request.signal)) {
@@ -520,7 +527,10 @@ export class WorkbenchApi {
     }
     if (Date.parse(data.expires_at) <= Date.now()) throw new WorkbenchError("登录会话已过期，请重新登录。", "session_expired", 401);
     if (member.status !== "active") throw new WorkbenchError("当前账号无法使用研究工作台。", member.status === "disabled" ? "member_disabled" : "not_admitted", 403, false, member.github_login || undefined);
-    const session: Session = { authenticated: true, member, csrf_token: data.csrf_token, expires_at: data.expires_at };
+    if (data.read_binding !== undefined && (typeof data.read_binding !== "string" || !/^[a-f0-9]{64}$/.test(data.read_binding)))
+      throw new WorkbenchError(unavailable, "invalid_response");
+    const session: Session = { authenticated: true, member, csrf_token: data.csrf_token, expires_at: data.expires_at,
+      ...(data.read_binding && { read_binding: data.read_binding }) };
     this.adoptSession(session);
     return session;
   }

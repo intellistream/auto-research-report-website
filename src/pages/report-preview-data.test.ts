@@ -85,12 +85,14 @@ describe.each(["/", "/auto-research-report-website/"])("useJson fetch caching un
     vi.stubGlobal("fetch", fetcher);
   });
   it.each([
-    [`2026-11-28/${hash}/report.json`, "default"],
-    ["catalog.json", "no-cache"], ["topics.json", "no-cache"], ["flow-index.json", "no-cache"],
-  ])("fetches %s with cache %s and an abort signal", async (path, cache) => {
+    [`2026-11-28/${hash}/report.json`, "default", "same-origin"],
+    [`2026-11-28/${hash}/report.json?preview=1`, "no-cache", "omit"],
+    [`topic-reports/example/${hash}/report.json`, "default", "omit"],
+    ["catalog.json", "no-cache", "omit"], ["topics.json", "no-cache", "omit"], ["flow-index.json", "no-cache", "omit"],
+  ])("fetches %s with cache %s and an abort signal", async (path, cache, credentials) => {
     const view = renderHook(() => useJson<{ loaded: boolean }>(path));
     await waitFor(() => expect(view.result.current?.data).toEqual({ loaded: true }));
-    expect(fetcher).toHaveBeenCalledWith(base + "word-reports/" + path, expect.objectContaining({ cache, credentials: "omit" }));
+    expect(fetcher).toHaveBeenCalledWith(base + "word-reports/" + path, expect.objectContaining({ cache, credentials }));
     const signal = fetcher.mock.calls[0][1].signal as AbortSignal;
     expect(signal.aborted).toBe(false);
     view.unmount();

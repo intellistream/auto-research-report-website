@@ -67,7 +67,11 @@ beforeEach(() => {
     if (path.endsWith("/research-turns")) return json({ items: [], cursor: null, writable: true });
     if (path.endsWith("/research-cards")) return json({ sessionId: path.split("/")[4], cards: [] });
     if (/\/sessions\/s[12]$/.test(path)) return json({ ...sessions.find(item => path.endsWith(item.sessionId)), messages: [], turns: [] });
-    if (path.endsWith("/evidence") && method === "GET") return json({ items: path.includes("/p1/") ? evidence : [], nextCursor: null });
+    if (path.endsWith("/evidence") && method === "GET") {
+      const requested = url.searchParams.get("evidenceIds")?.split(",");
+      const items = requested ? evidence.filter(item => requested.includes(item.id)) : evidence;
+      return json({ items: path.includes("/p1/") ? items : [], nextCursor: null });
+    }
     if (path.endsWith("/evidence") && method === "POST") { const item = { ...evidence[0], ...body, id: "new-evidence", kind: "local_file", projectId: "p1", revision: 1 }; evidence = [...evidence, item]; return json(item, 201); }
     if (path.includes("/evidence/") && method === "DELETE") { evidence = evidence.filter(item => !path.endsWith(item.id)); return new Response(null, { status: 204 }); }
     if (path.endsWith("/judgments") && method === "GET") return json({ items: path.includes("/p1/") ? judgments : [], nextCursor: null });
@@ -78,7 +82,7 @@ beforeEach(() => {
       judgments = [...judgments.map(item => ({ ...item, lifecycle: "superseded" as const })), revised]; return json(revised);
     }
     if (path.includes("/judgments/") && method === "DELETE") { judgments = []; return new Response(null, { status: 204 }); }
-    if (path.endsWith("/mechanism-matrix")) return json({ items: path.includes("/p1/") ? researchArtifactsFixture.matrix : [] });
+    if (path.endsWith("/mechanism-matrix")) return json(path.includes("/p1/") ? researchArtifactsFixture.matrix : { projectId: "p2", items: [], nextCursor: null, evidenceSections: {} });
     if (path.endsWith("/research-materials/preview")) return previewResponse(body);
     if (path.endsWith("/confirm-and-start") && method === "POST") { run = { ...run, skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(run, 202); }
     if (path.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
@@ -212,18 +216,16 @@ it.each([401, 410])("clears the direct draft instead of linking citations after 
   await waitFor(() => expect(document.querySelector(".wb-research-markdown")).toBeNull());
   expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
 });
-it("loads all citation evidence pages once and reuses them across tab visits", async () => {
-  directCitationHistory(); const history = interceptor;
-  let pages = 0;
-  interceptor = (path, init) => path.endsWith("/evidence") ? json(++pages === 1
-    ? { items: evidence.slice(0, 1), nextCursor: "second" } : { items: evidence.slice(1), nextCursor: null }) : history?.(path, init);
+it("seeks just the cited evidence and never reports that subset as the project total", async () => {
+  const artifact = directCitationHistory();
   await mount(false, {}, false);
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
   await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
-  expect(collectionReads()).toHaveLength(2);
-  expect(String(collectionReads()[1][0])).toContain("cursor=second");
+  const read = new URL(String(collectionReads()[0][0]), "https://offline.test");
+  expect(read.searchParams.get("evidenceIds")?.split(",")).toEqual(artifact.evidenceIds);
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).not.toBe(String(artifact.evidenceIds.length));
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
-  expect(collectionReads()).toHaveLength(2);
+  expect(collectionReads()).toHaveLength(1);
 });
 
 function materialHook() {
@@ -239,7 +241,7 @@ function materialHook() {
 }
 it("keeps the same confirmation DOM and request key after a semantically equal composer rebuild", async () => {
   const hook = materialHook(); await hook.prepare();
-  const card = screen.getByRole("region", { name: "材料确认清单" });
+  const card = await screen.findByRole("region", { name: "材料确认清单" });
   const draft = { ...hook.initial.draft, references: hook.initial.draft.references.map(ref => ({ ...ref, label: "刷新后的文件名" })), excludedFileIds: ["skip-a", "skip-b", "skip-a"] };
   expect(draft).not.toBe(hook.initial.draft);
   hook.rerender({ ...hook.initial, draft });
@@ -252,7 +254,7 @@ it("keeps the same confirmation DOM and request key after a semantically equal c
 it.each(["question", "skill", "file-add", "file-remove", "parse-version", "location", "exclusion", "project", "session", "permission", "write-permission", "unavailable"] as const)(
   "immediately clears the confirmation card on a real %s change and never restores it on return", async change => {
     const hook = materialHook(); await hook.prepare();
-    expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
     const options = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
     if (change === "question") options.draft.text += "新问题";
     if (change === "skill") options.draft.selectedSkill = "method_design";
@@ -282,7 +284,7 @@ it("accepts an in-flight preview across an equal composer rebuild and rejects on
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   hook.rerender({ ...hook.initial, draft: structuredClone(hook.initial.draft) });
   await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
   await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(2));
   hook.rerender({ ...hook.initial, draft: { ...hook.initial.draft, text: "真正的新问题" } });
@@ -294,11 +296,11 @@ it("clears a confirmation when selected project evidence changes or a source is 
   act(() => { hook.nature.panelProps.onTabChange?.("项目资料"); });
   const pin = await screen.findByRole("checkbox", { name: /本次引用 arxiv:/ });
   fireEvent.click(pin); await hook.prepare();
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   fireEvent.click(pin);
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   await hook.prepare();
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   expect(hook.initial.onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked" });
@@ -465,28 +467,58 @@ it("preserves a moved session draft when an older missing-session index arrives"
   expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")).toMatchObject({ projectId: "p2", composer: { text: "移动后的草稿" } });
 });
 
-it("keeps a new session and first turn when the older session index arrives", async () => {
+it.each([false, true])("merges a first turn with an older session list, recovering a lost response: %s", async lost => {
   const store = createComposerDraftStore();
-  let release!: (response: Response) => void;
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const session = { ...sessions[0], sessionId: "s3", title: "新增会话" };
+  const turn = { sessionId: session.sessionId, turnId: "new-turn", state: "prepared" };
+  let attempts = 0;
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions" && init.method === "POST")
-      return json({ ...sessions[0], sessionId: "s3", title: "新增会话" }, 201);
-    if (path === "/api/agent/workspace") return new Promise(resolve => { release = resolve; });
-    if (path.endsWith("/sessions/s3/turns")) return Promise.reject(new TypeError("lost"));
+    if (path === "/api/agent/workspace") return ready.then(() => json({ projects, sessions, nextCursor: null }));
+    if (path === "/api/agent/turns" && init.method === "POST") {
+      attempts++;
+      if (lost && attempts === 1) return Promise.reject(new TypeError("lost"));
+      if (lost && attempts === 2) return json({ detail: { code: "rate_limited" } }, 429);
+      return json({ session, turn }, 201);
+    }
   };
-  const view = render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
+  const open = () => render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
     <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
-  await waitFor(() => expect(typeof release).toBe("function"));
-  fireEvent.change(input(), { target: { value: "新建对话第一条" } });
+  const view = open();
+  await waitFor(() => expect(posts("/workspace").length).toBeGreaterThan(0));
+  const question = "新建对话第一条";
+  fireEvent.change(input(), { target: { value: question } });
   fireEvent.click(await readyRecoveryButton("发送"));
-  await screen.findByRole("button", { name: "核实原请求" });
-  const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
-  await act(async () => release(json({ projects, sessions, nextCursor: null })));
-  expect(screen.getByRole("button", { name: "新增会话" })).toBeTruthy();
-  view.unmount();
-  const saved = store.read(store.epoch())!;
-  expect(saved.pendingTurns.get("s3")?.idempotencyKey).toBe(key);
-  expect(saved.parkedDrafts.find(d => d.page === "session:s3")?.composer.text).toBe("新建对话第一条");
+  await waitFor(() => expect(attempts).toBe(1));
+  if (lost) await readyRecoveryButton("核实原请求");
+  else await waitFor(() => expect(streams).toHaveLength(1));
+  const keyOf = (init?: RequestInit) => new Headers(init?.headers).get("Idempotency-Key");
+  const original = posts("/turns")[0][1]!;
+  expect(keyOf(original)).toBeTruthy();
+  await act(async () => release());
+  await screen.findByRole("button", { name: sessions[0].title }, { timeout: 5000 });
+  if (lost) {
+    view.unmount();
+    const draft = store.read(store.epoch())!.parkedDrafts.find(d => d.page === "new");
+    expect(draft?.composer.pendingStart?.idempotencyKey).toBe(keyOf(original));
+    expect(draft?.composer.text).toBe(question);
+    open();
+    fireEvent.click(await readyRecoveryButton("核实原请求"));
+    await waitFor(() => expect(attempts).toBe(2));
+    expect(input().disabled).toBe(true);
+    fireEvent.click(await readyRecoveryButton("核实原请求"));
+    await waitFor(() => expect(streams).toHaveLength(1));
+  }
+  expect(posts("/sessions")).toHaveLength(0);
+  expect(posts("/turns")).toHaveLength(lost ? 3 : 1);
+  for (const [, init] of posts("/turns")) {
+    expect(keyOf(init)).toBe(keyOf(original));
+    expect(init?.body).toBe(original.body);
+  }
+  await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s3"));
+  expect(screen.getByRole("button", { name: session.title })).toBeTruthy();
+  expect(input().value).toBe("");
 });
 
 it.each([{ route: "draft=new", status: 404 }, { route: "session=s1", status: 503 }])(
@@ -1750,7 +1782,11 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
 
       fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
-    } else expect(screen.getAllByText(untrustedScientificText).length).toBeGreaterThan(0);
+    } else {
+      const row = document.querySelector(".project-evidence li")!;
+      fireEvent.click(row.querySelector("summary")!);
+      expect(await within(row as HTMLElement).findByText(untrustedScientificText)).toBeTruthy();
+    }
   }
   const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "当前成果" : "项目资料" });
   expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img,a")).toHaveLength(0);

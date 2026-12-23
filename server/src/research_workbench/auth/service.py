@@ -21,7 +21,15 @@ from .passwords import (
     validate_username,
 )
 from .rate_limit import BoundedRateLimiter
-from .security import AuthSecurityMiddleware, check_csrf, check_host, cookie, csrf_token
+from .security import (
+    AuthSecurityMiddleware,
+    check_csrf,
+    check_host,
+    check_read_binding,
+    cookie,
+    csrf_token,
+    read_binding,
+)
 
 
 class _Input(BaseModel):
@@ -287,6 +295,7 @@ class AuthService:
         token = cookie(request, self._name("session"))
         if token is None:
             raise AuthError(401, "authentication_required", "请使用 GitHub 登录。")
+        check_read_binding(request, token)
         member, expires_at = self.store.authenticate(
             token,
             self.config.session_idle_seconds,
@@ -341,6 +350,7 @@ class AuthService:
             raise AuthError(403, "origin_rejected", "请求来源验证未通过，请通过本站重试。")
 
     def _session_payload(self, member, expires_at, token, *, status_code=200):
+        csrf = csrf_token(token)
         return JSONResponse(
             {
                 "authenticated": True,
@@ -352,7 +362,8 @@ class AuthService:
                         else {}
                     ),
                 },
-                "csrf_token": csrf_token(token),
+                "csrf_token": csrf,
+                "read_binding": read_binding(csrf),
                 "expires_at": datetime.fromtimestamp(expires_at, timezone.utc)
                 .isoformat()
                 .replace("+00:00", "Z"),
@@ -583,25 +594,7 @@ class AuthService:
 
         @router.get("/api/admin/agent/metrics")
         def agent_metrics(member: CurrentMember = Depends(require_admin)):
-            from ..agent_storage.control_schema import ControlPlaneStore
-
-            with self.store.connection() as connection:
-                exists = connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_runtime_meta'"
-                ).fetchone()
-                versions = (
-                    connection.execute(
-                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
-                    ).fetchall()
-                    if exists
-                    else []
-                )
-            if not versions:
-                return {"unconfigured": True}
-            if versions != [("4",)]:
-                raise AuthError(503, "auth_unavailable", "服务尚未配置完成，请联系管理员。")
-            control = ControlPlaneStore(self.store.database_path, clock=self.store.clock)
-            return control.get_admin_agent_metrics()
+            return self.store.agent_metrics(member.user_id, member.authz_version)
 
         @router.get("/api/admin/members")
         async def members(

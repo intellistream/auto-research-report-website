@@ -1,14 +1,16 @@
 import { useId, useRef, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ArrowUpRight, Search, X } from "lucide-react";
 import { Link, type LinkProps } from "react-router-dom";
+import { useSearchInput } from "./useSearchInput";
 import "./controls.css";
 
-export function SearchField({ value, onValue, label, placeholder, inputRef, clearLabel = "清空搜索", caption, id: providedId }: {
+export function SearchField({ value, onValue, label, placeholder, inputRef, clearLabel = "清空搜索", caption, id: providedId, maxLength }: {
   value: string; onValue: (value: string) => void; label: string; placeholder?: string;
-  inputRef?: RefObject<HTMLInputElement | null>; clearLabel?: string; caption?: string; id?: string;
+  inputRef?: RefObject<HTMLInputElement | null>; clearLabel?: string; caption?: string; id?: string; maxLength?: number;
 }) {
   const local = useRef<HTMLInputElement>(null);
   const input = inputRef ?? local;
+  const search = useSearchInput(value, onValue);
   const generated = useId();
   const id = providedId ?? generated;
   function clear() {
@@ -20,9 +22,9 @@ export function SearchField({ value, onValue, label, placeholder, inputRef, clea
     <div className="search-box">
       <Search size={16} aria-hidden />
       <input id={id} ref={input} type="search" aria-label={label} placeholder={placeholder ?? label}
-        value={value} onChange={event => onValue(event.target.value)} onKeyDown={event => {
+        {...search.input} maxLength={maxLength} onKeyDown={event => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
-          const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+          const composing = search.composing || event.nativeEvent.isComposing || event.keyCode === 229;
           const modal = event.currentTarget.closest('dialog,[role="dialog"]');
           if (composing || (!modal && !value)) return;
           if (!modal) {

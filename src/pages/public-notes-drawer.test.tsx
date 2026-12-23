@@ -101,7 +101,7 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(await screen.findByText("已有笔记")).toBeTruthy();
-    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web" }), expect.any(AbortSignal));
+    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web", includeOtherVersions: true, dailyReportId: expect.any(String) }), expect.any(AbortSignal));
     expect(screen.getByText("查看原文")).toBeTruthy();
     expect(screen.queryByText(/^版本 \d+$/)).toBeNull();
   });
@@ -109,7 +109,7 @@ describe("public notes drawer", () => {
   it("opens a create editor from a capture and saves a private upsert", async () => {
     const handled = vi.fn();
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={handled} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "新笔记正文" } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "新笔记正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     const [event, options] = mocks.upsertItem.mock.calls[0];
@@ -177,7 +177,7 @@ describe("public notes drawer", () => {
   it("reuses the same idempotency key and body when retrying an unchanged draft", async () => {
     mocks.upsertItem.mockRejectedValueOnce(new AgentApiError("boom", "storage_unavailable", 500));
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "正文" } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
@@ -190,7 +190,7 @@ describe("public notes drawer", () => {
 
   it("refuses an oversized payload before sending it", async () => {
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "中".repeat(49000) } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "中".repeat(49000) } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(await screen.findByText(/128 KiB/)).toBeTruthy();
     expect(mocks.upsertItem).not.toHaveBeenCalled();
