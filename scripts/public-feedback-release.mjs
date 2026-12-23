@@ -109,6 +109,7 @@ export async function readerInputs(base = root) {
   }
   for (const path of ["src", "public", "schemas", "topics"]) await visit(path);
   entries.push("scripts/workload-modules.ts", "scripts/workload-data.ts", "scripts/workload-compiler.ts", "workloads/assets.json",
+    "scripts/reader-imports.ts", "scripts/reader-runtime.ts",
     "scripts/reader-publication.ts", "scripts/reader-bootstrap.js", "scripts/reader-renderer.ts",
     "scripts/reader-routes.ts", "scripts/render-reader.tsx", "scripts/compile_reader.py", "server/src/research_workbench/reader_index.py", "server/src/research_workbench/daily_text_rules.json",
     "index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs",
