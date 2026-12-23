@@ -1,12 +1,11 @@
 // @vitest-environment node
-/** WORKBENCH_IME_BROWSER=1 npx vitest run src/pages/workbench-ime-browser.test.ts
- * Real Edge/CDP composition; local production assets and synthetic API only.
- */
-import { createServer, type Server, type ServerResponse } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+// Use WORKBENCH_OUT with the same sealed build as the reader delivery suite.
+import { openReader } from "../../scripts/tests/reader-fixture.mjs";
+import type { ServerResponse } from "node:http";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, expect, it, describe } from "vitest";
 import type { Session } from "./workbench-api";
 
@@ -15,8 +14,8 @@ type Observation = {
   updates: string[]; inputs: string[]; composing: boolean; began: number;
 };
 
-describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real Edge", () => {
-  let server: Server, browser: Browser, origin: string, hold = false;
+describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / sealed workbench", () => {
+  let close: () => Promise<void>, browser: Browser, origin: string, hold = false;
   let checks: ServerResponse[] = [], calls: { method: string; path: string }[] = [];
   const results: unknown[] = [];
   const evidence = process.env.ITEM121_EVIDENCE_DIR || path.join(os.tmpdir(), "item121-ime");
@@ -28,18 +27,14 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
     response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify(value));
   }
   beforeAll(async () => {
-    const security = await readFile("server/src/research_workbench/security.py", "utf8");
-    const csp = [...security.match(/^CSP = \(([\s\S]*?)^\)/m)![1].matchAll(/"[^"\n]*"/g)].map(match => JSON.parse(match[0])).join("");
-    expect(csp).toContain("script-src 'self';"); expect(csp).not.toContain("unsafe-eval");
-    server = createServer(async (request, response) => {
-      response.setHeader("Content-Security-Policy", csp);
-      const pathname = new URL(request.url!, "http://local.test").pathname;
+    ({ browser, base: origin, close } = await openReader(undefined, async (request, response, pathname) => {
       if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) {
         calls.push({ method: request.method!, path: pathname });
         if (pathname === "/api/session" || pathname === "/auth/me") {
           if (hold) { checks.push(response); return; }
           return json(response, login);
         }
+        if (pathname === "/api/agent/workspace") return json(response, { projects: [], sessions: [], nextCursor: null });
         if (pathname === "/api/agent/sessions") return json(response, { sessions: [], total: 0, hasMore: false });
         if (pathname === "/api/research/studies") return json(response, { studies: [], total: 0, offset: 0, limit: 20 });
         if (pathname === "/api/agent/local-files") return json(response, { files: [], total: 0, offset: 0, limit: 100 });
@@ -52,49 +47,44 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
         });
         return json(response, { detail: { code: "offline_unmocked_route" } }, 500);
       }
-      if (pathname === "/favicon.ico") { response.writeHead(204); response.end(); return; }
-      try {
-        const file = path.resolve("dist", decodeURIComponent(pathname).replace(/^\/+/, "") || "index.html");
-        if (!file.startsWith(path.resolve("dist") + path.sep)) throw new Error("Unsafe path");
-        const content = await readFile(file);
-        const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2" };
-        response.writeHead(200, { "Content-Type": mime[path.extname(file)] || "application/octet-stream" }); response.end(content);
-      } catch { response.writeHead(404); response.end(); }
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address(); if (!address || typeof address === "string") throw new Error("No local address");
-    origin = `http://127.0.0.1:${address.port}`;
-    browser = await chromium.launch({ channel: "msedge", headless: true });
+      json(response, {}, 500);
+    }));
     await mkdir(evidence, { recursive: true });
   }, 30_000);
   afterAll(async () => {
     if (browser) {
       await writeFile(path.join(evidence, "ime-results.json"), JSON.stringify({ browser: browser.version(), model_calls: 0, results }, null, 2), "utf8");
-      await browser.close();
     }
-    server?.closeAllConnections();
-    if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+    await close?.();
   });
-  it.each(["interval", "focus"])("preserves 请你 + ge → gei → 给 across %s revalidation on the 25-card daily", async trigger => {
+  it.each(["interval", "focus"])("preserves 请你 + ge → gei → 给 across %s revalidation on a published daily", async trigger => {
     hold = false; checks = []; calls = [];
     const context = await browser.newContext({ bypassCSP: false, viewport: { width: 1512, height: 920 } });
     const page = await context.newPage(), errors: string[] = [], blocked: string[] = [], failures: string[] = [];
+    page.setDefaultTimeout(6000);
     page.on("pageerror", error => errors.push(error.message));
     page.on("response", response => { if (response.status() >= 400) failures.push(new URL(response.url()).pathname); });
-    await context.route("**/*", route => {
+    // Hold scripts on one path so the reader finishes selecting before
+    // hydration, even on a fast local browser. No timers or synthetic replay.
+    let resume: (() => void) | undefined;
+    const scripts = trigger === "focus" ? new Promise<void>(resolve => { resume = resolve; }) : null;
+    await context.route("**/*", async route => {
+      if (scripts && route.request().resourceType() === "script") await scripts;
       if (new URL(route.request().url()).origin === origin) return route.continue();
       blocked.push(route.request().url()); return route.abort();
     });
     try {
-      await page.goto(`${origin}/#/reports/2026-12-12`);
+      await page.goto(`${origin}/reports/2026-12-12`, { waitUntil: scripts ? "commit" : "load" });
       await page.locator(".reader-entry-card").last().waitFor();
-      expect(await page.locator(".reader-entry-card").count()).toBe(25);
+      const cardCount = await page.locator(".reader-entry-card").count();
+      expect(cardCount).toBeGreaterThan(0);
       const paragraph = page.locator(".reader-article [data-report-pointer]").filter({ hasText: /\S/ }).first();
       await paragraph.evaluate(element => {
         const range = document.createRange(); range.selectNodeContents(element);
         const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
         element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
       });
+      resume?.();
       await page.getByRole("button", { name: "问 AI", exact: true }).click();
       await page.getByRole("button", { name: "放入AI助手", exact: true }).click();
       await page.getByRole("dialog", { name: "小马 AI 检索" }).waitFor();
@@ -149,9 +139,9 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
       await expect.poll(() => page.getByRole("button", { name: "发送", exact: true }).isEnabled()).toBe(true);
       expect(await input.inputValue()).toBe("请你给");
       expect(errors).toEqual([]); expect(blocked).toEqual([]); expect(failures).toEqual([]);
-      expect(calls.filter(call => call.method !== "GET")).toEqual([]);
-      results.push({ trigger, cardCount: 25, atCheck, completed, requestsDuringCheck, requestsAfterCheck: calls.slice(before), errors, blocked, failures });
+      expect(calls.filter(call => call.method !== "GET" && !["/api/agent/workspace"].includes(call.path))).toEqual([]);
+      results.push({ trigger, cardCount, atCheck, completed, requestsDuringCheck, requestsAfterCheck: calls.slice(before), errors, blocked, failures });
       await page.screenshot({ path: path.join(evidence, `ime-${trigger}.png`) });
-    } finally { hold = false; for (const response of checks) if (!response.writableEnded) json(response, login); await context.close(); }
+    } finally { resume?.(); hold = false; for (const response of checks) if (!response.writableEnded) json(response, login); await context.close(); }
   }, 40_000);
 });

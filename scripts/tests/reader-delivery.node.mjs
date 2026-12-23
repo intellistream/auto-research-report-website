@@ -1,26 +1,25 @@
 // WORKBENCH_OUT is a sealed private build. Its sibling renderer/node must be
 // the same supported runtime installed by the production release procedure.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { openReader } from "./reader-fixture.mjs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { chromium } from "playwright-core";
+import test, { before, after } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { sealBuild } from "../build-workbench.mjs";
 import { checkAgentStartup } from "./agent-bootstrap.mjs";
 import { checkSessionHandoff } from "./session-handoff.mjs";
 
-async function fixture(t) {
-  if (process.env.WORKBENCH_OUT) return process.env.WORKBENCH_OUT;
-  const root = await mkdtemp(join(tmpdir(), "sealed-reader-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const web = join(root, "web");
-  await mkdir(join(root, "renderer"));
-  await symlink(process.execPath, join(root, "renderer/node"));
+let web = process.env.WORKBENCH_OUT;
+let owned;
+before(async () => {
+  if (web) return;
+  owned = await mkdtemp(join(tmpdir(), "sealed-reader-"));
+  web = join(owned, "web");
+  await mkdir(join(owned, "renderer"));
+  await symlink(process.execPath, join(owned, "renderer/node"));
   Object.assign(process.env, {
     VITE_BASE_PATH: "/",
     VITE_WORKBENCH_MODE: "enabled", VITE_WORKBENCH_ORIGIN: "",
@@ -29,28 +28,17 @@ async function fixture(t) {
   const { build } = await import("vite");
   await build({ mode: "workbench", logLevel: "error", build: { outDir: web } });
   await sealBuild(web, "a".repeat(40));
-  return web;
-}
+});
+// Register alongside before(). An after() inside that hook runs when the
+// hook itself finishes, before either browser test gets the sealed files.
+after(async () => {
+  if (owned) await rm(owned, { recursive: true, force: true });
+});
 
 test("a sealed publication is readable before scripts, hydrates in place and preserves old deep links",
   { timeout: 180000 }, async t => {
-    const web = await fixture(t);
-    const child = spawn(process.env.RESEARCH_WORKBENCH_PYTHON || "python3", ["scripts/serve_reader_fixture.py"],
-      { env: { ...process.env, WORKBENCH_OUT: web }, stdio: ["ignore", "pipe", "inherit"] });
-    t.after(async () => {
-      if (child.exitCode === null && !child.signalCode) {
-        const closed = once(child, "close");
-        child.kill("SIGTERM");
-        await closed;
-      }
-    });
-    const lines = createInterface({ input: child.stdout });
-    const { value: base } = await lines[Symbol.asyncIterator]().next();
-    assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const executablePath = process.env.FEEDBACK_CHROMIUM ||
-      ["/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(path => existsSync(path));
-    const browser = await chromium.launch({ executablePath });
-    t.after(() => browser.close());
+    const { browser, base, close } = await openReader(web);
+    t.after(close);
 
     await checkAgentStartup(browser, base);
     if (process.platform === "linux") await checkSessionHandoff(browser, web);
@@ -322,3 +310,16 @@ async function checkWorkloadNavigation(browser, base) {
   assert.deepEqual(errors, []);
   await page.close();
 }
+
+// Reuse the same sealed publication in CI. Vitest owns its isolated API
+// fixtures and CDP composition checks. Keep workers serial for small runners.
+test("the published workspace supports composition, citations and research workflows", { timeout: 300_000 }, async t => {
+  const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", "--maxWorkers", "1",
+    "src/pages/workbench-csp-browser.test.ts", "src/pages/WorkbenchSkillRunPanel.browser.test.ts",
+    "src/pages/workbench-ime-browser.test.ts"], {
+    env: { ...process.env, WORKBENCH_OUT: web, WORKBENCH_IME_BROWSER: "1", WORKBENCH_CSP_BROWSER: "1" },
+    stdio: "inherit", signal: t.signal,
+  });
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+});

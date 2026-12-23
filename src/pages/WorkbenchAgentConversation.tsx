@@ -1,6 +1,6 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen, RefreshCw } from "lucide-react";
 import { useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
@@ -55,8 +55,15 @@ function AnswerProgress({ turn }: { turn: NonNullable<AgentWorkspaceState["activ
   return <span className="assistant-thinking" role="status">{turn.streamState === "connecting" ? "正在连接助手…" : "思考中"}</span>;
 }
 
-function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; props: WorkbenchAgentConversationProps; showSkill?: boolean }) {
-  if (turn.state === "completed") return <SourceNotices turn={turn} />;
+// Only unsettled or failed turns need live actions. A composer edit or SSE
+// delta must not walk every message or detach an open source popover.
+const TurnActions = createContext<WorkbenchAgentConversationProps | null>(null);
+function Receipt({ turn, showSkill }: { turn: AgentTurn; showSkill?: boolean }) {
+  return turn.state === "completed" ? <SourceNotices turn={turn} /> : <TurnStatusCard turn={turn} showSkill={showSkill} />;
+}
+
+function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: boolean }) {
+  const props = useContext(TurnActions)!;
   const active = turn.state === "prepared" || turn.state === "running";
   const cancellation = props.state.cancellation?.turnId === turn.turnId ? props.state.cancellation : undefined;
   const settled = turn.settlementState === "settled";
@@ -89,25 +96,28 @@ function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; p
         disabled={props.busy || props.recoveryBusy} onClick={refresh}><RefreshCw size={14} aria-hidden /></button>}
   </section>;
 }
-const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, props, onOpenReport }: {
-  messages?: AgentMessage[]; turns: AgentTurn[]; props: WorkbenchAgentConversationProps; onOpenReport: WorkbenchAgentConversationProps["onOpenReport"];
-}) {
+type HistoryProps = Pick<WorkbenchAgentConversationProps, "onOpenReport" | "onOpenLocalFile" | "onLoadTurnSources"> & {
+  messages: AgentMessage[];
+  turns: AgentTurn[];
+  settingsKey?: string;
+};
+const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, settingsKey, onOpenReport, onOpenLocalFile, onLoadTurnSources }: HistoryProps) {
   const attached = new Set<string>();
   const byTurn = new Map(turns.map(turn => [turn.turnId, turn]));
-  return <div className="wb-agent-messages">{messages?.map(message => {
+  return <div className="wb-agent-messages">{messages.map(message => {
     const receipt = byTurn.get(message.turnId);
     const unavailable = turnSourcesUnavailable(receipt);
     const status = message.role === "user" && receipt && !attached.has(receipt.turnId) &&
       (!receipt.userMessageId || receipt.userMessageId === message.messageId) ? receipt : undefined;
     if (status) attached.add(status.turnId);
     return <div key={message.messageId} data-history-message={message.messageId}>
-      <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
-      {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
-        key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
-        turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
-      {status && <TurnStatusCard turn={status} props={props} />}
+      <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
+      {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && onLoadTurnSources && <WorkbenchTurnEvidence
+        key={`${message.turnId}:${settingsKey}`}
+        turnId={message.turnId} load={onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
+      {status && <Receipt turn={status} />}
     </div>;
-  })}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} showSkill />)}</div>;
+  })}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <Receipt key={turn.turnId} turn={turn} showSkill />)}</div>;
 });
 
 export default function WorkbenchAgentConversation(props: WorkbenchAgentConversationProps) {
@@ -145,7 +155,11 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {props.examples}
       </div>}
       {props.researchTurns}
-      <HistoricalMessages messages={state.sessionDetail?.messages} turns={turns} props={props} onOpenReport={props.onOpenReport} />
+      {state.sessionDetail && <TurnActions.Provider value={props}>
+        <HistoricalMessages messages={state.sessionDetail.messages} turns={turns} onOpenReport={props.onOpenReport}
+          onOpenLocalFile={props.onOpenLocalFile} onLoadTurnSources={props.onLoadTurnSources}
+          settingsKey={JSON.stringify(state.projectSettingsById[state.activeProjectId || ""])} />
+      </TurnActions.Provider>}
       {turn && <div className="wb-agent-live-turn" aria-label="当前执行" aria-busy={streaming}>
         {streaming && !savedTurn && <AnswerProgress turn={turn} />}
         {turn.streamState === "reconnecting" && <div className="wb-agent-stream-warning" role="status">连接中断，正在按已接收事件恢复当前执行。请勿重复发送。</div>}
