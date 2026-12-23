@@ -460,12 +460,13 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
     )
     planning_task = None
 
+    def progress_blocked(phase):
+        return loop and phase != "original" and loop.no_progress >= policy.no_progress_limit
+
     async def lookup(lane, variant, phase, aliases=()):
         # Reserve the observed write time before timing a subsequent scan.
         step = Step(lane, phase, deadline - lane.persist_seconds, catalog)
-        if not lane.can_repeat(deadline) or (
-            loop and phase != "original" and loop.no_progress >= policy.no_progress_limit
-        ):
+        if not lane.can_repeat(deadline) or progress_blocked(phase):
             status = "skipped"
             step.persisted(step.failure(status))
         else:
@@ -477,11 +478,17 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
             public_token = _public_expansions.set(aliases)
             try:
                 await context.checkpoint()
-                output = await runtime.call(state, lane.tool, args)
+                # Other lanes can hit the limit while authorization is pending.
+                # Skip this optional read before the loop's hard stop is entered.
+                if progress_blocked(phase):
+                    status = "skipped"
+                    step.persisted(step.failure(status))
+                else:
+                    output = await runtime.call(state, lane.tool, args)
+                    status = output.data.get("status", "completed")
             finally:
                 current_read.reset(token)
                 _public_expansions.reset(public_token)
-            status = output.data.get("status", "completed")
             if status not in {"completed", "timeout", "unavailable", "skipped"}:
                 raise fail("tool_failed")
             if status == "completed":

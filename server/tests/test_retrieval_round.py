@@ -101,6 +101,62 @@ def test_inflight_planning_is_not_stale_debt(worlds, publication, mode, monkeypa
         world.client.portal.call(client.aclose)
 
 
+@pytest.mark.parametrize("ordinary", [False, True])
+def test_supplement_loses_progress_during_authorization(worlds, monkeypatch, ordinary):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    world.seed_evidence("GPU throughput")
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = lambda query: []
+    monkeypatch.setattr(
+        answer_policy,
+        "classify",
+        AsyncMock(return_value=answer_policy.AnswerPolicy(answer_policy.GROUNDED)),
+    )
+    answer = Mock(return_value="offline")
+    answer.plan_query = AsyncMock(return_value='{"queries":["nomatch"]}')
+    world.runtime.answer_generator = answer
+
+    # Hold the KB supplement at authorization until both other lanes finish
+    # without new evidence. Neither the loop counters nor the clock are mocked.
+    waiting, finished = asyncio.Event(), asyncio.Event()
+    checkpoint, tool = skills.SkillContext.checkpoint, turn_loop.TurnLoop.tool
+    attempts = []
+
+    async def delayed(context):
+        await checkpoint(context)
+        step = rr.current_read.get()
+        if step and step.phase == "supplement":
+            if step.lane.tool == KB:
+                waiting.set()
+                await finished.wait()
+            else:
+                await waiting.wait()
+
+    async def observe(loop, runtime, state, name, arguments):
+        step = rr.current_read.get()
+        if step and step.phase == "supplement":
+            attempts.append(name)
+        output = await tool(loop, runtime, state, name, arguments)
+        if loop.no_progress == loop.policy.no_progress_limit:
+            finished.set()
+        return output
+
+    monkeypatch.setattr(skills.SkillContext, "checkpoint", delayed)
+    monkeypatch.setattr(turn_loop.TurnLoop, "tool", observe)
+    if ordinary:
+        _, response = automatic(world, "GPU")
+    else:
+        _, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert waiting.is_set() and finished.is_set()
+    assert sorted(attempts) == sorted([PUBLIC, NOTES])
+    assert unified.terminal(response) == "completed", response.text
+    answer.assert_called_once()
+    kb = next(item for item in auto_data(response)["sources"] if item["tool"] == KB)
+    assert kb["status"] == "completed" and kb["matchCount"] > 0
+    assert kb["partialReason"] == "skipped" and kb["partialPhase"] == "supplement"
+
+
 def test_supplement_timeout_preserves_original_and_closes_events(
     worlds, publication, mode, monkeypatch
 ):
