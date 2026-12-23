@@ -16,7 +16,7 @@ export const topicGuides = {
   rsi: "RsiTopic",
   "sparse-kv": "SparseKvTopic",
   "kv-eviction": "KvEvictionTopic",
-  "operator-optimization": "OperatorOptimizationTopic",
+  "operator-optimization": "OperatorGuide",
   "kv-reuse": "KvReuseTopic",
 } satisfies Record<keyof typeof import("./TopicPages").readers.topics, string>;
 export const dedicatedCards = new Set(Object.keys(topicGuides));

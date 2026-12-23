@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { useSearchParams } from "react-router-dom";
-import { analysisSection, specDecSection } from "./analysis-section";
+import { analysisSection, operatorSection, specDecSection } from "./analysis-section";
 import type { Topic } from "./TopicPages";
 import { lazyReader } from "./lazy-reader";
 import { createTopicRoute } from "./TopicRoute";
@@ -21,6 +21,17 @@ function BrowserAclGraphTopic() {
   const [query] = useSearchParams();
   const Page = aclGraph[analysisSection(query)];
   return <Page />;
+}
+
+const operator = {
+  guide: reader(() => import("./OperatorGuide")),
+  analysis: reader(() => import("./OperatorAnalysis")),
+};
+
+function BrowserOperatorTopic({ topic }: { topic: Topic }) {
+  const [query] = useSearchParams();
+  const Page = operator[operatorSection(query)];
+  return <Page topic={topic} />;
 }
 
 const specDec = {
@@ -46,10 +57,14 @@ const topics = {
   "rsi": reader(() => import("./RsiTopic")),
   "sparse-kv": reader(() => import("./SparseKvTopic")),
   "kv-reuse": reader(() => import("./KvReuseTopic")),
-  "operator-optimization": reader(() => import("./OperatorOptimizationTopic")),
 };
 const views = {
-  topics: { ...topics, aclgraph: BrowserAclGraphTopic, "speculative-decoding": BrowserSpecDecTopic },
+  topics: {
+    ...topics,
+    aclgraph: BrowserAclGraphTopic,
+    "operator-optimization": BrowserOperatorTopic,
+    "speculative-decoding": BrowserSpecDecTopic,
+  },
   TopicDirectory: reader(() => import("./TopicDirectory")),
   PipelineReorderingTopic: reader(() => import("./PipelineReorderingTopic")),
   PinnedAnalysis: reader(() => import("./AnalysisSelection").then(m => ({ default: m.PinnedAnalysis }))),
@@ -75,6 +90,10 @@ function topicTarget(pathname: string, search: string) {
   if (id === "aclgraph") {
     const section = analysisSection(query);
     return { key: id + ":" + section, reader: aclGraph[section] };
+  }
+  if (id === "operator-optimization") {
+    const section = operatorSection(query);
+    return { key: id + ":" + section, reader: operator[section] };
   }
   if (id === "speculative-decoding") {
     const section = specDecSection(query);

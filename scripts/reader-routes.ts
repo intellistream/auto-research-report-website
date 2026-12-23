@@ -78,6 +78,7 @@ export function readerVariants(bundle: OutputBundle) {
   };
   const variants: Record<string, string[]> = {
     "/topics/aclgraph?view=analysis": files([required("TopicLanding"), required("AclGraphAnalysisPage")]),
+    "/topics/operator-optimization?view=analysis": files([required("TopicLanding"), required("OperatorAnalysis")]),
     "/topics/speculative-decoding?view=analysis": files([required("TopicLanding"), required("SpecDecAnalysis")]),
   };
   for (const chunk of chunks) {
