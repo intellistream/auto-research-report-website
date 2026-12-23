@@ -71,11 +71,6 @@ declare module "virtual:topic-directory-index" {
   export default index;
 }
 
-declare module "virtual:topic-index-batch" {
-  const batch: string | undefined;
-  export default batch;
-}
-
 declare module "virtual:topic-related-mods/*" {
   const mods: import("./features/group-mods/research-topics").TopicModLinks;
   export default mods;

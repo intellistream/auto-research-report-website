@@ -68,10 +68,10 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
     });
     return () => { controller.abort(); detach?.(); };
   }, [route, load, attempt, navigate, recipe]);
-  return <>
+  return <div className="wk-research" aria-busy={phase === "loading"}>
     {phase === "loading" && <div className="wk-loading" role="status"><span />正在载入研究数据…</div>}
     {phase === "error" && <div className="wk-box" role="alert"><p>暂时无法打开这份研究数据。请核对链接或重试。</p>
       <button className="wk-secondary" onClick={() => retry(n => n + 1)}><RefreshCw size={15} />重新加载</button></div>}
     <div ref={target} hidden={phase === "error"} />
-  </>;
+  </div>;
 }

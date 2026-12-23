@@ -46,11 +46,15 @@ it("keeps the main navigation and restores the filtered directory when switching
 it("counts the LongBench sampling entry without claiming a fixed configuration", () => {
   site("/workloads/instances?source=LONGBENCH");
   const main = within(screen.getByRole("main"));
-  expect(main.getByRole("status").textContent).toMatch(/^1 项$/);
-  expect(screen.getByRole("link", { name: /LongBench · Qasper/ }).getAttribute("href")).toBe("/workloads/profiles/LONGBENCH/lengths");
+  const destinations = () => main.queryAllByRole("link")
+    .filter(link => link.hasAttribute("data-directory-item"))
+    .map(link => link.getAttribute("href"));
+  const count = () => Number.parseInt(main.getByRole("status").textContent!, 10);
+  expect(destinations()).toEqual(["/workloads/profiles/LONGBENCH/lengths"]);
+  expect(count()).toBe(1);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no-match" } });
-  expect(main.getByRole("status").textContent).toMatch(/^0 /);
-  expect(screen.queryByRole("link", { name: /LongBench · Qasper/ })).toBeNull();
+  expect(destinations()).toEqual([]);
+  expect(count()).toBe(0);
 });
 
 it("keeps the growth heading in the site as the topic loads and switches", async () => {
@@ -58,12 +62,14 @@ it("keeps the growth heading in the site as the topic loads and switches", async
   start.mockResolvedValue({ attach });
   site("/workloads/growth/topic/agent");
   const main = within(screen.getByRole("main"));
-  const title = screen.getByRole("heading", { level: 1, name: "负载演进" });
-  expect(screen.queryByRole("link", { name: "返回负载演进" })).toBeNull();
+  const title = main.getByRole("heading", { level: 1 });
   expect(main.getByRole("status")).toBeTruthy();
   await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth/topic/agent", expect.any(Function), undefined));
   expect(main.queryByRole("status")).toBeNull();
-  fireEvent.click(screen.getByRole("link", { name: "负载演进" }));
+  const [back, ...duplicates] = main.getAllByRole("link")
+    .filter(link => link.getAttribute("href") === "/workloads/growth");
+  expect(duplicates).toHaveLength(0);
+  fireEvent.click(back);
   await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth", expect.any(Function), undefined));
   expect(screen.getByRole("heading", { level: 1 })).toBe(title);
 });
@@ -83,7 +89,7 @@ it("uses the selected source, validates parameters and preserves input after an 
   expect(start).not.toHaveBeenCalled();
   fireEvent.change(count, { target: { value: "17" } });
   fireEvent.click(submit);
-  fireEvent.click(await screen.findByRole("button", { name: "重新加载" }));
+  fireEvent.click(within(await screen.findByRole("alert")).getByRole("button"));
   await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "recipe", expect.any(Function),
     expect.objectContaining({ pool: "LONGBENCH", count: 17 })));
   fireEvent.click(screen.getByRole("button", { name: "修改参数" }));

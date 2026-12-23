@@ -66,6 +66,61 @@ async function recoverTurn(page, question, fixture) {
   return sessionId;
 }
 
+async function uploadToDraft(page, name) {
+  await page.goto("/research?draft=new");
+  await composer(page).waitFor();
+  const receipts = [];
+  const sessions = "/api/agent/sessions";
+  // A dropped create acknowledgement must recover the same empty draft.
+  await page.route(sessions, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    const { sessionId } = await response.json();
+    receipts.push({ sessionId, draftId: route.request().postDataJSON().draftId });
+    if (receipts.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ response });
+  });
+  const button = page.locator(".wb-agent-attach:visible");
+  const failed = page.waitForEvent("requestfailed", req =>
+    new URL(req.url()).pathname === sessions && req.method() === "POST");
+  await button.click();
+  await failed;
+  await button.click();
+  const input = page.locator(".wb-file-upload input[type=file]:enabled");
+  await input.waitFor({ state: "attached" });
+  assert.deepEqual(receipts, [receipts[0], receipts[0]]);
+  const { sessionId, draftId } = receipts[0];
+  assert.ok(draftId && sessionId);
+  await page.waitForURL(url => url.searchParams.get("session") === sessionId);
+  const root = "/api/agent/local-files";
+  const request = page.waitForResponse(res =>
+    res.request().method() === "POST" && new URL(res.url()).pathname === root);
+  await input.setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("研究材料 " + name) });
+  const response = await request;
+  assert.ok(response.ok(), "Upload status " + response.status());
+  assert.equal(new URL(response.url()).searchParams.get("sessionId"), sessionId);
+  const { file } = await response.json();
+  assert.equal(file.filename, name);
+  assert.deepEqual(file.bindings.map(binding => binding.sessionId), [sessionId]);
+  return { sessionId, fileId: file.fileId };
+}
+
+async function checkDraftUploads(context) {
+  const tabs = await Promise.all([context.newPage(), context.newPage()]);
+  try {
+    const drafts = await Promise.all(tabs.map((page, i) => uploadToDraft(page, "draft-" + i + ".txt")));
+    assert.equal(new Set(drafts.map(item => item.sessionId)).size, drafts.length);
+    assert.equal(new Set(drafts.map(item => item.fileId)).size, drafts.length);
+    for (const { sessionId, fileId } of drafts) {
+      const response = await context.request.get("/api/agent/local-files?view=composer&sessionId=" + sessionId);
+      assert.equal(response.status(), 200);
+      const { files } = await response.json();
+      const testFiles = files.filter(file => drafts.some(draft => draft.fileId === file.fileId));
+      assert.deepEqual(testFiles.map(file => file.fileId), [fileId]);
+    }
+  } finally { await Promise.all(tabs.map(tab => tab.close())); }
+}
+
 /** Exercise the real session cookie and the production builds with synthetic users. */
 export async function checkSessionHandoff(browser, webDir) {
   const server = await startPhase2cLiveServer(fetch, { webDir, startupTimeoutMs: 60_000 });
@@ -77,6 +132,7 @@ export async function checkSessionHandoff(browser, webDir) {
     const primary = await context.newPage();
     await login(primary, "owner-a");
     await recoverTurn(primary, "中文研究 嵌套证据", server.fixture);
+    await checkDraftUploads(context);
     const peer = await context.newPage();
     const identities = await Promise.all([
       recoverTurn(primary, "第一个标签页 研究问题"),

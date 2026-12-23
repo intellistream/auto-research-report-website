@@ -52,6 +52,21 @@ def registered_sources(db, identities):
     }
 
 
+# SQLite matches the two individual states against the same partial index
+# when its predicate is written as an OR. This also covers single-state
+# sweeps. Completion markers free capacity without rewriting usage history.
+UNSETTLED = "(state='reserved' OR state='running')"
+EXECUTING_FOR_OWNER = (
+    f"FROM wb_agent_usage_ledger WHERE owner_user_id=? AND {UNSETTLED} "
+    "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x "
+    "WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)"
+)
+
+
+def active_execution_count(db, owner):
+    return db.execute("SELECT COUNT(*) " + EXECUTING_FOR_OWNER, (owner,)).fetchone()[0]
+
+
 def admin_agent_metrics(db, now):
     """One scan. Probe completion markers only for unsettled executions."""
     cursor = db.execute(

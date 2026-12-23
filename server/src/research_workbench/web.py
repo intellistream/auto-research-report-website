@@ -357,8 +357,8 @@ class WorkbenchStaticFiles:
             compressed = selected == "gzip"
             if publication is not None:
                 memory = publication.compressed if compressed else publication.identity
-                body = memory.body
-                size, etag = len(body), memory.etag
+                size, etag = memory.size, memory.etag
+                body = None
             else:
                 identity = files[name]
                 wire = encoding["gzipPath"] if compressed else name
@@ -466,7 +466,9 @@ class WorkbenchStaticFiles:
 
             if scope["method"] == "HEAD" or status in {304, 416}:
                 response = Response(status_code=status, headers=headers)
-            elif body is not None:
+            elif body is not None or publication is not None:
+                if publication is not None:
+                    body = memory.body
                 response = Response(
                     body[start : start + length], status_code=status, headers=headers
                 )

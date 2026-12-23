@@ -11,9 +11,7 @@ const routes: Record<string, string[]> = {
   "/topics/pipeline-reordering": ["TopicLanding", "PipelineReorderingTopic"],
   "/group-mods": ["GroupMods"],
   "/workloads": ["WorkloadAnalysis"],
-  "/workloads/growth": ["WorkloadAnalysis", "studio", "growth"],
-  "/workloads/instances/detail": ["WorkloadAnalysis", "studio", "atlas"],
-  "/workloads/runs": ["WorkloadAnalysis", "studio", "tools"],
+  workloadStudy: ["workloadStart", "WorkloadAnalysis", "studio"],
   "/contributors": ["Contributors"],
   "/research": ["ResearchQuery", "WorkbenchAgentWorkspace"],
   conversation: ["WorkbenchAgentMessage"],
@@ -32,9 +30,10 @@ const figures: Record<string, string[]> = {
 
 // Follow only static imports. Including a route's dynamic imports here would
 // download every optional dialog and every topic on the first visit.
-export function readerRoutes(bundle: OutputBundle) {
+function graph(bundle: OutputBundle) {
   const chunks = Object.values(bundle).filter((item): item is OutputChunk => item.type === "chunk");
   const byName = new Map(chunks.map(chunk => [chunk.name, chunk]));
+  if (!byName.get("workloadStart")?.isEntry) throw Error("Missing workload data entry");
   const assets = (starts: OutputChunk[]) => {
     const out = new Set<string>();
     function visit(chunk: OutputChunk) {
@@ -50,16 +49,45 @@ export function readerRoutes(bundle: OutputBundle) {
     return out;
   };
   const common = assets(chunks.filter(chunk => chunk.isEntry && chunk.facadeModuleId?.endsWith("/index.html") && chunk.name === "workbench"));
+  return { chunks, byName, files: (starts: OutputChunk[]) => [...assets(starts)].filter(file => !common.has(file)) };
+}
+
+export function readerRoutes(bundle: OutputBundle) {
+  const { byName, files } = graph(bundle);
   return Object.fromEntries(Object.entries(routes).map(([route, names]) => {
     if (route.startsWith("/topics/") && names.some(name => !byName.has(name))) {
       throw new Error("Missing guide module for " + route);
     }
-    const files = assets(names.flatMap(name => byName.get(name) ?? []));
     const images = (figures[route] ?? []).map(name => {
       const image = Object.values(bundle).find(item => item.type === "asset" && item.names.includes(name));
       if (!image) throw Error("Missing first viewport image: " + name);
       return image.fileName;
     });
-    return [route, [...images, ...[...files].filter(file => !common.has(file))]];
+    return [route, [...images, ...files(names.flatMap(name => byName.get(name) ?? []))]];
   }));
+}
+
+// This table stays with the renderer. Only the selected route's dependency
+// list should reach a browser, even when the catalogue contains many MODs.
+export function readerVariants(bundle: OutputBundle) {
+  const { chunks, byName, files } = graph(bundle);
+  const required = (name: string) => {
+    const chunk = byName.get(name);
+    if (!chunk) throw Error("Missing reader dependency " + name);
+    return chunk;
+  };
+  const variants: Record<string, string[]> = {
+    "/topics/aclgraph?view=analysis": files([required("TopicLanding"), required("AclGraphAnalysisPage")]),
+    "/topics/speculative-decoding?view=analysis": files([required("TopicLanding"), required("SpecDecAnalysis")]),
+  };
+  for (const chunk of chunks) {
+    const prefix = "\0virtual:mod-detail/";
+    if (!chunk.facadeModuleId?.startsWith(prefix)) continue;
+    const id = chunk.facadeModuleId.slice(prefix.length);
+    const profile = "/group-mods?researchMod=" + id;
+    const modules = files([required("GroupMods"), required("ResearchModDetails"), chunk]);
+    variants[profile] = modules;
+    variants[profile + "&section=compare"] = modules;
+  }
+  return variants;
 }

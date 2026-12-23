@@ -7,7 +7,7 @@ import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { ComposerFile } from "./workbench-local-files-types";
-import { ScopeComparison, WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import { useProjectPages } from "./workbench-project-pages";
@@ -17,6 +17,14 @@ import type { ProjectEvidenceItem, WriteJudgment } from "./workbench-research-co
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
+
+const manifest = () => import("./WorkbenchMaterialManifestCard");
+const WorkbenchMaterialManifestCard = deferredPanel(
+  async () => ({ default: (await manifest()).WorkbenchMaterialManifestCard }), "正在加载材料清单",
+);
+const ScopeComparison = deferredPanel(
+  async () => ({ default: (await manifest()).ScopeComparison }), "正在加载材料范围",
+);
 
 type Options = {
   catalog: ComposerFile[];
@@ -281,6 +289,9 @@ export function useWorkbenchNatureSkills(options: Options) {
     if (!evidenceIds.length && !references.some(ref => ref.kind === "local_file" && ref.fileId && !excludedFileIds.includes(ref.fileId))) {
       setError("请先引用已解析的文献或勾选项目证据。"); options.onChooseFiles(); return;
     }
+    // Fetch only the UI code alongside the preview. Authorization and draft
+    // checks still gate whether any response can mount a confirmation card.
+    void WorkbenchMaterialManifestCard.preload();
     busy.current = true; setPreparing(true);
     const token = guard.capture();
     let targetSession = sessionId;

@@ -1,4 +1,4 @@
-import { agentAbortable } from "./workbench-agent-http";
+import { abortable, abortError, sleepWithAbort } from "../abort";
 import "./workbench-base.css";
 import "./workbench.css";
 import "./workbench-agent.css";
@@ -20,7 +20,7 @@ import { WorkbenchError, errorMessage, validId, type Job, type Study, type Workb
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
-import { MAX_REVALIDATION_EVENTS, sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
+import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
@@ -43,7 +43,6 @@ import WorkbenchAgentConversation, { prepareConversation } from "./WorkbenchAgen
 import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
-import WorkbenchProjectReports from "./WorkbenchProjectReports";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
@@ -62,7 +61,6 @@ function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
     && (error.status === 401 || error.status === 403 || error.code === "authz_stale" || error.code === "source_revoked" || (error instanceof AgentApiError && error.authLost));
 }
 function clearClient(client: object) { const clear = (client as { clear?: () => void }).clear; if (typeof clear === "function") clear.call(client); }
-function abortError() { return new DOMException("Aborted", "AbortError"); }
 // Bound the write acknowledgement and each verification read, including clients
 // that do not settle their promise when their signal is aborted.
 async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, work: (signal: AbortSignal) => Promise<T>) {
@@ -71,7 +69,7 @@ async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, wo
   const abort = () => controller.abort();
   parent.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, timeoutMs);
-  try { return await agentAbortable(work(controller.signal), controller.signal); }
+  try { return await abortable(work(controller.signal), controller.signal); }
   finally { clearTimeout(timer); parent.removeEventListener("abort", abort); }
 }
 export default function WorkbenchAgentWorkspace(props: WorkbenchAgentWorkspaceProps) {
@@ -2348,7 +2346,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
         <WorkbenchResearchArtifactsPanel {...nature.panelProps} onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
           renderReportPanel={() => props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : null}
-          renderProjectReports={() => <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} status={state.reader.projectJobsStatus} onRetry={refreshProjectJobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />} />
+          reports={{ api: readerApi, projectId: state.activeProjectId, jobs: slotProps.jobs, status: state.reader.projectJobsStatus,
+            onRetry: refreshProjectJobs, available: props.available, onOpen: openReport, onDeleted: props.onReportDeleted }} />
       </section>
     </div>
     <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />

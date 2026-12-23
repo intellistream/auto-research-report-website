@@ -241,7 +241,7 @@ function materialHook() {
 }
 it("keeps the same confirmation DOM and request key after a semantically equal composer rebuild", async () => {
   const hook = materialHook(); await hook.prepare();
-  const card = screen.getByRole("region", { name: "材料确认清单" });
+  const card = await screen.findByRole("region", { name: "材料确认清单" });
   const draft = { ...hook.initial.draft, references: hook.initial.draft.references.map(ref => ({ ...ref, label: "刷新后的文件名" })), excludedFileIds: ["skip-a", "skip-b", "skip-a"] };
   expect(draft).not.toBe(hook.initial.draft);
   hook.rerender({ ...hook.initial, draft });
@@ -254,7 +254,7 @@ it("keeps the same confirmation DOM and request key after a semantically equal c
 it.each(["question", "skill", "file-add", "file-remove", "parse-version", "location", "exclusion", "project", "session", "permission", "write-permission", "unavailable"] as const)(
   "immediately clears the confirmation card on a real %s change and never restores it on return", async change => {
     const hook = materialHook(); await hook.prepare();
-    expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
     const options = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
     if (change === "question") options.draft.text += "新问题";
     if (change === "skill") options.draft.selectedSkill = "method_design";
@@ -284,7 +284,7 @@ it("accepts an in-flight preview across an equal composer rebuild and rejects on
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   hook.rerender({ ...hook.initial, draft: structuredClone(hook.initial.draft) });
   await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
   await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(2));
   hook.rerender({ ...hook.initial, draft: { ...hook.initial.draft, text: "真正的新问题" } });
@@ -296,11 +296,11 @@ it("clears a confirmation when selected project evidence changes or a source is 
   act(() => { hook.nature.panelProps.onTabChange?.("项目资料"); });
   const pin = await screen.findByRole("checkbox", { name: /本次引用 arxiv:/ });
   fireEvent.click(pin); await hook.prepare();
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   fireEvent.click(pin);
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   await hook.prepare();
-  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   expect(hook.initial.onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked" });

@@ -1,26 +1,4 @@
-/** A request belongs to one logged-in browser context. No response cache. */
-export function abortError(): DOMException { return new DOMException("Aborted", "AbortError"); }
-
-/** Fetch adapters and body readers need not settle when their signal aborts. */
-export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", abort);
-    const abort = () => { cleanup(); reject(abortError()); };
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-  });
-}
-
-export function sleepWithAbort(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal?.removeEventListener("abort", abort);
-    const timer = setTimeout(() => { cleanup(); resolve(); }, milliseconds);
-    const abort = () => { clearTimeout(timer); cleanup(); reject(abortError()); };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
-}
+import { abortable, abortError, sleepWithAbort } from "../abort";
 
 /** One retry for a short, explicit server backoff on interactive GETs only. */
 export async function fetchRead(send: () => Promise<Response>, signal: AbortSignal): Promise<Response> {

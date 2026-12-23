@@ -1,6 +1,7 @@
+import { AgentWorkspace as Workspace } from "../pages/navigation-pages";
 import ResearchAssistant from "./ResearchAssistant";
 import LoadingSkeleton from "./LoadingSkeleton";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AgentSelectionProvider, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
 import { sessionActionsBlocked } from "../pages/workbench-session-access";
@@ -14,7 +15,6 @@ import { useFloatingDrag } from "./useFloatingDrag";
 import "../pages/workbench-base.css";
 import "./workbench-selection-assistant.css";
 
-const Workspace = lazy(() => import("../pages/WorkbenchAgentWorkspace"));
 const resizeKeys: Partial<Record<string, Point>> = {
   ArrowLeft: { x: -16, y: 0 }, ArrowRight: { x: 16, y: 0 },
   ArrowUp: { x: 0, y: -16 }, ArrowDown: { x: 0, y: 16 },

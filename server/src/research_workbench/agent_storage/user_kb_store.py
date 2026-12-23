@@ -306,6 +306,7 @@ _LOOKUP_INDEXES = {
     # Raw provenance references can be denied without a known source type.
     "blocked_identity": "kb_tombstones(source_id,source_type) WHERE permanently_blocked=1",
     "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
+    "session_memories": "agent_memories(session_id)",
     "session_messages": "agent_messages(session_id,created_at,message_id)",
     "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
     "session_turns": "agent_turns(session_id,created_at,turn_id)",

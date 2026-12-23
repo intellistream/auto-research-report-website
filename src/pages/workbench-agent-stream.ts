@@ -1,5 +1,4 @@
-import { sleepWithAbort } from "./workbench-requests";
-export { sleepWithAbort };
+import { abortable, abortError, sleepWithAbort } from "../abort";
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
@@ -8,7 +7,7 @@ import {
 } from "./workbench-agent-contracts";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import {
-  agentAbortable, agentAbortError, agentObject, agentPathId,
+  agentObject, agentPathId,
   parseAgentApiError, readAgentAuthErrorBody, resolveAgentAuth, type AgentClientOptions,
 } from "./workbench-agent-http";
 
@@ -216,8 +215,8 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
   const abort = () => { stopStream(); if (!cancellationApi) api.cancelPending(); };
   const currentAuth = () => epoch === auth.currentAuthEpoch?.() && csrf === auth.getCsrfToken();
   const check = () => {
-    if (!currentAuth()) { abort(); throw agentAbortError(); }
-    if (controller.signal.aborted) throw agentAbortError();
+    if (!currentAuth()) { abort(); throw abortError(); }
+    if (controller.signal.aborted) throw abortError();
   };
   const notifyAuthLost = (error: AgentApiError) => {
     abort();
@@ -266,7 +265,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
         try {
           const headers: Record<string, string> = { Accept: "text/event-stream", "X-CSRF-Token": csrf };
           if (lastEventId) headers["Last-Event-ID"] = lastEventId;
-          const response = await agentAbortable(fetchImpl(url, {
+          const response = await abortable(fetchImpl(url, {
             method: "POST", headers, signal: connection.signal, credentials: "include", cache: "no-store", redirect: "error",
           }), connection.signal);
           check();
@@ -279,7 +278,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
             if (response.status === 401 || response.status === 403) {
               ({ body } = await readAgentAuthErrorBody(response, connection.signal, { ...options, sleep }));
             } else {
-              try { body = await agentAbortable(response.json(), connection.signal); } catch { check(); }
+              try { body = await abortable(response.json(), connection.signal); } catch { check(); }
             }
             check();
             const error = parseAgentApiError(response, body, { dispatched: true });
@@ -294,7 +293,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
           const parser = new AgentSSEFrameParser();
           while (!completion) {
             check();
-            const chunk = await agentAbortable(reader.read(), connection.signal);
+            const chunk = await abortable(reader.read(), connection.signal);
             check();
             if (chunk.done) {
               for (const frame of parser.finish()) { consume(frame, recovered); if (completion) break; }
@@ -324,7 +323,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
         if (remaining <= 0) throw disconnected();
         changeState("reconnecting");
         check();
-        await agentAbortable(sleep(Math.min(RECONNECT_DELAYS[Math.min(retry++, RECONNECT_DELAYS.length - 1)], remaining), controller.signal), controller.signal);
+        await abortable(sleep(Math.min(RECONNECT_DELAYS[Math.min(retry++, RECONNECT_DELAYS.length - 1)], remaining), controller.signal), controller.signal);
       }
       changeState("completed");
       return { state: "completed", lastEventId, completion };
@@ -352,7 +351,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
     cancelTurn: signal => {
       if (cancellation) return cancellation;
       if (completion) return Promise.resolve();
-      if (!currentAuth()) { abort(); return Promise.reject(agentAbortError()); }
+      if (!currentAuth()) { abort(); return Promise.reject(abortError()); }
       controller.abort();
       closeReader();
       cancellation = api.cancelTurn(options.turnId, signal);

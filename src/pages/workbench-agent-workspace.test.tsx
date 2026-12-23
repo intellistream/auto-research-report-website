@@ -291,9 +291,10 @@ async function ready() { await screen.findByRole("button", { name: "A 第一对�
 function openSources() { if (!screen.queryByRole("dialog", { name: "使用范围" })) fireEvent.click(screen.getByRole("button", { name: "使用范围" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
 function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
-function openReportHistory() {
+async function openReportHistory() {
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  const history = screen.getByText("历史报告与归档");
+  const panel = await screen.findByRole("tabpanel", { name: "项目资料" });
+  const history = await within(panel).findByText("历史报告与归档");
   if (!history.closest("details")?.open) fireEvent.click(history);
 }
 function openReportPane() { const button = screen.queryByRole("button", { name: "打开报告栏" }); if (button) fireEvent.click(button); }
@@ -1382,7 +1383,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     });
     expect(control.getAttribute("aria-checked")).toBe("false"); expect((control as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
-    openReportHistory();
+    await openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · 当前会话核对的报告/ })).toBeTruthy();
     expect(screen.queryByText("旧会话迟到的报告")).toBeNull();
     expect(screen.queryByRole("button", { name: "重试同步" })).toBeNull();
@@ -3035,7 +3036,7 @@ describe("independent adversarial audit regressions", () => {
     vi.mocked(api.jobs).mockReturnValueOnce(pendingJobs.promise);
     show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
     await waitFor(() => expect((sourceSwitch("项目报告") as HTMLButtonElement).disabled).toBe(false));
-    openReportHistory();
+    await openReportHistory();
     expect(screen.getByRole("button", { name: "报告 #1 · 同名报告" })).toBeTruthy(); expect(settingsReads).toBe(2);
     await act(async () => { pendingSettings.resolve(json({ ...DEFAULT_PROJECT_SETTINGS, use_reports: false })); pendingJobs.resolve({ items: [], total: 0, offset: 0, limit: 20 }); });
     expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("true");
@@ -5138,7 +5139,7 @@ describe("issue 242 project report synchronization", () => {
     show(); await ready();
     expect(vi.mocked(api.jobs)).toHaveBeenCalledTimes(1);
     await act(async () => stale.resolve({ items: [{ ...jobs[0], status: "queued" }], total: 1, offset: 0, limit: 20 }));
-    openReportHistory();
+    await openReportHistory();
     expect(await screen.findByRole("button", { name: /报告 #1 · 同名报告/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /报告 #2 · 同名报告/ })).toBeTruthy();
     expect(vi.mocked(api.jobs)).toHaveBeenCalledTimes(2);
@@ -5183,7 +5184,7 @@ describe("issue 242 project report synchronization", () => {
     fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
     expect(oldSignal?.aborted).toBe(true);
     await act(async () => late.resolve({ items: [report("late")], total: 1, offset: 0, limit: 20 }));
-    openReportHistory();
+    await openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · B 的报告/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /报告 #1 · 同名报告/ })).toBeNull();
   });
@@ -5202,7 +5203,7 @@ describe("issue 242 project report synchronization", () => {
     }));
     show(); await ready();
     expect(vi.mocked(api.jobs).mock.calls.map(call => call[1])).toEqual([0, 2]);
-    openReportHistory();
+    await openReportHistory();
     const list = within(document.querySelector(".wb-project-report-list") as HTMLElement);
     expect(list.getAllByRole("button")).toHaveLength(2);
     expect(list.getByRole("button", { name: /报告 #1/ })).toBeTruthy();
@@ -5226,7 +5227,7 @@ describe("issue 242 project report synchronization", () => {
     const finished = researchCard({ status: "confirmed", progressPhase: "ready", jobId: "a", reportReady: true, query: "A 的迟到材料" });
     await act(async () => late.resolve(json({ sessionId: "s1", cards: [finished] })));
     expect(screen.queryByText("A 的迟到材料")).toBeNull();
-    openReportHistory();
+    await openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · B 的报告/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull();
   });
@@ -5245,7 +5246,7 @@ describe("report origin navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
     // Use the actual project report list and its open action.
     openReportPane();
-    openReportHistory();
+    await openReportHistory();
     const reportList = await screen.findByRole("button", { name: "报告 #1 · 同名报告" });
     fireEvent.click(reportList);
     fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));

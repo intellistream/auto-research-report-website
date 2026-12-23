@@ -1,7 +1,6 @@
 .site-workspace:has(.wk-workspace) {
   background:linear-gradient(90deg,var(--bg-subtle) 0 35%,var(--bg-surface) 35%);
 }
-.site-workspace .docx-main:has(.wk-workspace) { max-width:90rem; padding:0; box-shadow:none }
 .wk-workspace {
   --rail:clamp(206px,17.7vw,252px);
   --gap:clamp(24px,4vw,62px);
@@ -167,7 +166,9 @@ a.wk-columns {min-height:clamp(66px,5.1vw,78px);padding-block:10px;border-top:1p
 .wk-upload label {position:relative;overflow:hidden}
 .wk-upload input {position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
 .wk-error {color:var(--tag-problem-ink);margin-top:14px}
-.wk-loading {display:flex;gap:12px;align-items:center;justify-content:center;padding-block:96px;color:var(--ink-secondary)}
+.wk-research {display:grid;grid-template-columns:minmax(0,1fr)}
+.wk-research > * {grid-area:1 / 1;min-width:0}
+.wk-loading {align-self:start;z-index:1;background:var(--bg-surface);display:flex;gap:12px;align-items:center;justify-content:center;padding-block:96px;color:var(--ink-secondary)}
 .wk-loading span {width:20px;height:20px;border-radius:50%;border:2px solid var(--border-default);border-top-color:var(--brand-secondary);animation:wk-rotate .85s linear infinite}
 @keyframes wk-rotate {to {transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){.wk-loading span{animation:none}}

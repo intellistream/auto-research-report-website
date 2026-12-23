@@ -28,6 +28,11 @@ function startReader(routes) {
   // Don't let non-critical module imports sit ahead of the two private
   // reads on connections with only a few available requests.
   const login = readOnce("readerSession", "/api/session");
+  // Reuse the one-shot transport for an actual in-app visit. No private
+  // reads on pointer hover or keyboard focus.
+  window.readerEnterWorkspace = () => {
+    if (!window.readerWorkspace) readOnce("readerWorkspace", "/api/agent/workspace");
+  };
   let conversation = false;
   if (path === "/research") {
     const search = new URLSearchParams(location.search);
@@ -35,31 +40,37 @@ function startReader(routes) {
     const coordinate = key => search.getAll(key).length === 1 && /^[A-Za-z0-9_-]{1,80}$/.test(search.get(key));
     // Take the fast path only for plain session links. Never infer a session
     // from a legacy link, an arbitrary search parameter or a pagination token.
-    if (!search.size || location.search === "?draft=new") readOnce("readerWorkspace", "/api/agent/workspace");
+    if (!search.size || location.search === "?draft=new") window.readerEnterWorkspace();
     else if (coordinate("session") && (search.size === 1 || (search.size === 2 && coordinate("project")))) {
       conversation = true;
       readOnce("readerConversation", "/api/agent/sessions/" + session);
       const projectId = search.get("project");
       readOnce("readerWorkspace", "/api/agent/workspace", JSON.stringify({
         ...(projectId && { projectId }), sessionId: session,
-      }));
+      }), login);
     }
   }
   const route = path.startsWith("/reports/") ? "daily"
     : path.startsWith("/topics/") && location.search ? ""
-    : path.startsWith("/workloads/growth/") ? "/workloads/growth"
-    : path.startsWith("/workloads/instances/detail/") ? "/workloads/instances/detail"
+    : /^\/workloads\/(?:(?:growth|runs)(?:\/|$)|(?:instances|library|profiles|catalog|factors)\/)/.test(path)
+      ? "workloadStudy"
     : path.startsWith("/workloads/") && !routes[path] ? "/workloads"
     : path.startsWith("/group-mods/") ? "/group-mods"
     : path;
   // HTTP delivery, stylesheet parsing and module fetches start before React.
   const files = routes[route] || [];
+  // The first file of this route is the sealed, public data entry. Never
+  // import a path derived from the URL or from a live publication.
+  if (route === "workloadStudy" && files[0]) {
+    window.readerWorkload = location.pathname;
+    void import("/" + files[0]).catch(() => {}).finally(() => { delete window.readerWorkload; });
+  }
   for (const asset of conversation ? new Set([...files, ...(routes.conversation || [])]) : files) {
     const link = document.createElement("link");
     // A rendered page carries its exact styles. A shell or a hash upgrade
     // needs the new route's styles alongside its code.
     const style = asset.endsWith(".css"), image = asset.endsWith(".svg");
-    if (style && root.dataset.renderedPath === path) continue;
+    if (style && !upgraded && root.hasAttribute("data-rendered")) continue;
     link.rel = style || image ? "preload" : "modulepreload";
     if (conversation && !files.includes(asset)) link.fetchPriority = "high";
     if (style) link.as = "style";
@@ -71,7 +82,7 @@ function startReader(routes) {
     document.head.appendChild(link);
   }
   // In-memory only. Unclaimed reads are aborted on exit and expire quickly.
-  function readOnce(key, url, body) {
+  function readOnce(key, url, body, grant) {
     const controller = new AbortController();
     const send = init => fetch(url, {
       cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
@@ -79,7 +90,7 @@ function startReader(routes) {
     });
     // The selected row may be outside the first page. Run this read-only
     // query with the same CSRF check as the SDK and no IDs in the query string.
-    const pending = !body ? send() : login.then(async response => {
+    const pending = !body ? send() : grant.then(async response => {
       if (!response.ok) throw new Error();
       const auth = await response.clone().json();
       if (auth.authenticated !== true || !auth.read_binding || !auth.csrf_token) throw new Error();
@@ -106,6 +117,7 @@ function startReader(routes) {
     }
     take.path = url;
     take.body = body;
+    take.discard = discard;
     window[key] = take;
     if (key !== "readerSession") addEventListener("popstate", discard, { once: true });
     addEventListener("pagehide", discard, { once: true });

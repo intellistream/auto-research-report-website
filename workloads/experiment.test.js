@@ -133,7 +133,8 @@ it("rejects impossible grades even with a valid digest and clears prior comparis
   ]) {
     await read(changes);
     assert.equal(root.querySelector("table"), null);
-    assert.match(root.querySelector("[aria-live]").textContent, /评分/);
+    assert.ok(root.querySelector("[aria-live]").textContent.trim());
+    assert.equal(root.querySelector("input:not([multiple])").parentElement.hidden, true);
   }
 });
 
@@ -240,17 +241,21 @@ it("keeps compatible partial designs and rejects unrelated runs without losing p
   for (const bad of [cell("3","a","off"),cell("4","c","on"),
     cell("5","a","on",{conditions:"f".repeat(64)}), cell("6","a","on",{mod:"other"}),
     cell("7","b","off",{environment:"f".repeat(64)})]) {
-    assert.match((await add(bad)).textContent, /核对失败/);
+    const rejected = await add(bad);
+    assert.equal(rejected.querySelector("table"), null);
+    assert.ok(rejected.textContent.trim());
+    assert.equal(holder.querySelector("input:not([multiple])").parentElement.hidden, false);
   }
   assert.match((await add(cell("8","a","on"))).textContent,/3\s*\/\s*4/);
   assert.equal((await add(cell("9","b","off"))).querySelectorAll("th").length,8);
   select(holder.querySelector("select"),"load");
   await add(cell("1","a","off"),true);
-  assert.match((await add(cell("2","b","on"))).textContent,/核对失败/);
+  assert.equal((await add(cell("2","b","on"))).querySelector("table"), null);
+  assert.ok((await add(cell("3","b","off"))).querySelector("table"));
 });
 
 it("rejects a rehashed column swap, missing definitions and extra columns", async () => {
-  const { add } = importer();
+  const { add, holder } = importer();
   const columns = "input planned_ns submitted_ns first_ns last_ns finished_ns output cached status";
   const rows = [[42,0,1,2,3,4,2,1,"ok"]];
   const valid = {rows,score:null,columns};
@@ -261,7 +266,8 @@ it("rejects a rehashed column swap, missing definitions and extra columns", asyn
   ]) {
     const out = await add(report({}, {...valid,...changed}),true);
     assert.equal(out.querySelector("table"), null);
-    assert.match(out.textContent,/列/);
+    assert.ok(out.textContent.trim());
+    assert.equal(holder.querySelector("input:not([multiple])").parentElement.hidden, true);
   }
 });
 

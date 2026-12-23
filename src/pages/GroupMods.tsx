@@ -2,6 +2,7 @@ import { Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { lazyReader } from "./lazy-reader";
 import { isResearchAtlasRoute, researchDirectoryQuery, researchHref, researchStage } from "../features/group-mods/research-directory";
 import ResearchAtlas from "../features/group-mods/ResearchAtlas";
+export { preloadMod } from "../features/group-mods/ResearchAtlas";
 import researchAtlas from "virtual:mod-catalog";
 import "../features/group-mods/group-mods.css";
 

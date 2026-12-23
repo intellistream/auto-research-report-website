@@ -39,12 +39,13 @@ it("keeps the active category and native input handling across studio view chang
     input.value = "x";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const status = () => root.querySelector('[role="status"]').textContent;
-    expect(status()).toContain("0 个匹配领域");
+    const count = () => Number(status().match(/\d+/)?.[0]);
+    expect(count()).toBe(0);
     const escape = isComposing => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing }));
     escape(true);
     expect(input.value).toBe("x");
     escape(false);
-    expect(status()).toContain("1 个匹配领域");
+    expect(count()).toBe(1);
     expect(document.activeElement).toBe(input);
 
     root.innerHTML = '<div class="view"><button data-family aria-pressed="true">KV</button>' +
@@ -57,7 +58,8 @@ it("keeps the active category and native input handling across studio view chang
     root.querySelector(".portal-clear").click();
     expect(next.value).toBe("");
     expect(document.activeElement).toBe(next);
-    expect(status()).toContain("KV · 已显示 1 组负载");
+    expect(status()).toContain(root.querySelector("[data-family]").textContent);
+    expect(count()).toBe(1);
   } finally {
     root.remove();
   }

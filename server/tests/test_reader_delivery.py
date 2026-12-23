@@ -1,5 +1,6 @@
 """The page, catalog, search results and citations must agree on one publication."""
 
+import gzip
 import hashlib
 import json
 from contextlib import closing
@@ -20,7 +21,15 @@ from test_static_cache_and_live_reports import (
 from research_workbench.app import _BoundaryFastAPI
 from research_workbench.daily_report_contract import derived_paragraphs
 from research_workbench.public_content_search import PublicationIndex
-from research_workbench.reader_delivery import END, START, inline_style, reader_router
+from research_workbench.reader_delivery import (
+    END,
+    START,
+    DocumentPrefix,
+    ReaderPublication,
+    inline_style,
+    reader_router,
+    route_assets,
+)
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
 from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
 from research_workbench.security import StaticCacheToken
@@ -153,6 +162,43 @@ def test_startup_prepares_only_the_served_edition(tmp_path, monkeypatch, overlay
         WorkbenchStaticFiles.for_server(settings)
 
 
+@pytest.mark.parametrize(
+    ("route", "assets"),
+    [
+        ("/research?session=xyz", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a&redirect=1", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a", ["assets/missing.js"]),
+        ("/topics/aclgraph?view=analysis", ["assets/public-x.js", "reader/render.cjs"]),
+        ("/topics/aclgraph?view=analysis", ["assets/invalid-quote'file.js"]),
+    ],
+)
+def test_private_links_and_unsealed_or_unsafe_variants_never_become_module_hints(route, assets):
+    files = {"assets/public-x.js": {}, "reader/render.cjs": {}, "assets/invalid-quote'file.js": {}}
+    with pytest.raises(ReleaseValidationError, match="reader_variant"):
+        route_assets(None, files, {}, {route: assets})
+
+
+def test_only_exact_public_links_can_select_a_rendered_variant():
+    route = "/group-mods"
+    section = "researchMod=bidkv&section=compare"
+    shell, directory, detail, private = object(), object(), object(), object()
+    pages = {route: directory, route + "?" + section: detail, "/research": private}
+    publication = ReaderPublication(None, shell, pages, None)
+    assert publication.entry(route, None) is directory
+    assert publication.entry(route, section.encode()) is detail
+    assert publication.entry("/research", b"session=abc") is private
+    for query in (
+        b"researchMod=bidkv&section=compare&version=other",
+        b"researchMod=bidkv&section=compare&section=compare",
+        b"section=compare&researchMod=bidkv",
+        b"researchMod=%62idkv&section=compare",
+        b"researchMod=unknown",
+        b"q=" + b"x" * 256,
+        bytes([255]),
+    ):
+        assert publication.entry(route, query) is shell
+
+
 def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     path = "assets/reader-aa.css"
     css = b"article { display:block }"
@@ -165,6 +211,22 @@ def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     files[path] = {"sha256": hashlib.sha256(css).hexdigest(), "size": len(css)}
     with pytest.raises(ReleaseValidationError, match="reader_style"):
         inline_style(root, files, path)
+
+
+def test_shared_headers_keep_independent_bytes_and_validators():
+    # Make the prefix larger than the compressor window and exercise both
+    # a repetitive and an incompressible region before the documents diverge.
+    header = b"common" * 6000 + hashlib.shake_128(b"seed").digest(64000)
+    template = DocumentPrefix(header)
+    a = template.finish(b"first")
+    b = template.finish(b"second")
+    for document, content in ((a, b"first"), (b, b"second")):
+        expected = header + content
+        assert document.identity.body == gzip.decompress(document.compressed.body) == expected
+        for variant in (document.identity, document.compressed):
+            assert variant.size == len(variant.body)
+            assert variant.etag == '"sha256-' + hashlib.sha256(variant.body).hexdigest() + '"'
+    assert template.finish(b"first") == a
 
 
 def test_initial_response_is_public_escaped_and_revalidates(reader):

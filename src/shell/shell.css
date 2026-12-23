@@ -298,6 +298,12 @@
   max-width: var(--site-width);
 }
 
+.site-workspace .docx-main[data-workload] {
+  max-width: 90rem;
+  padding: 0;
+  box-shadow: none;
+}
+
 .docx-eyebrow {
   display: inline-flex;
   align-items: center;

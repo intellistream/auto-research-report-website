@@ -30,15 +30,29 @@ def _input():
 
 
 @native_capacity()
-def render(node, program, seed, read, *, guides=()):
+def render(node, program, seed, read, *, guides=(), variants=()):
     pages = [
         {"path": path}
         for path in ("/", "/reports", "/topics", "/group-mods", "/workloads", "/contributors")
     ]
+    # These finite, public entry points render the directory or initial
+    # controls only. Inputs, imported reports and analyses stay in the browser.
+    for section in (
+        "instances",
+        "library",
+        "catalog",
+        "factors",
+        "growth",
+        "recipe",
+        "report",
+        "runs",
+    ):
+        pages.append({"path": f"/workloads/{section}"})
     for path in guides:
         if not re.fullmatch(r"/topics/[a-z0-9][a-z0-9-]{0,100}", path):
             raise ReleaseValidationError("reader_topic")
         pages.append({"path": path})
+    pages.extend({"path": path} for path in variants)
     total = 0
     for day, _, current, versions, _ in seed["days"][:MAX_DAYS]:
         if not valid_day(day):

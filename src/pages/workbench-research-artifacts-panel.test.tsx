@@ -300,7 +300,7 @@ describe("synthetic owner A / project A golden flow", () => {
       <WorkbenchMaterialManifestCard view={manifest} feeSummary="合成测试，不收费" onConfirm={vi.fn()} onRebuild={vi.fn()} /></>);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     const pinned = data.evidence.find(item => item.kind === "daily")!;
-    const row = screen.getByText(pinned.pinnedRevision).closest("li")!;
+    const row = (await screen.findByText(pinned.pinnedRevision)).closest("li")!;
     fireEvent.click(row.querySelector("summary")!);
     expect(await within(row).findByText(pinned.sourceKey)).toBeTruthy();
     expect(screen.getAllByText(/未传输、未消费/).length).toBeGreaterThan(0);
@@ -459,13 +459,17 @@ describe("privacy erasure and project fences", () => {
     expect(view.container.textContent).not.toContain("SENSITIVE REPORT"); expect(view.container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
     expect(screen.getByText(/等待当前项目的授权数据/)).toBeTruthy();
   });
-  it("does not display foreign project evidence, judgments or an unjoined matrix", () => {
+  it("does not display foreign project evidence, judgments or an unjoined matrix", async () => {
     const mock = server(); render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: [],
       matrix: { ...data.matrix!, projectId: "p2" }, evidence: data.evidence.map(item => ({ ...item, projectId: "p2" })), judgments: data.judgments.map(card => ({ ...card, projectId: "p2" })) }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "项目资料" })); expect(screen.getByText(/还没有收藏证据/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText(/暂无可访问的矩阵证据/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const evidence = (await screen.findByRole("combobox")).closest("section")!;
+    expect(within(evidence).queryAllByRole("listitem")).toHaveLength(0);
+    for (const card of data.judgments) expect(screen.queryByText(card.claim)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
+    expect(screen.queryAllByRole("cell")).toHaveLength(0);
   });
-  it("renders a scientific counterevidence revision in both views and replaces the older card draft", () => {
+  it("renders a scientific counterevidence revision in both views and replaces the older card draft", async () => {
     const mock = server(), props = panelProps(mock.api), initial = { ...data, runIds: [] };
     const view = render(<WorkbenchResearchArtifactsPanel {...props} data={initial} />);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
@@ -473,18 +477,35 @@ describe("privacy erasure and project fences", () => {
     const revised = { ...initial, judgments: [card], matrix: { ...data.matrix!, items: data.matrix!.items.map(entry => ({ ...entry, judgmentRevision: 2, epistemicStatus: "refuted" as const,
       relation: entry.evidenceId === "daily-pr" ? "refutes" as const : entry.relation })) } };
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} data={revised} />);
-    expect(screen.getByText(card.claim, { selector: ".wb-claim" })).toBeTruthy(); expect(screen.queryByText(data.judgments[0].claim)).toBeNull();
+    expect(await screen.findByText(card.claim)).toBeTruthy(); expect(screen.queryByText(data.judgments[0].claim)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText("反证")).toBeTruthy();
     expect(screen.getAllByText("判断已被反证")).toHaveLength(2);
   });
 });
 
 describe("independent rendering and narrow screens", () => {
+  it("mounts tools on the first visit, keeps drafts across tabs and discards them across access epochs", async () => {
+    const props = { ...panelProps(server().api), data: { ...data, runIds: [] },
+      renderJudgmentTools: () => <input aria-label="draft" /> };
+    const view = render(<WorkbenchResearchArtifactsPanel {...props} />);
+    expect(screen.queryByLabelText("draft")).toBeNull();
+    const visit = async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+      return await screen.findByLabelText<HTMLInputElement>("draft");
+    };
+    const entry = await visit();
+    fireEvent.change(entry, { target: { value: "private" } });
+    clickSkillTab();
+    expect((await visit()).value).toBe("private");
+    view.rerender(<WorkbenchResearchArtifactsPanel {...props} authzEpoch={2} data={{ ...props.data, authzEpoch: 2 }} />);
+    expect((await visit()).value).toBe("");
+    expect(entry.isConnected).toBe(false);
+  });
   it("keeps the same judgments when opening and closing the comparison", async () => {
     const mock = server(); render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: [] }} renderReportPanel={() => <p>当前报告</p>} />);
     expect(screen.getAllByRole("tab")).toHaveLength(2); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
+    fireEvent.click(await screen.findByRole("button", { name: "对照矩阵" }));
     const unknown = data.matrix!.items.find(row => row.relation === "unknown")!;
     fireEvent.click(document.querySelector('[data-relation="unknown"]')!.closest("tr")!.querySelector("summary")!);
     expect(await screen.findByText(unknown.unknownReason!)).toBeTruthy();
