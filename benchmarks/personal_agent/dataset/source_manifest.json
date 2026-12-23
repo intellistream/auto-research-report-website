@@ -1,0 +1,524 @@
+[
+  {
+    "id": "decode/sd",
+    "type": "paper",
+    "url": "https://proceedings.mlr.press/v202/leviathan23a/leviathan23a.pdf",
+    "title": "Leviathan et al. ICML 2023, Fast Inference from Transformers via Speculative Decoding",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary PDF opened and title verified at dataset preparation"
+  },
+  {
+    "id": "decode/metrics",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/spec_decode/metrics.py#L26-L49",
+    "title": "Fixed-pair speculative metrics; also inspect L106–L118",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "decode/sched",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/core/sched/scheduler.py#L2113-L2147",
+    "title": "Fixed-pair accept/rollback",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "decode/dyn",
+    "type": "docs",
+    "url": "https://docs.vllm.ai/en/latest/features/speculative_decoding/dynamic_speculative_decoding/",
+    "title": "Dynamic speculative decoding (snapshot at execution)",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "decode/adapt",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/e0a4fb81bee6a1a225607fe989cfba6f6e5df06c/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py#L411-L477",
+    "title": "Adaptive verification host budget",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "decode/diff",
+    "type": "paper_landing",
+    "url": "https://sc26.supercomputing.org/proceedings/papers/paper_pages/pap547.html",
+    "title": "DiffSpec SC26 official proceedings",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "decode/deep",
+    "type": "repo",
+    "url": "https://github.com/deepseek-ai/DeepInfer",
+    "title": "DeepInfer public implementation",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kv/page",
+    "type": "paper",
+    "url": "https://arxiv.org/pdf/2309.06180",
+    "title": "PagedAttention, SOSP 2023",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary source selected from prior review or publication link"
+  },
+  {
+    "id": "kv/prefix",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/docs/design/prefix_caching.md#L5-L19",
+    "title": "Fixed-pair prefix design",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kv/hybrid",
+    "type": "docs",
+    "url": "https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/",
+    "title": "Hybrid cache manager",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kv/kivi",
+    "type": "paper",
+    "url": "https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24bz/liu24bz.pdf",
+    "title": "KIVI ICML 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "PMLR official landing explicitly links canonical PDF; not downloaded in this preparation"
+  },
+  {
+    "id": "kv/blend",
+    "type": "paper",
+    "url": "https://arxiv.org/pdf/2405.16444",
+    "title": "CacheBlend",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kv/offload",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/24487f4f48ee99cf45d86d1c504e645549b8c1ef/docs/source/user_guide/feature_guide/kv_cache_cpu_offload.md#L83-L102",
+    "title": "Ascend CPU offload",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kv/state",
+    "type": "pr",
+    "url": "https://github.com/vllm-project/vllm/pull/66881",
+    "title": "Exact-end Mamba checkpoint PR, status must be evaluated as of snapshot",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "earlier same-day GitHub PR metadata read; freeze at run"
+  },
+  {
+    "id": "kv/session",
+    "type": "pr",
+    "url": "https://github.com/vllm-project/vllm/pull/67562",
+    "title": "Session retention PR",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "earlier same-day GitHub PR metadata read; freeze at run"
+  },
+  {
+    "id": "runtime/sarathi",
+    "type": "paper",
+    "url": "https://www.usenix.org/system/files/osdi24-agrawal.pdf",
+    "title": "Sarathi-Serve OSDI 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/orca",
+    "type": "paper_landing",
+    "url": "https://www.usenix.org/conference/osdi22/presentation/yu",
+    "title": "Orca OSDI 2022",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/sched",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/core/sched/scheduler.py#L609-L617",
+    "title": "Fixed-pair token budgets; also inspect L912–L924",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/core",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/engine/core.py#L657-L732",
+    "title": "Engine progression and queues",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/preble",
+    "type": "paper_landing",
+    "url": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/5bc342f48de8264779952fac378f96dc-Abstract-Conference.html",
+    "title": "Preble ICLR 2025",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/llumnix",
+    "type": "paper",
+    "url": "https://www.usenix.org/system/files/osdi24-sun-biao.pdf",
+    "title": "Llumnix OSDI 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "runtime/fastserve",
+    "type": "paper",
+    "url": "https://www.usenix.org/system/files/nsdi26-wu-bingyang.pdf",
+    "title": "FastServe NSDI 2026",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/flash",
+    "type": "paper",
+    "url": "https://papers.neurips.cc/paper_files/paper/2022/file/67d57c32e20fd0a7a302cb81d36e40d5-Paper-Conference.pdf",
+    "title": "FlashAttention NeurIPS 2022",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/fa2",
+    "type": "paper_landing",
+    "url": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/98ed250b203d1ac6b24bbcf263e3d4a7-Abstract-Conference.html",
+    "title": "FlashAttention-2 ICLR",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/gemm",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7/deep_gemm/include/deep_gemm/bf16_gemm.hpp",
+    "title": "DeepGEMM Ascend BF16",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/heur",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7/csrc/jit_kernels/heuristics.hpp",
+    "title": "DeepGEMM heuristics",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/epi",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7/csrc/apis/gemm.hpp#L99-L123",
+    "title": "DeepGEMM epilogue dispatch",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/readme",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7/README.md",
+    "title": "Hardware and build scope",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "kernel/nanoflow",
+    "type": "paper_landing",
+    "url": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan",
+    "title": "NanoFlow",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/tutel",
+    "type": "paper",
+    "url": "https://proceedings.mlsys.org/paper_files/paper/2023/file/5616d34cf8ff73942cfd5aa922842556-Paper-mlsys2023.pdf",
+    "title": "Tutel MLSys 2023",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/comet",
+    "type": "paper",
+    "url": "https://proceedings.mlsys.org/paper_files/paper/2025/file/e27ea0cd50b798ff8942caf9203f0992-Paper-Conference.pdf",
+    "title": "COMET MLSys 2025",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/eplb",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/a4050053a9d21a1cc4f53c57da65ed018fb0e600/vllm/distributed/eplb/eplb_state.py#L1046-L1114",
+    "title": "Core logical load aggregation",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/ascend_eplb",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/65278fbc5d0254edca06301638577800bd054eef/docs/source/user_guide/feature_guide/expert_parallelism_load_balancer.md",
+    "title": "Ascend EPLB guide",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/ep",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/tests/ep/test_ep.py#L412-L430",
+    "title": "DeepEP-Ascend byte accounting",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/mega",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7/tests/test_mega_moe.py#L295-L325",
+    "title": "MegaMoE benchmark accounting",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "moe/ep_readme",
+    "type": "code",
+    "url": "https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/README.md",
+    "title": "DeepEP-Ascend release",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "dist/distserve",
+    "type": "paper",
+    "url": "https://www.usenix.org/system/files/osdi24-zhong-yinmin.pdf",
+    "title": "DistServe OSDI 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary PDF opened and title verified at dataset preparation"
+  },
+  {
+    "id": "dist/split",
+    "type": "paper_landing",
+    "url": "https://www.microsoft.com/en-us/research/publication/splitwise-efficient-generative-llm-inference-using-phase-splitting/",
+    "title": "Splitwise ISCA 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "dist/loong",
+    "type": "paper",
+    "url": "https://arxiv.org/pdf/2404.09526",
+    "title": "LoongServe",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary source selected from prior review or publication link"
+  },
+  {
+    "id": "dist/moon",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/24487f4f48ee99cf45d86d1c504e645549b8c1ef/vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake_connector.py#L2791-L2825",
+    "title": "Ascend fixed pair connector events",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "dist/sched",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/core/sched/scheduler.py#L1242-L1269",
+    "title": "Fixed-pair reservation and delayed cache",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "dist/sglang",
+    "type": "code",
+    "url": "https://github.com/sgl-project/sglang/blob/d62a6359cabad2b9041e15aae6e14e07b470b6fe/python/sglang/srt/disaggregation/decode.py",
+    "title": "SGLang disaggregated decode queues",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "dist/moon_design",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/ee00c3a533b9789f8f91d8b05d16ceb6e61d7f13/docs/source/developer_guide/Design_Documents/disaggregated_prefill.md",
+    "title": "Ascend P-first/pull vs D-first/push",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "quant/smooth",
+    "type": "paper",
+    "url": "https://proceedings.mlr.press/v202/xiao23c/xiao23c.pdf",
+    "title": "SmoothQuant ICML 2023",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary PDF opened and title verified at dataset preparation"
+  },
+  {
+    "id": "quant/gptq",
+    "type": "paper",
+    "url": "https://arxiv.org/pdf/2210.17323",
+    "title": "GPTQ",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "quant/qserve",
+    "type": "paper_landing",
+    "url": "https://proceedings.mlsys.org/paper_files/paper/2025/hash/fbe2b2f74a2ece8070d8fb073717bda6-Abstract-Conference.html",
+    "title": "QServe MLSys 2025",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "quant/kivi",
+    "type": "paper",
+    "url": "https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24bz/liu24bz.pdf",
+    "title": "KIVI ICML 2024",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "PMLR official landing explicitly links canonical PDF; not downloaded in this preparation"
+  },
+  {
+    "id": "quant/w8",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/24487f4f48ee99cf45d86d1c504e645549b8c1ef/vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py#L60-L134",
+    "title": "Fixed-pair W8A8 dynamic path",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "quant/fp8",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/24487f4f48ee99cf45d86d1c504e645549b8c1ef/vllm_ascend/quantization/methods/w8a8/w8a8fp8_dynamic.py#L33-L74",
+    "title": "FP8 method",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "quant/config",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm-ascend/blob/24487f4f48ee99cf45d86d1c504e645549b8c1ef/docs/source/developer_guide/Design_Documents/quantization.md#L29-L46",
+    "title": "Per-layer quantization configuration",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/servegen",
+    "type": "paper",
+    "url": "https://www.usenix.org/system/files/nsdi26-xiang-servegen.pdf",
+    "title": "ServeGen NSDI 2026",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/burst",
+    "type": "paper",
+    "url": "https://arxiv.org/pdf/2401.17644v5",
+    "title": "BurstGPT v5",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "primary source selected from prior review or publication link"
+  },
+  {
+    "id": "bench/serve",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/benchmarks/serve.py#L624-L663",
+    "title": "Fixed-pair goodput; also inspect L969–L985 and L1318–L1327",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/client",
+    "type": "code",
+    "url": "https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/benchmarks/lib/endpoint_request_func.py#L228-L270",
+    "title": "Client timing implementation",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/guidellm",
+    "type": "code",
+    "url": "https://github.com/vllm-project/guidellm/blob/0cb73f86ceee5647fe4949db62185035638706a8/src/guidellm/benchmark/profiles/replay.py#L23-L40",
+    "title": "Multiturn replay",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/agentx",
+    "type": "repo",
+    "url": "https://github.com/vLLM-HUST/agentx-bench/tree/795554d052068ac9eb63f5a1d2cea468dbb48c50",
+    "title": "AgentX Bench",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/swe",
+    "type": "repo",
+    "url": "https://github.com/vLLM-HUST/swe-prefix-reuse/tree/ef43ced21e870e2faa1122f89f831ddf39443bf6",
+    "title": "SWE Prefix Reuse",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  },
+  {
+    "id": "bench/slo",
+    "type": "web",
+    "url": "https://workbench.sage.org.ai/#/topics/slo-inference-execution",
+    "title": "SAGE topic teaching example",
+    "freeze": "before first evaluated run: resolve URL, record version/revision, observed_at, sha256 of bytes; source locator preserved",
+    "visibility": "public-reference-only",
+    "provenance": "exact URL in pinned Awesome"
+  }
+]

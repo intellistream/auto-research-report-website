@@ -1,0 +1,116 @@
+{
+  "blocked": true,
+  "blockers": [
+    "missing_answer_llm_credentials"
+  ],
+  "dryRun": true,
+  "layer": "L2",
+  "preflight": {
+    "blocked": true,
+    "blockers": [
+      "missing_answer_llm_credentials"
+    ],
+    "budget": {
+      "maxCalls": 150,
+      "maxUsd": 35.0
+    },
+    "checks": [
+      {
+        "detail": {
+          "OPENCODE_GO_API_KEY": false,
+          "PA_BENCH_JUDGE_API_KEY": false,
+          "PA_BENCH_JUDGE_BASE_URL": false,
+          "PA_BENCH_JUDGE_MODEL": false,
+          "WORKBENCH_ANSWER_LLM_API_KEY": false,
+          "WORKBENCH_ANSWER_LLM_BASE_URL": false,
+          "WORKBENCH_ANSWER_LLM_MODEL": false,
+          "WORKBENCH_ENGINE_ORIGIN": false,
+          "WORKBENCH_ENGINE_TOKEN": false,
+          "WORKBENCH_GENNOVA_9470_MODE": false
+        },
+        "name": "env_presence",
+        "ok": true
+      },
+      {
+        "detail": "missing_answer_llm_credentials",
+        "name": "answer_llm_policy",
+        "ok": false
+      },
+      {
+        "detail": "engine_unconfigured_deep_research_tasks_will_block",
+        "name": "deep_research_engine",
+        "ok": false
+      },
+      {
+        "detail": "judge_not_configured_quality_not_run",
+        "name": "judge",
+        "ok": false
+      },
+      {
+        "detail": "/tmp/pa-bench-l2-l2-smoke-dryrun-20261223",
+        "name": "isolated_data_dir",
+        "ok": true
+      },
+      {
+        "detail": "ok",
+        "name": "data_dir_permissions",
+        "ok": true
+      },
+      {
+        "detail": "local isolated app",
+        "name": "production_guard",
+        "ok": true
+      },
+      {
+        "detail": "ok",
+        "name": "dataset_integrity",
+        "ok": true
+      }
+    ],
+    "datasetFingerprint": "8287f132af0f744cbbdc7941d3bb6563bc0b87d686221521084869428a26d8d1",
+    "datasetValid": true,
+    "engineConfigured": false,
+    "envPresence": {
+      "OPENCODE_GO_API_KEY": false,
+      "PA_BENCH_JUDGE_API_KEY": false,
+      "PA_BENCH_JUDGE_BASE_URL": false,
+      "PA_BENCH_JUDGE_MODEL": false,
+      "WORKBENCH_ANSWER_LLM_API_KEY": false,
+      "WORKBENCH_ANSWER_LLM_BASE_URL": false,
+      "WORKBENCH_ANSWER_LLM_MODEL": false,
+      "WORKBENCH_ENGINE_ORIGIN": false,
+      "WORKBENCH_ENGINE_TOKEN": false,
+      "WORKBENCH_GENNOVA_9470_MODE": false
+    },
+    "estimate": {
+      "assumption": "Worst-case bound: skill stages count 1 model call each; non-skill turns count LoopPolicy.max_paid_sends calls each. Actual usage is bounded by runner stop conditions.",
+      "budgetSufficient": true,
+      "deepResearchRuns": 1,
+      "estimatedConservativeMaxUsd": 32.25,
+      "estimatedModelCalls": 129,
+      "estimatedNominalCalls": 38,
+      "estimatedNominalMaxUsd": 9.5,
+      "maxPaidSendsPerTurn": 8,
+      "nonSkillTurns": 13,
+      "perCallCeilingUsd": 0.25,
+      "skillRuns": 10,
+      "skillStageCalls": 25
+    },
+    "judgeConfigured": false,
+    "layer": "L2",
+    "note": "Preflight never sends a paid request; credentials are checked by presence only and never written to run records.",
+    "ready": false,
+    "runtimeConfig": {
+      "agentEnabled": true,
+      "answerBaseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "answerModel": "deepseek-v4.1-flash",
+      "origin": "http://127.0.0.1:8765",
+      "reasoningEffort": null,
+      "strictZdr": true
+    },
+    "selectedTaskCount": 18
+  },
+  "ready": false,
+  "runId": "l2-smoke-dryrun-20261223",
+  "selectedTaskCount": 18
+}

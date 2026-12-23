@@ -1,0 +1,31 @@
+{
+  "task_count": 96,
+  "turn_count": 136,
+  "development": 80,
+  "holdout_candidates": 16,
+  "extension_count": 8,
+  "task_types": {
+    "concept": 32,
+    "grounded_search": 16,
+    "paper_reading": 8,
+    "problem_definition": 8,
+    "method_design": 8,
+    "review_diagnosis": 8,
+    "research_session": 8,
+    "deep_research": 8
+  },
+  "domains": {
+    "decode": 12,
+    "kv": 12,
+    "runtime": 12,
+    "kernel": 12,
+    "moe": 12,
+    "dist": 12,
+    "quant": 12,
+    "bench": 12
+  },
+  "smoke_count": 18,
+  "sources": 58,
+  "fixture_count": 14,
+  "validation": "schema, counts, referential integrity and turn ordering passed; not an execution/quality score"
+}

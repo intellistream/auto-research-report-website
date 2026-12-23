@@ -1,0 +1,163 @@
+{
+  "budget": {},
+  "capabilityScoreValid": false,
+  "config": {
+    "budget": {},
+    "judge": {
+      "configured": false,
+      "detail": "PA_BENCH_JUDGE_* not configured",
+      "status": "not_run"
+    },
+    "notes": "L1 fixture/replay: deterministic model and stage adapters; NOT a capability score.",
+    "runtime": {
+      "fixture": true,
+      "injectedAdapters": [
+        "answer_generator",
+        "skill_stage_executor"
+      ],
+      "layer": "L1"
+    }
+  },
+  "createdAt": "2026-12-23T08:36:05.702224+00:00",
+  "datasetFingerprint": "8287f132af0f744cbbdc7941d3bb6563bc0b87d686221521084869428a26d8d1",
+  "datasetRoot": "/mnt/d/Workspace/auto-research-report-website/benchmarks/personal_agent/dataset",
+  "finishedAt": "2026-12-23T08:36:47.805748+00:00",
+  "fixture": true,
+  "layer": "L1",
+  "preflight": null,
+  "resume": {},
+  "runId": "l1-smoke-final4",
+  "selection": [
+    {
+      "domain": "decode",
+      "taskId": "decode-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "decode",
+      "taskId": "decode-07",
+      "taskType": "paper_reading"
+    },
+    {
+      "domain": "decode",
+      "taskId": "decode-12",
+      "taskType": "research_session"
+    },
+    {
+      "domain": "kv",
+      "taskId": "kv-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "kv",
+      "taskId": "kv-08",
+      "taskType": "problem_definition"
+    },
+    {
+      "domain": "kv",
+      "taskId": "kv-11",
+      "taskType": "deep_research"
+    },
+    {
+      "domain": "runtime",
+      "taskId": "runtime-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "runtime",
+      "taskId": "runtime-09",
+      "taskType": "method_design"
+    },
+    {
+      "domain": "kernel",
+      "taskId": "kernel-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "kernel",
+      "taskId": "kernel-10",
+      "taskType": "review_diagnosis"
+    },
+    {
+      "domain": "moe",
+      "taskId": "moe-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "moe",
+      "taskId": "moe-07",
+      "taskType": "paper_reading"
+    },
+    {
+      "domain": "dist",
+      "taskId": "dist-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "dist",
+      "taskId": "dist-08",
+      "taskType": "problem_definition"
+    },
+    {
+      "domain": "quant",
+      "taskId": "quant-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "quant",
+      "taskId": "quant-09",
+      "taskType": "method_design"
+    },
+    {
+      "domain": "bench",
+      "taskId": "bench-01",
+      "taskType": "concept"
+    },
+    {
+      "domain": "bench",
+      "taskId": "bench-10",
+      "taskType": "review_diagnosis"
+    }
+  ],
+  "selectionCount": 18,
+  "split": "development",
+  "suite": "smoke",
+  "versionFingerprint": {
+    "datasetFingerprint": "8287f132af0f744cbbdc7941d3bb6563bc0b87d686221521084869428a26d8d1",
+    "deployedReferenceCommit": "8d1d68cb0a0d931c522d43c9464cd102b809202e",
+    "git": {
+      "branch": "feat/personal-agent-bench",
+      "head": "382ca1defdf5338c5f2bdda576660a9985fa58a7",
+      "serverTreeSha": "18b6c6f1cb7b31fdb6b6954b45726dd52408ff97",
+      "trackedDirty": false,
+      "trackedDirtyDigest": "e3b0c44298fc1c14"
+    },
+    "machine": "x86_64",
+    "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "prSnapshotAtInvestigation": {
+      "pr397": {
+        "base": "main",
+        "head": "a0849fcf",
+        "merged": false,
+        "state": "OPEN",
+        "title": "feat/388-answer-policy"
+      },
+      "pr399": {
+        "base": "pr397",
+        "head": "2f011c32",
+        "merged": false,
+        "state": "OPEN",
+        "title": "fix/389-retrieval-timeouts"
+      },
+      "pr405": {
+        "base": "pr399",
+        "head": "6c1af37e",
+        "merged": false,
+        "state": "OPEN",
+        "title": "fix/agent-file-continuity"
+      }
+    },
+    "python": "3.14.4",
+    "v0ReferenceCommit": "bfdd78a81310ebeb55ec5c46035ca13fc71ae9a0"
+  }
+}

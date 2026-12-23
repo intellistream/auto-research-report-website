@@ -1,0 +1,20 @@
+[
+  "decode-01",
+  "decode-07",
+  "decode-12",
+  "kv-01",
+  "kv-08",
+  "kv-11",
+  "runtime-01",
+  "runtime-09",
+  "kernel-01",
+  "kernel-10",
+  "moe-01",
+  "moe-07",
+  "dist-01",
+  "dist-08",
+  "quant-01",
+  "quant-09",
+  "bench-01",
+  "bench-10"
+]
