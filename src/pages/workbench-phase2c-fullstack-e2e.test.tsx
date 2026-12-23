@@ -127,7 +127,9 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     // The panel opens before the lazy agent workspace mounts its selection preview.
     await within(screen.getByRole("complementary", { name: "小马选文原文" }))
       .findByText(block.slice(0, 2), {}, { timeout: LIVE_UI_TIMEOUT });
-    expect(within(dialog).queryByText(block.slice(0, 2))).toBeNull();
+    // The compact excerpt sits in the composer. The expanded block stays outside it.
+    expect(dialog.querySelector("blockquote")).toBeNull();
+    expect(within(dialog).getByText(block.slice(0, 2)).closest("form")).toBeTruthy();
     const input = within(dialog).getByRole("textbox", { name: "消息" });
     await waitFor(() => expect((input as HTMLTextAreaElement).disabled).toBe(false));
     const before = jar.requests(/\/turns$/, "POST").length;
@@ -152,6 +154,10 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     const reference = JSON.parse(sent[0].body!).references[0];
     expect(reference).toMatchObject({ kind: "public_selection", anchor, dailyReportId: `${kind}:${source.id}@${source.version}` });
     expect(reference).not.toHaveProperty("quote");
+    const question = within(dialog).getByRole("article", { name: "你的消息" });
+    const original = within(question).getByRole("link") as HTMLAnchorElement;
+    expect(original.textContent).toContain(block.slice(0, 2));
+    expect(new URL(original.href).searchParams.get("selection")).toBe(anchor);
   // Allow the cold workspace load plus the existing 15s live search wait.
   }, 30000);
   it("keeps retrieval-only material and its sources after remount without resending (#238)", async () => {

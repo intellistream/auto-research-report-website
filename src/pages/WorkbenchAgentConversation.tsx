@@ -19,7 +19,7 @@ export interface WorkbenchAgentConversationProps {
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
   onOpenLocalFile?: (anchor: LocalFileAnchor) => void;
-  readerOpen?: boolean; hideReaderToggle?: boolean; sidebarId?: string; readerId?: string; examples: ReactNode;
+  readerOpen?: boolean; floating?: boolean; sidebarId?: string; readerId?: string; examples: ReactNode;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
   sourcesDisabled?: boolean;
   onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
@@ -74,6 +74,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
   const refresh = () => props.onRefreshTurn ? props.onRefreshTurn(turn.turnId) : props.onRefresh();
   const hasAnswer = !!(live?.streamingBody || live?.paragraphs?.length);
   const cancelled = turn.state === "cancelled";
+  const pendingAnswer = props.floating && turn.state === "failed" && !settled && turn.errorCode === "provider_unavailable";
   return <section aria-label="请求状态" className={active ? "wb-agent-progress" : "wb-agent-outcome"} data-turn-id={turn.turnId} data-state={turn.state}>
     <SourceNotices turn={turn} />
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
@@ -82,6 +83,12 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
         : connected ? <AnswerProgress turn={live} />
         : !live?.failure && !live?.resumeUnavailable && <span role="status">等待回答</span>}
       {turn.turnId !== props.composerTurnId && <button disabled={blocked} onClick={() => props.onStopTurn?.(turn.turnId)}>停止</button>}
+    </> : pendingAnswer ? <>
+      <div className="wb-agent-pending-answer" role="status">
+        <h3>回答服务暂不可用</h3>
+        <small>费用尚未确认，请先刷新状态，避免重复提交。</small>
+      </div>
+      {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
     </> : <>
       <h3>{cancelled ? "已取消" : "失败"}</h3>
       {(!cancelled || turn.errorCode && turn.errorCode !== "cancelled") &&
@@ -92,8 +99,8 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
     </>}
     {(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") &&
-      <button type="button" className="wb-agent-icon-button" aria-label="刷新状态" title="刷新状态"
-        disabled={props.busy || props.recoveryBusy} onClick={refresh}><RefreshCw size={14} aria-hidden /></button>}
+      <button type="button" className={pendingAnswer ? "wb-agent-refresh-answer" : "wb-agent-icon-button"} aria-label="刷新状态" title="刷新状态"
+        disabled={props.busy || props.recoveryBusy} onClick={refresh}><RefreshCw size={14} aria-hidden />{pendingAnswer && "刷新状态"}</button>}
   </section>;
 }
 type HistoryProps = Pick<WorkbenchAgentConversationProps, "onOpenReport" | "onOpenLocalFile" | "onLoadTurnSources"> & {
@@ -134,15 +141,15 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const retrievalOnly = merged ? !merged.sourceRedacted && merged.answerKind === "retrieval_only"
     : !contentUnavailable && turn?.answerKind === "retrieval_only";
   return <>
-    <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
+    {!props.floating && <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
       {state.activeProjectId && <><span className="wb-agent-meta">{project?.name || "项目"}</span>
       <span aria-hidden="true" className="wb-agent-meta">/</span></>}
       <h2><button className="wb-agent-title-edit" aria-label="重命名当前对话" title="重命名对话" disabled={!state.sessionDetail || props.disabled || props.memberRole === "viewer"} onClick={() => setRename(state.sessionDetail?.title || "新对话")}>{state.sessionDetail?.title || "新对话"}</button></h2>
       {props.legacyContext && <p className="wb-agent-meta">{props.legacyContext}</p>}
     </div><div className="wb-agent-actions">
       <button className="wb-agent-sources-chip" disabled={props.sourcesDisabled ?? props.disabled} onClick={() => { if (!(props.sourcesDisabled ?? props.disabled)) props.onAvailableSources(); }} title={`使用范围 ${props.knowledgeCount}/4`} aria-haspopup="dialog"><BookOpen size={14} aria-hidden="true" />使用范围</button>
-      {!props.hideReaderToggle && <button className="wb-agent-icon-button" aria-label={props.readerOpen ? "收起报告栏" : "打开报告栏"} title={props.readerOpen ? "收起报告栏" : "打开报告栏"} aria-controls={props.readerId || "wb-agent-reader"} aria-expanded={props.readerOpen} onClick={props.onToggleReader}>{props.readerOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}</button>}
-    </div></header>
+      <button className="wb-agent-icon-button" aria-label={props.readerOpen ? "收起报告栏" : "打开报告栏"} title={props.readerOpen ? "收起报告栏" : "打开报告栏"} aria-controls={props.readerId || "wb-agent-reader"} aria-expanded={props.readerOpen} onClick={props.onToggleReader}>{props.readerOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}</button>
+    </div></header>}
     {rename !== null && <WorkbenchAgentDialog title="重命名对话" onClose={() => setRename(null)}><form onSubmit={event => { event.preventDefault(); if (rename.trim()) void props.onRenameTitle(rename.trim()).then(() => setRename(null)); }}><label>对话名称<input value={rename} maxLength={120} onChange={event => setRename(event.target.value)} /></label><div className="wb-agent-dialog-actions"><button type="button" onClick={() => setRename(null)}>取消</button><button className="wb-agent-primary" disabled={!rename.trim()}>保存名称</button></div></form></WorkbenchAgentDialog>}
     <div ref={historyRef} className="wb-message-history" onScroll={onHistoryScroll} hidden={props.hidden} tabIndex={0} aria-label="对话记录">
       {state.sessionLoading && (Object.keys(state.pendingFailures).length
@@ -151,7 +158,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       {state.sessionFailure ? <WorkbenchContentState failure={state.sessionFailure} onRetry={props.onRefresh} retryLabel="重新读取对话" /> : state.sessionError && <p role="alert">{/[\u3400-\u9fff]/.test(state.sessionError) ? state.sessionError : "加载失败，请稍后重试"}<button onClick={props.onRefresh}>重新读取对话</button></p>}
       {state.sessionDetail?.turnsNextCursor && <button disabled={props.disabled || props.busy || props.recoveryBusy || state.turnsPageLoading} onClick={props.onLoadEarlierTurns}>{state.turnsPageLoading ? "正在加载更早请求状态…" : "加载更早请求状态"}</button>}
       {state.turnsPageError && <p role="alert">{state.turnsPageError}</p>}
-      {!state.sessionLoading && !state.sessionDetail?.messages.length && !turn && !state.researchCards.length && !state.localDraftResearchCard && !props.researchTurns?.length && <div className="wb-agent-welcome"><h2 className="wb-agent-title">今天想研究什么？</h2>
+      {!state.sessionLoading && !state.sessionDetail?.messages.length && !turn && !state.researchCards.length && !state.localDraftResearchCard && !props.researchTurns?.length && <div className="wb-agent-welcome"><h2 className="wb-agent-title">{props.floating && state.composer.references.some(ref => ref.kind === "public_selection") ? "想了解选文的哪一点？" : "今天想研究什么？"}</h2>
         {props.examples}
       </div>}
       {props.researchTurns}

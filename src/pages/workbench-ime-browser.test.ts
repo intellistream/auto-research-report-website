@@ -88,7 +88,7 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / seal
       await page.getByRole("button", { name: "问 AI", exact: true }).click();
       await page.getByRole("button", { name: "放入AI助手", exact: true }).click();
       await page.getByRole("dialog", { name: "小马 AI 检索" }).waitFor();
-      await page.getByText("日报选文", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "移除引用：日报选文" }).waitFor();
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await expect.poll(() => input.isEditable()).toBe(true);
       await page.waitForLoadState("networkidle");

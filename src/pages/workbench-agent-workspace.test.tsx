@@ -1,7 +1,7 @@
 import type { LocalFileRecord } from "./workbench-local-files-types";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
-import { selectionQuestion } from "./AgentSelectionContext";
+import { SelectionExcerpts, selectionKey, selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -287,7 +287,14 @@ function show(path = "/research?project=p1&session=s1", overrides: Partial<Workb
   const content = <MemoryRouter initialEntries={[path]}><Harness overrides={overrides} /></MemoryRouter>;
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
-async function ready() { await screen.findByRole("button", { name: "A 第一对话" }); await waitFor(() => expect(composer().disabled).toBe(false)); await flush(); }
+async function ready() {
+  await screen.findByRole("button", { name: "A 第一对话" });
+  await chatReady();
+}
+async function chatReady() {
+  await waitFor(() => expect(composer().disabled).toBe(false));
+  await flush();
+}
 function openSources() { if (!screen.queryByRole("dialog", { name: "使用范围" })) fireEvent.click(screen.getByRole("button", { name: "使用范围" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
 function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
@@ -299,7 +306,7 @@ async function openReportHistory() {
 }
 function openReportPane() { const button = screen.queryByRole("button", { name: "打开报告栏" }); if (button) fireEvent.click(button); }
 async function send(text = "私密用户消息") {
-  await ready(); fireEvent.change(composer(), { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await chatReady(); fireEvent.change(composer(), { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(channels.length).toBeGreaterThan(0)); await flush(); return channels[channels.length - 1];
 }
 async function emit(channel: SSEChannel, event: AgentSSEEventType, payload: unknown, seq?: number) { await act(async () => { channel.emit(event, payload, seq); }); await flush(); }
@@ -328,6 +335,34 @@ async function showAssistant() {
 
 describe("floating assistant session revalidation and IME draft isolation", () => {
   const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  it("opens only the selected conversation and hands off its new session to the full workspace", async () => {
+    await showAssistant();
+    const dialog = screen.getByRole("dialog", { name: "小马 AI 检索" });
+    await within(dialog).findByRole("button", { name: "移除引用：日报选文" });
+    expect(within(dialog).queryByRole("complementary", { hidden: true })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "新建对话" })).toBeNull();
+    const link = within(dialog).getByRole("link", { name: "打开研究助手" });
+    expect(within(dialog).getByText("日报片段")).toBeTruthy();
+    const channel = await send("解释一下这段话");
+    expect(link.getAttribute("href")).toBe("/research?session=new1");
+    expect(String(turnPosts()[0][1]?.body)).not.toContain("日报片段");
+    const quote = await within(dialog).findByRole("link", { name: /日报片段/ });
+    expect(quote.closest("article")?.textContent).toContain("解释一下这段话");
+    expect(quote.getAttribute("target")).toBe("_blank");
+    expect(new URL(quote.getAttribute("href")!, "https://fixture.invalid").searchParams.get("selection")).toBe("pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2");
+    await emit(channel, "error", { code: "provider_unavailable", message: "unavailable", retryable: true });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    const receipt = await within(dialog).findByRole("region", { name: "请求状态" });
+    expect(within(receipt).queryByRole("button", { name: "重试" })).toBeNull();
+    fireEvent.click(within(receipt).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(calls("/api/agent/turns/t1", "GET").length).toBeGreaterThan(0));
+    await flush();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls("/api/agent/workspace")).toHaveLength(0);
+    fireEvent.click(link);
+    expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
+  });
+
   it.each(["assistant", "workspace"])("keeps focus and the mention menu, dispatching one send after confirmation in %s", async host => {
     if (host === "assistant") await showAssistant();
     else { showResearch("/research?project=p1&session=s1"); await ready(); }
@@ -348,6 +383,20 @@ describe("floating assistant session revalidation and IME draft isolation", () =
     expect(turnPosts()).toHaveLength(0);
     await act(async () => pending.resolve(json(serverSession)));
     await waitFor(() => expect(turnPosts()).toHaveLength(1));
+  });
+
+  it("prefills a floating selection prompt and leaves the quote removable until sending", async () => {
+    await showAssistant();
+    const dialog = screen.getByRole("dialog", { name: "小马 AI 检索" });
+    const example = await within(dialog).findByRole("button", { name: "举个例子" });
+    fireEvent.click(example);
+    expect(composer().value).toContain("具体的推理场景");
+    expect(document.activeElement).toBe(composer());
+    expect(within(dialog).queryByRole("group", { name: "选文快捷提问" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "移除引用：日报选文" }));
+    expect(within(dialog).queryByText("日报片段")).toBeNull();
+    expect(composer().value).toContain("具体的推理场景");
+    expect(turnPosts()).toHaveLength(0);
   });
 
   it.each([[401, "session_expired"], [403, "member_disabled"]] as const)("clears draft, selection and API credentials on revalidation %s", async (status, code) => {
@@ -1650,7 +1699,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
 
   it.each([false, true])("uses automatic retrieval for ordinary text in floating=%s", async floating => {
     show("/research?project=p1&session=s1", { floating });
-    await ready();
+    await chatReady();
     await send("KV cache");
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: "KV cache", tool: "auto_retrieval" });
   });
@@ -1659,13 +1708,13 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
     return { id, reference, quote: "选中文本", question: text ? selectionQuestion(text) : undefined };
   }
-  function floatingView(initialSelection: ReturnType<typeof inlineSelection>) {
+  function floatingView(initialSelection: ReturnType<typeof inlineSelection>, researchSearch = "?project=p1&session=s1") {
     return <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
-      <Harness overrides={{ floating: true, initialSelection }} /></MemoryRouter>;
+      <Harness overrides={{ floating: true, initialSelection, researchSearch }} /></MemoryRouter>;
   }
   it.each(["switch", "verify", "reference"])("holds floating selections during an uncertain ordinary turn (%s)", async scenario => {
     const view = render(floatingView(inlineSelection("原引用")));
-    await ready();
+    await chatReady();
     intercept = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
     fireEvent.change(composer(), { target: { value: "原消息" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -1687,7 +1736,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     }
     expect(turnPosts()).toHaveLength(1);
     if (scenario === "switch") {
-      fireEvent.click(screen.getByRole("button", { name: "Project B" }));
+      view.rerender(floatingView(next, "?project=p2"));
       await waitFor(() => expect(composer().value).toBe(""));
     } else {
       fireEvent.click(verify);
@@ -1713,7 +1762,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it("keeps the existing draft and references separate until the inline question is explicitly appended", async () => {
     const first = inlineSelection("旧引用1"), second = inlineSelection("旧引用2"), next = inlineSelection("新引用", "新问题");
     const view = render(floatingView(first));
-    await ready();
+    await chatReady();
     view.rerender(floatingView(second));
     fireEvent.change(composer(), { target: { value: "旧草稿" } });
     view.rerender(floatingView(next));
@@ -1731,7 +1780,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     });
     view.unmount();
     render(floatingView(next));
-    await ready();
+    await chatReady();
     expect(turnPosts()).toHaveLength(1);
     expect(screen.queryByText("追加到草稿")).toBeNull();
   });
@@ -1745,16 +1794,16 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     await screen.findByText("忙碌时写的问题");
     intercept = undefined;
     await act(async () => pending.resolve(json(details.s1)));
-    await ready();
+    await chatReady();
     view.unmount();
     render(floatingView(next));
-    await ready();
+    await chatReady();
     expect(screen.getByText("忙碌时写的问题")).toBeTruthy();
     expect(turnPosts()).toHaveLength(0);
   });
   it("sends a clean inline question once and defers the next during streaming", async () => {
     const view = show(undefined, { floating: true });
-    await ready();
+    await chatReady();
     const next = inlineSelection("新引用", "自动发送的问题");
     view.rerender(floatingView(next));
     await waitFor(() => expect(channels.length).toBe(1));
@@ -1767,10 +1816,13 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it("public selection remains a removable draft and sends coordinates without client quote", async () => {
     const reference: StructuredReferenceChip = { id: "public:test", kind: "public_selection", label: "日报选文", dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
     show("/research?project=p1&session=s1", { floating: true, initialSelection: { id: "handoff-1", reference, quote: "选中文本" } });
-    await ready();
+    await chatReady();
     expect(screen.getByText("选中文本")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "打开报告栏" })).toBeNull();
-    expect(screen.getByRole("button", { name: "打开项目与对话" }).getAttribute("aria-controls")).toBe("wb-floating-agent-sidebar");
+    expect(screen.queryByRole("button", { name: "打开项目与对话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重命名当前对话" })).toBeNull();
+    expect(currentWorkspace().querySelector(".wb-agent-sidebar, .wb-agent-reader, .wb-agent-mobile-tabs, .wb-workspace-resizer")).toBeNull();
+    expect(calls("/api/agent/workspace")).toHaveLength(0);
     expect(turnPosts()).toHaveLength(0);
     expect(composer().value).toBe("");
     await send("请结合我的笔记解释");
@@ -1781,7 +1833,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it.each(["/research", "/research?project=p1&session=s1"])("keeps first-open selection through StrictMode replay at %s", async path => {
     const reference: StructuredReferenceChip = { id: "public:strict", kind: "public_selection", label: "专题选文", dailyReportId: `topic:sample@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fabstract&s=0&e=2" };
     show(path, { floating: true, initialSelection: { id: "strict-handoff", reference, quote: "首次打开的完整原文" } }, true);
-    await ready();
+    await chatReady();
     expect(screen.getByText("首次打开的完整原文")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "移除引用：专题选文" })).toHaveLength(1);
     expect(turnPosts()).toHaveLength(0);
@@ -1797,7 +1849,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     const reference: StructuredReferenceChip = { id: "public:side", kind: "public_selection", label: "专题选文", dailyReportId: `topic:sample@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fabstract&s=0&e=2" };
     try {
       show("/research", { floating: true, selectionPreviewContainer: container, initialSelection: { id: "side-draft", reference, quote: "左侧独立原文" } }, true);
-      await ready();
+      await chatReady();
       expect(container.textContent).toContain("左侧独立原文");
       expect(currentWorkspace().textContent).not.toContain("左侧独立原文");
       expect(screen.getByText("已引用 6 字")).toBeTruthy();
@@ -1835,6 +1887,27 @@ describe("owner note retrieval pages", () => {
     expect(href).toContain(`/reports/2026-12-02?version=${"a".repeat(64)}`);
     expect(new URL(href, "https://fixture.invalid").searchParams.get("selection")).toBe(publicTarget.anchor);
   });
+  it("shows each public excerpt only for its original source, version and position", () => {
+    const first: StructuredReferenceChip = { kind: "public_selection", id: "a", label: "日报选文",
+      dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
+    const second = { ...first, id: "b", anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=2&e=4" };
+    const excerpts = new Map([[selectionKey(first), "选文甲"], [selectionKey(second), "选文乙"]]);
+    const view = (references: StructuredReferenceChip[], sourceRedacted = false) => <MemoryRouter>
+      <SelectionExcerpts.Provider value={excerpts}>
+        <WorkbenchAgentMessage message={{ messageId: "m", turnId: "t", sessionId: "s", role: "user", body: "比较两段", sourceRefs: [], createdAt: stamp, references, sourceRedacted }} />
+      </SelectionExcerpts.Provider>
+    </MemoryRouter>;
+    const { rerender } = render(view([first, second]));
+    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual(["选文甲", "选文乙"]);
+    rerender(view([{ ...first, anchor: second.anchor }, { ...second, dailyReportId: `daily:2026-12-02@${"b".repeat(64)}` }]));
+    expect(screen.queryByText(/选文甲|选文乙/)).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    rerender(view([{ ...first, anchor: "invalid" }]));
+    expect(screen.queryByRole("link")).toBeNull();
+    rerender(view([first], true));
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByText("选文甲")).toBeNull();
+  });
   const page = { notes: [], returnedNotes: 0, scannedNotes: 100, hasMore: true, nextOffset: 100, countScope: "page", lookup: { query: "最早的笔记", limit: 20 } };
   async function lookup(result: unknown = page, terminal = true) {
     show(); const channel = await send("找我的笔记");
@@ -1870,7 +1943,7 @@ describe("owner note retrieval pages", () => {
   });
   it("applies private handoff after entering the owning project", async () => {
     show("/research?project=p1&session=s1", { floating: true, initialSelection: { id: "private-handoff", reference: { ...sectionRef, anchor: "wb-sel:v1?ptr=%2Fsections%2F0&s=0&e=2" }, quote: "私人报告选文" } });
-    await ready(); expect(screen.getByRole("button", { name: "移除引用：同名章节" })).toBeTruthy(); expect(screen.getByText("私人报告选文")).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
+    await chatReady(); expect(screen.getByRole("button", { name: "移除引用：同名章节" })).toBeTruthy(); expect(screen.getByText("私人报告选文")).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
   });
   it("removes displayed note results when source validation invalidates the stream", async () => {
     const channel = await lookup({ ...page, notes: [{ noteId: "n1", note_markdown: "随后撤回的笔记", highlight_text: "", sourceArchived: false }], returnedNotes: 1 }, false);
