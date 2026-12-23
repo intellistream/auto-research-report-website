@@ -22,9 +22,12 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import Annotated, NotRequired
 from urllib.parse import urlsplit
 
 from PIL import Image
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, with_config
+from typing_extensions import TypedDict
 
 from .daily_report_contract import validate_daily_structure, validate_legacy_snapshot
 
@@ -150,27 +153,6 @@ REPORTS_V2_MANIFEST_SCHEMA = {
     **REPORTS_MANIFEST_SCHEMA,
     "properties": {**REPORTS_MANIFEST_SCHEMA["properties"], "format": {"const": REPORTS_V2}},
 }
-FEEDBACK_DOCUMENT_SCHEMA = _object(
-    {
-        "page": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,299}$"},
-        "route": {"type": "string", "minLength": 1},
-        "title": _STRING,
-        "blocks": _array(
-            _object(
-                {
-                    "text": _STRING,
-                    "context": _STRING,
-                    "fingerprint": _STRING,
-                    "media": _HASH,
-                    "imageUrl": _STRING,
-                },
-                ["text", "context"],
-                additionalProperties=False,
-            )
-        ),
-    },
-    additionalProperties=False,
-)
 CATALOG_SCHEMA = _object(
     {
         "schemaVersion": {"type": "integer", "const": 1},
@@ -423,6 +405,36 @@ TOPICS_SCHEMA = _object(
 )
 
 
+@with_config(ConfigDict(extra="forbid", strict=True))
+class _FeedbackBlock(TypedDict):
+    text: str
+    context: str
+    fingerprint: NotRequired[str]
+    media: NotRequired[Annotated[str, Field(pattern=HEX64)]]
+    imageUrl: NotRequired[str]
+
+
+@with_config(ConfigDict(extra="forbid", strict=True))
+class _FeedbackDocument(TypedDict):
+    page: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,299}$")]
+    route: Annotated[str, Field(min_length=1)]
+    title: str
+    blocks: Annotated[list[_FeedbackBlock], Field(max_length=MAX_FILES, fail_fast=True)]
+
+
+# There can be hundreds of thousands of historical blocks. Compile this
+# closed, fixed-depth record once and fail on the first malformed block.
+_FEEDBACK = TypeAdapter(_FeedbackDocument)
+_JSON_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "integer": int,
+    "boolean": bool,
+    "null": type(None),
+}
+
+
 class ReleaseValidationError(ValueError):
     """Only bounded, non-sensitive reason codes belong in health/log output."""
 
@@ -451,16 +463,8 @@ def validate_schema(value, schema):
                 pass
         else:
             raise ReleaseValidationError("schema")
-    kinds = {
-        "object": dict,
-        "array": list,
-        "string": str,
-        "integer": int,
-        "boolean": bool,
-        "null": type(None),
-    }
     if "type" in schema:
-        _require(type(value) is kinds[schema["type"]], "schema")
+        _require(type(value) is _JSON_TYPES[schema["type"]], "schema")
     if "const" in schema:
         _require(type(value) is type(schema["const"]) and value == schema["const"], "schema")
     if "enum" in schema:
@@ -504,36 +508,63 @@ def validate_daily_report(report):
         raise ReleaseValidationError("daily_structure") from err
 
 
-def strict_json_loads(raw):
+def _unique_object(items):
+    result = dict(items)
+    _require(len(result) == len(items), "json_duplicate_key")
+    return result
+
+
+def _finite(number):
+    result = float(number)
+    _require(math.isfinite(result), "json_nonfinite")
+    return result
+
+
+def _decode(raw):
     _require(len(raw) <= MAX_JSON_BYTES, "json_size")
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            _require(key not in result, "json_duplicate_key")
-            result[key] = value
-        return result
-
-    def constant(_):
-        raise ReleaseValidationError("json_nonfinite")
-
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
-    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
-        if isinstance(exc, ReleaseValidationError):
-            raise
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_float=_finite,
+            parse_constant=_finite,
+        )
+    except ReleaseValidationError:
+        raise
+    except (UnicodeError, RecursionError, ValueError):
         raise ReleaseValidationError("json_invalid") from None
-    pending = [(value, 0)]
-    while pending:
-        item, depth = pending.pop()
-        _require(depth <= MAX_DEPTH, "json_depth")
-        if isinstance(item, dict):
-            pending.extend((v, depth + 1) for v in item.values())
-        elif isinstance(item, list):
-            pending.extend((v, depth + 1) for v in item)
-        elif isinstance(item, float):
-            _require(math.isfinite(item), "json_nonfinite")
+
+
+def _check_depth(value, depth=0):
+    if type(value) is dict:
+        children = value.values()
+    elif type(value) is list:
+        children = value
+    else:
+        return
+    # A container at the maximum depth is legal only when empty.
+    _require(depth < MAX_DEPTH or not value, "json_depth")
+    for child in children:
+        if type(child) in (dict, list):
+            _check_depth(child, depth + 1)
+
+
+def strict_json_loads(raw):
+    value = _decode(raw)
+    _check_depth(value)
     return value
+
+
+def _feedback_document(raw):
+    # The contract admits only object → list → object → string. It also
+    # bounds the depth, without a second walk over all strings in the archive.
+    try:
+        return _FEEDBACK.validate_python(_decode(raw))
+    except ValidationError:
+        raise ReleaseValidationError("schema") from None
+
+
+_RESERVED_PATH_CHARACTER = re.compile(r"[\x00-\x1f\x7f\\:%?#]")
 
 
 def safe_relative_path(name):
@@ -546,14 +577,15 @@ def safe_relative_path(name):
         ),
         "unsafe_path",
     )
-    _require(not any(ord(c) < 32 or ord(c) == 127 or c in "\\:%?#" for c in name), "unsafe_path")
+    _require(not _RESERVED_PATH_CHARACTER.search(name), "unsafe_path")
     return name
 
 
+_RESERVED_NAMES = frozenset(n.casefold() for n in INTERNAL_NAMES)
+
+
 def is_internal_path(name):
-    return any(
-        part.casefold() in {n.casefold() for n in INTERNAL_NAMES} for part in name.split("/")
-    )
+    return any(part.casefold() in _RESERVED_NAMES for part in name.split("/"))
 
 
 def valid_day(value):
@@ -648,7 +680,8 @@ class SafeDirectory:
         return info
 
     def _parent(self, name):
-        parts = safe_relative_path(name).split("/")
+        # child, open and stat validate once, before choosing their platform path.
+        parts = name.split("/")
         fd = os.dup(self.fd)
         try:
             for part in parts[:-1]:
@@ -712,7 +745,8 @@ class SafeDirectory:
 
     def read(self, name, *, size=None, limit=MAX_FILE_BYTES):
         with os.fdopen(self.open(name, size=size, limit=limit), "rb") as stream:
-            raw = stream.read(limit + 1)
+            # FileIO otherwise allocates up to the global cap even for a tiny record.
+            raw = stream.read((limit if size is None else size) + 1)
         _require(len(raw) <= limit and (size is None or len(raw) == size), "file_size")
         return raw
 
@@ -776,16 +810,22 @@ class SafeDirectory:
         self.close()
 
 
+def verify_stream(stream, size, sha256, *, reason="file_hash"):
+    """Verify the exact declared length, reading at most one byte past it."""
+    _require(0 <= size <= MAX_FILE_BYTES, "file_size")
+    digest = hashlib.sha256()
+    remaining = size
+    while chunk := stream.read(min(CHUNK_SIZE, remaining + 1)):
+        remaining -= len(chunk)
+        _require(remaining >= 0, reason)
+        digest.update(chunk)
+    _require(not remaining and digest.hexdigest() == sha256, reason)
+
+
 def verify_file(root, name, expected):
     validate_schema(expected, _FILE)
-    digest = hashlib.sha256()
-    total = 0
     with os.fdopen(root.open(name, size=expected["size"]), "rb") as stream:
-        while chunk := stream.read(CHUNK_SIZE):
-            total += len(chunk)
-            _require(total <= expected["size"], "file_size")
-            digest.update(chunk)
-    _require(total == expected["size"] and digest.hexdigest() == expected["sha256"], "file_hash")
+        verify_stream(stream, expected["size"], expected["sha256"])
 
 
 def validate_encodings(root, files, encodings):
@@ -806,17 +846,17 @@ def validate_encodings(root, files, encodings):
             "encoding_path",
         )
         paths.add(path)
-        verify_file(root, path, {"sha256": encoding["gzipSha256"], "size": encoding["gzipSize"]})
-        with os.fdopen(root.open(path, size=encoding["gzipSize"]), "rb") as stream:
-            try:
-                with gzip.GzipFile(fileobj=stream) as compressed:
-                    raw = compressed.read(identity["size"] + 1)
-            except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
-                raise ReleaseValidationError("encoding_gzip") from exc
-        _require(
-            len(raw) == identity["size"] and hashlib.sha256(raw).hexdigest() == identity["sha256"],
-            "encoding_content",
-        )
+        # Verify and decode exactly the same bounded bytes. Never reopen a
+        # sidecar by name between the hash check and decompression.
+        packed = root.read(path, size=encoding["gzipSize"])
+        _require(hashlib.sha256(packed).hexdigest() == encoding["gzipSha256"], "file_hash")
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(packed)) as compressed:
+                verify_stream(
+                    compressed, identity["size"], identity["sha256"], reason="encoding_content"
+                )
+        except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+            raise ReleaseValidationError("encoding_gzip") from exc
         normalized[logical] = {
             **encoding,
             "identitySha256": identity["sha256"],
@@ -994,8 +1034,9 @@ def validate_feedback_indexes(root, files, catalog):
     for name, metadata in files.items():
         if name.startswith("feedback-pages/documents/"):
             _require(metadata["sha256"] == PurePosixPath(name).stem, "feedback_document_hash")
-            document = read_json(name)
-            validate_schema(document, FEEDBACK_DOCUMENT_SCHEMA)
+            document = _feedback_document(
+                root.read(name, size=metadata["size"], limit=MAX_JSON_BYTES)
+            )
             route = document["route"]
             _require(
                 route.startswith("/")

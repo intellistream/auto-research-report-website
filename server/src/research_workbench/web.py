@@ -26,6 +26,7 @@ from .report_release import (
     strict_json_loads,
     validate_encodings,
     validate_schema,
+    verify_stream,
 )
 from .security import (
     CANONICAL_PATH_KEY,
@@ -190,19 +191,14 @@ class WorkbenchStaticFiles:
                         or not re.fullmatch(HEX64, expected)
                     ):
                         raise ValueError("workbench static artifact verification failed")
-                    digest = hashlib.sha256()
-                    size = 0
+                    if name.startswith("encoded/"):
+                        # The encodings manifest must cover this path. Its
+                        # compressed bytes and identity are checked together.
+                        files[name] = {"sha256": expected}
+                        continue
                     with os.fdopen(root.open(name), "rb") as stream:
-                        sealed_size = os.fstat(stream.fileno()).st_size
-                        while chunk := stream.read(CHUNK_SIZE):
-                            size += len(chunk)
-                            if size > sealed_size:
-                                raise ValueError(
-                                    "workbench static artifact changed during verification"
-                                )
-                            digest.update(chunk)
-                    if digest.hexdigest() != expected:
-                        raise ValueError("workbench static artifact verification failed")
+                        size = os.fstat(stream.fileno()).st_size
+                        verify_stream(stream, size, expected)
                     files[name] = {"sha256": expected, "size": size}
                 self.encodings, self.immutable_assets = self._encodings(root, files)
                 self._assets = _startup_assets(
@@ -261,11 +257,10 @@ class WorkbenchStaticFiles:
         if covered != declared:
             raise ValueError("unsealed encoding sidecars")
         for encoding in encodings.values():
-            if files[encoding["gzipPath"]] != {
-                "sha256": encoding["gzipSha256"],
-                "size": encoding["gzipSize"],
-            }:
+            sidecar = files[encoding["gzipPath"]]
+            if sidecar["sha256"] != encoding["gzipSha256"]:
                 raise ValueError("encoding receipt mismatch")
+            sidecar["size"] = encoding["gzipSize"]
         actual = set()
         if encoded_present:
             with root.child("encoded") as encoded:

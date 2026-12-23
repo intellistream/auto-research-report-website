@@ -1192,6 +1192,39 @@ def test_strict_json(raw):
         strict_json_loads(raw)
 
 
+def test_json_depth_counts_edges_and_duplicate_names_after_decoding():
+    limit = releases.MAX_DEPTH
+    assert strict_json_loads(b"[" * limit + b"0" + b"]" * limit)
+    assert strict_json_loads(b"[" * limit + b"{}" + b"]" * limit)
+    with pytest.raises(ReleaseValidationError, match="json_depth"):
+        strict_json_loads(b"[" * limit + b'{"key":0}' + b"]" * limit)
+    with pytest.raises(ReleaseValidationError, match="json_duplicate_key"):
+        strict_json_loads(rb'{"a":{"x":1,"\u0078":2}}')
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        rb'{"text":"x","context":"","\u0074ext":"repeat"}',
+        b'{"text":"x","context":null}',
+        b'{"text":false,"context":""}',
+        b'{"text":"x","context":"","imageUrl":123}',
+        b'{"text":"x","context":"","fingerprint":null}',
+        b'{"text":"x","context":"","media":"123"}',
+        b'{"text":"x","context":"","extra":true}',
+        b'{"text":"x"}',
+    ],
+)
+def test_unselected_archive_must_also_match_the_block_contract(tmp_path, block):
+    def corrupt(data, manifest):
+        raw = b'{"page":"old","title":"x","route":"/old","blocks":[' + block + b"]}"
+        data[f"feedback-pages/documents/{digest(raw)}.json"] = raw
+
+    sid, root = v2_snapshot_build(tmp_path, mutate=corrupt)
+    with pytest.raises(ReleaseValidationError, match="schema|json_duplicate_key"):
+        validate_snapshot(root, sid)
+
+
 def test_encodings_manifest_and_retention(tmp_path):
     snapshot_id, root = snapshot_build(tmp_path, encodings_manifest=True)
     snapshot = validate_snapshot(root, snapshot_id)
