@@ -16,18 +16,39 @@ export type Snapshot = {
   direction_index: { directions: { id: string; title: string; question: string; uses: { id: string; title: string; required: string[]; injectable: string[]; auxiliary: string[]; must_measure: string[] }[] }[] };
   factor_index: { factors: { id: string; name: string; ref: string }[] };
   factor_guide: { cards: Record<string, { rule: string }> };
-  mod_routes: { rows: { id: string; name: string; uses: string[] }[] };
-  use_coverage: { records: Recipe[] };
+  mod_routes: {
+    config_ids: Record<string, Record<string, string>>;
+    mechanisms: { matches: Record<string, { id: string; files: { file: string; rows: number; sha256: string }[] }[]> };
+    rows: { id: string; name: string; uses: string[] }[];
+  };
+  use_coverage: { records: (Recipe & { key: string })[] };
 };
 
+type ResearchGroup = {id: string; name: string; questions: {id: string; name: string}[]};
+function researchQuestions(source: string) {
+  // The same signed-off directory as build_public_mcp.py. Never evaluate the bundle.
+  const block = source.split("const domains=", 2)[1]?.split(";", 1)[0];
+  if (!block) throw Error("找不到研究方向目录");
+  const groups: ResearchGroup[] = JSON.parse(block.replace(/,\s*\]$/, "]"));
+  return groups.flatMap(g => g.questions.map(q => ({
+    title: q.name, subtitle: g.name, meta: q.id,
+    route: "catalog/domain/" + g.id + "/" + q.id,
+    terms: q.id === "R61" ? "AF分离 AF 分离 Attention FFN" : q.id === "R60" ? "PD分离 PD 分离 Prefill Decode" : "",
+  })));
+}
+
 // Match Studio's identity rule: two uses of one configuration share a single entry.
-export function projectDirectory(data: Snapshot) {
+export function projectDirectory(data: Snapshot, source = read("app.js").toString("utf8")) {
   const names: Record<string, string> = {
     eviction: "同一对话集中与交替访问", prefill: "长短请求先后到达", mixed: "图文与纯文本混合请求",
     "locomo-shared": "同一对话共享前缀", "longwriter-budget": "长回复与输出预算", "ultrachat-consecutive": "多轮对话连续访问",
   };
   return {
+    questions: researchQuestions(source),
     configurations: configurations(data.use_coverage.records).map(({ entry, uses }) => ({
+      candidates: (data.mod_routes.mechanisms.matches[
+        data.mod_routes.config_ids[entry.direction + "/" + entry.use]?.[entry.key]
+      ] ?? []).map(m => m.id),
       title: names[entry.label] || entry.label, key: destination(entry), sources: entry.sources, uses,
     })),
     sources: data.sources.map(({ id, category }) => ({ id, category })),
@@ -78,9 +99,9 @@ export function workloadModules(): Plugin {
       if (!id.startsWith("\0virtual:workload-")) return;
       const key = id.slice(1);
       this.addWatchFile(resolve("workloads/assets/catalog.json.gz"));
+      this.addWatchFile(resolve("workloads/assets/app.js"));
       data ??= JSON.parse(gunzipSync(read("catalog.json.gz")).toString("utf8")) as Snapshot;
       if (key === directory) return "export default " + JSON.stringify(projectDirectory(data));
-      this.addWatchFile(resolve("workloads/assets/app.js"));
       const compiler = await import("./workload-compiler");
       code ??= compiler.parseProgram(read("app.js").toString("utf8"));
       if (key.startsWith(prefix)) return code.blocks.get(key.slice(prefix.length));

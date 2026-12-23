@@ -135,3 +135,52 @@ it("the offline archive retains all referenced evidence and its common measureme
     assert.ok(graph.nodes.length && graph.relations.length);
   }
 });
+
+it("ships construction, traffic and record dependencies without loading all study pages", () => {
+  for (const route of ["report", "runs", "runs/compare"]) {
+    assert.deepEqual(selectShards(route), ["tools"]);
+  }
+  const { catalog } = materialize([shard("tools")]);
+  assert.deepEqual(catalog.length_pair, snapshot.length_pair);
+  assert.deepEqual((catalog.mod_routes as typeof snapshot.mod_routes).config_ids, snapshot.mod_routes.config_ids);
+  assert.equal((catalog.configurations as object[]).length, projectDirectory(snapshot).configurations.length);
+  assert.ok(!catalog.use_coverage && !catalog.default_packages);
+  assert.deepEqual(materialize([shard("core")]).assets.pyramidCounts, assets.pyramidCounts);
+});
+
+it("preserves the exact file evidence and input quantiles for every single-source reference", () => {
+  for (const route of ["recipe", "recipe/GSM8K", "local", "preview"]) {
+    assert.deepEqual(selectShards(route), ["tools", "profile"]);
+  }
+  const loaded = materialize(selectShards("recipe").map(shard));
+  const db = loaded.catalog as typeof snapshot;
+  const full = assets.workloadData as typeof snapshot;
+  const compact = loaded.assets.workloadData as typeof snapshot;
+  assert.equal(db.default_packages.version, db.use_coverage.version);
+  let checked = 0;
+  for (const entry of db.configurations) {
+    if (entry.sources.length !== 1) continue;
+    const use = entry.direction + "/" + entry.use;
+    const id = snapshot.mod_routes.config_ids[use][entry.key];
+    const digest = snapshot.default_packages.lookup[use]?.[entry.key]?.[0];
+    if (!id || !full.lookup[digest]) continue;
+    assert.equal(db.default_packages.lookup[use][entry.key][0], digest);
+    assert.deepEqual(compact.lookup[digest], full.lookup[digest]);
+    assert.deepEqual(db.mod_routes.mechanisms.matches[id],
+      snapshot.mod_routes.mechanisms.matches[id].map(({ id, files }: { id: string; files: object[] }) => ({ id, files })));
+    for (const index of full.lookup[digest]) {
+      const group = full.groups[index], loadedGroup = compact.groups[index];
+      const ref = group.metrics["输入长度|token"];
+      const stat = typeof ref === "number" ? full.samples[ref] : ref;
+      assert.equal(loadedGroup.file, group.file);
+      assert.equal(loadedGroup.n, group.n);
+      assert.equal(loadedGroup.sha, group.sha);
+      if (stat) {
+        const sample = loadedGroup.metrics["输入长度|token"];
+        for (const key of ["n", "p50", "p95"]) assert.equal(sample[key], stat[key]);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 0);
+});

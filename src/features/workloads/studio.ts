@@ -1,3 +1,4 @@
+import { workspaceTools } from "../../../workloads/workspace.js";
 import template from "../../../workloads/index.html?raw";
 import { loadDistribution } from "./distribution";
 import studioStyle from "../../../workloads/assets/app.css?inline";
@@ -8,7 +9,7 @@ import { connectDirectoryControls } from "../../../workloads/directory-controls.
 import { workspacePath } from "./navigation";
 import { readerLink } from "../reader/links";
 
-type Navigate = (path: string, replace?: boolean) => void;
+type Navigate = (path: string, replace?: boolean, reloadSeries?: boolean) => void;
 
 // Only the scientific views use the upstream DOM renderers. They get a private
 // event target, ID space and CSS scope. React Router owns the real location.
@@ -49,10 +50,14 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
   };
   const scope = {
     location, history, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
-    scrollTo() {}, studioSnapshot, studioSite: { show: () => true },
+    scrollTo() {}, studioSnapshot, studioSite: {} as object,
   };
+  const extensions = workspaceTools(body, scope);
+  scope.studioSite = extensions.site;
   const workspace = {
     body, location,
+    createTextNode: document.createTextNode.bind(document),
+    createElementNS: document.createElementNS.bind(document),
     createElement: document.createElement.bind(document),
     createDocumentFragment: document.createDocumentFragment.bind(document),
     querySelector: root.querySelector.bind(root),
@@ -63,7 +68,8 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
     get activeElement() { return root.activeElement; },
   };
   const studio = await createStudio(scope, workspace, assets);
-  // The site renders this heading even while the research data is loading.
+  if (route.split("/")[0] === "growth") extensions.trends(studio, studioSnapshot);
+  // React owns the title and the link to the backtest.
   holder.querySelector("#view-growth > .x-title")?.remove();
 
   const fragments = new WeakMap<Element, string>();
@@ -90,7 +96,7 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
     // load it before drawing, including changes made by the category menu.
     const factor = body.querySelector<HTMLSelectElement>("#fx-factor");
     if (factor) {
-      const select = () => history.replaceState(null, "", "#library/" + factor.value);
+      const select = () => navigate?.(workspacePath("library/" + factor.value), true, true);
       factor.onchange = select;
       const compare = body.querySelector<HTMLButtonElement>("#fx-compare");
       if (compare) compare.onclick = select;
@@ -121,47 +127,35 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
     attach(parent: HTMLElement, route: string, onNavigate: Navigate, recipe?: object) {
       navigate = onNavigate;
       parent.replaceChildren(host);
-      holder.hidden = !!recipe || route === "runs";
-      tools.hidden = !holder.hidden;
-      const hash = "#" + route;
-      const unchanged = hash === location.hash;
-      location.hash = hash;
-      if (recipe) {
-        const command = studio.recipe.serverCommand(recipe);
-        const details = document.createElement("details");
-        details.className = "wk-command";
-        const summary = document.createElement("summary"), pre = document.createElement("pre");
-        summary.textContent = "查看构造命令";
-        pre.textContent = command;
-        details.append(summary, pre);
-        const button = document.createElement("button");
-        button.textContent = "复制构造命令";
-        button.onclick = async () => {
-          try { await navigator.clipboard.writeText(command); button.textContent = "已复制"; }
-          catch { details.open = true; button.textContent = "请手动复制下方命令"; }
-        };
-        tools.replaceChildren(button, details);
-        studio.experiment.mount(tools, { custom: true });
-        tools.querySelector("details.experiment-steps")?.setAttribute("open", "");
-      } else if (route === "runs") {
-        if (!unchanged || !tools.querySelector(".experiment-review")) {
-          const anchor = document.createElement("div");
-          tools.replaceChildren(anchor);
-          studio.experiment.intake(anchor);
-          tools.querySelector("h2")?.remove();
-          tools.querySelector("p")!.textContent = "studio-report.json · 1–4 份 · 每份最大 8 MiB · 仅在本机读取";
+      const mix = route.endsWith("/mix");
+      const release = extensions.attach(studio, mix ? recipe : undefined);
+      try {
+        holder.hidden = (!!recipe && !mix) || route.split("/")[0] === "guide";
+        tools.hidden = !holder.hidden;
+        const hash = "#" + route;
+        location.hash = hash;
+        if (recipe && !mix) {
+          tools.replaceChildren();
+          extensions.quickResult(tools, recipe);
+        } else if (holder.hidden) {
+          extensions.help(tools, route.split("/")[1]);
+        } else {
+          // Clear any previous command or installation panel.
+          tools.replaceChildren();
+          renderRoute();
+          if (holder.querySelector("#view-home:not([hidden])")) throw Error("没有对应的研究页面");
         }
-      } else {
-        // A new catalog selection must not hold on to imported reports.
-        tools.replaceChildren();
-        renderRoute();
-        if (holder.querySelector("#view-home:not([hidden])")) throw Error("没有对应的研究页面");
+      } catch (error) {
+        release();
+        host.remove();
+        navigate = undefined;
+        throw error;
       }
       function theme() { themeRoot.dataset.theme = document.documentElement.dataset.theme || "light"; }
       theme();
       const observer = new MutationObserver(theme);
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-      return () => { observer.disconnect(); navigate = undefined; host.remove(); };
+      return () => { observer.disconnect(); release(); navigate = undefined; host.remove(); };
     },
   };
 }

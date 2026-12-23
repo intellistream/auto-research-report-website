@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useInteractive } from "../shell/useInteractive";
@@ -7,7 +7,7 @@ import { activeSection, pools, sections, workspacePath as path } from "../featur
 import { researchRoute, workspaceRoute } from "../features/workloads/route";
 import { Directory } from "../features/workloads/Directory";
 import { Overview, Scene } from "../features/workloads/Overview";
-import { Recipe, Traffic } from "../features/workloads/Tools";
+import { Recipe, Traffic, quickPlan } from "../features/workloads/Tools";
 import { ResearchView, session } from "../features/workloads/ResearchView";
 import "../features/workloads/workspace.css";
 
@@ -15,6 +15,8 @@ export default function WorkloadAnalysis() {
   const location = useLocation();
   const route = workspaceRoute(location.pathname, usesPaths());
   const [key, arg] = route.split("/");
+  const carried = useMemo(() => key === "recipe" && route.endsWith("/mix") ? quickPlan(arg) : undefined,
+    [key, arg, route]);
   const selected = activeSection(key);
   const current = sections.find(s => s.key === selected)!;
   const [preference, setFolded] = useState(() => {
@@ -35,14 +37,14 @@ export default function WorkloadAnalysis() {
   function page() {
     if (key === "home") return <Overview />;
     if (key === "scene") return <Scene source={arg} />;
-    if (key === "recipe" || key === "preview") return <Recipe source={arg?.toUpperCase()} key={route} load={load} />;
-    if (key === "report" || key === "analysis") return <Traffic />;
+    if (key === "recipe" && pools.includes(arg) && !route.endsWith("/mix")) return <Recipe source={arg?.toUpperCase()} key={route} load={load} />;
+    if (route === "report/peak") return <Traffic />;
     if (!arg && (key === "library" || key === "instances" || key === "catalog" || key === "factors"))
       return <Directory section={key} key={key} />;
     return <>
-      {(key === "growth" || key === "runs") && <div className="wk-title"><h1>{current.title}</h1></div>}
+      {key === "growth" && arg !== "self" && <div className="wk-title"><h1>{current.title}</h1><Link className="wk-secondary" to={path("growth/self")}>用业务数据回测</Link></div>}
       {key === "profiles" && pools.includes(arg) && <Link className="wk-secondary wk-quick" to={path("recipe/" + arg)}>构造负载</Link>}
-      <ResearchView route={researchRoute(route)} load={load} />
+      <ResearchView route={researchRoute(route)} load={load} recipe={carried} />
     </>;
   }
   return <div className={"wk-workspace" + (folded ? " is-folded" : "")}>

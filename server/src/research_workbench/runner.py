@@ -275,6 +275,9 @@ def main(argv=None):
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
+        from research_workbench.workload_release import activate
+
+        activate(config)
         # A running server seals the web tree in create_app and adopts the
         # verified snapshot on lifespan entry, before opening private writers.
         if args.check:

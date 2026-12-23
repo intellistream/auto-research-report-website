@@ -54,6 +54,18 @@ export function parseProgram(source: string) {
     if (!exports.length) return incompatible();
     let code = section.getText();
     for (const {name, right} of exports) {
+      if (name === "experiment") {
+        // The pinned renderer returns early for an on/off pair, before the
+        // environment guard shared by other multi-report comparisons.
+        const compare = body.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "compare");
+        if (!compare || !ts.isFunctionDeclaration(compare) || !compare.body) return incompatible();
+        const checks = compare.body.statements.filter(ts.isIfStatement);
+        const pair = checks.find(s => s.expression.getText() === 'kind==="optimization"');
+        const guard = checks.find(s => s.expression.getText().includes("r.environment!==a.environment"));
+        if (!pair || !guard || guard.getStart() < pair.end) return incompatible();
+        code = source.slice(section.getStart(), pair.getStart()) + guard.getText() + "\n   " +
+          source.slice(pair.getStart(), guard.getStart()) + source.slice(guard.end, section.end);
+      }
       if (name === "factorExplorer") {
         // Keep public series indices stable when only selected histograms
         // have been loaded. Validity was computed from all original counts.
@@ -73,14 +85,14 @@ export function parseProgram(source: string) {
       if (!ts.isObjectLiteralExpression(right) || !body.some(s => ts.isFunctionDeclaration(s) && s.name?.text === "render")) return incompatible();
       // Expose the pure route transition. Mounting upstream global event
       // handlers would create a second router outside React's lifecycle.
-      code = source.slice(section.getStart(), right.getStart()) + "{ go, render, remember }" + source.slice(right.end, section.end);
+      code = source.slice(section.getStart(), right.getStart()) + "{ go, render, remember, datasetRoute }" + source.slice(right.end, section.end);
     }
     modules.push({ names: exports.map(e => e.name), source: code });
   }
-  for (const key of ["workloadData", "planRelations", "datasetData", "experimentIndex", "dialogueEvidence"]) {
+  for (const key of ["workloadData", "planRelations", "datasetData", "experimentIndex", "dialogueEvidence", "pyramidCounts"]) {
     if (!Object.hasOwn(assets, key)) return incompatible();
   }
-  if (Object.keys(assets).length !== 5 || modules[0].names[0] !== "core") return incompatible();
+  if (Object.keys(assets).length !== 6 || modules[0].names[0] !== "core") return incompatible();
   const blocks = new Map<string, string>();
   for (const [i, part] of modules.entries()) {
     if (blocks.has(part.names[0])) return incompatible();
@@ -93,7 +105,7 @@ export function parseProgram(source: string) {
 
   function renderer(name: string) {
     const essential = ["core", "ui", "guideText", "research", "router", "navAtlas"];
-    const tools = ["experiment", "recipe", "workloadPlots"];
+    const tools = ["experiment", "recipe", "workloadPlots", "workloads", "workloadMethod", "instanceFinder"];
     const growth = ["topicHistory", "frontierLimits", "frontier", "evolution", "engine",
       "workloads", "workloadMethod", "instanceFinder"];
     // Atlas panels route to the legacy lab through links. Do not install the
@@ -101,7 +113,7 @@ export function parseProgram(source: string) {
     const atlas = [...tools, "engine", "workloads", "instanceFinder", "expertPairs",
       "hybridPairs", "focusRestoredPair", "factorGuide", "factorViews", "directionIndex",
       "figures", "datasetCharts", "directPackage", "factorExplorer", "factorObservations",
-      "kvStudy", "lengthPair", "modEffects", "modRoutes", "atlasLibrary", "publicLimits",
+      "pyramidScreen", "kvStudy", "lengthPair", "modEffects", "modRoutes", "atlasLibrary", "publicLimits",
       "screen", "serviceStudies", "sessionObs", "topicHistory", "topics"];
     const include = new Set([...essential, ...(name === "growth" ? growth : name === "atlas" ? atlas : tools)]);
     const selected = name === "legacy" ? modules : modules.filter(item => item.names.some(key => include.has(key)));
@@ -119,7 +131,10 @@ export function parseProgram(source: string) {
           }));
           Studio.evolution.mount(data.evolution);
           Studio.frontier.ready();`,
-        tools: "",
+        tools: `
+          Studio.instanceFinder.entries = data.configurations.map(entry => ({
+            ...entry, output: Studio.instanceFinder.output(entry),
+          }));`,
         atlas: `
           Object.assign(Studio.core.state, {
             directions: data.directions, sources: data.sources, factors: data.factors,

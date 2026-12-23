@@ -39,7 +39,7 @@ declare module "virtual:workload-manifest" {
 declare module "virtual:workload-engine/*" {
   const create: (scope: object, root: object, assets: object) => Promise<{
     router: { render(): void };
-    experiment: { mount(host: HTMLElement, options: { custom: true }): void; intake(anchor: HTMLElement): void };
+    experiment: { mount(host: HTMLElement, options: { custom: true; recipe: object }): void; intake(anchor: HTMLElement): void };
     recipe: { serverCommand(spec: object): string };
   }>;
   export default create;

@@ -1,4 +1,4 @@
-import { Activity, Box, Columns2, Compass, Database, Layers, LayoutDashboard, SlidersHorizontal, TrendingUp } from "lucide-react";
+import { Activity, BookOpen, Box, Columns2, Compass, Database, Layers, LayoutDashboard, SlidersHorizontal, TrendingUp } from "lucide-react";
 import { usesPaths } from "../reader/links";
 
 export const sections = [
@@ -10,7 +10,8 @@ export const sections = [
   { key: "growth", title: "负载演进", icon: TrendingUp },
   { key: "recipe", title: "构造负载", icon: Box, group: "实验" },
   { key: "report", title: "分析流量", icon: Activity },
-  { key: "runs", title: "结果比较", icon: Columns2 },
+  { key: "runs", title: "实验记录", icon: Columns2 },
+  { key: "guide", title: "实验与 MCP", icon: BookOpen },
 ];
 
 export function workspacePath(route = "") {
@@ -31,6 +32,8 @@ export function activeSection(key: string) {
 export const pools = ["GSM8K", "LOCOMO", "LONGALPACA", "LONGBENCH", "NATURALQUESTIONS", "XLSUM", "HUMANEVAL", "MBPP", "BIGCODEBENCH", "DS1000", "REPOBENCH", "XSUM"];
 const names: Record<string, string> = {
   LONGBENCH: "LongBench", LOCOMO: "LoCoMo", LONGALPACA: "LongAlpaca", HUMANEVAL: "HumanEval",
+  MMLU_PRO: "MMLU-Pro", HLE_VERIFIED: "HLE-Verified", SWE_BENCH_PRO: "SWE-bench Pro",
+  TERMINAL_BENCH_2_1: "Terminal-Bench 2.1",
   XSUM: "XSum", NATURALQUESTIONS: "Natural Questions", DOCVQA: "DocVQA", FRONTIERSCIENCE: "FrontierScience",
 };
 export const sourceName = (source: string) => names[source] ?? source;

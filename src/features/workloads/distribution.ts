@@ -14,7 +14,7 @@ const engines = {
 export function viewOf(route: string): Distribution {
   const [page, id, detail, sub] = route.split("/");
   if (page === "growth") return "growth";
-  if (page === "runs" || page === "recipe") return "tools";
+  if (["runs", "recipe", "report", "guide", "analysis", "preview", "local"].includes(page)) return "tools";
   if (page === "instances" || page === "library" || (page === "catalog" && !sub && id !== "legacy" && id !== "section" && id !== "factor")
       || (page === "profiles" && id && !detail) || (page === "factors" && !detail)) return "atlas";
   return "legacy";
@@ -22,8 +22,9 @@ export function viewOf(route: string): Distribution {
 
 export function selectShards(route: string) {
   const view = viewOf(route);
-  if (view === "growth" || view === "tools") return [view];
   const [page, id, arg] = route.split("/");
+  if (view === "tools" && ["recipe", "preview", "local"].includes(page)) return [view, "profile"];
+  if (view === "growth" || view === "tools") return [view];
   const all = Object.keys(manifest.shards);
   if (view === "legacy" || (page === "library" && id === "project")) {
     const full = ["core", "pools", "compare", "config", "mods", "history", "research", "profiles",

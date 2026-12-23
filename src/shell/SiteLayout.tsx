@@ -163,7 +163,12 @@ export default function SiteLayout({
     if (!["/research", "/login", "/register"].includes(pathname)) clearHomeQuestion();
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
+    const previous = previousPath.current;
     previousPath.current = pathname;
+    // Workload pickers reflect the active filter in place, even on each keystroke.
+    if (navigation === "REPLACE" && ["/workloads/library", "/workloads/catalog/mods"].some(
+      base => (previous === base || previous.startsWith(base + "/")) && pathname.startsWith(base + "/")
+    )) return;
     // The overview restores its position after the asynchronous index loads.
     if (pathname !== "/" || navigation !== "POP") {
       window.scrollTo({ top: 0, left: 0, behavior: "instant" });

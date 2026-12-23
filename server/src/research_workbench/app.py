@@ -38,6 +38,7 @@ from .security import RequestBoundary, StaticCacheToken, error_response
 from .site_budget import SiteBudget
 from .site_budget_api import SiteBudgetBoundary
 from .web import WorkbenchStaticFiles, negotiate_encoding
+from .workload_receipts import build_workload_router
 
 LOG = logging.getLogger(__name__)
 BACKEND_SOURCE_COMMIT = read_build_commit()
@@ -328,6 +329,7 @@ def create_app(
             )
             application.include_router(auth.router)
             application.include_router(research.router)
+            application.include_router(build_workload_router(config))
             # Validate pending purges once before starting any consumer.
             _maintenance(config, store, clock)
             with closing(
@@ -571,7 +573,7 @@ def create_app(
         notes = v4 and notes_path(path)
         guarded = (
             notes
-            or path.startswith(("/api/research/", "/api/admin/"))
+            or path.startswith(("/api/research/", "/api/admin/", "/api/workloads/"))
             or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
         )
         if not guarded:

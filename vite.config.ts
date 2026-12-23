@@ -160,7 +160,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     },
   };
   const researchProxy = env.RESEARCH_API_PROXY
-    ? Object.fromEntries(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]
+    ? Object.fromEntries(["/api/workloads", "/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]
       .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: false }]))
     : undefined;
   if (pipelinePreview && !env.VITE_DAILY_REPORTS_DIR) {

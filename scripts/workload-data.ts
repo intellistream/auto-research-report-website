@@ -9,9 +9,9 @@ type Sample = {
 type Factor = Snapshot["factor_index"]["factors"][number] & { legacy: { profiles: object[] }[] };
 type Catalog = Omit<Snapshot, "factor_index"> & {
   [field: string]: unknown;
-  use_coverage: { records: (Recipe & { key: string })[] };
+  use_coverage: { version: string; records: (Recipe & { key: string })[] };
   factor_guide: { samples: Record<string, Sample[]> };
-  default_packages: { lookup: Record<string, Record<string, string[]>> };
+  default_packages: { version: string; lookup: Record<string, Record<string, string[]>> };
   source_screen: Record<string, unknown> & {
     growth: { sources: { AZURE_LLM: { series: string; file: string }[] } };
   };
@@ -29,7 +29,7 @@ type Catalog = Omit<Snapshot, "factor_index"> & {
 };
 type Plots = {
   schema: string;
-  groups: { file: string; label: string; sha: string; metrics: Record<string, number | Percentiles> }[];
+  groups: { file: string; n: number; label: string; sha: string; metrics: Record<string, number | Percentiles> }[];
   lookup: Record<string, number[]>;
   samples: Percentiles[];
 };
@@ -69,8 +69,8 @@ export function destination({ local, route }: Recipe) {
     : route;
 }
 
-export function configurations(records: Recipe[]) {
-  const result = new Map<string, { entry: Recipe; uses: string[] }>();
+export function configurations<T extends Recipe>(records: T[]) {
+  const result = new Map<string, { entry: T; uses: string[] }>();
   for (const row of records) {
     if (row.stage !== "verified_generation") continue;
     const identity = JSON.stringify(row.local, (_, v) => v && typeof v === "object" && !Array.isArray(v)
@@ -105,17 +105,19 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
     factor_index: { factors: factors.map(f => pick(f, ["id", "name", "ref", "unit", "denominator"])) },
     relation_evidence: { records: {} },
   };
+  const configs = configurations(rows);
+  const entries = configs.map(({ entry, uses }) => ({
+    ...pick({ ...entry }, ["key", "route", "direction", "use", "local", "sources", "label"]), uses,
+  }));
   emit("growth", { catalog: {
     ...compact, evolution: data.evolution, longbench_qasper: data.longbench_qasper,
     factor_guide: { cards: guide.cards, samples: Object.fromEntries(Object.entries(samples)
       .map(([key, values]) => [key, values.map(({ source }) => ({ source }))])) },
-    configurations: configurations(rows).map(({ entry, uses }) => ({
-      ...pick({ ...entry }, ["key", "route", "direction", "use", "local", "sources", "label"]), uses,
-    })),
+    configurations: entries,
   } });
   emit("tools", { catalog: {
-    ...compact, factor_guide: { cards: guide.cards, samples: {} }, mod_routes: { rows: data.mod_routes.rows },
-    project_five: data.project_five,
+    ...compact, factor_guide: { cards: guide.cards, samples: {} }, mod_routes: { rows: data.mod_routes.rows, config_ids: data.mod_routes.config_ids },
+    configurations: entries, length_pair: data.length_pair, project_five: data.project_five,
   }, assets: { experimentIndex: tables.experimentIndex } });
 
   const related: Record<string, string[]> = Object.create(null);
@@ -241,6 +243,37 @@ export function splitWorkloads(raw: Snapshot, tables: Tables) {
   // Bucket by package digest to amortize tiny files while retaining direct
   // access for an individual configuration. No coordinates are renumbered.
   const plots = workloadData as Plots;
+  // Custom profiles match single-source files using the original plot indices.
+  // Keep only the matching inputs, without sending histograms or report data.
+  const length = "输入长度|token";
+  const groups: Record<number, object> = {};
+  const matches: Record<string, object[]> = {};
+  const lookup: Record<string, number[]> = {};
+  if (data.default_packages.version !== data.use_coverage.version)
+    throw Error("构造参考负载与配置版本不一致");
+  for (const { entry } of configs) {
+    if (entry.sources.length !== 1) continue;
+    const use = entry.direction + "/" + entry.use;
+    const id = data.mod_routes.config_ids[use]?.[entry.key];
+    const digest = data.default_packages.lookup[use]?.[entry.key]?.[0];
+    if (!id || !digest || !plots.lookup[digest]) continue;
+    matches[id] = data.mod_routes.mechanisms.matches[id].map(({ id, files }) => ({ id, files }));
+    lookup[digest] = plots.lookup[digest];
+    for (const i of lookup[digest]) {
+      const { file, n, sha, metrics } = plots.groups[i];
+      const ref = metrics[length];
+      const stat = typeof ref === "number" ? plots.samples[ref] : ref;
+      groups[i] = { file, n, sha, metrics: stat ? { [length]: pick(stat as Record<string, unknown>, ["n", "p50", "p95"]) } : {} };
+    }
+  }
+  emit("profile", {
+    catalog: {
+      default_packages: data.default_packages, use_coverage: { version: data.use_coverage.version },
+      mod_routes: { mechanisms: { matches } },
+    },
+    assets: { workloadData: { lookup, groups } },
+  });
+
   // The instance directory allows changing the group on any visible card.
   // Retain order and metric identities so the renderer itself picks the
   // representative measurement. Only a detail view needs its full series.
