@@ -71,6 +71,26 @@ export async function checkAgentStartup(browser, base) {
   await page.locator('[data-message-id="answer"] strong').waitFor();
   assert.equal(requests.filter(messages).length, 1);
   await draft.fill("留在输入框的草稿");
+  // Drop the search chunk while the dialog already owns keyboard focus.
+  // The retry must not discard either the dialog text or the surrounding draft.
+  const typing = Promise.withResolvers();
+  let interrupted = false;
+  await page.route("**/assets/CommandSearchModal-*.js", async route => {
+    interrupted = true;
+    await typing.promise;
+    await route.abort("internetdisconnected");
+  }, { times: 1 });
+  await page.keyboard.press("Control+k");
+  const input = page.locator(".cmd-dialog input[type=search]");
+  try { await input.fill("KV cache"); }
+  finally { typing.resolve(); }
+  await page.locator(".cmd-dialog").getByRole("tab").first().waitFor();
+  assert(interrupted);
+  assert.equal(await input.inputValue(), "KV cache");
+  await input.press("Escape");
+  await input.waitFor({ state: "hidden" });
+  assert(await draft.evaluate(node => document.activeElement === node));
+  assert.equal(await draft.inputValue(), "留在输入框的草稿");
   // A missing optional asset must not unmount the workspace or erase input.
   await page.route("**/assets/WorkbenchMemoryPanel-*.js", route => route.abort());
   await page.locator(".wb-agent-sidebar-footer button").click();
@@ -110,6 +130,33 @@ export async function checkAgentStartup(browser, base) {
   assert(Math.abs((await first.boundingBox()).y - top) < 2);
   assert.equal(await draft.inputValue(), "keep my place");
   assert.equal(requests.filter(messages).length, 2);
+
+  // A real in-app visit starts the index while lazy UI is still in flight.
+  // Focus warms only code. Leaving before mount must discard that visit's data.
+  await page.goto(base + "/", { waitUntil: "networkidle" });
+  const before = reads;
+  const proceed = Promise.withResolvers();
+  await page.route("**/assets/*.js", async route => {
+    await proceed.promise;
+    await route.continue();
+  });
+  const enter = page.locator('.site-nav-desktop a[href="/research"]');
+  try {
+    const started = page.waitForRequest("**/assets/*.js");
+    await enter.focus();
+    await started;
+    assert.equal(reads, before);
+    const early = page.waitForResponse(base + "/api/agent/workspace");
+    await enter.click();
+    assert.equal((await early).request().method(), "GET");
+    await page.locator('.site-nav-desktop a[href="/"]').click();
+    await page.locator(".mx-stat").first().waitFor();
+  } finally {
+    proceed.resolve();
+  }
+  await enter.click();
+  await item.waitFor();
+  assert.equal(reads, before + 2);
   assert.deepEqual(errors, []);
   await page.close();
 }

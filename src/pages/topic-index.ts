@@ -1,4 +1,3 @@
-import builtBatch from "virtual:topic-index-batch";
 import { publicJson, publicResource } from "../features/reader/public-resource";
 import { publication } from "../features/reader/snapshot";
 import { queryReader } from "../features/reader/query";
@@ -8,7 +7,7 @@ import { specDecSection } from "./analysis-section";
 import { canPrefetch, readJson, reportAsset } from "./report-preview-data";
 
 export function topicKey(id: string) {
-  return (publication()?.seed.topicBatch ?? builtBatch) + "/" + id;
+  return (publication()?.seed.topicBatch ?? "") + "/" + id;
 }
 
 export function topicLanding(id: string | undefined, search: string, server?: boolean) {
@@ -38,7 +37,7 @@ async function readShard(key: string, signal: AbortSignal) {
 let intent: AbortController | undefined;
 export function prefetchTopicIndex(path: string, search = "") {
   const id = /^\/topics\/([a-z0-9][a-z0-9-]*)\/?$/.exec(path)?.[1];
-  if (!builtBatch || !id || id === "pipeline-reordering" || !canPrefetch()
+  if (!publication()?.seed.topicBatch || !id || id === "pipeline-reordering" || !canPrefetch()
       || topicLanding(id, search, publication()?.seed.server)) return;
   intent?.abort();
   intent = new AbortController();

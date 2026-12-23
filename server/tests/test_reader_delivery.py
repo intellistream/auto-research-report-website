@@ -1,7 +1,9 @@
 """The page, catalog, search results and citations must agree on one publication."""
 
+import gzip
 import hashlib
 import json
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -12,12 +14,22 @@ from test_static_cache_and_live_reports import (
     VERSION,
     activate,
     snapshot_build,
+    v2_snapshot_build,
     web_build,
 )
 
 from research_workbench.app import _BoundaryFastAPI
 from research_workbench.daily_report_contract import derived_paragraphs
-from research_workbench.reader_delivery import END, START, inline_style, reader_router
+from research_workbench.public_content_search import PublicationIndex
+from research_workbench.reader_delivery import (
+    END,
+    START,
+    DocumentPrefix,
+    ReaderPublication,
+    inline_style,
+    reader_router,
+    route_assets,
+)
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
 from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
 from research_workbench.security import StaticCacheToken
@@ -104,6 +116,89 @@ def reader(tmp_path):
         manager.close()
 
 
+@pytest.mark.parametrize("overlay", [False, True])
+def test_startup_prepares_only_the_served_edition(tmp_path, monkeypatch, overlay):
+    reports = tmp_path / "reports"
+    _, sealed = v2_snapshot_build(reports, text="First edition")
+    files = {
+        path.relative_to(sealed).as_posix(): path.read_bytes()
+        for folder in ("word-reports", "feedback-pages")
+        for path in (sealed / folder).rglob("*")
+        if path.is_file()
+    }
+    config = dict(labels={}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
+    files["reader/config.json"] = encode(config)
+    web = tmp_path / "web"
+    web_build(web, files)
+    if overlay:
+        active, _ = v2_snapshot_build(reports, text="New edition")
+        activate(reports, active)
+    built = []
+    build = PublicationIndex.build
+
+    def track(*args, **kwargs):
+        built.append(build(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(PublicationIndex, "build", track)
+    settings = SimpleNamespace(web_dir=web, reports_dir=reports)
+    static = WorkbenchStaticFiles.for_server(settings)
+    with closing(LiveReportsManager(reports, prepare_reader=static.reader.prepare)) as manager:
+        manager.initialize()
+        static.live_reports = manager
+        publication = static.publication()
+        assert len(built) == 1 and publication.search is built[0]
+        assert (publication.index.key != seed["key"]) is overlay
+        activate(reports, "c" * 64)
+        manager.reload_if_changed()
+        assert manager.summary()["degraded"] and static.publication() is publication
+
+    # A valid overlay never waives the independent binding of HTML to sealed data.
+    files["index.html"] = files["index.html"].replace(seed["key"].encode(), b"e" * 64)
+    web_build(web, files)
+    with pytest.raises(ReleaseValidationError, match="reader_batch"):
+        WorkbenchStaticFiles.for_server(settings)
+
+
+@pytest.mark.parametrize(
+    ("route", "assets"),
+    [
+        ("/research?session=xyz", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a&redirect=1", ["assets/public-x.js"]),
+        ("/group-mods?researchMod=a", ["assets/missing.js"]),
+        ("/topics/aclgraph?view=analysis", ["assets/public-x.js", "reader/render.cjs"]),
+        ("/topics/aclgraph?view=analysis", ["assets/invalid-quote'file.js"]),
+    ],
+)
+def test_private_links_and_unsealed_or_unsafe_variants_never_become_module_hints(route, assets):
+    files = {"assets/public-x.js": {}, "reader/render.cjs": {}, "assets/invalid-quote'file.js": {}}
+    with pytest.raises(ReleaseValidationError, match="reader_variant"):
+        route_assets(None, files, {}, {route: assets})
+
+
+def test_only_exact_public_links_can_select_a_rendered_variant():
+    route = "/group-mods"
+    section = "researchMod=bidkv&section=compare"
+    shell, directory, detail, private = object(), object(), object(), object()
+    pages = {route: directory, route + "?" + section: detail, "/research": private}
+    publication = ReaderPublication(None, shell, pages, None)
+    assert publication.entry(route, None) is directory
+    assert publication.entry(route, section.encode()) is detail
+    assert publication.entry("/research", b"session=abc") is private
+    for query in (
+        b"researchMod=bidkv&section=compare&version=other",
+        b"researchMod=bidkv&section=compare&section=compare",
+        b"section=compare&researchMod=bidkv",
+        b"researchMod=%62idkv&section=compare",
+        b"researchMod=unknown",
+        b"q=" + b"x" * 256,
+        bytes([255]),
+    ):
+        assert publication.entry(route, query) is shell
+
+
 def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     path = "assets/reader-aa.css"
     css = b"article { display:block }"
@@ -116,6 +211,22 @@ def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
     files[path] = {"sha256": hashlib.sha256(css).hexdigest(), "size": len(css)}
     with pytest.raises(ReleaseValidationError, match="reader_style"):
         inline_style(root, files, path)
+
+
+def test_shared_headers_keep_independent_bytes_and_validators():
+    # Make the prefix larger than the compressor window and exercise both
+    # a repetitive and an incompressible region before the documents diverge.
+    header = b"common" * 6000 + hashlib.shake_128(b"seed").digest(64000)
+    template = DocumentPrefix(header)
+    a = template.finish(b"first")
+    b = template.finish(b"second")
+    for document, content in ((a, b"first"), (b, b"second")):
+        expected = header + content
+        assert document.identity.body == gzip.decompress(document.compressed.body) == expected
+        for variant in (document.identity, document.compressed):
+            assert variant.size == len(variant.body)
+            assert variant.etag == '"sha256-' + hashlib.sha256(variant.body).hexdigest() + '"'
+    assert template.finish(b"first") == a
 
 
 def test_initial_response_is_public_escaped_and_revalidates(reader):
@@ -242,7 +353,6 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
 
 def test_research_entry_serves_a_private_shell_in_one_request(tmp_path, monkeypatch):
     import sqlite3
-    from contextlib import closing
 
     from fastapi import APIRouter
 

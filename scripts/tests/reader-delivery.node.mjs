@@ -47,7 +47,13 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     const sections = {
       "/contributors": ".contributor-card a",
       "/group-mods": ".gm-directory summary",
+      "/group-mods?researchMod=bidkv": ".gm-profile",
+      "/group-mods?researchMod=bidkv&section=compare": ".gm-profile",
+      "/topics/aclgraph?view=analysis": ".topic-page h1",
+      "/topics/speculative-decoding?view=analysis": ".topic-page h1",
       "/workloads": ".wk-numbers a",
+      "/workloads/instances": "a[data-directory-item^='instances/detail/']",
+      "/workloads/library": "a[data-directory-item^='profiles/']",
       "/topics/pipeline-reordering": ".topic-page h1",
     };
     const avatar = route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
@@ -66,7 +72,21 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert.equal(response.status(), 200);
       assert.match(response.headers()["cache-control"], /s-maxage=/);
       assert(!response.headers()["set-cookie"]);
-      assert(await preview.locator("main " + content).first().isVisible(), path);
+      const initial = preview.locator("main " + content).first();
+      assert(await initial.isVisible(), path);
+      assert.equal(await preview.locator("#root").getAttribute("data-route"), path);
+      if (path.startsWith("/group-mods?")) {
+        const selected = new URL(await preview.locator(".gm-tabs a[aria-current='page']").getAttribute("href"), base);
+        assert.equal(selected.pathname + selected.search, path);
+      }
+      if (path === "/workloads/instances") {
+        // Even before hydration the link must survive the server's encoded
+        // path separator policy and point at a usable experiment.
+        const target = new URL(await initial.getAttribute("href"), base);
+        const response = await preview.request.get(target.href);
+        assert.equal(response.status(), 200);
+        await response.dispose();
+      }
     }
     await scriptsOff.close();
     const page = await browser.newPage();
@@ -83,7 +103,8 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     await page.addInitScript(sections => {
       localStorage.setItem("sage-research-theme", "dark");
       if (location.pathname === "/workloads") sessionStorage.setItem("sage-workload-folded", "1");
-      const initial = sections[location.pathname] ? "main " + sections[location.pathname]
+      const section = sections[location.pathname + location.search];
+      const initial = section ? "main " + section
         : location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
         : location.pathname === "/" ? "main .mx-stat" : location.pathname === "/reports"
           ? "main .archive-story" : "main a[href^='/topics/']";
@@ -269,6 +290,10 @@ async function checkWorkloadNavigation(browser, base) {
     if (response.status() >= 400 && response.status() !== 401) errors.push(response.url());
     transfers.push(response.request().sizes());
   });
+  const dataRequests = [];
+  page.context().on("request", request => {
+    if (/\/assets\/workload-[0-9a-f]+\.json$/.test(request.url())) dataRequests.push(request.url());
+  });
   const start = base + "/workloads/growth";
   await page.goto(start, { waitUntil: "networkidle" });
   await page.locator("#fr-nav").waitFor();
@@ -284,6 +309,49 @@ async function checkWorkloadNavigation(browser, base) {
     await page.locator("details:has(#fr-factor)").evaluate(section => { section.open = true; });
     await page.locator("#fr-factor").waitFor();
     assert.ok(await page.locator("#fr-factor").inputValue());
+  }
+
+  assert.ok(dataRequests.length);
+  assert.equal(dataRequests.length, new Set(dataRequests).size, "first load and topic changes share one distribution");
+
+  // A mismatched response may have the expected byte length and still
+  // contain valid JSON. It must not become visible or poison the next try.
+  const url = dataRequests[0];
+  const copy = await page.request.get(url);
+  const corrupted = Buffer.from(await copy.body());
+  await copy.dispose();
+  const at = corrupted.toString("latin1").search(/:"[A-Za-z]/);
+  assert.ok(at >= 0);
+  corrupted[at + 2] ^= 32;
+  JSON.parse(corrupted.toString());
+  await page.context().route(url, route => route.fulfill({
+    contentType: "application/json", body: corrupted,
+  }), { times: 1 });
+  await page.goto(start, { waitUntil: "commit" });
+  const retry = page.getByRole("alert").getByRole("button");
+  await retry.waitFor();
+  assert.equal(await page.locator("#fr-nav").count(), 0);
+  await retry.click();
+  await page.locator("#fr-nav").waitFor();
+
+  // Each comparison uses the URL as its identity. A selection must draw
+  // with the new sample table, even after starting in the directory.
+  await page.goto(base + "/workloads/library/explore");
+  await page.locator("#fx-compare").click();
+  const chart = page.locator("#fx-chart > *").first();
+  const factor = page.locator("#fx-factor");
+  await chart.waitFor({ state: "attached" });
+  const original = await factor.inputValue();
+  const next = await factor.locator("option").evaluateAll((opts, old) => opts.find(x => x.value !== old)?.value, original);
+  assert.ok(next);
+  for (const value of [next, original]) {
+    const previous = await chart.elementHandle();
+    await factor.selectOption(value);
+    await page.waitForURL(base + "/workloads/library/" + value);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    await previous.dispose();
+    await chart.waitFor({ state: "attached" });
+    assert.equal(await factor.inputValue(), value);
   }
 
   // Legacy links can contain encoded path separators. A shared detail

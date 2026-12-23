@@ -3,6 +3,7 @@
 import codecs
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from threading import Lock
 from uuid import UUID
 
 from ..archive_contract import (
@@ -151,6 +153,7 @@ class ReportFiles:
             raise ValueError("An absolute dedicated artifact root is required")
         self.root = path
         self._verified = OrderedDict()
+        self._verified_lock = Lock()
         with self._root(create=True) as fd:
             for name in ("objects", "staging", "locks"):
                 with self._walk(fd, (name,), create=True):
@@ -476,16 +479,21 @@ class ReportFiles:
         )
 
     def _remember(self, key, identity):
-        self._verified[key] = identity
-        self._verified.move_to_end(key)
-        if len(self._verified) > 1024:
-            self._verified.popitem(last=False)
+        with self._verified_lock:
+            self._verified[key] = identity
+            self._verified.move_to_end(key)
+            if len(self._verified) > 1024:
+                self._verified.popitem(last=False)
 
-    def open(self, key, meta, *, report_id, fmt, verify=True, strict=False):
+    def open(self, key, meta, *, report_id, fmt, verify=True, strict=False, window=None):
         parts = self._key_parts(key, report_id=report_id, fmt=fmt)
+        start, length = window if window is not None else (0, meta["bytes"])
+        stop = start + length
+        source_opened = False
         try:
             with self._root() as root, self._walk(root, parts[:-1]) as parent:
                 descriptor = self._regular(parent, parts[-1])
+                source_opened = True
                 stream = os.fdopen(descriptor, "rb")
                 try:
                     info = os.fstat(stream.fileno())
@@ -494,35 +502,52 @@ class ReportFiles:
                         or not 0 <= meta["bytes"] <= MAX_ARTIFACT_BYTES
                     ):
                         raise ArtifactFileError("artifact_integrity_failed")
+                    if not 0 <= start <= stop <= info.st_size:
+                        raise ValueError("invalid read window")
                     identity = (self._identity(info), meta["sha256"])
-                    if verify and (strict or self._verified.get(key) != identity):
-                        # Verify cold/changed files before response headers, retaining a private
-                        # disk snapshot with bounded memory. Hot reads use write-time identity.
-                        content = tempfile.TemporaryFile(mode="w+b")
+                    with self._verified_lock:
+                        known = self._verified.get(key) == identity
+                    if verify and (strict or not known):
+                        # Hash the complete file. Only snapshot bytes the response can send.
+                        content = (
+                            io.BytesIO()
+                            if length == 0 or (length < info.st_size and length <= 262144)
+                            else tempfile.TemporaryFile(mode="w+b")
+                        )
                         try:
                             digest = hashlib.sha256()
+                            pos = 0
                             for chunk in iter(lambda: stream.read(65536), b""):
-                                if content.tell() + len(chunk) > meta["bytes"]:
+                                end = pos + len(chunk)
+                                if end > info.st_size:
                                     raise ArtifactFileError("artifact_integrity_failed")
                                 digest.update(chunk)
-                                content.write(chunk)
+                                lo, hi = max(start, pos), min(stop, end)
+                                if lo < hi:
+                                    content.write(chunk[lo - pos : hi - pos])
+                                pos = end
                             if (
-                                digest.hexdigest() != meta["sha256"]
+                                content.tell() != length
+                                or digest.hexdigest() != meta["sha256"]
                                 or self._identity(os.fstat(stream.fileno())) != identity[0]
                             ):
                                 raise ArtifactFileError("artifact_integrity_failed")
+                            content.seek(0)
                         except BaseException:
                             content.close()
                             raise
                         self._remember(key, identity)
                         stream.close()
-                        content.seek(0)
                         return content
+                    if start:
+                        stream.seek(start)
                     return stream
                 except BaseException:
                     stream.close()
                     raise
-        except OSError:
+        except OSError as exc:
+            if not source_opened and isinstance(exc, FileNotFoundError):
+                raise ArtifactFileError("artifact_missing") from None
             raise ArtifactFileError("artifact_unavailable") from None
 
     def _remove(self, directory, name):

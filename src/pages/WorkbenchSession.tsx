@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
@@ -82,6 +82,11 @@ function SessionToast() {
 export function WorkbenchSessionProvider({ children }: { children: ReactNode }) {
   return import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? <EnabledSession>{children}</EnabledSession> : <>{children}</>;
 }
+function discardEarlyReads() {
+  window.readerWorkspace?.discard?.();
+  window.readerConversation?.discard?.();
+}
+
 function EnabledSession({ children }: { children: ReactNode }) {
   const location = useLocation(), navigate = useNavigate();
   const locationRef = useRef(location); locationRef.current = location;
@@ -93,6 +98,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const checkGeneration = useRef(0);
   const [validation, setValidation] = useState({ checkGeneration: 0, confirmedGeneration: 0 });
   const [message, setMessage] = useState(""), [checkError, setCheckError] = useState("");
+  const visit = useRef(location);
+  useLayoutEffect(() => {
+    const last = visit.current;
+    visit.current = location;
+    if (last.pathname === location.pathname && last.search === location.search) return;
+    discardEarlyReads();
+    if (location.pathname === "/research" && (!location.search || location.search === "?draft=new")
+      && !last.pathname.startsWith("/research") && !flight.current && session?.read_binding
+      && session.member.authz_version !== undefined && !checking && !validating
+      && !checkError && Date.parse(session.expires_at) > Date.now()) window.readerEnterWorkspace?.();
+  }, [location, checking, validating, session, checkError]);
   const [loginDiagnosticId, setLoginDiagnosticId] = useState<string>();
   const [logoutRetry, setLogoutRetry] = useState<boolean | null>(null);
   const logoutPending = useRef(false), logoutNeedsServerCheck = useRef(false), loginResult = useRef("");
@@ -112,6 +128,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     return () => { clearListeners.current.delete(listener); };
   }, []);
   const clearMemory = useCallback(() => {
+    discardEarlyReads();
     composerDraftStore.clear();
     for (const listener of [...clearListeners.current]) {
       try { listener(); } catch { /* One consumer cannot prevent the others from clearing. */ }
@@ -240,6 +257,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
       // clear private views before waiting for the new cookie, even offline.
       generation.current++; flight.current = null; api.clear();
       if (current.current) clearMemory();
+      else discardEarlyReads();
       current.current = undefined;
       setSession(undefined); setChecking(true); setCheckError("");
       void checkSession();

@@ -1,4 +1,5 @@
-import { abortable as agentAbortable, abortError as agentAbortError, fetchRead, RequestGroup, sleepWithAbort } from "./workbench-requests";
+import { abortable, abortError, sleepWithAbort } from "../abort";
+import { fetchRead, RequestGroup } from "./workbench-requests";
 import { WorkbenchApi } from "./workbench-api";
 import { AgentApiError, createAgentAuthProvider, isAgentAbortError, type AgentClientAuthProvider } from "./workbench-agent-contracts";
 
@@ -29,7 +30,6 @@ export function agentObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
-export { agentAbortable, agentAbortError };
 export function resolveAgentAuth(auth: WorkbenchApi | AgentClientAuthProvider): AgentClientAuthProvider {
   return auth instanceof WorkbenchApi ? createAgentAuthProvider(auth) : auth;
 }
@@ -63,7 +63,7 @@ export async function readAgentAuthErrorBody(response: Response, signal: AbortSi
     ? Math.max(0, options.errorBodyTimeoutMs!) : 1000;
   const sleep = options.sleep ?? sleepWithAbort;
   try {
-    return await agentAbortable(Promise.race([
+    return await abortable(Promise.race([
       response.json().then(body => ({ body, timedOut: false }), () => ({ timedOut: false })),
       sleep(milliseconds, timer.signal).then(() => ({ timedOut: true })),
     ]), signal);
@@ -114,13 +114,13 @@ export class AgentHttpClient {
   private uploadRequest(path: string, init: RequestInit, progress: (loaded: number, total: number) => void): Promise<Response> {
     return new Promise((resolve, reject) => {
       const xhr = this.options.xhrFactory?.() ?? new XMLHttpRequest(), signal = init.signal;
-      const abort = () => { xhr.abort(); reject(agentAbortError()); };
+      const abort = () => { xhr.abort(); reject(abortError()); };
       const cleanup = () => signal?.removeEventListener("abort", abort);
       xhr.open(init.method || "POST", path); xhr.withCredentials = true; xhr.responseType = "arraybuffer";
       for (const [key, value] of Object.entries(init.headers || {})) xhr.setRequestHeader(key, String(value));
       xhr.upload.onprogress = event => { if (!signal?.aborted) progress(event.loaded, event.lengthComputable ? event.total : (init.body as Blob).size); };
       xhr.onerror = () => { cleanup(); reject(new TypeError("Upload connection failed")); };
-      xhr.onabort = () => { cleanup(); reject(agentAbortError()); };
+      xhr.onabort = () => { cleanup(); reject(abortError()); };
       xhr.onload = () => {
         cleanup();
         // XHR follows redirects; reject a redirected upload instead of accepting an HTML login page.
@@ -152,7 +152,7 @@ export class AgentHttpClient {
       readKey: share ? timeoutMs + ":" + path : undefined,
     }, async life => {
       const check = () => {
-        if (life.signal.aborted || !current()) { life.abort(); throw agentAbortError(); }
+        if (life.signal.aborted || !current()) { life.abort(); throw abortError(); }
       };
       let dispatched = false;
       try {
@@ -171,7 +171,7 @@ export class AgentHttpClient {
         }
         check();
         if (pending) {
-          const confirmed = await agentAbortable(pending, life.signal);
+          const confirmed = await abortable(pending, life.signal);
           check();
           if (!confirmed) throw new AgentApiError("登录状态已变化，请确认后重试。", "session_changed", 0, { dispatched: false, write });
         }
@@ -190,9 +190,9 @@ export class AgentHttpClient {
             && window.readerWorkspace?.body === body ? window.readerWorkspace :
             method === "GET" && window.readerConversation?.path === path ? window.readerConversation : undefined);
         const fresh = () => share && (path === "/api/agent/workspace" || path.startsWith("/api/agent/sessions"))
-          ? fetchRead(send, life.signal) : agentAbortable(send(), life.signal);
+          ? fetchRead(send, life.signal) : abortable(send(), life.signal);
         const response = preload
-          ? await agentAbortable(workspaceResponse(preload, binding, life.signal, fresh), life.signal)
+          ? await abortable(workspaceResponse(preload, binding, life.signal, fresh), life.signal)
           : await fresh();
         check();
         if (response.status === 204) return undefined as T;
@@ -206,10 +206,10 @@ export class AgentHttpClient {
         }
         if (response.ok && options.responseType === "none") return undefined as T;
         if (response.ok && options.responseType === "blob") {
-          const blob = await agentAbortable(response.blob(), life.signal); check(); return blob as T;
+          const blob = await abortable(response.blob(), life.signal); check(); return blob as T;
         }
         let data: unknown;
-        try { data = await agentAbortable(response.json(), life.signal); }
+        try { data = await abortable(response.json(), life.signal); }
         catch {
           check();
           if (!response.ok) throw parseAgentApiError(response, undefined, { dispatched, write });

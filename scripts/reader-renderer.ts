@@ -12,6 +12,8 @@ export async function readerRenderer(plugins: PluginOption[]) {
       name: "reader-renderer",
       resolveDynamicImport(id, importer) {
         if (importer.endsWith("/reader-pages.ts") || importer.endsWith("/BrowserTopicPages.tsx")) return null;
+        if (importer.endsWith("/ResearchAtlas.tsx") && id === "./ResearchModDetails") return null;
+        if (importer === "\0virtual:mod-loaders" && typeof id === "string" && id.startsWith("virtual:mod-detail/")) return null;
         if (typeof id === "string" && (id.startsWith(".") || id.startsWith("virtual:mod-detail/"))) return "\0browser-only";
       },
       load(id) {

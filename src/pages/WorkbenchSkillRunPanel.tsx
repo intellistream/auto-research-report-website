@@ -1,7 +1,7 @@
+import { abortable } from "../abort";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
-import { agentAbortable } from "./workbench-agent-http";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
   verificationMessages, type StageVerification,
@@ -286,7 +286,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   async function authorizeTransfer(artifact: SkillArtifact, signal: AbortSignal, commit: () => void) {
     const { runId, id } = artifact;
     const epoch = guard.capture();
-    const snapshot = await agentAbortable(api.getSkillRun(runId, {
+    const snapshot = await abortable(api.getSkillRun(runId, {
       projectId, epoch, signal, onInvalidated: notice => {
         if (epoch.isCurrent() && !signal.aborted) erase(notice);
       },

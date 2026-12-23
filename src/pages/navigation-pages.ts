@@ -1,8 +1,12 @@
+import { createElement } from "react";
+import LoadingSkeleton, { RoutePending } from "../shell/LoadingSkeleton";
 import { lazyReader } from "./lazy-reader";
 import { ArchivePage, Contributors, GroupMods, OverviewPage, TopicDirectoryRoute, WorkloadAnalysis } from "./reader-pages";
 
-export const ResearchQuery = lazyReader(() => import("./ResearchQuery"));
-export const AgentWorkspace = lazyReader(() => import("./WorkbenchAgentWorkspace"));
+export const ResearchQuery = lazyReader(() => import("./ResearchQuery"),
+  createElement(RoutePending, { label: "正在打开研究助手…" }));
+export const AgentWorkspace = lazyReader(() => import("./WorkbenchAgentWorkspace"),
+  createElement(LoadingSkeleton, { layout: "section", label: "正在加载工作台…" }));
 
 const pages = new Map<string, { preload(): void }>([
   ["/", OverviewPage], ["/reports", ArchivePage], ["/topics", TopicDirectoryRoute],
@@ -11,7 +15,7 @@ const pages = new Map<string, { preload(): void }>([
 ]);
 
 export function preloadSection(path: string) {
-  pages.get(path)?.preload();
+  pages.get(path.startsWith("/workloads/") ? "/workloads" : path)?.preload();
   if (path === "/research" && import.meta.env.VITE_WORKBENCH_MODE === "enabled") {
     AgentWorkspace.preload();
   }

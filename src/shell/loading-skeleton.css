@@ -1,5 +1,5 @@
 /* Keep the footer below the fold while a full-page frame is visible. */
-.docx-main:has(> [data-selection-ignore="true"] .skeleton-lines, .route-pending) {
+.docx-main:has(> [data-selection-ignore="true"] .skeleton-lines, .route-pending, [data-workbench-view]:not([hidden]) > .loading-skeleton) {
   min-height: calc(100svh - var(--header-height));
 }
 .loading-skeleton {

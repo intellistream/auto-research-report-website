@@ -6,15 +6,28 @@ import os
 from pathlib import Path
 
 from .agent_storage import recovery
-from .agent_storage.control_schema import _open_control, verify_control_plane_v4
+from .agent_storage.control_schema import (
+    CONTROL_INDEXES,
+    ControlSchemaError,
+    _open_control,
+    _verify,
+)
 from .agent_storage.user_kb_store import PRIVATE_INDEXES, PROJECT_INDEXES, _check_owner
 from .agent_storage.writer_metrics import writer_transaction
 from .archive_contract import ARCHIVE_MIGRATION_PENDING
 from .feedback_store import FEEDBACK_INDEXES
 
+_FEEDBACK = object()
+
 
 def _validate(db, owner):
     if owner is None:
+        try:
+            _verify(db)
+        except ControlSchemaError:
+            raise recovery.OperationError("control_schema_invalid", 4) from None
+        return CONTROL_INDEXES
+    if owner is _FEEDBACK:
         if db.execute("PRAGMA user_version").fetchone() != (8,) or db.execute(
             "PRAGMA journal_mode"
         ).fetchone() != ("delete",):
@@ -38,7 +51,7 @@ def _changes(db, owner):
     try:
         commands = _validate(db, owner).changes(db)
         if (
-            owner is not None
+            isinstance(owner, str)
             and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_research_schema'"
             ).fetchone()
@@ -66,20 +79,20 @@ def prepare(data_dir: Path, *, apply=False):
             )
         ):
             raise recovery.OperationError("recovery_pending", 7)
-        verify_control_plane_v4(data / "workbench.sqlite3")
-        databases = [(owner, path) for owner, path in recovery.databases(data) if owner]
+        databases = recovery.databases(data)
         marker = data / ".quality-feedback-initialized"
         if extra or os.path.lexists(feedback.parent) or os.path.lexists(marker):
             with recovery.directory(feedback.parent):
                 pass
             if not (extra and feedback.is_file() and marker.is_file() and not marker.is_symlink()):
                 raise recovery.OperationError("feedback_schema_invalid", 4)
-            databases.append((None, feedback))
+            databases.append((_FEEDBACK, feedback))
         plans = []
         for owner, path in databases:
             with _open_control(path, readonly=True) as db:
                 commands = _changes(db, owner)
-                _check(db)
+                if owner is not None:  # control verification includes both checks
+                    _check(db)
                 for sql in commands:
                     # Resolve every expression against the original schema,
                     # including owners who have not opened the current UI.
@@ -96,7 +109,8 @@ def prepare(data_dir: Path, *, apply=False):
                             raise recovery.OperationError("schema_changed", 6)
                         for sql in expected:
                             db.execute(sql)
-                        _check(db)
+                        if owner is not None:
+                            _check(db)
                         if _changes(db, owner) or db.total_changes:
                             raise recovery.OperationError("index_verification", 4)
         return dict(

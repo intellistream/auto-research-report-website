@@ -6,6 +6,7 @@ from test_agent_v4_storage_and_kb import ADMIN, OWNER
 
 from research_workbench import prepare_indexes
 from research_workbench.agent_storage import recovery
+from research_workbench.agent_storage.control_schema import CONTROL_INDEXES, verify_control_plane_v4
 from research_workbench.agent_storage.user_kb_store import PRIVATE_INDEXES, PROJECT_INDEXES
 from research_workbench.feedback_store import FeedbackStore
 from research_workbench.runtime import InstanceLock
@@ -45,11 +46,18 @@ def test_fenced_upgrade_preserves_content_and_feedback_authority(control, privat
     feedback = FeedbackStore(data)
     with feedback.transaction(write=True) as db:
         db.execute("DROP INDEX reaction_authors")
+    with control.transaction() as db:
+        for index in CONTROL_INDEXES.current:
+            db.execute(f"DROP INDEX {index}")
     owner_before = _snapshot(path)
     journal = feedback.journal.read_bytes()
     plan = prepare_indexes.prepare(data)
     assert plan == dict(
-        databases=2, changed=0, pending=2, creates=4 + len(PROJECT_INDEXES.current), drops=1
+        databases=3,
+        changed=0,
+        pending=3,
+        creates=4 + len(PROJECT_INDEXES.current) + len(CONTROL_INDEXES.current),
+        drops=1,
     )
     assert _snapshot(path) == owner_before
     with InstanceLock(data), pytest.raises(recovery.OperationError) as failure:
@@ -60,7 +68,10 @@ def test_fenced_upgrade_preserves_content_and_feedback_authority(control, privat
         prepare_indexes.prepare(data, apply=True)
     assert failure.value.exit_code == 6
     assert _snapshot(path) == owner_before
-    assert prepare_indexes.prepare(data, apply=True) == {**plan, "pending": 0, "changed": 2}
+    assert prepare_indexes.prepare(data, apply=True) == {**plan, "pending": 0, "changed": 3}
+    verify_control_plane_v4(control.database_path)
+    with control.connection() as db:
+        assert not CONTROL_INDEXES.changes(db)
     indexes, metadata, records = _snapshot(path)
     assert "custom_session_index" in indexes and "notes_export_sequence" not in indexes
     assert set(PRIVATE_INDEXES.current) | set(PROJECT_INDEXES.current) <= indexes
@@ -74,11 +85,15 @@ def test_fenced_upgrade_preserves_content_and_feedback_authority(control, privat
         assert db.total_changes == 0
 
 
-@pytest.mark.parametrize("damage", ["identity", "collision", "restore", "missing"])
+@pytest.mark.parametrize("damage", ["identity", "collision", "restore", "missing", "control"])
 def test_preflight_all_stores_before_changing_any(control, private, damage):
     data = private.data_dir
     paths = sorted((_old_store(private, OWNER), _old_store(private, ADMIN)))
-    if damage == "restore":
+    if damage == "control":
+        with control.transaction() as db:
+            db.execute("DROP INDEX wb_calls_by_turn")
+            db.execute("CREATE INDEX wb_calls_by_turn ON wb_agent_calls(call_id)")
+    elif damage == "restore":
         (data / "restore-pending.json").touch()
     elif damage == "missing":
         (data / ".quality-feedback-initialized").touch()

@@ -204,7 +204,8 @@ any other writers, then verify the backup and the rollback release.
 "$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA"
 ```
 
-The first call reports counts only. Inspect the plan and disk headroom for
+The first call reports counts across the control plane, private stores and
+the optional feedback database. Inspect the plan and disk headroom for
 index construction and SQLite journals. The final call must show zero pending
 databases. Keep all three receipts. The command holds the normal offline
 locks, checks ownership, requires the feedback journal mode and verifies
@@ -249,6 +250,13 @@ publication with an empty environment and a separate descriptor for untrusted
 public JSON. User data, model calls and server code never enter rendered HTML.
 Absence of the binary permits client rendering for development. A failing
 installed renderer blocks a new publication and keeps the previous snapshot.
+
+The renderer also knows a finite list of public links. An exact MOD profile,
+its comparison tab and the two dedicated topic analysis views can start with
+their own markup. The dependency table stays in the sealed release. Only the
+selected variant goes into its HTML. Unknown, filtered or revision-pinned
+search strings use the generic shell. Keep the CDN cache key query-sensitive
+and continue to exclude requests with a query from the shared edge rule.
 
 Before activation, serve the sealed artifact through the actual backend.
 Check that `/`, `/reports`, `/reports/latest` and `/topics` contain readable

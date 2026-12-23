@@ -1,5 +1,6 @@
 import type { WorkspaceProject } from "./workbench-workspace-client";
-import { abortable, abortError, fetchRead, RequestGroup } from "./workbench-requests";
+import { abortable, abortError } from "../abort";
+import { fetchRead, RequestGroup } from "./workbench-requests";
 import { isResearchStage, type ResearchStage } from "./workbench-job-stages";
 import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
 

@@ -4,7 +4,6 @@ import { compileCommands } from "./src/features/reader/command-builder";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getTopicDirectoryStats } from "./src/pages/topic-directory-stats";
@@ -20,27 +19,8 @@ import Ajv from "ajv";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
 
-// Vite 6.4.6 marks a CSS URL as seen before its <link> loads. A second
-// dynamic import must await that same request, including pending/failed ones.
-// Keep Vite's URL resolution, link creation and preload error handling intact.
-const sharedCssPreload: Plugin = {
-  name: "shared-css-preload",
-  apply: "build",
-  transform(code, id) {
-    if (id !== "\0vite/preload-helper.js") return;
-    const lookup = "if (dep in seen) return;";
-    const css = /if \(isCss\) \{\s*return new Promise\(/;
-    if (!code.includes(lookup) || !css.test(code)) {
-      this.error("Vite preload helper changed. Recheck shared CSS loading and run the topic recovery tests.");
-    }
-    // The workbench serves the current page's exact styles inline. Subsequent
-    // dynamic imports must reuse them as they would a loaded stylesheet.
-    return code
-      .replace(lookup, `if (dep in seen) return seen[dep];
-        if (dep.endsWith(".css") && document.querySelector('style[data-site-href="' + dep + '"]')) return;`)
-      .replace(css, "if (isCss) { return seen[dep] = new Promise(");
-  },
-};
+import { runtimeChunks } from "./scripts/reader-runtime";
+import { readerImports } from "./scripts/reader-imports";
 
 const validatorId = "virtual:group-research-validator";
 // Compile on the build/dev server; browsers execute only the generated validator.
@@ -125,7 +105,6 @@ const aclGraphSummary = {
 const spotlightId = "virtual:topic-spotlight";
 const topicDirectoryStatsId = "virtual:topic-directory-stats";
 const topicDirectoryIndexId = "virtual:topic-directory-index";
-const topicIndexBatchId = "virtual:topic-index-batch";
 function topicDirectoryData(build: boolean): Plugin {
   let root = process.cwd();
   let source: string | undefined;
@@ -134,13 +113,12 @@ function topicDirectoryData(build: boolean): Plugin {
     configResolved(config) { root = config.root; },
     buildStart() { source = undefined; },
     resolveId(id) {
-      if ([topicDirectoryStatsId, topicDirectoryIndexId, topicIndexBatchId, spotlightId].includes(id)) return "\0" + id;
+      if ([topicDirectoryStatsId, topicDirectoryIndexId, spotlightId].includes(id)) return "\0" + id;
     },
     load(id) {
       if (id === "\0" + topicDirectoryStatsId) return `export default ${JSON.stringify(getTopicDirectoryStats())};`;
       const spotlight = id === "\0" + spotlightId;
-      const shards = id === "\0" + topicIndexBatchId;
-      if (!spotlight && !shards && id !== "\0" + topicDirectoryIndexId) return;
+      if (!spotlight && id !== "\0" + topicDirectoryIndexId) return;
       if (!build && !spotlight) return "export default undefined;";
       const path = resolve(root, "public/word-reports/topics.json");
       this.addWatchFile(path);
@@ -148,22 +126,6 @@ function topicDirectoryData(build: boolean): Plugin {
       const raw = build ? (source ??= readFileSync(path, "utf8")) : readFileSync(path, "utf8");
       const full: TopicIndex = JSON.parse(raw);
       const index = projectTopicDirectoryIndex(full);
-      if (shards) {
-        // sync_live_reports.py uses the same batch key for independently published reports.
-        const batch = createHash("sha256").update(raw).digest("hex");
-        const seen = new Set<string>();
-        for (const topic of full.topics) {
-          if (typeof topic.id !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(topic.id) || seen.has(topic.id)) {
-            this.error("Invalid or duplicate topic ID: " + topic.id);
-          }
-          seen.add(topic.id);
-          this.emitFile({
-            type: "asset", fileName: `word-reports/topic-index/${batch}/${topic.id}.json`,
-            source: JSON.stringify({ schemaVersion: full.schemaVersion, topics: [topic] }),
-          });
-        }
-        return `export default ${JSON.stringify(batch)};`;
-      }
       if (spotlight) {
         const { acl, specDec } = getTopicDirectoryStats();
         const leads = index.topics.find(topic => topic.id === "speculative-decoding")?.entryCount;
@@ -210,9 +172,12 @@ export default defineConfig(({ mode, command, isPreview }) => {
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
     plugins: [react(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
       ? () => readerRenderer([react(), commandData, modModules, aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules()])
-      : undefined), modModules, workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+      : undefined), modModules, workloadModules(), readerImports, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {
-      input: { workbench: "index.html", workloads: "workloads/index.html" },
+      input: {
+        workbench: "index.html", workloads: "workloads/index.html",
+        ...(env.VITE_WORKBENCH_MODE === "enabled" ? { workloadStart: "src/features/workloads/start.ts" } : {}),
+      },
       onwarn(warning, warn) {
         // A cycle between output chunks can evaluate a derived class before
         // its base, even when the source modules have no circular imports.
@@ -223,14 +188,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
       },
       output: {
         onlyExplicitManualChunks: true,
-        manualChunks(id) {
-          if (id.includes("/lucide-react/dist/esm/")) return "icons";
-          // The account contracts, codecs and clients are used together.
-          // Leave the retention model independent for the archive.
-          if (/\/src\/pages\/workbench-(?:agent-(?:api|contracts|http|paragraphs|skills)|workspace-client|local-files-(?:api|types)|notes-api|selection-prompts)\.ts$/.test(id)) {
-            return "workspace-client";
-          }
-        },
+        manualChunks: runtimeChunks(),
       },
     } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },

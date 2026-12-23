@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { abortable } from "../../abort";
 import type { Catalog } from "../../pages/report-preview-data";
 import type { Stage } from "../../pages/InferenceMap";
 import type { DirectoryIndex } from "../../pages/topic-directory-model";
@@ -108,17 +109,22 @@ function onFocus() {
 export function revalidateReader(force = false) {
   const previous = current?.seed;
   if (!previous?.server || (!force && Date.now() - last < 60_000)) return;
-  return checking ??= fetch("/api/reader/snapshot", {
-    headers: { "If-None-Match": '"' + previous.key + '"' }, credentials: "omit", signal: AbortSignal.timeout(8000),
+  if (checking) return checking;
+  const signal = AbortSignal.timeout(8000);
+  const refresh = fetch("/api/reader/snapshot", {
+    headers: { "If-None-Match": '"' + previous.key + '"' }, credentials: "omit", signal,
   }).then(async response => {
     if (response.ok) {
       const data = decodeSeed(await response.json());
+      signal.throwIfAborted();
       if (data.seed.key !== current?.seed.key) {
         current = data;
         listeners.forEach(callback => callback());
       }
     }
-    if (response.ok || response.status === 304) last = Date.now();
-  }).catch(() => { /* A transient refresh failure preserves this verified snapshot. */ })
+    if (!signal.aborted && (response.ok || response.status === 304)) last = Date.now();
+  });
+  return checking = abortable(refresh, signal)
+    .catch(() => { /* A transient refresh failure preserves this verified snapshot. */ })
     .finally(() => { checking = undefined; });
 }

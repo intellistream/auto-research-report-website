@@ -2,7 +2,9 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useInteractive } from "../shell/useInteractive";
-import { activeSection, pools, sections, workspacePath as path, workspaceRoute } from "../features/workloads/navigation";
+import { usesPaths } from "../features/reader/links";
+import { activeSection, pools, sections, workspacePath as path } from "../features/workloads/navigation";
+import { researchRoute, workspaceRoute } from "../features/workloads/route";
 import { Directory } from "../features/workloads/Directory";
 import { Overview, Scene } from "../features/workloads/Overview";
 import { Recipe, Traffic } from "../features/workloads/Tools";
@@ -11,7 +13,7 @@ import "../features/workloads/workspace.css";
 
 export default function WorkloadAnalysis() {
   const location = useLocation();
-  const route = workspaceRoute(location.pathname);
+  const route = workspaceRoute(location.pathname, usesPaths());
   const [key, arg] = route.split("/");
   const selected = activeSection(key);
   const current = sections.find(s => s.key === selected)!;
@@ -40,7 +42,7 @@ export default function WorkloadAnalysis() {
     return <>
       {(key === "growth" || key === "runs") && <div className="wk-title"><h1>{current.title}</h1></div>}
       {key === "profiles" && pools.includes(arg) && <Link className="wk-secondary wk-quick" to={path("recipe/" + arg)}>构造负载</Link>}
-      <ResearchView route={arg === "explore" ? key : route} load={load} />
+      <ResearchView route={researchRoute(route)} load={load} />
     </>;
   }
   return <div className={"wk-workspace" + (folded ? " is-folded" : "")}>

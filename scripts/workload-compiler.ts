@@ -93,11 +93,22 @@ export function parseProgram(source: string) {
 
   function renderer(name: string) {
     const essential = ["core", "ui", "guideText", "research", "router", "navAtlas"];
-    const include = new Set([...essential, ...(name === "growth"
-      ? ["topicHistory", "frontierLimits", "frontier", "evolution", "engine", "workloads", "workloadMethod", "instanceFinder"]
-      : ["experiment", "recipe", "workloadPlots"])]);
-    const selected = name === "growth" || name === "tools"
-      ? modules.filter(item => item.names.some(key => include.has(key))) : modules;
+    const tools = ["experiment", "recipe", "workloadPlots"];
+    const growth = ["topicHistory", "frontierLimits", "frontier", "evolution", "engine",
+      "workloads", "workloadMethod", "instanceFinder"];
+    // Atlas panels route to the legacy lab through links. Do not install the
+    // full lab, its document listeners or its importers in these readers.
+    const atlas = [...tools, "engine", "workloads", "instanceFinder", "expertPairs",
+      "hybridPairs", "focusRestoredPair", "factorGuide", "factorViews", "directionIndex",
+      "figures", "datasetCharts", "directPackage", "factorExplorer", "factorObservations",
+      "kvStudy", "lengthPair", "modEffects", "modRoutes", "atlasLibrary", "publicLimits",
+      "screen", "serviceStudies", "sessionObs", "topicHistory", "topics"];
+    const include = new Set([...essential, ...(name === "growth" ? growth : name === "atlas" ? atlas : tools)]);
+    const selected = name === "legacy" ? modules : modules.filter(item => item.names.some(key => include.has(key)));
+    if (name !== "legacy") {
+      const available = new Set(selected.flatMap(part => part.names));
+      if ([...include].some(key => !available.has(key))) return incompatible();
+    }
     const imports = selected.map((part, i) => 'import install' + i + ' from "virtual:workload-part/' + part.names[0] + '";');
     const install = selected.slice(1).map((_, i) => 'install' + (i + 1) + '(window, document, Studio);');
     const start = name === "legacy" ? steps.map(step => step.getText()).join("\n") :

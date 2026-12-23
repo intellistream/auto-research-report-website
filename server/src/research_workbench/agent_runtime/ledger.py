@@ -26,6 +26,7 @@ from ..agent_storage.control_schema import (
     TurnAdmissionLimit,
 )
 from ..agent_storage.optional_work import lock_scope
+from ..agent_storage.queries import UNSETTLED, active_execution_count
 from .session_creation import SessionScope
 from .sse import (
     ERROR_STATUS,
@@ -606,7 +607,7 @@ class AgentLedgerManager:
             turns = [
                 row[0]
                 for row in db.execute(
-                    "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",
+                    f"SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND {UNSETTLED}",
                     (owner,),
                 )
                 if row[0] in cancelled
@@ -1594,10 +1595,7 @@ class AgentLedgerManager:
             meta = db.execute(
                 "SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
             ).fetchone()
-            active_executions = db.execute(
-                "SELECT COUNT(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-                (owner,),
-            ).fetchone()[0]
+            active_executions = active_execution_count(db, owner)
             streams = db.execute(
                 "SELECT COUNT(*) FROM wb_agent_stream_leases WHERE owner_user_id=? AND lease_until>?",
                 (owner, now),
