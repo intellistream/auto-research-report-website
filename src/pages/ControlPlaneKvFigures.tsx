@@ -18,10 +18,10 @@ export function KvResidenceFigure() {
       {layers.map((label,i)=>{
         const y=device.includes(i)?18:88;
         return <g key={label} transform={`translate(${145+i*143} ${y})`}>
-          <rect width="130" height="48" rx="7" fill={i<2?"#9ae8bf":"#89c9ee"}/>
-          <text x="65" y="30" textAnchor="middle" style={{fill:"#12392e"}}>{label} · {cost} 块</text></g>;
+          <rect width="130" height="48" rx="7" fill={i<2?"var(--cp-block)":"var(--cp-peer)"}/>
+          <text x="65" y="30" textAnchor="middle">{label} · {cost} 块</text></g>;
       })}
-      <path d="M18 77H725" stroke="#487266"/>
+      <path d="M18 77H725" stroke="var(--border-strong)"/>
       <text x="18" y="169" className="cp-feedback-text">驻留需求 {demand} / 固定预算 9 块</text>
       <text x="327" y="169">{stage===1?"超出 3 块 · 旧计划无法继续":stage===2?"空出 3 块 · 可预取一层":"旧计划可行"}</text>
     </svg></ControlPlaneDiagram>

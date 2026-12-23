@@ -117,7 +117,7 @@
 .acl-guide .acl-phase-result { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); align-items: center; gap: 1.5rem; }
 .acl-guide .acl-phase-copy { display: grid; gap: 0.6rem; }
 .acl-guide .acl-phase-copy > p { font-size: 0.875rem; }
-.acl-guide .acl-bottleneck { justify-self: start; padding: 0.2rem 0.55rem; border: 1px solid var(--border-accent); border-radius: var(--radius-pill); background: var(--tag-method-bg); color: var(--tag-method-ink); font-size: 0.7rem; font-weight: 650; }
+.acl-guide .acl-bottleneck { justify-self: start; padding: 0.2rem 0.55rem; border: 1px solid var(--border-accent); border-radius: var(--radius-pill); background: var(--brand-soft); color: var(--brand-primary); font-size: 0.7rem; font-weight: 650; }
 .acl-guide .acl-bottleneck-warn { border-color: var(--status-warn-border); background: var(--status-warn-bg); color: var(--status-warn-ink); }
 .acl-guide .acl-phase-takeaway { padding-top: 0.6rem; border-top: 1px solid var(--border-subtle); }
 .acl-guide .acl-phase-takeaway strong { color: var(--ink-primary); }
@@ -135,7 +135,7 @@
 .acl-guide .acl-time-block > small { font: inherit; }
 .acl-guide .acl-host-track .acl-time-block { position: relative; }
 .acl-guide .acl-host-track .acl-time-block::after { position: absolute; top: 100%; right: -1px; height: 0.75rem; border-right: 1px dashed var(--border-accent); content: ""; }
-.acl-guide .acl-device-track .acl-time-block { border-color: var(--border-accent); background: var(--tag-method-bg); color: var(--tag-method-ink); font-weight: 700; }
+.acl-guide .acl-device-track .acl-time-block { border-color: var(--border-accent); background: var(--brand-soft); color: var(--brand-primary); font-weight: 700; }
 .acl-guide .acl-device-track .acl-time-wait { border: 1px dashed var(--status-warn-border); color: var(--status-warn-ink); background: repeating-linear-gradient(135deg, var(--status-warn-bg) 0 4px, color-mix(in srgb, var(--status-warn-ink) 14%, var(--status-warn-bg)) 4px 7px); font-weight: 500; }
 .acl-guide .acl-lane-legend,
 .acl-guide .acl-savings-bars > figcaption { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.8rem; color: var(--ink-secondary); font-size: 0.7rem; }
@@ -197,7 +197,6 @@
 .acl-guide .acl-guide-overview .acl-time-track { background-image: repeating-linear-gradient(to right, color-mix(in srgb, currentColor 12%, transparent) 0 1px, transparent 1px calc(100% / 24)); }
 .acl-guide .acl-guide-overview .acl-host-track .acl-time-block { border-color: color-mix(in srgb, currentColor 40%, transparent); background: color-mix(in srgb, currentColor 9%, transparent); color: inherit; }
 .acl-guide .acl-guide-overview .acl-host-track .acl-time-block::after { border-color: color-mix(in srgb, currentColor 55%, transparent); }
-.acl-guide .acl-guide-overview .acl-device-track .acl-time-block:not(.acl-time-wait) { background: var(--brand-soft); color: var(--tag-method-ink); }
 .acl-guide .acl-execution-caption { margin-top: 0.8rem; font-size: 0.73rem; opacity: 0.9; }
 .acl-guide .acl-experiment-takeaway { padding: 1rem 1.1rem; border-left: 3px solid var(--border-accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: color-mix(in srgb, currentColor 7%, transparent); }
 .acl-guide .acl-experiment-takeaway > strong { display: block; font-size: 0.95rem; }

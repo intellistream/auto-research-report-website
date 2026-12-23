@@ -255,7 +255,12 @@ try {
             const root = document.getElementById("main-content");
             const reader = Array.from(root?.querySelectorAll("[data-public-reader-kind]") ?? [])
               .find(node => node.getAttribute("data-public-reader-kind") === kind && node.getAttribute("data-public-reader-id") === id);
-            return reader?.getAttribute("data-public-reader-version") === version;
+            if (reader?.getAttribute("data-public-reader-version") !== version) return false;
+            // The report body can mount before its downloads and older revisions finish loading.
+            const history = kind === "topic" && root.querySelector("#survey-evolution .survey-version-history");
+            if (!history) return true;
+            return history.querySelector(".survey-version-record code")?.textContent === version &&
+              !history.querySelector('[role="status"]');
           }, { kind, id, version }, { timeout: 12000 }).catch(() => {
             throw Error("Historical public source is unavailable or has the wrong version: " + key);
           });

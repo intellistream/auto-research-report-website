@@ -55,6 +55,12 @@ function Topics() {
 function HistoricalReader() {
   const [params, setParams] = useSearchParams();
   const content = history.versions[params.get("version")] ?? history.current;
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  useEffect(() => {
+    // The previous revision can finish verification after the browser goes idle.
+    const timer = setTimeout(() => setHistoryLoaded(true), 900);
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => { if (content.redirect) setParams({}, { replace: true }); }, [content, setParams]);
   const paragraphs = [content.text, content.second];
   if (content.reversed) paragraphs.reverse();
@@ -62,6 +68,10 @@ function HistoricalReader() {
     data-public-reader-id="pinned-acceptance" data-public-reader-version={content.version}>
     <h1>固定报告{params.has("edition") ? " · 独立旧版" : ""}</h1>
     <h2>{content.context}</h2>{paragraphs.map((text, i) => <p key={i}>{text}</p>)}
+    {content.version && <section id="survey-evolution"><div className="survey-version-history">
+      <div className="survey-version-record"><code>{content.version}</code></div>
+      {historyLoaded ? <p>前序冻结稿</p> : <div role="status" aria-busy="true" />}
+    </div></section>}
     <svg className="history-figure" role="img" aria-label="固定版本图形" viewBox="0 0 120 80">
       <rect x="0" y="0" width={content.shape === "square" ? 120 : 60} height="80"/>
     </svg>
@@ -261,6 +271,7 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     })));
     const document = async version => JSON.parse(await readFile(join(dir, "public/feedback-pages/documents", version + ".json"), "utf8"));
     const firstHistory = await document(firstIndex[pinnedRoute]);
+    assert.ok(firstHistory.blocks.some(block => block.text === "前序冻结稿"));
     const originalMedia = firstHistory.blocks.find(block => block.media).media;
     const originalMediaBytes = await readFile(join(dir, "public/feedback-pages/media", originalMedia + ".png"));
     assert.notEqual(firstIndex[pinnedRoute], firstIndex[editionRoute], "edition is an independent historical URL");
