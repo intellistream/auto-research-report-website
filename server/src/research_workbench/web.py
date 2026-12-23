@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response, StreamingResponse
 
 from .blocking import drain_thread
+from .http_ranges import byte_range
 from .reader_delivery import PRIVATE, ROUTE, ReaderTemplate
 from .report_release import (
     CHUNK_SIZE,
@@ -143,22 +144,6 @@ def _not_modified(values, etag):
             if match[1] == etag:
                 return True
     return False
-
-
-def _byte_range(value, size):
-    """None means ignore unsupported/malformed ranges; False means unsatisfiable."""
-    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value.strip())
-    if not match or not any(match.groups()):
-        return None
-    left, right = match.groups()
-    if len(left) > 20 or len(right) > 20:
-        return False
-    if not left:
-        suffix = int(right)
-        return (max(0, size - suffix), size - 1) if size and suffix else False
-    start = int(left)
-    end = min(int(right), size - 1) if right else size - 1
-    return (start, end) if start < size and start <= end else False
 
 
 class WorkbenchStaticFiles:
@@ -408,7 +393,7 @@ class WorkbenchStaticFiles:
                 ranges = _header_values(scope, b"range")
                 if_range = _header_values(scope, b"if-range")
                 if len(ranges) == 1 and (not if_range or if_range == [etag]):
-                    selected_range = _byte_range(ranges[0], size)
+                    selected_range = byte_range(ranges[0], size)
                     if selected_range is False:
                         status = 416
                         headers["Content-Range"] = f"bytes */{size}"

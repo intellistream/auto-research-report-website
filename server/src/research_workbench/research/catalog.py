@@ -236,7 +236,9 @@ class CatalogStoreMixin:
             raise ResearchError("artifact_unavailable", "报告文件暂不可用。", 503)
         return actor, row
 
-    def open_artifact(self, user, report_id, fmt, *, study_id=None, admin=False, head=False):
+    def open_artifact(
+        self, user, report_id, fmt, *, study_id=None, admin=False, head=False, select=None
+    ):
         if fmt not in {"html", "json", "pdf"}:
             raise missing()
         # Keep the authorization transaction short; hash/read only this selected file outside it.
@@ -257,14 +259,23 @@ class CatalogStoreMixin:
                 dict(bytes=item["byte_length"], sha256=item["sha256"]),
                 report_id=report_id,
                 fmt=fmt,
+                window=select(item) if select else None,
                 verify=not head,
                 strict=self.config.strict_artifact_verification,
             )
-        except (ArtifactFileError, OSError):
+        except (ArtifactFileError, OSError) as exc:
+            # Transient I/O failures must not permanently hide a healthy artifact.
+            if not isinstance(exc, ArtifactFileError) or exc.code not in {
+                "artifact_missing",
+                "artifact_integrity_failed",
+                "artifact_reference_invalid",
+            }:
+                raise ResearchError("artifact_unavailable", "报告文件暂不可用。", 503) from None
             with self._connection(write=True) as conn:
                 conn.execute(
-                    "UPDATE wb_research_artifacts SET state='unavailable' WHERE report_id=? AND format=? AND state='ready'",
-                    (report_id, fmt),
+                    "UPDATE wb_research_artifacts SET state='unavailable' WHERE report_id=? AND format=? AND state='ready' "
+                    "AND storage_key=? AND sha256=?",
+                    (report_id, fmt, item["storage_key"], item["sha256"]),
                 )
                 conn.execute(
                     "UPDATE wb_research_reports SET content_state='unavailable' WHERE report_id=? AND delete_requested_at IS NULL "
