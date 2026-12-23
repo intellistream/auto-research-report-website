@@ -6,7 +6,7 @@ import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArgumen
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
   AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
-  type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType,
+  type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType, type CreateAgentTurnInput,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
   type AgentThinkingStatus, type AgentToolName, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
@@ -29,6 +29,15 @@ export function researchReportAvailability(card: ResearchCard) {
   return { phase, archived, deleted, complete, readableId };
 }
 export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
+// A first request has no server session yet. Keep its immutable replay data
+// with the exact private draft that owns it, including while parked.
+export interface PendingFirstTurn {
+  input: CreateAgentTurnInput;
+  projectId: string | null;
+  idempotencyKey: string;
+  requestFingerprint: string;
+  failure: AgentFailureRecord;
+}
 export interface AgentFailureRecord {
   key: string; inspected?: boolean; authoritativeUnavailable?: boolean;
   category: AgentFailureCategory; code: string; message: string; retryable: boolean;
@@ -63,6 +72,20 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
     traceId: failure.traceId, retryAfterSeconds: failure.retryAfterSeconds,
     canResendDraft: category === "not_sent" };
 }
+
+// Only an authoritative refusal can release an uncertain write. An overloaded
+// intermediary may reject a retry before it reaches the original receipt.
+export function replayFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
+  const failure = { ...original, ...agentFailure(error), key: original.key };
+  const conflict = error instanceof AgentApiError && (error.status === 409
+    || ["idempotency_conflict", "stream_conflict"].includes(error.code));
+  if (error instanceof AgentApiError && !conflict && failure.category !== "status_unknown"
+    && ([400, 403, 404, 410, 413, 422].includes(error.status)
+      || (error.status === 429 && error.code === "quota_exceeded"))) return failure;
+  return { ...failure, category: "status_unknown", canResendDraft: false, inspected: false, retryable: false,
+    message: conflict ? "原请求仍在确认中，请稍后再次核实。" : failure.message };
+}
+
 export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null; }
 export function normalizeResearchQuery(query: string): string { return query.normalize("NFKC").replace(/\s+/gu, " ").trim(); }
 export function validResearchQuery(query: string): boolean {
@@ -134,7 +157,7 @@ export interface AgentWorkspaceState {
   usage: AgentUsageSummary | null; usageError: string;
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
-  composer: { excludedFileIds?: string[]; text: string; selectedSkill: ComposerSkill | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
+  composer: { pendingStart?: PendingFirstTurn; excludedFileIds?: string[]; text: string; selectedSkill: ComposerSkill | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
   composerPage: string;
   quarantinedSessions: ReadonlySet<string>;
   parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
@@ -162,7 +185,7 @@ export function isTurnStreaming(turn: AgentLiveTurn | null): boolean {
   return !!turn && !turn.terminalStatus && ["connecting", "connected", "reconnecting"].includes(turn.streamState);
 }
 export function hasComposerDraft(composer: AgentWorkspaceState["composer"]): boolean {
-  return !!(composer.text || composer.selectedSkill || composer.references.length || composer.excludedFileIds?.length);
+  return !!(composer.pendingStart || composer.text || composer.selectedSkill || composer.references.length || composer.excludedFileIds?.length);
 }
 export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
@@ -208,7 +231,8 @@ export function collectComposerDrafts(state: AgentWorkspaceState) {
 
 function restoreDraft(drafts: AgentWorkspaceState["parkedDrafts"], projectId: string | null, page: string, hidden: boolean) {
   const draft = hidden ? undefined : drafts.find(item => item.projectId === projectId && item.page === page);
-  return { composer: draft?.composer ?? { text: "", references: [], selectedSkill: null },
+  const composer: AgentWorkspaceState["composer"] = draft?.composer ?? { text: "", references: [], selectedSkill: null };
+  return { composer,
     parkedDrafts: draft ? drafts.filter(item => item !== draft) : drafts };
 }
 
@@ -216,9 +240,10 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
   const { composer, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
     !!sessionId && state.quarantinedSessions.has(sessionId));
+  const pending = composer.pendingStart?.failure;
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     turnDenials: sessionId === state.activeSessionId ? state.turnDenials : new Map(),
-    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
+    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: pending ? { [pending.key]: pending } : {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, parkedDrafts,
     localDraftComposer: undefined,
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,

@@ -1767,9 +1767,15 @@ class ControlPlaneStore:
                 (owner_user_id, idempotency_digest),
             ).fetchone()
             if old:
-                if old["request_digest"] != request_digest or old["session_id"] != session_id:
+                if old["request_digest"] != request_digest or (
+                    session_id is not None and old["session_id"] != session_id
+                ):
                     raise IdempotencyConflictError()
                 return dict(old)
+            # Starting a conversation reserves both identifiers in the same
+            # authoritative receipt. A replay above recovers the original pair.
+            if session_id is None:
+                session_id = str(uuid4())
             day = utc_day_for_timestamp(now)
             wallet = getattr(self, "site_budget", None)
             if wallet is not None:

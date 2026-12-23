@@ -14,22 +14,27 @@ async function login(page, name) {
   await composer(page).waitFor();
 }
 
-async function recoverTurn(page, fixture) {
-  const path = "/api/agent/sessions/" + fixture.sessionId;
+async function recoverTurn(page, question, fixture) {
+  const sessions = "/api/agent/sessions";
+  const path = fixture ? sessions + "/" + fixture.sessionId + "/turns" : "/api/agent/turns";
   const receipts = [];
+  const separate = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === sessions) separate.push(request);
+  });
   // Allow the real commit, then drop its first response before the UI sees it.
-  await page.route(path + "/turns", async route => {
+  await page.route(path, async route => {
     const request = route.request();
     if (request.method() !== "POST") return route.continue();
     const response = await route.fetch();
-    const { turnId } = await response.json();
-    receipts.push({ turnId, key: request.headers()["idempotency-key"] });
+    const result = await response.json();
+    const { turnId, sessionId } = fixture ? result : result.turn;
+    receipts.push({ turnId, sessionId, key: request.headers()["idempotency-key"] });
     if (receipts.length === 1) await route.abort("connectionreset");
     else await route.fulfill({ response });
   });
-  await page.goto("/research?project=" + fixture.studyId + "&session=" + fixture.sessionId);
+  await page.goto(fixture ? "/research?project=" + fixture.studyId + "&session=" + fixture.sessionId : "/research?draft=new");
   const input = composer(page);
-  const question = "中文研究 嵌套证据";
   // The Enter used to commit a Chinese candidate must not send a turn.
   await input.focus();
   const cdp = await page.context().newCDPSession(page);
@@ -44,16 +49,21 @@ async function recoverTurn(page, fixture) {
   const verify = page.getByRole("button", { name: "核实原请求" });
   await verify.waitFor();
   assert.equal(receipts.length, 1);
-  assert(receipts[0].key && receipts[0].turnId);
+  assert(receipts[0].key && receipts[0].turnId && receipts[0].sessionId);
   await verify.click();
   await verify.waitFor({ state: "hidden" });
   await input.waitFor();
   assert.deepEqual(receipts, [receipts[0], receipts[0]]);
-  const detail = await page.request.get(path);
+  assert.equal(separate.length, 0);
+  const { sessionId } = receipts[0];
+  if (fixture) assert.equal(sessionId, fixture.sessionId);
+  await page.waitForURL(url => url.searchParams.get("session") === sessionId);
+  const detail = await page.request.get(sessions + "/" + sessionId);
   assert.equal(detail.status(), 200);
   const { turns, messages } = await detail.json();
   assert.deepEqual(turns.map(turn => turn.turnId), [receipts[0].turnId]);
   assert.deepEqual(messages.filter(message => message.role === "user").map(message => message.body), [question]);
+  return sessionId;
 }
 
 /** Exercise the real session cookie and the production builds with synthetic users. */
@@ -66,8 +76,13 @@ export async function checkSessionHandoff(browser, webDir) {
   try {
     const primary = await context.newPage();
     await login(primary, "owner-a");
-    await recoverTurn(primary, server.fixture);
+    await recoverTurn(primary, "中文研究 嵌套证据", server.fixture);
     const peer = await context.newPage();
+    const identities = await Promise.all([
+      recoverTurn(primary, "第一个标签页 研究问题"),
+      recoverTurn(peer, "第二个标签页 独立提问"),
+    ]);
+    assert.equal(new Set(identities).size, 2);
     await peer.goto("/research");
     const draft = "只留在这个标签页的草稿";
     await composer(peer).fill(draft);

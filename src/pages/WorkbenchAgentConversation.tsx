@@ -29,7 +29,7 @@ export interface WorkbenchAgentConversationProps {
   onLoadTurnSources?: (turnId: string, signal: AbortSignal) => Promise<TurnEvidence>;
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
-  onRetryUncertainTurn: (sessionId: string) => void;
+  onRetryUncertainTurn: (sessionId?: string) => void;
   composerTurnId?: string;
   onRetryTurn?: (turnId: string) => void; onEditTurn?: (turnId: string) => void; onStopTurn?: (turnId: string) => void;
   onPrepareResearch: (draft: LocalResearchDraft, card?: ResearchCard) => void;
@@ -172,9 +172,9 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.failure && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.recoveryBusy} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}
-        onRefresh={() => props.onRefreshFailure(failure)} disabled={props.recoveryBusy}
-        onRetryUncertainTurn={failure.operationKind === "turn" && failure.category === "status_unknown" && failure.sessionId && !failure.inspected && !streaming
-          ? () => props.onRetryUncertainTurn(failure.sessionId!) : undefined}
+        onRefresh={state.composer.pendingStart?.failure === failure ? undefined : () => props.onRefreshFailure(failure)} disabled={props.recoveryBusy}
+        onRetryUncertainTurn={failure.operationKind === "turn" && failure.category === "status_unknown" && (failure.sessionId || state.composer.pendingStart?.failure === failure) && !failure.inspected && !streaming
+          ? () => props.onRetryUncertainTurn(failure.sessionId) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
       {state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
