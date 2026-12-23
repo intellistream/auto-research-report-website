@@ -1097,6 +1097,20 @@
           }
         }
       ]
+    },
+    "2026-12-22": {
+      "current": "f4277ac21f717966f26ed80c59208d5ab119bb7acc00e7a1be3884544ecb4b82",
+      "versions": [
+        {
+          "sha256": "f4277ac21f717966f26ed80c59208d5ab119bb7acc00e7a1be3884544ecb4b82",
+          "path": "2026-12-22/f4277ac21f717966f26ed80c59208d5ab119bb7acc00e7a1be3884544ecb4b82/report.json",
+          "counts": {
+            "upstream": 24,
+            "ascend": 6,
+            "papers": 20
+          }
+        }
+      ]
     }
   }
 }
