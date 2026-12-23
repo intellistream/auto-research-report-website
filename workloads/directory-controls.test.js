@@ -143,3 +143,29 @@ it("locks the arrival plan without locking the user's opt-in", async () => {
     expect(consent.checked).toBe(false);
   } finally {forgetTrace();release();root.remove();}
 });
+
+it("remembers switch-specific ports, keeps diagnostic mode and invalidates a stale command", async ()=>{
+  const {launch}=await import("./launch.js");
+  const root=document.createElement("div");
+  document.body.append(root);
+  const draw=(mod,arm,goal="success:100")=>{
+    root.replaceChildren();
+    launch(root,{steps:[{arm,mod}],recipe:{pool:"A+B",max_new_tokens:1,mix:{options:{B:{max_new_tokens:2}}}}},goal);
+    return root.querySelector("form");
+  };
+  const first=draw("a","on");
+  const port=first.elements.namedItem("port0");
+  port.value="9211";port.dispatchEvent(new Event("input",{bubbles:true}));
+  first.elements.namedItem("prefill").click();
+  expect(draw("a","off").elements.namedItem("port0").value).toBe("8000");
+  expect(draw("b","on").elements.namedItem("port0").value).toBe("8000");
+  const again=draw("a","on","ttft:20");
+  expect(again.elements.namedItem("port0").value).toBe("9211");
+  expect(again.elements.namedItem("prefill").checked).toBe(true);
+  again.elements.namedItem("model").value="test";
+  await again.onsubmit(new Event("submit"));
+  expect(again.querySelector(".launch-result").textContent).toMatch(/所有来源/);
+  again.elements.namedItem("prefill").click();
+  expect(again.querySelector(".launch-result").textContent).toBe("");
+  root.remove();
+});

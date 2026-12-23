@@ -154,6 +154,7 @@ export function traffic(root){
       $("#clear-trace").onclick=clear;
       const blocker=events||layer===2||layer===1?"存在调用关系或网关事件":textReplayBlocker(data);
       let pools=workspace.studioSnapshot.length_pair.sources;
+      previous={text,example,pasted:paste.value===text};
       const hosted=!example&&!blocker&&complete&&location.origin==="https://workbench.sage.org.ai";
       if(hosted){
         // Fetch only site capabilities. No trace or chosen field goes into this request.
@@ -203,7 +204,6 @@ export function traffic(root){
         hint.textContent="要按业务原来的节奏构造，请为每条请求补充同一时钟下的到达时间。";
         out.append(hint);
       }
-      previous={text,example,pasted:paste.value===text};
       out.scrollIntoView({block:"start",behavior:"instant"});
     }catch(e){out.textContent=e.message;out.scrollIntoView({block:"center"});}
   }

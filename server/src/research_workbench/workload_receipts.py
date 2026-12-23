@@ -91,7 +91,18 @@ class Receipt(BaseModel):
         elif self.submitted != self.planned or self.finished != self.planned:
             raise ValueError("Incomplete run")
         if (
-            self.success > self.planned
+            # The producer rounds milliseconds to four decimal places.
+            any(
+                t is not None and t * 1_000_000 > self.elapsed_ns + 51
+                for t in (self.ttft_ms, self.tail_ms, self.tpot_ms)
+            )
+            or (
+                self.ttft_ms is not None
+                and self.tail_ms is not None
+                and self.ttft_ms > self.tail_ms
+            )
+            or (self.output_tokens == self.success and self.tpot_ms is not None)
+            or self.success > self.planned
             or self.correct is not None
             and self.correct > self.success
             or self.mod == "baseline"

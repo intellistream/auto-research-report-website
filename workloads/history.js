@@ -39,6 +39,10 @@ export function checkRecord(r){
   const times=[r.ttft_ms,r.tail_ms,r.tpot_ms];
   ensure(times.every(v=>v===null||Number.isFinite(v)&&v>=0&&v<=1e12));
   ensure(r.success?r.ttft_ms!==null&&r.tail_ms!==null:!r.output_tokens&&times.every(n=>n===null));
+  // Receipts round to four decimal milliseconds. Every duration fits the run.
+  ensure(times.every(v=>v===null||v*1e6<=r.elapsed_ns+51));
+  if(r.success)ensure(r.ttft_ms<=r.tail_ms,"首字 P50 不能超过端到端 P95。");
+  if(r.output_tokens===r.success)ensure(r.tpot_ms===null,"每次仅生成一个 token，不能计算逐 token 延迟。");
   return {...r,version:Math.max(2,r.version),submitted:r.planned,finished:r.planned};
 }
 
@@ -137,7 +141,7 @@ function rowContent(r){
     r.version===3?["有效输入",metric(r.input_tokens)+" token"]:["输出吞吐",r.elapsed_ns?metric(r.output_tokens*1e9/r.elapsed_ns)+" token/s":"未知"],
     r.version===3?["达到输出上限",r.at_limit+" 条"]:["正确率",r.correct==null?"未评分":metric(100*r.correct/r.planned)+"%"]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>'+
-    (r.success<r.planned?'<p>未成功 '+(r.planned-r.success)+' 条。'+(r.success?'延迟仅统计成功请求。':'')+'</p>':'');
+    (r.version===3&&r.success<r.planned?'<p>未获得有效首字 '+(r.planned-r.success)+' 条。延迟仅统计有效观测。</p>':r.success<r.planned?'<p>未成功 '+(r.planned-r.success)+' 条。'+(r.success?'延迟仅统计成功请求。':'')+'</p>':'');
 }
 
 // This list only renders the authenticated server response. A file is never a list row.

@@ -13,7 +13,7 @@ it("rejects invented successes, private fields and ambiguous receipts",()=>{
   expect(()=>checkRecord({...legacy,version:1})).toThrow();
   expect(checkRecord({...legacy,version:1,success:4,output_tokens:4}).finished).toEqual(finished);
   expect(checkRecord({...r,group:"baseline.requests.jsonl"}).submitted).toEqual(submitted);
-  for(const patch of [{finished:3},{submitted:3},{elapsed_ns:0},{correct:4},{success:5},{prompt:"unsafe"},{ttft_ms:null},{arm:"on"},{study:null}]){
+  for(const patch of [{finished:3},{submitted:3},{elapsed_ns:0},{elapsed_ns:1},{ttft_ms:3},{tpot_ms:1},{correct:4},{success:5},{prompt:"unsafe"},{ttft_ms:null},{arm:"on"},{study:null}]){
     expect(()=>checkRecord({...r,...patch})).toThrow();
   }
 });

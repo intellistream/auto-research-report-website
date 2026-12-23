@@ -27,11 +27,13 @@ export function explain(e){
 
 const drafts=new WeakMap();
 export function launch(root, intent, goal, manifest){
-  const draft=drafts.get(root)||{};
+  const draft=drafts.get(root)||{ports:new Map()};
   drafts.set(root,draft);
   const label=s=>s.mod==="baseline"?"推理服务":s.mod+(s.arm==="on"?" 开启":" 关闭");
   const targets=[...new Set(intent.steps.map(label))];
-  const number=(name,title,value,max)=>'<label>'+esc(title)+'<input type="number" name="'+name+'" min="1" step="1" max="'+max+'" required value="'+esc(draft[name]??value)+'"></label>';
+  const portKey=name=>targets[Number(name.slice(4))];
+  const remembered=name=>name.startsWith("port")?draft.ports.get(portKey(name)):draft[name];
+  const number=(name,title,value,max)=>'<label>'+esc(title)+'<input type="number" name="'+name+'" min="1" step="1" max="'+max+'" required value="'+esc(remembered(name)??value)+'"></label>';
   const form=document.createElement("form");
   form.className="web-run";
   form.innerHTML='<h3>在实验服务器运行</h3><p>填写服务器上已经启动的 vLLM 兼容服务。请确认模型分词器与负载一致，支持流式返回 token ID。不要填密钥。</p>'+
@@ -50,9 +52,17 @@ export function launch(root, intent, goal, manifest){
   root.append(form);
   const out=form.querySelector(".launch-result"),button=form.querySelector('[type="submit"]');
   for(const name of ["model","environment"])if(draft[name])form.elements.namedItem(name).value=draft[name];
+  const prefill=form.elements.namedItem("prefill");
+  prefill.checked=draft.prefill===true;
+  form.addEventListener("invalid",e=>{
+    const section=e.target.closest("details");
+    if(section)section.open=true;
+  },true);
   let version=0;
   form.oninput=e=>{
-    if(e.target.name)draft[e.target.name]=e.target.value;
+    const {name,value}=e.target;
+    if(name.startsWith("port"))draft.ports.set(portKey(name),value);
+    else if(name)draft[name]=e.target.type==="checkbox"?e.target.checked:value;
     version++;out.replaceChildren();button.disabled=false;button.textContent="核对负载并生成一条运行命令";
   };
   form.onsubmit=async e=>{
@@ -66,6 +76,11 @@ export function launch(root, intent, goal, manifest){
     for(const k of ["context","parallel","duration","timeout","failures"])data[k]=Number(values.get(k));
     if(!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,191}$/.test(data.model)){out.textContent="请填写服务中的模型 id，不能包含空格。";return;}
     if(data.prefill&&/^(throughput|correct):/.test(goal)){out.textContent="首字诊断请选择延迟或成功率目标。";return;}
+    if(data.prefill&&data.recipe){
+      const invalid=data.recipe.pool.split("+").some(key=>
+        (data.recipe.mix?.options?.[key]?.max_new_tokens??data.recipe.max_new_tokens)!==1);
+      if(invalid){out.textContent="只测首字要求所有来源的输出上限都是 1。请修改各组上限并重新构造，或取消只测首字。";return;}
+    }
     button.disabled=true;out.textContent="网站正在选取材料并逐组回读，尚未发起推理…";
     try{
       const result=await prepare(data,form);
