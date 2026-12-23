@@ -309,12 +309,11 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
             base_url=harness.ORIGIN,
             headers=harness.headers(env),
         ) as client:
-            created = await client.post("/api/agent/sessions", json={"reuseEmpty": True})
+            draft = {"draftId": str(uuid4())}
+            created = await client.post("/api/agent/sessions", json=draft)
             assert created.status_code == 201
             sid = created.json()["sessionId"]
-            assert (
-                await client.post("/api/agent/sessions", json={"reuseEmpty": True})
-            ).status_code == 200
+            assert (await client.post("/api/agent/sessions", json=draft)).status_code == 200
             assert (await client.get("/api/agent/sessions")).status_code == 200
             turn = await client.post(
                 f"/api/agent/sessions/{sid}/turns",

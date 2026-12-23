@@ -14,7 +14,6 @@ import random
 import sqlite3
 import threading
 from contextlib import nullcontext
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep, time
 from uuid import uuid4
@@ -27,6 +26,7 @@ from ..agent_storage.control_schema import (
     TurnAdmissionLimit,
 )
 from ..agent_storage.optional_work import lock_scope
+from .session_creation import SessionScope
 from .sse import (
     ERROR_STATUS,
     AgentRuntimeError,
@@ -39,22 +39,6 @@ from .sse import (
 )
 
 _LEDGER_LOCK = threading.RLock()
-
-
-@dataclass(frozen=True)
-class FirstTurn:
-    study_id: str | None
-    login: str = field(repr=False)
-
-    def require_project(self, control, owner):
-        if (
-            self.study_id is not None
-            and not control.execute(
-                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                (self.study_id, owner),
-            ).fetchone()
-        ):
-            raise fail("not_found")
 
 
 def _writable_session(store, db, session_id):
@@ -208,7 +192,7 @@ class AgentLedgerManager:
         currency="USD",
         body=None,
         report_argument_versions=None,
-        first: FirstTurn | None = None,
+        first: SessionScope | None = None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -228,14 +212,7 @@ class AgentLedgerManager:
         with lock_scope(_LEDGER_LOCK):
             if first:
                 with self.control_store.connection() as control:
-                    self.authorize(
-                        owner_user_id,
-                        authz_version,
-                        write=True,
-                        auth_session_hash=first.login,
-                        db=control,
-                    )
-                    first.require_project(control, owner_user_id)
+                    first.authorize(self, control, owner_user_id, authz_version)
             else:
                 self.authorize(owner_user_id, authz_version, write=True)
                 with self.kb_store.connection(owner_user_id) as db:
@@ -299,14 +276,7 @@ class AgentLedgerManager:
         # checkout under the private checkout.
         with self.control_store.transaction() as control, self.kb_store.transaction(owner) as db:
             if first:
-                self.authorize(
-                    owner,
-                    row["authz_version"],
-                    write=True,
-                    auth_session_hash=first.login,
-                    db=control,
-                )
-                first.require_project(control, owner)
+                first.authorize(self, control, owner, row["authz_version"])
                 if not db.execute(
                     "SELECT 1 FROM agent_sessions WHERE session_id=?", (session,)
                 ).fetchone():
@@ -344,8 +314,7 @@ class AgentLedgerManager:
                 ).fetchone()
             ):
                 raise fail("idempotency_conflict")
-            if not db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
-                self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
+            self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
             message_id = f"{turn}:user"
             if not db.execute(
                 "SELECT 1 FROM agent_messages WHERE message_id=?", (message_id,)

@@ -158,9 +158,9 @@ export interface AgentWorkspaceState {
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { pendingStart?: PendingFirstTurn; excludedFileIds?: string[]; text: string; selectedSkill: ComposerSkill | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
-  composerPage: string;
+  composerPage: string; draftId?: string;
   quarantinedSessions: ReadonlySet<string>;
-  parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
+  parkedDrafts: { projectId: string | null; page: string; draftId?: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; projectId: string | null; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
@@ -222,29 +222,29 @@ export type AgentWorkspaceAction =
 // Use the same coordinates whether a draft is active, parked, or saved on route exit.
 export function collectComposerDrafts(state: AgentWorkspaceState) {
   // A quarantined editor is a placeholder, never a replacement for the hidden draft.
-  if (!hasComposerDraft(state.composer) || (state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId))) return state.parkedDrafts;
+  if ((!state.draftId && !hasComposerDraft(state.composer)) || (state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId))) return state.parkedDrafts;
   const projectId = state.activeProjectId;
   const page = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
   return [...state.parkedDrafts.filter(item => item.projectId !== projectId || item.page !== page),
-    { projectId, page, composer: state.composer }];
+    { projectId, page, draftId: state.draftId, composer: state.composer }];
 }
 
 function restoreDraft(drafts: AgentWorkspaceState["parkedDrafts"], projectId: string | null, page: string, hidden: boolean) {
   const draft = hidden ? undefined : drafts.find(item => item.projectId === projectId && item.page === page);
   const composer: AgentWorkspaceState["composer"] = draft?.composer ?? { text: "", references: [], selectedSkill: null };
-  return { composer,
+  return { composer, draftId: draft?.draftId,
     parkedDrafts: draft ? drafts.filter(item => item !== draft) : drafts };
 }
 
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null, composerPage = "project"): AgentWorkspaceState {
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
-  const { composer, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
+  const { composer, draftId, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
     !!sessionId && state.quarantinedSessions.has(sessionId));
   const pending = composer.pendingStart?.failure;
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     turnDenials: sessionId === state.activeSessionId ? state.turnDenials : new Map(),
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: pending ? { [pending.key]: pending } : {}, localDraftResearchCard: null,
-    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, parkedDrafts,
+    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, draftId, parkedDrafts,
     localDraftComposer: undefined,
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
@@ -623,7 +623,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const active = forget(state.activeProjectId, state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage);
       const quarantinedSessions = new Set(state.quarantinedSessions);
       if ("sessionId" in action) quarantinedSessions.delete(action.sessionId);
-      return { ...state, quarantinedSessions, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
+      return { ...state, quarantinedSessions, ...(active ? { draftId: undefined, composer: { text: "", selectedSkill: null, references: [] },
         localDraftComposer: undefined, localDraftResearchCard: null, pendingFailures: {} } : {}),
         researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) =>
           !forget(source.projectId, `session:${source.sessionId}`))),
