@@ -92,8 +92,11 @@ export function publicResource<T>(
   });
 }
 
-export async function publicJson<T>(url: string, signal: AbortSignal, cache: RequestCache = "default") {
-  const response = await fetch(url, { credentials: "omit", signal, cache });
+export async function publicJson<T>(
+  url: string, signal: AbortSignal, cache: RequestCache = "default",
+  credentials: "omit" | "same-origin" = "omit",
+) {
+  const response = await fetch(url, { credentials, signal, cache });
   if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`);
   return response.json() as Promise<T>;
 }
