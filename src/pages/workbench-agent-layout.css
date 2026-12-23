@@ -176,9 +176,9 @@
 /* A skill is a run mode, not message content: it sits in the composer footer as
    a capsule so it never competes with the draft for width or height. */
 .wb-agent-workspace .wb-agent-composer-tools { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; }
-.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach) { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources) { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
   background: transparent; color: var(--ink-secondary); font-size: 17px; font-weight: 500; line-height: 1; }
-.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach):is(:hover,[aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources):is(:hover,[aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
 .wb-agent-workspace .wb-agent-skill-pill { display: inline-flex; align-items: center; height: 2.25rem; min-width: 0; max-width: 15rem; padding: 0 .25rem 0 .8rem;
   border: 1px solid var(--border-default); border-radius: 999px; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font-size: .8125rem; white-space: nowrap; }
 .wb-agent-workspace .wb-agent-skill-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

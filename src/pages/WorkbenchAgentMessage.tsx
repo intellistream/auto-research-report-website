@@ -1,3 +1,6 @@
+import { useContext } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { SelectionExcerpts, selectionKey } from "./AgentSelectionContext";
 import { WorkbenchAnswerMarkdown, markdownGroups } from "./WorkbenchAnswerMarkdown";
 import { isSafeHttpUrl } from "../shell/safe-http-url";
 import { agentCitationIdentity } from "./workbench-agent-paragraphs";
@@ -13,20 +16,34 @@ function publicReferencePath(reference: StructuredReferenceChip): string | undef
   catch { return; }
 }
 
+function SelectionQuote({ reference }: { reference: StructuredReferenceChip }) {
+  const excerpts = useContext(SelectionExcerpts);
+  const path = publicReferencePath(reference);
+  if (!path) return <span className="wb-message-quote"><span>{reference.label}</span></span>;
+  const day = /^daily:(\d{4}-\d{2}-\d{2})@/.exec(reference.dailyReportId || "")?.[1];
+  const text = excerpts?.get(selectionKey(reference)) || (day ? `日报 · ${day.replaceAll("-", ".")}` : reference.label);
+  // A navigation in the floating reader would discard the conversation and its draft.
+  const action = excerpts ? "在新标签页定位原文" : "定位原文";
+  return <Link className="wb-message-quote" to={path} title={action} aria-label={`${text}，${action}`}
+    target={excerpts ? "_blank" : undefined} rel={excerpts ? "noopener noreferrer" : undefined}>
+    <span>{text}</span><ArrowUpRight size={15} aria-hidden />
+  </Link>;
+}
+
 export function AgentCitations({ citations, onOpenReport, onOpenLocalFile }: { citations: AgentCitation[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void }) {
   return <ul className="wb-agent-citations" aria-label="回答引用">{citations.map((citation: AgentCitation & { jobId?: string }, index) => {
     const id = citation.jobId || citation.reportId, title = citation.title || citation.sourcePath || `来源 ${index + 1}`;
     let publicPath: string | undefined;
     try { if (citation.publicTarget) publicPath = publicSelectionPath(citation.publicTarget); } catch { /* Invalid targets cannot become links. */ }
     return <li key={citation.citationId || citation.resourceId || citation.url || `${id}:${index}`}>
-      {citation.sourceDeleted ? <span>来源已删除</span> : citation.fileId && citation.parseVersion && citation.locationId && onOpenLocalFile ? <button type="button" onClick={() => onOpenLocalFile(citation as LocalFileAnchor)}>{title}</button> : publicPath ? <Link to={publicPath}>{title} · 定位原文</Link> : id && onOpenReport ? <button type="button" onClick={() => onOpenReport(id, citation.sectionId)}>{title}</button>
+      {citation.sourceDeleted ? <span>来源已删除</span> : citation.fileId && citation.parseVersion && citation.locationId && onOpenLocalFile ? <button type="button" onClick={() => onOpenLocalFile(citation as LocalFileAnchor)}>{title}</button> : publicPath ? <Link to={publicPath} title="定位原文" aria-label={`${title} · 定位原文`}>{title}<ArrowUpRight size={14} aria-hidden /></Link> : id && onOpenReport ? <button type="button" onClick={() => onOpenReport(id, citation.sectionId)}>{title}</button>
         : citation.url && isSafeHttpUrl(citation.url) ? <a href={citation.url} rel="noopener noreferrer" target="_blank">{title}</a> : <span>{title}</span>}
     </li>;
   })}</ul>;
 }
 export function AgentReferenceBadges({ references, onOpenReport }: { references: StructuredReferenceChip[]; onOpenReport?: (id: string, sectionId?: string) => void }) {
   return <div className="wb-agent-reference-bar">{references.map(reference => <span key={reference.id} data-ref-id={reference.id} data-kind={reference.kind} className="wb-agent-reference-chip">
-    {publicReferencePath(reference) ? <Link to={publicReferencePath(reference)!}>{reference.label} · 定位原文</Link> : reference.reportId && onOpenReport ? <button type="button" onClick={() => onOpenReport(reference.reportId!, reference.sectionId)}>{reference.label}</button> : <span>{reference.label}</span>}
+    {reference.reportId && onOpenReport ? <button type="button" onClick={() => onOpenReport(reference.reportId!, reference.sectionId)}>{reference.label}</button> : <span>{reference.label}</span>}
   </span>)}</div>;
 }
 type CitationCallbacks = { onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void };
@@ -77,6 +94,9 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
   message: AgentMessage; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void; streaming?: boolean;
 }) {
   const paragraphAnswer = message.role === "assistant" && message.paragraphs !== undefined;
+  const selections = message.references?.filter(ref => ref.kind === "public_selection")
+    .map(reference => <SelectionQuote key={reference.id} reference={reference} />);
+  const attachments = message.references?.filter(ref => ref.kind !== "public_selection");
   return <article className={`wb-agent-message wb-agent-message-${message.role}`} data-message-id={message.messageId} aria-busy={streaming || undefined} aria-label={message.role === "user" ? "你的消息" : "助手消息"}>
     {message.role === "system" && <div className="wb-agent-message-label">系统</div>}
     {message.role === "user" && !message.sourceRedacted && message.requestedSkill &&
@@ -88,9 +108,12 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
       </aside>}
       {paragraphAnswer ?
       <ParagraphAnswer paragraphs={message.paragraphs!} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} /> : <>
-      {message.role === "assistant" ? <WorkbenchAnswerMarkdown text={message.body} />
-        : <div className="wb-agent-message-body" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.body}</div>}
-      {!!message.references?.length && <AgentReferenceBadges references={message.references} onOpenReport={onOpenReport} />}
+      {message.role === "assistant" ? <><WorkbenchAnswerMarkdown text={message.body} />{selections}</>
+        : <div className="wb-agent-message-body">
+          {selections}
+          <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.body}</div>
+        </div>}
+      {!!attachments?.length && <AgentReferenceBadges references={attachments} onOpenReport={onOpenReport} />}
       {message.citationNotice && <p className="wb-agent-meta">{message.citationNotice}</p>}
       {!!message.citations?.length && <AgentCitations citations={message.citations} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
       </>}

@@ -12,7 +12,7 @@ export function WorkbenchMaterialsMenu({ state, session, available, disabled, pr
   disabled: boolean;
   projectSettings: ProjectKnowledgeSettings;
   updateSettings: (patch: Partial<ProjectKnowledgeSettings>) => Promise<void>;
-  setMovingSession: (session: AgentSession | null) => void;
+  setMovingSession?: (session: AgentSession | null) => void;
   dialogs: ReturnType<typeof useWorkbenchFileDialogs>;
 }) {
   const { sourcesOpen, setSourcesOpen, openFiles } = dialogs;
@@ -26,7 +26,7 @@ export function WorkbenchMaterialsMenu({ state, session, available, disabled, pr
     <h3>{state.projects.find(project => project.id === state.activeProjectId)?.name ?? "本项目"}</h3>
     {state.activeProjectId && <button type="button" onClick={() => { setSourcesOpen(false); void openFiles("study"); }}>项目资料</button>}
     <p className="wb-agent-meta">{state.activeProjectId ? "以下设置影响项目中的所有对话" : "未归入项目的对话使用默认资料范围；移入项目后可调整。"}</p>
-      {!state.activeProjectId && (state.sessionDetail ? <button type="button" disabled={disabled || !available || session.member.role === "viewer"}
+      {setMovingSession && !state.activeProjectId && (state.sessionDetail ? <button type="button" disabled={disabled || !available || session.member.role === "viewer"}
         onClick={() => { setSourcesOpen(false); setMovingSession(state.sessionDetail); }}>移入项目</button>
         : <p>请先建立对话，或关闭此窗口并在新建对话菜单中选择项目。</p>)}
       <WorkbenchAgentProjectSettings settings={projectSettings} memberRole={session.member.role} loading={state.settingsLoading} saving={state.settingsSaving} error={state.settingsError} disabled={!state.activeProjectId || !available} onChange={patch => void updateSettings(patch)} /></WorkbenchAgentDialog>;

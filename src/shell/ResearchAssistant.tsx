@@ -8,7 +8,7 @@ import "./research-assistant.css";
 
 const ResearchAssistantPanel = lazy(() => import("./ResearchAssistantPanel"));
 
-function Mascot() {
+export function Mascot() {
   return <span className="research-assistant-mascot">
     <img src={assistantMascot} alt="" decoding="async" draggable={false} />
   </span>;
