@@ -135,13 +135,16 @@ async def context_work(
     content=True,
     cancellable=True,
     stream=False,
+    reader=None,
 ):
-    # One operation per turn; no mutable turn container is shared with the worker.
+    # Each concurrent operation has its own snapshot and SQLite handles.
     slots = service._context_slots
     if stream:
         # A blocked parser or embedding request must not starve lease checks.
         slots = service._slots.stream
     waiting = monotonic()
+    if reader:
+        reader.queued()
     async with slots:
         record("slot_wait_ms", (monotonic() - waiting) * 1000)
         if cancellable:
@@ -194,8 +197,30 @@ async def context_work(
         if stream:
             state.stream_jobs += 1
             state.stream_idle.clear()
+        if reader:
+            reader.scanning()
         try:
-            result = await drain_thread(run, on_cancel=snapshot.thread_cancel_event.set)
+            if reader:
+                # Preserve a late integrity error when the reader's own timer expired.
+                from contextvars import copy_context
+
+                from ..blocking import drain_future
+
+                task = asyncio.get_running_loop().run_in_executor(None, copy_context().run, run)
+                try:
+                    result = await drain_future(task, on_cancel=snapshot.thread_cancel_event.set)
+                except asyncio.CancelledError:
+                    if (
+                        reader.scope.expired()
+                        and asyncio.current_task().cancelling() == 1
+                        and not task.cancelled()
+                    ):
+                        error = task.exception()
+                        if error is not None and not isinstance(error, TimeoutError):
+                            raise error
+                    raise
+            else:
+                result = await drain_thread(run, on_cancel=snapshot.thread_cancel_event.set)
         finally:
             if stream:
                 state.stream_jobs -= 1

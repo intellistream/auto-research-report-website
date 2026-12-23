@@ -166,8 +166,13 @@ def evidence_gap(data, *, has_sources=False):
     }
     scopes = []
     for item in data.get("sources", []):
+        if item.get("partialFailure") or item.get("data", {}).get("truncated"):
+            from .retrieval_round import describe
+
+            scopes.append(describe(item) + "，未取得可引用的依据")
+            continue
         status = states.get(item.get("status"), "未检索")
-        if item.get("partialFailure") and item.get("status") == "completed":
-            status = "仅完成部分检索，未取得可引用的依据"
         scopes.append(item["label"] + status)
+    if data.get("modelPlanningFailed"):
+        scopes.append("扩词未完成")
     return gap + ("；".join(scopes) + "。" if scopes else "")

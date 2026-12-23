@@ -7,6 +7,10 @@ from contextvars import ContextVar
 from time import monotonic
 
 STAGES = (
+    "prepare_ms",
+    "read_ms",
+    "persist_ms",
+    "match_count",
     "tree_snapshot_ms",
     "fts_ms",
     "public_scan_ms",
@@ -16,6 +20,23 @@ STAGES = (
     "backpressure_wait_ms",
     "ipc_ms",
 )
+
+
+def retrieval_sample(source, phase, reason, started, count, prepare, read, write):
+    with suppress(Exception):
+        logging.getLogger(__name__).info(
+            "agent_stage",
+            extra=dict(
+                retrieval_source=source,
+                retrieval_phase=phase,
+                retrieval_reason=reason,
+                retrieval_started=started,
+                match_count=count,
+                prepare_ms=round(prepare, 3),
+                read_ms=round(read, 3),
+                persist_ms=round(write, 3),
+            ),
+        )
 
 
 def stage_sample(key, started, *, fallback_reason=None):

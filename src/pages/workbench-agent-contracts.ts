@@ -146,7 +146,7 @@ export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
 }
 export interface TurnEvidence {
   turnId: string; sessionId: string; status: "ready" | "unavailable" | "not_recorded";
-  hits: RetrievalTraceHit[]; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
+  hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
   sourceDeleted?: boolean;

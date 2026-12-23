@@ -32,6 +32,7 @@ export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport, onOp
         : !result ? <LoadingSkeleton layout="inline" label="正在读取本次依据…" /> : <>
           {result.status === "not_recorded" ? <p>这轮回答没有可恢复的检索记录，不会重新检索替代原记录。</p>
             : result.status === "unavailable" ? <p>本次依据已不可用，来源可能已删除、归档或访问权限已变化。</p>
+            : result.summary ? <p>{result.summary}</p>
             : result.hits.length === 0 ? <p>本轮检索没有命中资料。</p> : <p>本次依据：{result.hits.length} 条</p>}
           {!!result.unavailableCount && result.hits.length > 0 && <p>部分依据已不可用，已隐藏相应片段。</p>}
           {(result.truncated || result.callsTruncated) && <p>记录较长，当前展示部分依据。</p>}

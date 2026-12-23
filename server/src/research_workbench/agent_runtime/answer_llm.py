@@ -14,6 +14,7 @@ import logging
 import socket
 import ssl
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
 from urllib.parse import urlsplit
@@ -819,7 +820,9 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
         if tool in {"research_query", "research_query_draft"}
         else "No matching evidence was found in the enabled sources."
     )
-    if evidence.data.get("status") == "project_required":
+    if evidence.data.get("status") in {"timeout", "skipped", "disabled", "unavailable"}:
+        text = evidence.data["summary"]
+    elif evidence.data.get("status") == "project_required":
         text = evidence.data["message"]
     elif tool == "public_daily_search":
         has_material = any(item["text"].strip() for item in evidence.data.get("results", []))
@@ -835,7 +838,7 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
 
         has_material = False
         lines = [evidence.data["summary"]]
-        lines.extend(evidence.data.get("warnings", []))
+        lines.extend(w for w in evidence.data.get("warnings", []) if w.rstrip("。") not in lines[0])
         for source in evidence.data.get("sources", []):
             if source["status"] == "completed":
                 if source["data"].get("truncated") and source["data"].get("returnedForAnswer") == 0:
@@ -843,6 +846,8 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
                         source["label"]
                         + "：回答预算未纳入匹配内容，请查看结果卡或使用单项检索；不能据此判断没有匹配。"
                     )
+                    continue
+                if source.get("matchCount") == 0 and source["tool"] != "feedback_lookup":
                     continue
                 child = SimpleNamespace(data=source["data"], citations=())
                 material = deterministic_answer(child, source["tool"])
@@ -969,6 +974,7 @@ def build_answer_generator(client, *, allow_fallback=True):
 
     async def generate(*, context, query, evidence, _planning=False):
         from .answer_policy import GROUNDED, evidence_gap
+        from .retrieval_round import PlanningSkipped, planning, retrieval_guard
         from .sse import fail
 
         policy = getattr(context.state, "answer_policy", None)
@@ -1044,6 +1050,18 @@ def build_answer_generator(client, *, allow_fallback=True):
             )
 
             def prepare_call(worker, snapshot, attempt=physical):
+                if _planning and (expansion := planning.get()) is not None:
+                    expansion.preparing = True
+                retrieval_guard(snapshot)
+                if (
+                    attempt is not None
+                    and attempt.sequence > 1
+                    and getattr(snapshot, "answer_tool", None) == "auto_retrieval"
+                ):
+                    from .answer_policy import check_accounting
+                    from .skill_contract import SkillContext
+
+                    check_accounting(SkillContext(worker.skills, snapshot))
                 site_tokens = len(encoded) + 1024 + client.config.max_tokens
                 site_cost = max(client.config.max_cost_nusd, site_tokens * 10_000)
                 if attempt is not None:
@@ -1193,10 +1211,20 @@ def build_answer_generator(client, *, allow_fallback=True):
                     worker.ledger.mark_call_sent_unknown(call_id)
                     authorize_answer_send(worker, snapshot, call_id, answer_input=not _planning)
 
-                await context_work(service, state, admit, call["call_id"], content=False)
+                # Expansion runs beside the three local readers. Serialize only
+                # its grant with this turn's journal writes so they cannot race
+                # the nonblocking SQLite fence. Release before provider I/O.
+                async with state.lock if _planning else nullcontext():
+                    await context_work(service, state, admit, call["call_id"], content=False)
+                retrieval_guard(state)
                 send_admitted = True
-            except AgentRuntimeError as exc:
+            except (AgentRuntimeError, PlanningSkipped) as exc:
                 send_error = exc
+                raise
+            except Exception:
+                # The transport normalizes callback exceptions to not_sent.
+                # A failed host fence must never become optional model failure.
+                send_error = fail("provider_unavailable")
                 raise
 
         stream = client.stream(
@@ -1362,6 +1390,13 @@ def build_answer_generator(client, *, allow_fallback=True):
                     exc.error_kind,
                     "rate_limited" if exc.code == "rate_limited" else "provider_unavailable",
                 )
+                if (
+                    _planning
+                    and code == "provider_unavailable"
+                    and exc.code == "provider_unavailable"
+                    and exc.delivery_state in {"not_sent", "completed"}
+                ):
+                    raise fail("answer_stream_interrupted") from None
                 raise fail(code) from None
         finally:
             try:

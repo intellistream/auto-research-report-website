@@ -47,10 +47,13 @@ def test_invalid_public_items_do_not_abort_valid_answer(files, style, with_file)
     sent = []
 
     def supplier(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        sent.append(data)
+        messages = json.loads(request.content)["messages"]
         assert "INVALID_SOURCE_TEXT" not in request.content.decode()
         assert not any(url in request.content.decode() for url in BAD_LINKS)
+        if "rewrite keywords" in messages[0]["content"]:
+            return full.response('{"queries":["evidence"]}')
+        data = json.loads(messages[-1]["content"])
+        sent.append(data)
         source = next(
             x["sourceId"]
             for x in data["sourceCatalog"]
@@ -82,11 +85,14 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
     sent = []
 
     def supplier(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        messages = json.loads(request.content)["messages"]
+        assert "INVALID_SOURCE_TEXT" not in request.content.decode()
+        assert not any(url in request.content.decode() for url in BAD_LINKS)
+        if "rewrite keywords" in messages[0]["content"]:
+            return full.response('{"queries":["evidence"]}')
+        data = json.loads(messages[-1]["content"])
         sent.append(data)
         assert not data["sourceCatalog"]
-        assert not any(url in request.content.decode() for url in BAD_LINKS)
-        assert "INVALID_SOURCE_TEXT" not in request.content.decode()
         return full.response('{"paragraphs":[{"text":"No usable public evidence.","sources":[]}]}')
 
     client = full.model(files, supplier)

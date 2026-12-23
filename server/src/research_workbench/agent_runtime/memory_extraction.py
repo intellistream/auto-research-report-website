@@ -123,7 +123,10 @@ async def extract(service, state, *, query, answer, evidence, cited):
     if any(ref.startswith("local_file:") for ref in state.source_ids):
         _skip("eligibility", "local_file")
         return ()
-    state.memory_deadline = monotonic() + service.memory_config.timeout_seconds
+    state.memory_deadline = min(
+        monotonic() + service.memory_config.timeout_seconds,
+        getattr(state, "turn_deadline", float("inf")),
+    )
     try:
         with bounded_work(state.memory_deadline):
             return await _extract(
@@ -287,7 +290,10 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 else None
             )
 
+            from .retrieval_round import retrieval_guard
+
             def prepare(worker, snapshot, attempt=physical, *, first=True):
+                retrieval_guard(snapshot)
                 _verify(worker, snapshot)
                 prepared = worker.ledger.prepare_optional_call(
                     snapshot.turn_id,
@@ -314,6 +320,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 return ()
 
             def admit(worker, snapshot, call_id):
+                retrieval_guard(snapshot)
                 authorize_answer_send(worker, snapshot, call_id)
                 worker.ledger.mark_call_sent_unknown(call_id)
 

@@ -30,6 +30,13 @@ it.each(["ready", "unavailable", "not_recorded"] as const)("explains the %s empt
   toggle(true);
   await screen.findByText(status === "ready" ? "本轮检索没有命中资料。" : status === "unavailable" ? /本次依据已不可用/ : /没有可恢复的检索记录/);
 });
+it("restores partial retrieval without reporting an empty search", async () => {
+  const summary = "公开资料检索超时；本人笔记找到 1 条";
+  render(<WorkbenchTurnEvidence turnId="t1" load={vi.fn().mockResolvedValue({ ...result, summary, hits: [] })} />);
+  toggle(true);
+  expect(await screen.findByText(summary)).toBeTruthy();
+  expect(screen.queryByText(/没有命中|已不可用/)).toBeNull();
+});
 it("keeps failures retryable without submitting a new conversation turn", async () => {
   const load = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(result);
   render(<WorkbenchTurnEvidence turnId="t1" load={load} />); toggle(true);

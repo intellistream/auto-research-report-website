@@ -66,6 +66,16 @@ describe("P2.5 retrieval result shapes", () => {
     state = emit(state, "tool.result", { callId: "c", status: "completed", result, sourceArchived: false });
     render(conversation(state)); expect(screen.getByText("检索结果待确认")).toBeTruthy(); expect(screen.queryByText("已检索 0 条资料")).toBeNull();
   });
+  it.each([true, false])("keeps a partial scope distinct from a completed empty search (has results array: %s)", hasArray => {
+    const summary = "本人知识库未执行；公开资料检索超时；本人笔记已关闭，未检索";
+    const result = { summary, sources: [{ status: "skipped" }, { status: "timeout" }, { status: "disabled" }, ...(hasArray ? [{ status: "completed", data: { hits: [] }, partialFailure: true }] : [])] };
+    let state = emit(start(), "tool.called", { callId: "partial", tool: "auto_retrieval", status: "started" });
+    state = emit(state, "tool.result", { callId: "partial", status: "completed", result, sourceArchived: false });
+    render(conversation(state));
+    fireEvent.click(screen.getByText("查看检索范围"));
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText(/已检索 0|全部不可用|进行中/)).toBeNull();
+  });
   it("reports an explicit empty result as zero", () => {
     let state = emit(start(), "tool.called", { callId: "c", tool: "public_daily_search", status: "started" });
     state = emit(state, "tool.result", { callId: "c", status: "completed", result: { results: [] }, sourceArchived: false });

@@ -211,6 +211,14 @@ def _grant(service, state, call_id, answer_input):
                         db=db,
                         control=control,
                     )
+                    if (
+                        getattr(state, "answer_tool", None) == "auto_retrieval"
+                        and control.execute(
+                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND call_id<>? AND state IN ('prepared','sent_unknown')",
+                            (state.turn_id, call_id),
+                        ).fetchone()
+                    ):
+                        raise fail("provider_unavailable")
                     metadata = {"answerSendGrant": call_id}
                     if answer_input:
                         metadata.update(answerContextSent=True, answerInputCallId=call_id)
