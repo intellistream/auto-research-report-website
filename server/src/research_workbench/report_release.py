@@ -1343,6 +1343,8 @@ class LiveReportsManager:
                         except FileNotFoundError:
                             # A provisioned, empty directory uses the sealed fallback.
                             # Recheck on the first poll if the pointer appeared meanwhile.
+                            if self.prepare_reader is not None:
+                                self.prepare_reader(None)
                             with self._lock:
                                 self._observed = ("missing",)
                                 self._retry_at = float("inf")

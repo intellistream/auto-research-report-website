@@ -258,7 +258,7 @@ def create_app(
         tree_cache=agent_tree_cache,
     )
     static = (
-        WorkbenchStaticFiles(config.web_dir, cache_token=static_token, prepare_search=True)
+        WorkbenchStaticFiles.for_server(config, cache_token=static_token)
         if config.web_dir is not None
         else None
     )

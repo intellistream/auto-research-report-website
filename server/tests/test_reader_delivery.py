@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -12,11 +13,13 @@ from test_static_cache_and_live_reports import (
     VERSION,
     activate,
     snapshot_build,
+    v2_snapshot_build,
     web_build,
 )
 
 from research_workbench.app import _BoundaryFastAPI
 from research_workbench.daily_report_contract import derived_paragraphs
+from research_workbench.public_content_search import PublicationIndex
 from research_workbench.reader_delivery import END, START, inline_style, reader_router
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
 from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
@@ -102,6 +105,52 @@ def reader(tmp_path):
             yield client, seed, manager, reports
     finally:
         manager.close()
+
+
+@pytest.mark.parametrize("overlay", [False, True])
+def test_startup_prepares_only_the_served_edition(tmp_path, monkeypatch, overlay):
+    reports = tmp_path / "reports"
+    _, sealed = v2_snapshot_build(reports, text="First edition")
+    files = {
+        path.relative_to(sealed).as_posix(): path.read_bytes()
+        for folder in ("word-reports", "feedback-pages")
+        for path in (sealed / folder).rglob("*")
+        if path.is_file()
+    }
+    config = dict(labels={}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
+    files["reader/config.json"] = encode(config)
+    web = tmp_path / "web"
+    web_build(web, files)
+    if overlay:
+        active, _ = v2_snapshot_build(reports, text="New edition")
+        activate(reports, active)
+    built = []
+    build = PublicationIndex.build
+
+    def track(*args, **kwargs):
+        built.append(build(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(PublicationIndex, "build", track)
+    settings = SimpleNamespace(web_dir=web, reports_dir=reports)
+    static = WorkbenchStaticFiles.for_server(settings)
+    with closing(LiveReportsManager(reports, prepare_reader=static.reader.prepare)) as manager:
+        manager.initialize()
+        static.live_reports = manager
+        publication = static.publication()
+        assert len(built) == 1 and publication.search is built[0]
+        assert (publication.index.key != seed["key"]) is overlay
+        activate(reports, "c" * 64)
+        manager.reload_if_changed()
+        assert manager.summary()["degraded"] and static.publication() is publication
+
+    # A valid overlay never waives the independent binding of HTML to sealed data.
+    files["index.html"] = files["index.html"].replace(seed["key"].encode(), b"e" * 64)
+    web_build(web, files)
+    with pytest.raises(ReleaseValidationError, match="reader_batch"):
+        WorkbenchStaticFiles.for_server(settings)
 
 
 def test_inline_styles_must_be_sealed_and_cannot_end_the_html_element():
@@ -242,7 +291,6 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
 
 def test_research_entry_serves_a_private_shell_in_one_request(tmp_path, monkeypatch):
     import sqlite3
-    from contextlib import closing
 
     from fastapi import APIRouter
 

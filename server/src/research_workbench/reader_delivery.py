@@ -16,7 +16,7 @@ from starlette.responses import Response
 from .public_content_search import PublicationIndex
 from .reader_index import PAGES, ReaderIndex, encode
 from .reader_render import render
-from .report_release import MAX_JSON_BYTES, ReleaseValidationError, strict_json_loads
+from .report_release import MAX_JSON_BYTES, ReleaseValidationError, SafeDirectory, strict_json_loads
 from .security import CSP, error_response
 
 START = b'<script type="application/json" id="reader-seed">'
@@ -95,7 +95,7 @@ def inline_style(root, files, asset):
 class ReaderTemplate:
     """Only an audited website contributes markup. An overlay supplies JSON, never HTML."""
 
-    def __init__(self, root, files, *, prepare_search=False):
+    def __init__(self, root, files, *, prepare_search=False, defer_fallback=False):
         self.prepare_search = prepare_search
         self.config = strict_json_loads(verified(root, files, "reader/config.json"))
         self.pages = verified(root, files, PAGES)
@@ -130,16 +130,23 @@ class ReaderTemplate:
                 self.styles[route] = b"".join(
                     inline_style(root, files, asset) for asset in assets if asset.endswith(".css")
                 )
+        self._sealed = root.path, files
         self._baseline_files = {}
-        self.fallback = self.build(root, files, record=self._baseline_files)
-        if self.fallback.index.key != self.baseline:
-            raise ReleaseValidationError("reader_batch")
+        # Always bind the seed to the sealed index. If a publication manager
+        # owns startup, it selects which edition needs SSR and full-text search.
+        self.fallback = self.build(root, files, baseline=True, index_only=defer_fallback)
 
     def prepare(self, snapshot):
+        if snapshot is None:
+            if self.fallback is None:
+                directory, files = self._sealed
+                with SafeDirectory(directory) as root:
+                    self.fallback = self.build(root, files, baseline=True)
+            return self.fallback
         # Live snapshots are already hash-verified. Reuse the sealed release's
         # immutable objects only when every consumed asset is byte-identical,
         # including the current reports embedded in the pre-rendered pages.
-        if all(
+        if self.fallback is not None and all(
             snapshot.files.get(path, {}).get("sha256") == digest
             or (path == PAGES and path not in snapshot.files)
             for path, digest in self._baseline_files.items()
@@ -147,16 +154,20 @@ class ReaderTemplate:
             return self.fallback
         return self.build(snapshot.root, snapshot.files)
 
-    def build(self, root, files, record=None):
+    def build(self, root, files, *, baseline=False, index_only=False):
         def read(path):
-            if record is not None:
-                record[path] = files[path]["sha256"]
+            if baseline:
+                self._baseline_files[path] = files[path]["sha256"]
             return (
                 self.pages if path == PAGES and path not in files else verified(root, files, path)
             )
 
         try:
             index = ReaderIndex(read, **self.config)
+            if baseline and index.key != self.baseline:
+                raise ReleaseValidationError("reader_batch")
+            if index_only:
+                return None
             seed = dict(index.seed, server=True)
             head = self.before + START + encode(seed) + END
             documents = {}

@@ -162,7 +162,24 @@ def _byte_range(value, size):
 
 
 class WorkbenchStaticFiles:
-    def __init__(self, directory, *, cache_token=None, live_reports=None, prepare_search=False):
+    @classmethod
+    def for_server(cls, config, *, cache_token=None):
+        return cls(
+            config.web_dir,
+            cache_token=cache_token,
+            prepare_search=True,
+            defer_fallback=config.reports_dir is not None,
+        )
+
+    def __init__(
+        self,
+        directory,
+        *,
+        cache_token=None,
+        live_reports=None,
+        prepare_search=False,
+        defer_fallback=False,
+    ):
         self.directory = Path(directory).absolute()
         self.cache_token = cache_token
         self.live_reports = live_reports
@@ -208,7 +225,9 @@ class WorkbenchStaticFiles:
                     self.immutable_assets.difference(receipt.get("retainedAssets", {})),
                 )
                 self.reader = (
-                    ReaderTemplate(root, files, prepare_search=prepare_search)
+                    ReaderTemplate(
+                        root, files, prepare_search=prepare_search, defer_fallback=defer_fallback
+                    )
                     if "reader/config.json" in files
                     else None
                 )

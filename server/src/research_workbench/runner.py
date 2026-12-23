@@ -278,7 +278,7 @@ def main(argv=None):
         # A running server seals the web tree in create_app and adopts the
         # verified snapshot on lifespan entry, before opening private writers.
         if args.check:
-            static = WorkbenchStaticFiles(config.web_dir, prepare_search=True)
+            static = WorkbenchStaticFiles.for_server(config)
             if config.reports_dir is not None:
                 validate_reports_dir_preflight(
                     config.reports_dir,
