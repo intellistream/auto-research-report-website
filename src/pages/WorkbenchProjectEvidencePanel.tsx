@@ -1,6 +1,7 @@
+import { DeferredDetails } from "./DeferredDetails";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ResearchSource } from "./WorkbenchResearchSource";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Conditions, ProjectEvidenceItem } from "./workbench-research-contracts";
 import "./workbench-project-evidence.css";
 
@@ -41,17 +42,27 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
     finally { setPending(value => value.filter(id => id !== item.id)); }
   }
   return <section className="project-evidence" aria-label="项目证据篮子" aria-busy={loading || undefined}>
-    <header><h2>项目证据篮子</h2><label>来源类型 <select value={kind} onChange={event => onKindChange(event.target.value as Kind | "all")}>
+    <header><h2>项目证据篮子</h2><label>来源类型 <select value={kind} disabled={loading} onChange={event => onKindChange(event.target.value as Kind | "all")}>
       <option value="all">全部类型</option>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label></header>
     {loading && <LoadingSkeleton layout="inline" label="正在读取证据…" />}
     {(error || removeError) && <div role="alert"><p>{error || removeError}</p>{onRetry && <button type="button" onClick={onRetry}>重新读取</button>}</div>}
-    {!loading && !error && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
+    {!loading && !error && !hasMore && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
     <ul>{visible.map(item => <li key={item.id}>
       <ResearchSource item={item} source={item.sourceKey} />
       <p>{item.locator.page && `第 ${item.locator.page} 页 · `}{item.locator.section || "未指定章节"}</p>
       <div className="project-evidence-badges"><span>{depths[item.readDepth]}</span><span>{item.pinnedRevision.length > 12 ? "已固定版本" : item.pinnedRevision}</span></div>
-      <details><summary>实验条件与局限</summary>
+      <EvidenceDetail item={item} />
+      {canWrite && <button type="button" disabled={loading || pending.includes(item.id) || removingIds.includes(item.id)} onClick={() => void remove(item)} aria-label={`移除 ${item.paperIdentity.prKey || item.paperIdentity.arxivId || item.sourceKey}`}>
+        {pending.includes(item.id) || removingIds.includes(item.id) ? "正在移除…" : "移除"}</button>}
+    </li>)}</ul>
+    {hasMore && onLoadMore && <button type="button" disabled={loading} onClick={onLoadMore}>加载更多</button>}
+  </section>;
+}
+
+const EvidenceDetail = memo(function EvidenceDetail({ item }: { item: ProjectEvidenceItem }) {
+  return (
+      <DeferredDetails title="实验条件与局限">{() => <>
       <p className="project-evidence-source">{item.paperIdentity.arxivId && <strong>arXiv:{item.paperIdentity.arxivId}{item.paperIdentity.version !== null ? `v${item.paperIdentity.version}` : "（论文版本未知）"}</strong>}
         {item.paperIdentity.prKey && <strong>{item.paperIdentity.prKey}</strong>}<small>{item.sourceKey}</small></p>
       {(item.paperIdentity.baseSha || item.paperIdentity.headSha || item.paperIdentity.checkedAt) && <p>PR 基线 {item.paperIdentity.baseSha ?? "未知"} · 提交 {item.paperIdentity.headSha ?? "未知"} · 核查 {item.paperIdentity.checkedAt ?? "未知"}</p>}
@@ -60,10 +71,6 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
         {!!item.conditions.unknownFields?.length && <p>待核查：{item.conditions.unknownFields.join("、")}</p>}
         {item.limitations.length > 0 ? <ul>{item.limitations.map((text, i) => <li key={i}>{text}</li>)}</ul> : <p>局限尚未记录</p>}
       <p>定位：{item.locator.locationId} {item.locator.parseVersion && ` · 解析版本 ${item.locator.parseVersion}`}</p>
-      </details>
-      {canWrite && <button type="button" disabled={pending.includes(item.id) || removingIds.includes(item.id)} onClick={() => void remove(item)} aria-label={`移除 ${item.paperIdentity.prKey || item.paperIdentity.arxivId || item.sourceKey}`}>
-        {pending.includes(item.id) || removingIds.includes(item.id) ? "正在移除…" : "移除"}</button>}
-    </li>)}</ul>
-    {hasMore && onLoadMore && <button type="button" disabled={loading} onClick={onLoadMore}>加载更多</button>}
-  </section>;
-}
+      </>}</DeferredDetails>
+  );
+});

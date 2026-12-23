@@ -74,7 +74,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           });
           if (pathname.endsWith("/evidence")) return json(response, { items: researchArtifactsFixture.evidence, nextCursor: null });
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
-          if (pathname.endsWith("/mechanism-matrix")) return json(response, { items: researchArtifactsFixture.matrix });
+          if (pathname.endsWith("/mechanism-matrix")) return json(response, researchArtifactsFixture.matrix);
           if (pathname.endsWith("/research-materials/preview")) return json(response, {
             view: { ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query } },
             manifestId: readableManifestFixture.id, revision: 1, scopeDigest: readableManifestFixture.manifest!.digest, estimatedMaxCalls: 3, expiresAt: 1234567890,

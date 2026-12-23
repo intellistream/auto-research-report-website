@@ -67,7 +67,11 @@ beforeEach(() => {
     if (path.endsWith("/research-turns")) return json({ items: [], cursor: null, writable: true });
     if (path.endsWith("/research-cards")) return json({ sessionId: path.split("/")[4], cards: [] });
     if (/\/sessions\/s[12]$/.test(path)) return json({ ...sessions.find(item => path.endsWith(item.sessionId)), messages: [], turns: [] });
-    if (path.endsWith("/evidence") && method === "GET") return json({ items: path.includes("/p1/") ? evidence : [], nextCursor: null });
+    if (path.endsWith("/evidence") && method === "GET") {
+      const requested = url.searchParams.get("evidenceIds")?.split(",");
+      const items = requested ? evidence.filter(item => requested.includes(item.id)) : evidence;
+      return json({ items: path.includes("/p1/") ? items : [], nextCursor: null });
+    }
     if (path.endsWith("/evidence") && method === "POST") { const item = { ...evidence[0], ...body, id: "new-evidence", kind: "local_file", projectId: "p1", revision: 1 }; evidence = [...evidence, item]; return json(item, 201); }
     if (path.includes("/evidence/") && method === "DELETE") { evidence = evidence.filter(item => !path.endsWith(item.id)); return new Response(null, { status: 204 }); }
     if (path.endsWith("/judgments") && method === "GET") return json({ items: path.includes("/p1/") ? judgments : [], nextCursor: null });
@@ -78,7 +82,7 @@ beforeEach(() => {
       judgments = [...judgments.map(item => ({ ...item, lifecycle: "superseded" as const })), revised]; return json(revised);
     }
     if (path.includes("/judgments/") && method === "DELETE") { judgments = []; return new Response(null, { status: 204 }); }
-    if (path.endsWith("/mechanism-matrix")) return json({ items: path.includes("/p1/") ? researchArtifactsFixture.matrix : [] });
+    if (path.endsWith("/mechanism-matrix")) return json(path.includes("/p1/") ? researchArtifactsFixture.matrix : { projectId: "p2", items: [], nextCursor: null, evidenceSections: {} });
     if (path.endsWith("/research-materials/preview")) return previewResponse(body);
     if (path.endsWith("/confirm-and-start") && method === "POST") { run = { ...run, skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(run, 202); }
     if (path.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
@@ -212,18 +216,16 @@ it.each([401, 410])("clears the direct draft instead of linking citations after 
   await waitFor(() => expect(document.querySelector(".wb-research-markdown")).toBeNull());
   expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
 });
-it("loads all citation evidence pages once and reuses them across tab visits", async () => {
-  directCitationHistory(); const history = interceptor;
-  let pages = 0;
-  interceptor = (path, init) => path.endsWith("/evidence") ? json(++pages === 1
-    ? { items: evidence.slice(0, 1), nextCursor: "second" } : { items: evidence.slice(1), nextCursor: null }) : history?.(path, init);
+it("seeks just the cited evidence and never reports that subset as the project total", async () => {
+  const artifact = directCitationHistory();
   await mount(false, {}, false);
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
   await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
-  expect(collectionReads()).toHaveLength(2);
-  expect(String(collectionReads()[1][0])).toContain("cursor=second");
+  const read = new URL(String(collectionReads()[0][0]), "https://offline.test");
+  expect(read.searchParams.get("evidenceIds")?.split(",")).toEqual(artifact.evidenceIds);
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).not.toBe(String(artifact.evidenceIds.length));
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
-  expect(collectionReads()).toHaveLength(2);
+  expect(collectionReads()).toHaveLength(1);
 });
 
 function materialHook() {
@@ -1780,7 +1782,11 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
 
       fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
-    } else expect(screen.getAllByText(untrustedScientificText).length).toBeGreaterThan(0);
+    } else {
+      const row = document.querySelector(".project-evidence li")!;
+      fireEvent.click(row.querySelector("summary")!);
+      expect(await within(row as HTMLElement).findByText(untrustedScientificText)).toBeTruthy();
+    }
   }
   const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "当前成果" : "项目资料" });
   expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img,a")).toHaveLength(0);

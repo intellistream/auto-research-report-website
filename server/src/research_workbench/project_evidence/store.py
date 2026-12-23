@@ -10,7 +10,6 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
-from ..agent_runtime.access import AgentAccess
 from ..research.errors import ResearchError
 from ..research_contracts import (
     Conditions,
@@ -22,7 +21,8 @@ from ..research_contracts import (
     normalize_pr_key,
     parse_arxiv_id,
 )
-from .resolver import EvidenceResolver, fail
+from .access import ProjectScope, ProjectStore
+from .resolver import fail
 
 
 class AddEvidence(StrictContract):
@@ -59,38 +59,9 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-class ProjectEvidenceStore:
-    def __init__(self, access: AgentAccess, resolver: EvidenceResolver):
-        self.session_access = access
-        self.authenticate = access.authenticate
-        self.ledger = access.ledger
-        self.control = self.ledger.control_store
-        self.kb = self.ledger.kb_store
-        self.research = resolver.research
-        self.resolver = resolver
-        self.clock = self.ledger.clock
-
-    def _context(self, request, member, project, *, write=False):
-        # The owner always comes from the real session, never the body/query.
-        owner, epoch, session_hash = self.authenticate(request, member, write=write)
-        with self.control.connection() as control:
-            self._authorize(control, owner, epoch, session_hash, project, write=write)
-        return owner, epoch, session_hash
-
-    def _authorize(self, control, owner, epoch, session_hash, project, *, write=False):
-        self.ledger.authorize(owner, epoch, write=write, auth_session_hash=session_hash, db=control)
-        try:
-            self.research._study(control, owner, project)
-        except ResearchError:
-            raise fail(404, "not_found") from None
-        if control.execute(
-            "SELECT 1 FROM wb_research_tombstones WHERE kind='study' AND object_id=?",
-            (project,),
-        ).fetchone():
-            raise fail(404, "not_found")
-
-    def add(self, request, member, project, body: AddEvidence):
-        owner, epoch, session_hash = self._context(request, member, project, write=True)
+class ProjectEvidenceStore(ProjectStore):
+    def add(self, scope: ProjectScope, body: AddEvidence):
+        owner, epoch, session_hash, project = scope
         with self.kb.transaction(owner) as db, self.control.connection() as control:
             self._authorize(control, owner, epoch, session_hash, project, write=True)
             return self._pin(db, control, owner, epoch, session_hash, project, body)
@@ -166,17 +137,16 @@ class ProjectEvidenceStore:
 
     def list(
         self,
-        request,
-        member,
-        project,
+        scope: ProjectScope,
         *,
         cursor=None,
         limit=50,
         kind=None,
         arxivId=None,
         prKey=None,
+        wanted: tuple[str, ...] = (),
     ):
-        owner, epoch, session_hash = self._context(request, member, project)
+        owner, project = scope.owner, scope.project
         try:
             if arxivId is not None:
                 arxivId, version = parse_arxiv_id(arxivId)
@@ -186,7 +156,7 @@ class ProjectEvidenceStore:
         except ValueError:
             raise fail(422, "invalid_filter") from None
         filters = hashlib.sha256(
-            canonical([owner, project, kind, arxivId, version, prKey]).encode()
+            canonical([owner, project, kind, arxivId, version, prKey, wanted]).encode()
         ).hexdigest()
         after = ""
         if cursor is not None:
@@ -203,22 +173,38 @@ class ProjectEvidenceStore:
                 after = value[1]
             except (ValueError, TypeError, UnicodeError):
                 raise fail(422, "invalid_cursor") from None
-        items = []
-        with self.kb.connection(owner) as db, self.control.connection() as control:
-            self._authorize(control, owner, epoch, session_hash, project)
+
+        sql = "SELECT evidence_id, projection_json FROM agent_project_evidence WHERE study_id=? AND evidence_id>?"
+        if wanted:
+            sql += " AND evidence_id IN (" + ",".join("?" for _ in wanted) + ")"
+        sql += " ORDER BY evidence_id LIMIT 100"
+
+        def project_page(db, control):
+            position = after
+            items = []
             # Keyset scanning continues past hidden sources; no stale row consumes a page slot.
             while len(items) <= limit:
-                rows = db.execute(
-                    "SELECT * FROM agent_project_evidence WHERE study_id=? AND evidence_id>? "
-                    "ORDER BY evidence_id LIMIT 100",
-                    (project, after),
-                ).fetchall()
+                rows = db.execute(sql, (project, position, *wanted)).fetchall()
                 if not rows:
                     break
                 for row in rows:
-                    after = row["evidence_id"]
+                    position = row["evidence_id"]
                     try:
                         item = ProjectEvidenceItem.model_validate_json(row["projection_json"])
+                        if item.id != position or item.projectId != project:
+                            continue
+                        identity = item.paperIdentity
+                        if (
+                            kind is not None
+                            and item.kind != kind
+                            or arxivId is not None
+                            and identity.arxivId != arxivId
+                            or version is not None
+                            and identity.version != version
+                            or prKey is not None
+                            and identity.prKey != prKey
+                        ):
+                            continue
                         self.resolver.resolve(
                             owner,
                             project,
@@ -234,33 +220,24 @@ class ProjectEvidenceStore:
                         if exc.status_code in {404, 409}:
                             continue
                         raise
-                    identity = item.paperIdentity
-                    if (
-                        kind is not None
-                        and item.kind != kind
-                        or arxivId is not None
-                        and identity.arxivId != arxivId
-                        or version is not None
-                        and identity.version != version
-                        or prKey is not None
-                        and identity.prKey != prKey
-                    ):
-                        continue
                     items.append(item)
                     if len(items) > limit:
                         break
                 if len(rows) < 100 or len(items) > limit:
                     break
-            self._authorize(control, owner, epoch, session_hash, project)
-        next_cursor = (
-            base64.urlsafe_b64encode(canonical([filters, items[limit - 1].id]).encode()).decode()
-            if len(items) > limit
-            else None
-        )
-        return {"items": items[:limit], "nextCursor": next_cursor}
+            next_cursor = (
+                base64.urlsafe_b64encode(
+                    canonical([filters, items[limit - 1].id]).encode()
+                ).decode()
+                if len(items) > limit
+                else None
+            )
+            return {"items": items[:limit], "nextCursor": next_cursor}
 
-    def remove(self, request, member, project, evidence_id, revision):
-        owner, epoch, session_hash = self._context(request, member, project, write=True)
+        return self.read_page(scope, project_page)
+
+    def remove(self, scope: ProjectScope, evidence_id, revision):
+        owner, epoch, session_hash, project = scope
         with self.kb.transaction(owner) as db, self.control.connection() as control:
             self._authorize(control, owner, epoch, session_hash, project, write=True)
             row = db.execute(

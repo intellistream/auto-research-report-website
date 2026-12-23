@@ -50,7 +50,7 @@ import type { LocalFileAnchor } from "./workbench-local-files-types";
 export type WorkbenchSkillRunPanelProps = {
   feed?: ResearchFeed;
   onOriginal?: (anchor: LocalFileAnchor) => void;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
   onQuote?: () => void;
   projectId: string;
   authzEpoch: string | number;
@@ -131,12 +131,12 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
   authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
   citations?: CitationContext;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (selected && !body.current?.closest("[hidden]")) onCitationEvidenceNeeded?.();
-  }, [selected, onCitationEvidenceNeeded]);
+    if (selected && !body.current?.closest("[hidden]")) onCitationEvidenceNeeded?.(artifact.evidenceIds);
+  }, [selected, onCitationEvidenceNeeded, artifact.evidenceIds]);
   const [sections, setSections] = useState<HTMLElement[]>([]);
   const [message, setMessage] = useState("");
   useLayoutEffect(() => {

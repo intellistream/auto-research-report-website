@@ -299,7 +299,10 @@ describe("synthetic owner A / project A golden flow", () => {
     render(<><WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />
       <WorkbenchMaterialManifestCard view={manifest} feeSummary="合成测试，不收费" onConfirm={vi.fn()} onRebuild={vi.fn()} /></>);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    expect(screen.getByText("固定版本 head-fixed")).toBeTruthy();
+    const pinned = data.evidence.find(item => item.kind === "daily")!;
+    const row = screen.getByText(pinned.pinnedRevision).closest("li")!;
+    fireEvent.click(row.querySelector("summary")!);
+    expect(await within(row).findByText(pinned.sourceKey)).toBeTruthy();
     expect(screen.getAllByText(/未传输、未消费/).length).toBeGreaterThan(0);
     const privateScope = screen.getByRole("region", { name: "私有材料" });
     expect(privateScope.textContent).toContain("未发送"); expect(privateScope.textContent).toContain("local_file:private-pdf");
@@ -435,7 +438,7 @@ describe("privacy erasure and project fences", () => {
     const props = panelProps(mock.api);
     const view = render(<WorkbenchResearchArtifactsPanel {...props} renderReportPanel={() => privateReport("OLD REPORT", "OLD DRAFT")} />);
     await waitFor(() => expect(late).toBeTypeOf("function"));
-    const projectB = { ...data, projectId: "p2", evidence: [], judgments: [], matrix: [], runIds: [] };
+    const projectB = { ...data, projectId: "p2", evidence: [], judgments: [], matrix: undefined, runIds: [] };
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={projectB} />);
     await act(async () => { late(json({ ...artifact, markdown: "OLD PROJECT BODY" })); });
     expect(view.container.textContent).not.toContain("OLD PROJECT BODY"); expect(view.container.querySelector("textarea")).toBeNull();
@@ -444,7 +447,7 @@ describe("privacy erasure and project fences", () => {
   it("switching projects rejects frames from an already open old stream", async () => {
     const mock = server(), props = panelProps(mock.api);
     const view = render(<WorkbenchResearchArtifactsPanel {...props} />); await waitFor(() => expect(mock.streams.length).toBe(1));
-    view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={{ ...data, projectId: "p2", runIds: [], evidence: [], judgments: [], matrix: [] }} />);
+    view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={{ ...data, projectId: "p2", runIds: [], evidence: [], judgments: [], matrix: undefined }} />);
     act(() => mock.streams[0].send(encode(event("run.phase", { phase: "OLD PROJECT PHASE" }, 99))));
     expect(view.container.textContent).not.toContain("OLD PROJECT PHASE"); expect(view.container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
   });
@@ -458,7 +461,7 @@ describe("privacy erasure and project fences", () => {
   });
   it("does not display foreign project evidence, judgments or an unjoined matrix", () => {
     const mock = server(); render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: [],
-      evidence: data.evidence.map(item => ({ ...item, projectId: "p2" })), judgments: data.judgments.map(card => ({ ...card, projectId: "p2" })) }} />);
+      matrix: { ...data.matrix!, projectId: "p2" }, evidence: data.evidence.map(item => ({ ...item, projectId: "p2" })), judgments: data.judgments.map(card => ({ ...card, projectId: "p2" })) }} />);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" })); expect(screen.getByText(/还没有收藏证据/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText(/暂无可访问的矩阵证据/)).toBeTruthy();
   });
@@ -467,8 +470,8 @@ describe("privacy erasure and project fences", () => {
     const view = render(<WorkbenchResearchArtifactsPanel {...props} data={initial} />);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     const card = { ...data.judgments[0], revision: 2, epistemicStatus: "refuted" as const, claim: "合成反证：简单基线已消除收益", counterEvidenceIds: ["daily-pr"] };
-    const revised = { ...initial, judgments: [card], matrix: data.matrix.map(entry => ({ ...entry, judgmentRevision: 2, epistemicStatus: "refuted" as const,
-      relation: entry.evidenceId === "daily-pr" ? "refutes" as const : entry.relation })) };
+    const revised = { ...initial, judgments: [card], matrix: { ...data.matrix!, items: data.matrix!.items.map(entry => ({ ...entry, judgmentRevision: 2, epistemicStatus: "refuted" as const,
+      relation: entry.evidenceId === "daily-pr" ? "refutes" as const : entry.relation })) } };
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} data={revised} />);
     expect(screen.getByText(card.claim, { selector: ".wb-claim" })).toBeTruthy(); expect(screen.queryByText(data.judgments[0].claim)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText("反证")).toBeTruthy();
@@ -477,12 +480,14 @@ describe("privacy erasure and project fences", () => {
 });
 
 describe("independent rendering and narrow screens", () => {
-  it("uses four accessible single-panel tabs and the same judgments for both views", () => {
+  it("keeps the same judgments when opening and closing the comparison", async () => {
     const mock = server(); render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: [] }} renderReportPanel={() => <p>当前报告</p>} />);
     expect(screen.getAllByRole("tab")).toHaveLength(2); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
-    expect(screen.getByText("尚未核查相同负载")).toBeTruthy();
+    const unknown = data.matrix!.items.find(row => row.relation === "unknown")!;
+    fireEvent.click(document.querySelector('[data-relation="unknown"]')!.closest("tr")!.querySelector("summary")!);
+    expect(await screen.findByText(unknown.unknownReason!)).toBeTruthy();
     const matrixRegion = screen.getByRole("region", { name: "矩阵横向滚动区域" }); expect(within(matrixRegion).getByRole("table")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText(data.judgments[0].claim, { selector: ".wb-claim" })).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull(); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);

@@ -104,7 +104,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       if (p === "/api/agent/usage") return json({ track1:{charged:0,dailyGenerationLimit:10,active:0,activeJobLimit:2,resetsAt:"2099-01-01T00:00:00Z"},track2:{configured:false,state:"unconfigured",limits:{turns:100,tokens:10000,costNusd:1000000,activeExecutions:2,activeStreams:2},used:{turns:0,tokens:0,costNusd:0,activeExecutions:0,activeStreams:0},resetsAt:"2099-01-01T00:00:00Z"} });
       if (p.endsWith("/evidence")) return json({items:revoked ? [] : [source],nextCursor:null});
       if (p.endsWith("/judgments")) return json({items:[],nextCursor:null});
-      if (p.endsWith("/mechanism-matrix")) return json({items:[]});
+      if (p.endsWith("/mechanism-matrix")) return json({projectId:"p1",items:[],nextCursor:null,evidenceSections:{}});
       if (p.endsWith("/research-materials/preview")) {
         previews++;
         const request = route.request().postDataJSON();

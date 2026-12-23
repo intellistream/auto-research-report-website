@@ -1,12 +1,13 @@
 import { Files } from "lucide-react";
-import { useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import WorkbenchProjectEvidencePanel, { type ProjectEvidencePanelProps } from "./WorkbenchProjectEvidencePanel";
 import { WorkbenchMechanismMatrix } from "./WorkbenchMechanismMatrix";
 import { WorkbenchFalsifiableCard } from "./WorkbenchFalsifiableCard";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import type { WorkbenchSkillRunPanelProps } from "./WorkbenchSkillRunPanel";
 import { createProjectEpochGuard, type ProjectEpochToken, type SkillRunInvalidation, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
-import type { FalsifiableJudgmentCard, MechanismMatrixEntry, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+import type { MatrixPage, JudgmentPage } from "./workbench-project-judgments-api";
+import type { FalsifiableJudgmentCard, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
 
 const WorkbenchSkillRunPanel = deferredPanel<WorkbenchSkillRunPanelProps>(
@@ -19,7 +20,7 @@ export type ResearchArtifactsScope = { projectId: string; authzEpoch: string | n
 export type ResearchArtifactsData = ResearchArtifactsScope & {
   evidence: readonly ProjectEvidenceItem[];
   judgments: readonly FalsifiableJudgmentCard[];
-  matrix: readonly MechanismMatrixEntry[];
+  matrix?: MatrixPage;
   runIds: readonly string[];
 };
 export type ResearchArtifactsSlotContext = ResearchArtifactsScope & { epoch: ProjectEpochToken };
@@ -27,7 +28,7 @@ export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & {
   data?: ResearchArtifactsData;
   feed?: import("./workbench-research-turns").ResearchFeed;
   onOriginal?: (anchor: import("./workbench-local-files-types").LocalFileAnchor) => void;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
   onQuote?: () => void;
   skillRunsApi: WorkbenchSkillRunsApi;
   canWrite?: boolean;
@@ -37,8 +38,17 @@ export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & {
   reportFocused?: boolean;
   onShowRun?: () => void;
   onMatrix?: () => void;
-  evidenceActions?: Pick<ProjectEvidencePanelProps, "onRemove"> & Partial<Pick<ProjectEvidencePanelProps, "onRetry" | "onLoadMore" | "hasMore" | "loading" | "error">>;
+  onMoreMatrix?: () => void;
+  onMoreCards?: () => void;
+  citationEvidence?: readonly ProjectEvidenceItem[];
+  evidencePaging?: {
+    cursors: Partial<Record<NonNullable<ProjectEvidencePanelProps["kind"]>, string | null>>;
+    more: (kind: NonNullable<ProjectEvidencePanelProps["kind"]>) => void;
+  };
+  evidenceActions?: Pick<ProjectEvidencePanelProps, "onRemove"> & Partial<Pick<ProjectEvidencePanelProps, "onRetry" | "loading" | "error">>;
   judgmentActions?: {
+    history?: (id: string, cursor?: string) => Promise<JudgmentPage>;
+    resolveEvidence?: (ids: readonly string[]) => Promise<ProjectEvidenceItem[]>;
     onSave: (card: FalsifiableJudgmentCard, input: WriteJudgment, expectedRevision: number) => Promise<unknown>;
     onDelete: (card: FalsifiableJudgmentCard, expectedRevision: number) => Promise<unknown>;
   };
@@ -55,23 +65,39 @@ export function WorkbenchResearchArtifactsPanel(props: WorkbenchResearchArtifact
   return <ArtifactsPanel key={JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0])} {...props} />;
 }
 function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
-  renderReportPanel, renderMarkdown, renderProjectReports, reportFocused, onShowRun, onMatrix, evidenceActions, judgmentActions, onInvalidated,
+  renderReportPanel, renderMarkdown, renderProjectReports, reportFocused, onShowRun, onMatrix, onMoreMatrix, onMoreCards, citationEvidence, evidencePaging, evidenceActions, judgmentActions, onInvalidated,
   activeTab, onTabChange, renderEvidenceTools, renderJudgmentTools, status }: WorkbenchResearchArtifactsPanelProps) {
   const [localTab, setLocalTab] = useState<ResearchArtifactsTab>("当前成果");
   const tab = activeTab ?? localTab;
   const setTab = (next: ResearchArtifactsTab) => { setLocalTab(next); onTabChange?.(next); };
   const [view, setView] = useState<"matrix" | "cards">("cards");
-  const [kind, setKind] = useState<ProjectEvidencePanelProps["kind"]>("all");
+  const [kind, setKind] = useState<NonNullable<ProjectEvidencePanelProps["kind"]>>("all");
+  const [visited, setVisited] = useState(false);
+  useLayoutEffect(() => { if (tab === "项目资料") setVisited(true); }, [tab]);
   const [erased, setErased] = useState(false), [guard] = useState(createProjectEpochGuard);
   const id = useId();
   useLayoutEffect(() => () => guard.advance(), [guard]);
   const matches = !erased && data?.projectId === projectId && data.authzEpoch === authzEpoch && (data.revocationEpoch ?? 0) === revocationEpoch;
-  const evidence = matches ? data.evidence.filter(item => item.projectId === projectId) : [];
-  const judgments = matches ? data.judgments.filter(card => card.projectId === projectId) : [];
-  const currentJudgments = judgments.filter(card => !judgments.some(other => other.id === card.id && other.revision > card.revision));
-  // A matrix has no projectId on the wire: join it only to this project's current cards.
-  const matrix = matches ? data.matrix.filter(entry => judgments.some(card => card.id === entry.judgmentId && card.revision === entry.judgmentRevision)
-    && evidence.some(item => item.id === entry.evidenceId)) : [];
+  const pins = matches ? data.evidence : undefined, cards = matches ? data.judgments : undefined;
+  const evidence = useMemo(() => pins?.filter(pin => pin.projectId === projectId) ?? [], [pins, projectId]);
+  const citations = useMemo(() => {
+    if (!citationEvidence) return evidence;
+    const all = new Map(evidence.map(pin => [pin.id, pin]));
+    for (const pin of citationEvidence) if (pin.projectId === projectId) all.set(pin.id, pin);
+    return [...all.values()];
+  }, [citationEvidence, evidence, projectId]);
+  const judgments = useMemo(() => {
+    const current = new Map<string, FalsifiableJudgmentCard>();
+    for (const card of cards ?? []) {
+      if (card.projectId === projectId && card.revision > (current.get(card.id)?.revision ?? 0)) current.set(card.id, card);
+    }
+    return [...current.values()];
+  }, [projectId, cards]);
+  // The server joins the exact revision and pin. The loaded pages of
+  // current cards and evidence can cover entirely different windows.
+  const matrix = matches && data.matrix?.projectId === projectId ? data.matrix : undefined;
+  const moreEvidence = evidencePaging && evidencePaging.cursors[kind] !== null;
+  const loading = evidenceActions?.loading;
   const context: ResearchArtifactsSlotContext = { projectId, authzEpoch, revocationEpoch, epoch: guard.capture() };
   function erase(notice: SkillRunInvalidation) { guard.advance(); setErased(true); onInvalidated?.(notice); }
   const unavailable = async () => { throw new Error("Read-only view"); };
@@ -101,32 +127,44 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, p
         {hasRun && <div hidden={!showRun}>
           <WorkbenchSkillRunPanel feed={feed} onOriginal={onOriginal} onQuote={onQuote} projectId={projectId} authzEpoch={authzEpoch} revocationEpoch={revocationEpoch}
             onCitationEvidenceNeeded={tab === "当前成果" && showRun ? onCitationEvidenceNeeded : undefined}
-            evidence={evidence} runIds={data.runIds} api={skillRunsApi} canWrite={canWrite} renderMarkdown={renderMarkdown} onInvalidated={erase} />
+            evidence={citations} runIds={data.runIds} api={skillRunsApi} canWrite={canWrite} renderMarkdown={renderMarkdown} onInvalidated={erase} />
         </div>}
       </>}
-      {index === 1 && <>
+      {index === 1 && (visited || tab === label) && <>
         <details className="wb-originals" open={view === "cards"}>
-          <summary>我带来的原文 · {evidence.length}</summary>
+          <summary>我带来的原文 · {evidence.length}{evidencePaging && "+"}</summary>
         {renderEvidenceTools?.()}
         <WorkbenchProjectEvidencePanel projectId={projectId} items={evidence} kind={kind}
-          {...evidenceActions} canWrite={canWrite && !!evidenceActions} onKindChange={setKind} onRemove={evidenceActions?.onRemove ?? unavailable} />
+          {...evidenceActions} canWrite={canWrite && !!evidenceActions} onRemove={evidenceActions?.onRemove ?? unavailable}
+          hasMore={moreEvidence} onLoadMore={() => evidencePaging?.more(kind)}
+          onKindChange={next => {
+            setKind(next);
+            if (evidencePaging && evidencePaging.cursors[next] === undefined) evidencePaging.more(next);
+          }} />
         </details>
         <h3>项目留下的成果</h3>
         {renderProjectReports && <details className="wb-history" open={reportFocused}><summary>历史报告与归档</summary>{renderProjectReports()}</details>}
         <div className="wb-research-actions" role="group" aria-label="可证伪判断">
-          <button type="button" aria-expanded={view === "matrix"} onClick={() => {
+          <button type="button" aria-expanded={view === "matrix"} disabled={loading} onClick={() => {
             if (view === "cards") onMatrix?.();
             setView(view === "cards" ? "matrix" : "cards");
           }}>对照矩阵</button>
           {renderJudgmentTools?.()}
         </div>
         <div className="wb-comparison">
-          {view === "matrix" && <WorkbenchMechanismMatrix entries={matrix} evidence={evidence} />}
-          <div>{currentJudgments.map(card => <WorkbenchFalsifiableCard key={`${card.id}:${card.revision}`}
-            card={card} evidence={evidence} history={judgments} readOnly={!canWrite || !judgmentActions}
+          {view === "matrix" && <div>
+            {loading && !matrix ? <p role="status">正在加载对照矩阵…</p> :
+              <WorkbenchMechanismMatrix entries={matrix?.items ?? []} sections={matrix?.evidenceSections} />}
+            {matrix?.nextCursor && <button type="button" disabled={loading} onClick={onMoreMatrix}>加载更多对照</button>}
+            {evidenceActions?.error && <button type="button" onClick={evidenceActions.onRetry}>重新读取</button>}
+          </div>}
+          <div>{judgments.map(card => <WorkbenchFalsifiableCard key={`${card.id}:${card.revision}`}
+            card={card} evidence={evidence} loadHistory={judgmentActions?.history} resolveEvidence={judgmentActions?.resolveEvidence}
+            readOnly={!canWrite || !judgmentActions || loading}
             onSave={(input, revision) => judgmentActions?.onSave(card, input, revision) ?? unavailable()}
             onDelete={revision => judgmentActions?.onDelete(card, revision) ?? unavailable()} />)}
-          {view === "cards" && !judgments.length && <p>暂无当前项目的探新卡。</p>}</div>
+          {onMoreCards && <button type="button" disabled={loading} onClick={onMoreCards}>加载更多判断</button>}
+          {view === "cards" && !loading && !judgments.length && <p>暂无当前项目的探新卡。</p>}</div>
         </div>
       </>}
     </div>)}

@@ -57,10 +57,10 @@ export const skillRunBillingPendingFixture: SkillRunView = {
 const card = { ...structuredClone(judgmentFixture), projectId: "p1", supportingEvidenceIds: ["paper"], counterEvidenceIds: [] };
 export const researchArtifactsFixture: ResearchArtifactsData = {
   projectId: "p1", authzEpoch: 1, revocationEpoch: 0, evidence: skillRunEvidenceFixtures, judgments: [card],
-  matrix: [
+  matrix: { projectId: "p1", evidenceSections: { "paper": null, "daily-pr": null }, nextCursor: null, items: [
     { ...structuredClone(matrixFixture), judgmentId: card.id, judgmentRevision: card.revision, evidenceId: "paper", relation: "supports" },
     { ...structuredClone(matrixFixture), judgmentId: card.id, judgmentRevision: card.revision, evidenceId: "daily-pr", relation: "unknown", unknownReason: "尚未核查相同负载", comparable: false },
-  ], runIds: ["run-A"],
+  ] }, runIds: ["run-A"],
 };
 export const skillRunEventFixture = <T extends SkillSseEnvelope["type"]>(
   type: T, data: Extract<SkillSseEnvelope, { type: T }>["data"], seq = 6, revision = 6,
