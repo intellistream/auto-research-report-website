@@ -64,8 +64,8 @@ type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicS
 export function PageContentFeedback() {
   const publication = usePublication();
   const location = useLocation();
-  // The archive is a dynamic index, not a versioned reading surface.
-  const route = /^\/reports\/*$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
+  // Keep native text selection on the overview and archive, including filtered views.
+  const route = /^\/(?:reports\/*)?$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
   const reader = workbench && /^\/(?:topics|reports)(?:[/?]|$)/.test(route ?? "");
   const state = useWorkbenchSession();
   const owner = state?.session?.member.user_id;

@@ -23,7 +23,27 @@ afterEach(() => {
   rectangles.forEach((key, i) => { if (original[i]) Object.defineProperty(Range.prototype, key, original[i]!); else Reflect.deleteProperty(Range.prototype, key); });
 });
 
+it.each(["/", "/?day=2026-12-22", "/reports/"])("leaves native selection alone on %s", path => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  render(<MemoryRouter initialEntries={[path]}>
+    <main id="main-content"><p>推理优化全景</p></main><PageContentFeedback />
+  </MemoryRouter>);
+  const text = screen.getByText("推理优化全景");
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  window.getSelection()?.addRange(range);
+  fireEvent.pointerUp(text);
+  fireEvent(document, new Event("selectionchange"));
+  expect(window.getSelection()?.toString()).toBe("推理优化全景");
+  expect(document.documentElement.hasAttribute("data-page-feedback-enabled")).toBe(false);
+  expect(screen.queryByText("正在核对选文…")).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("captures topic DOM text against a hashed snapshot and hands only fixed coordinates to AI", async () => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   // jsdom ArrayBuffers belong to a different realm; retain real SHA256 validation.
   vi.stubGlobal("crypto", {randomUUID: () => webcrypto.randomUUID(), subtle: {
     digest: (algorithm: string, bytes: ArrayBuffer) => webcrypto.subtle.digest(algorithm, Buffer.from(bytes)),
