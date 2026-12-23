@@ -1,6 +1,18 @@
 import { useLayoutEffect, useRef, type UIEvent } from "react";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
+// React attaches this ref once the entire first page has rendered, including
+// deferred Markdown. Do not follow subsequent edits, refreshes or prepends.
+export function revealLatestMessage(body: HTMLDivElement | null) {
+  const history = body?.closest<HTMLElement>(".wb-message-history");
+  if (!body || !history || history.scrollTop || !history.clientHeight) return;
+  const last = body.querySelector<HTMLElement>(":scope > [data-history-message]:last-of-type");
+  if (!last) return;
+  const viewport = history.getBoundingClientRect(), box = last.getBoundingClientRect();
+  // Keep the beginning of a long answer readable, with context for short ones.
+  history.scrollTop = Math.max(0, Math.min(box.top - viewport.top - 16, box.bottom - viewport.bottom + 16));
+}
+
 function entryById(history: HTMLElement, attribute: string, id: string) {
   return Array.from(history.querySelectorAll<HTMLElement>(`[${attribute}]`)).find(element => element.getAttribute(attribute) === id) ?? null;
 }

@@ -88,7 +88,21 @@ def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(en
                 "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
                 (turns[5] + ":assistant", env.clock()),
             )
-        checked = {m["messageId"]: m for m in client.get(url).json()["messages"]}
+        # Put the revoked source outside the first window. Dependents on
+        # both sides of the cursor must lose their derived content.
+        recent = client.get(url, params={"turns_limit": 8})
+        assert recent.status_code == 200
+        cursor = recent.json()["turnsNextCursor"]
+        assert cursor
+        older = client.get(url, params={"turns_cursor": cursor, "turns_limit": len(turns) + 1})
+        assert older.status_code == 200 and older.json()["turnsNextCursor"] is None
+        assert "history:[" not in recent.text and "history:[" not in older.text
+        current = {m["messageId"]: m for m in recent.json()["messages"]}
+        previous = {m["messageId"]: m for m in older.json()["messages"]}
+        assert current.keys().isdisjoint(previous)
+        assert turns[5] + ":assistant" in previous and turns[-1] + ":assistant" in current
+        checked = previous | current
+        assert len(checked) == len(page["messages"])
         assert checked[turns[5] + ":user"]["body"]
         for turn in turns[5:]:
             message = checked[turn + ":assistant"]

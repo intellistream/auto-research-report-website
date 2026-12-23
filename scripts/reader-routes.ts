@@ -16,6 +16,7 @@ const routes: Record<string, string[]> = {
   "/workloads/runs": ["WorkloadAnalysis", "studio", "tools"],
   "/contributors": ["Contributors"],
   "/research": ["ResearchQuery", "WorkbenchAgentWorkspace"],
+  conversation: ["WorkbenchAgentMessage"],
   "/research/admin": ["ResearchQuery", "WorkbenchAdmin"],
   "/research/archives": ["ResearchQuery", "WorkbenchArchives"],
   "/login": ["AuthLoginPage"],

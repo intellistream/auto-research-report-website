@@ -128,7 +128,8 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
         assert single.status_code == 200
         assert set(single.json()) == TURN_FIELDS and "turns" not in single.json()
         detail = client.get(f"/api/agent/sessions/{session}").json()
-        assert len(detail["turns"]) == 50 and detail["turnsNextCursor"]
+        assert 0 < len(detail["turns"]) < 50 and detail["turnsNextCursor"]
+        first_size = len(detail["turns"])
         assert len(detail["messages"]) == len(detail["turns"])
         assert detail["messageCount"] == len(identities)
         messages = list(detail["messages"])
@@ -138,6 +139,8 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
                 f"/api/agent/sessions/{session}", params={"turns_cursor": cursor}
             ).json()
             assert 0 < len(page["turns"]) <= 50
+            if page["turnsNextCursor"]:
+                assert len(page["turns"]) > first_size
             assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
             messages.extend(page["messages"])
             seen.extend(page["turns"])
