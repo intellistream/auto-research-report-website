@@ -12,6 +12,7 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { sealBuild } from "../build-workbench.mjs";
 import { checkAgentStartup } from "./agent-bootstrap.mjs";
+import { checkSessionHandoff } from "./session-handoff.mjs";
 
 async function fixture(t) {
   if (process.env.WORKBENCH_OUT) return process.env.WORKBENCH_OUT;
@@ -52,6 +53,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     t.after(() => browser.close());
 
     await checkAgentStartup(browser, base);
+    if (process.platform === "linux") await checkSessionHandoff(browser, web);
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
     const sections = {

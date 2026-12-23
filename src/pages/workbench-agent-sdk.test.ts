@@ -939,8 +939,8 @@ describe("SSE active cancellation", () => {
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
   it.each([true, false])("consumes a first page only under its confirmed login (same login %s)", async same => {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("workspace-v1:" + (same ? CSRF : "old")));
-    const binding = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
+    const confirmed = "a".repeat(64);
+    const binding = same ? confirmed : "b".repeat(64);
     const page = { projects: [], sessions: [session], nextCursor: null };
     const pending = json(page, 200, { "X-Workspace-Binding": binding });
     const decode = vi.spyOn(pending, "json");
@@ -948,10 +948,11 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     vi.stubGlobal("window", { readerWorkspace: () => Promise.resolve(pending) });
     vi.stubGlobal("fetch", fresh);
     try {
-      const api = new WorkbenchAgentApi(authFixture().auth);
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
       const first = await api.workspace();
       expect(first.sessions).toHaveLength(same ? 1 : 0);
       expect(fresh).toHaveBeenCalledTimes(same ? 0 : 1);
+      if (!same) expect(new Headers(fresh.mock.calls[0][1]?.headers).get("X-Workspace-Binding")).toBe(confirmed);
       expect(decode).toHaveBeenCalledTimes(same ? 1 : 0);
     } finally { vi.unstubAllGlobals(); }
   });

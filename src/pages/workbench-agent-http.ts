@@ -84,14 +84,10 @@ interface RequestOptions<T> {
 
 // A document can start loading under a different cookie from the one used
 // by the session provider. Never decode a speculative response until paired.
-async function workspaceResponse(take: NonNullable<Window["readerWorkspace"]>, csrf: string, signal: AbortSignal, fresh: () => Promise<Response>) {
+async function workspaceResponse(take: NonNullable<Window["readerWorkspace"]>, binding: string | undefined, signal: AbortSignal, fresh: () => Promise<Response>) {
   try {
     const response = await take(signal);
-    if (response.ok && csrf && globalThis.crypto?.subtle) {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("workspace-v1:" + csrf));
-      const binding = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
-      if (binding === response.headers.get("X-Workspace-Binding")) return response;
-    }
+    if (response.ok && binding && binding === response.headers.get("X-Workspace-Binding")) return response;
     void response.body?.cancel().catch(() => undefined);
   } catch { /* Speculation is optional. Retry through the guarded read path. */ }
   return fresh();
@@ -163,7 +159,9 @@ export class AgentHttpClient {
         check();
         if (csrfRequired && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
         const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
+        const binding = this.auth.getReadBinding?.();
         if (csrfRequired) headers["X-CSRF-Token"] = csrf;
+        else if (binding) headers["X-Workspace-Binding"] = binding;
         if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
         let body: string | Blob | undefined = options.rawBody;
         if (options.body !== undefined) {
@@ -192,7 +190,7 @@ export class AgentHttpClient {
         const fresh = () => share && (path === "/api/agent/workspace" || path.startsWith("/api/agent/sessions"))
           ? fetchRead(send, life.signal) : agentAbortable(send(), life.signal);
         const response = preload
-          ? await agentAbortable(workspaceResponse(preload, csrf, life.signal, fresh), life.signal)
+          ? await agentAbortable(workspaceResponse(preload, binding, life.signal, fresh), life.signal)
           : await fresh();
         check();
         if (response.status === 204) return undefined as T;

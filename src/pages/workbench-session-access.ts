@@ -13,3 +13,21 @@ export function sameAccess(previous: Session, next: Session) {
     && previous.member.role === next.member.role && previous.member.read_only === next.member.read_only
     && previous.member.is_admin === next.member.is_admin && previous.csrf_token === next.csrf_token;
 }
+
+/** Same-origin invalidation only. Each tab discovers its own credentials. */
+export function sessionNotifications(changed: () => void) {
+  try {
+    const channel = new window.BroadcastChannel("workbench-session-v1");
+    channel.onmessage = event => { if (event.data === "changed") changed(); };
+    return {
+      publish() {
+        // A closing document must still be able to finish signing out.
+        try { channel.postMessage("changed"); } catch { /* Focus checks remain active. */ }
+      },
+      close() { channel.onmessage = null; channel.close(); },
+    };
+  } catch {
+    // Some browsers disable messaging for private or partitioned storage.
+    return undefined;
+  }
+}
