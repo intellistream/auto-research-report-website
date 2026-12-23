@@ -45,6 +45,29 @@ async function reader(t) {
   return page;
 }
 
+test("topic panels and their diagrams follow the reader's theme switch", async t => {
+  const page = await reader(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [topic, panel, accent, property] of [
+    ["speculative-decoding", ".specdec-mech-round", ".specdec-mech-control [aria-pressed=true]", "backgroundColor"],
+    ["distributed-inference-control-plane", ".cp-map-scroll", ".cp-arch-line", "stroke"],
+    ["slo-inference-execution", ".slo-replay-stage", ".slo-replay-play", "backgroundColor"],
+    ["kv-eviction", ".kv-stage", ".kv-play", "backgroundColor"],
+    ["kv-reuse", ".kv-manual", ".kv-route-options [aria-pressed=true]", "color"],
+    ["pipeline-reordering", ".pipeline-forward-overview", ".pipeline-forward-nav a", "color"],
+  ]) {
+    await page.goto(origin + "/#/topics/" + topic);
+    const section = page.locator(panel).first();
+    const color = (locator, key) => locator.evaluate((el, key) => getComputedStyle(el)[key], key);
+    const control = section.locator(accent).first();
+    const background = await color(section, "backgroundColor");
+    const highlight = await color(control, property);
+    await page.getByRole("button", { name: /切换至[深浅]色模式/ }).click();
+    assert.notEqual(await color(section, "backgroundColor"), background, topic + " panel");
+    assert.notEqual(await color(control, property), highlight, topic + " accent");
+  }
+});
+
 async function verifyPinnedReader(page) {
   const title = JSON.parse(await readFile(resolve(dist, "word-reports/topics.json"), "utf8"))
     .topics.find(topic => topic.id === "aclgraph").title;

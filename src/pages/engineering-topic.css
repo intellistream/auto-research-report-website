@@ -68,9 +68,9 @@
 .eng-console-card {
   padding: clamp(18px, 2.6vw, 26px);
   border-radius: var(--radius-xl);
-  background: linear-gradient(135deg, #0f2c23, #163f32);
-  border: 1px solid rgba(124, 184, 155, 0.32);
-  color: #edf9f3;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  color: var(--ink-primary);
   box-shadow: var(--shadow-sm);
 }
 
@@ -90,12 +90,12 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #96dec0;
+  color: var(--brand-primary);
 }
 
 .eng-console-top h2 {
   margin: 0;
-  color: #ffffff;
+  color: var(--ink-primary);
   font-size: clamp(18px, 2.2vw, 22px);
   font-weight: 750;
   line-height: 1.35;
@@ -107,8 +107,8 @@
   gap: 4px;
   padding: 4px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(173, 219, 196, 0.22);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
 }
 
 .eng-tab-btn {
@@ -116,19 +116,19 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #cde6da;
+  color: var(--ink-secondary);
   font-size: 12px;
   font-weight: 650;
 }
 
 .eng-tab-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: var(--bg-hover);
+  color: var(--ink-primary);
 }
 
 .eng-tab-btn.active {
-  background: #b8f1d4;
-  color: #0b2920;
+  background: var(--brand-primary);
+  color: var(--ink-inverse);
   font-weight: 750;
 }
 
@@ -148,26 +148,26 @@
 .eng-diagram-pane {
   padding: 15px 16px;
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(168, 214, 192, 0.24);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
   min-width: 0;
 }
 
 .eng-diagram-pane.highlight {
-  background: rgba(54, 152, 114, 0.22);
-  border-color: rgba(159, 232, 199, 0.5);
+  background: var(--brand-soft);
+  border-color: var(--border-accent);
 }
 
 .eng-diagram-pane h3 {
   margin: 0 0 10px;
-  color: #ffffff;
+  color: var(--ink-primary);
   font-size: 13.5px;
   font-weight: 700;
 }
 
 .eng-pane-note {
   margin: 10px 0 0;
-  color: #cfe6d9;
+  color: var(--ink-secondary);
   font-size: 12.5px;
   line-height: 1.65;
 }
@@ -185,8 +185,8 @@
   gap: 9px;
   padding: 9px 11px;
   border-radius: 7px;
-  background: rgba(10, 34, 26, 0.45);
-  border: 1px solid rgba(173, 219, 196, 0.26);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
 }
 
 .kv-tier {
@@ -195,22 +195,22 @@
 }
 
 .kv-tier.good {
-  border-color: #9de8c3;
+  border-color: var(--border-accent);
 }
 
 .kv-tier.evict {
-  border-color: rgba(245, 192, 112, 0.55);
+  border-color: var(--status-warn-border);
 }
 
 .kv-tier strong {
   display: block;
   font-size: 12.5px;
-  color: #ffffff;
+  color: var(--ink-primary);
 }
 
 .kv-tier span {
   font-size: 11.5px;
-  color: #cbe5d7;
+  color: var(--ink-secondary);
   line-height: 1.5;
 }
 
@@ -226,8 +226,8 @@
 .spec-step-chain span:nth-child(odd) {
   padding: 6px 9px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(173, 219, 196, 0.25);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
 }
 
 .spec-verify-tokens {
@@ -247,21 +247,21 @@
 }
 
 .spec-tok.accept {
-  background: #b7efd0;
-  color: #0b2b20;
+  background: var(--brand-soft-hover);
+  color: var(--brand-primary);
 }
 
 .spec-tok.reject {
-  background: rgba(248, 113, 113, 0.25);
-  border: 1px solid rgba(252, 165, 165, 0.5);
-  color: #ffe4e6;
+  background: var(--tag-problem-bg);
+  border: 1px solid var(--tag-problem-bg);
+  color: var(--tag-problem-ink);
   text-decoration: line-through;
 }
 
 .spec-tok.bonus {
-  background: rgba(250, 204, 21, 0.26);
-  border: 1px solid rgba(253, 224, 71, 0.55);
-  color: #fef9c3;
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn-ink);
 }
 
 /* 3 Core Pillars Strip */

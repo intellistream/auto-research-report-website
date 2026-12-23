@@ -16,19 +16,19 @@ export default function ControlPlaneThrashing() {
     <svg className="cp-map" viewBox="0 0 800 264" role="img" aria-label={`四次续轮，重算历史 ${tight ? 3 : 0} 次`}>
       <text x="18" y="52" className="cp-small">续轮到达</text><text x="18" y="102" className="cp-small">执行后驻留</text>
       {order.map((name,i) => <g key={i} transform={`translate(${124+163*i} 23)`}>
-        <rect width="132" height="42" rx="7" fill="#245747"/><text x="66" y="27" textAnchor="middle" className="cp-title">{name} · 第 {Math.floor(i/2)+1} 步</text>
+        <rect width="132" height="42" rx="7" fill="var(--bg-muted)"/><text x="66" y="27" textAnchor="middle" className="cp-title">{name} · 第 {Math.floor(i/2)+1} 步</text>
         {i<3 && <text x="140" y="27">→</text>}
         <text x="66" y="77" textAnchor="middle">{tight ? name : "A + B"}</text>
         {tight && i>0 && <text x="66" y="101" textAnchor="middle" className="cp-feedback-text">挤出 {order[i-1]}</text>}
       </g>)}
-      <path d="M18 141H778" stroke="#487266"/>
+      <path d="M18 141H778" stroke="var(--border-strong)"/>
       <text x="18" y="179" className="cp-small">引擎时间 →</text>
       {work.map(({name,rebuild},i) => {
         const x = 124 + offset;
         const width = rebuild ? 132 : 53;
         offset += width;
-        return <g key={i}><rect x={x} y="153" width={width-2} height="45" rx="4" fill={rebuild ? "#ffd09a" : "#97e6bd"}/>
-          <text x={x+(width-2)/2} y="181" textAnchor="middle" style={{fill:"#153c31",fontWeight:650}}>{rebuild ? "重算 "+name+" 历史" : name+" 推进"}</text></g>;
+        return <g key={i}><rect x={x} y="153" width={width-2} height="45" rx="4" fill={rebuild ? "var(--cp-rebuild)" : "var(--cp-block)"}/>
+          <text x={x+(width-2)/2} y="181" textAnchor="middle" fontWeight={650}>{rebuild ? "重算 "+name+" 历史" : name+" 推进"}</text></g>;
       })}
       <text x="124" y="235" className="cp-action-text">有效推进 4 步</text><text x="321" y="235" className="cp-feedback-text">重复 prefill {tight ? 3 : 0} 次</text>
     </svg></ControlPlaneDiagram>
