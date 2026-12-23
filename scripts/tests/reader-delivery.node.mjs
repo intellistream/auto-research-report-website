@@ -51,6 +51,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       "/group-mods?researchMod=bidkv": ".gm-profile",
       "/group-mods?researchMod=bidkv&section=compare": ".gm-profile",
       "/topics/aclgraph?view=analysis": ".topic-page h1",
+      "/topics/operator-optimization?view=analysis": "[data-testid='operator-analysis']",
       "/topics/speculative-decoding?view=analysis": ".topic-page h1",
       "/workloads": ".wk-numbers a",
       "/workloads/instances": "a[data-directory-item^='instances/detail/']",
@@ -145,6 +146,17 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       }
       if (path.startsWith("/topics/")) {
         assert(!requests.some(url => /\/word-reports\/(topics\.json|topic-index\/)/.test(url)), path);
+      }
+      if (path === "/topics/operator-optimization?view=analysis") {
+        assert(!requests.some(url => /\/assets\/OperatorGuide-/.test(url)));
+      }
+      if (path === "/topics/operator-optimization") {
+        assert(!requests.some(url => /\/assets\/(OperatorAnalysis|AclGraphAnalysis|aclgraph-analysis)-/.test(url)));
+        await page.locator(".op-attention a[href*='problem=shared-prefix-hbm-reads']").press("Enter");
+        await page.locator("#problem-shared-prefix-hbm-reads").waitFor();
+        assert.equal(requests.filter(url => /\/assets\/OperatorAnalysis-.*\.js$/.test(url)).length, 1);
+        await page.goBack();
+        await page.locator(".op-guide").waitFor();
       }
       if (path === "/topics/speculative-decoding") {
         await page.locator('main a[href$="?view=analysis"]').first().click();

@@ -38,7 +38,7 @@ ROUTE = re.compile(
 PRIVATE = {"/research", "/research/admin", "/research/archives", "/login", "/register", "/feedback"}
 VARIANT = re.compile(
     r"/group-mods\?researchMod=[a-z0-9][a-z0-9-]{0,63}(?:&section=compare)?"
-    r"|/topics/(?:aclgraph|speculative-decoding)\?view=analysis"
+    r"|/topics/(?:aclgraph|operator-optimization|speculative-decoding)\?view=analysis"
 )
 
 

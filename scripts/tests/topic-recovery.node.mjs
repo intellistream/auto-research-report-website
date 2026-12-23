@@ -195,6 +195,19 @@ test("idle directory loads no details and focus warms just the selected topic on
   assert.deepEqual(requests, ["operator-optimization.json"]);
 });
 
+test("operator problem and card links open analysis without loading the guide", async t => {
+  const page = await reader(t);
+  const guides = [];
+  page.on("request", request => {
+    if (/\/assets\/OperatorGuide-/.test(request.url())) guides.push(request.url());
+  });
+  await page.goto(origin + "/#/topics/operator-optimization?problem=shape-dispatch");
+  await page.locator("#problem-shape-dispatch").waitFor();
+  await navigate(page, "/topics/operator-optimization?card=hydragen");
+  await page.getByRole("dialog", { name: /Hydragen/ }).waitFor();
+  assert.deepEqual(guides, []);
+});
+
 function aclReaderRequests(page) {
   const loaded = new Set();
   page.on("request", request => {

@@ -18,9 +18,10 @@ export function topicLanding(id: string | undefined, search: string, server?: bo
   const query = new URLSearchParams(search);
   const view = query.get("view");
   if (view === "analysis-source" || (view === "report" && query.has("version"))) return false;
-  // The two largest indexes contain archived papers and individual PRs.
-  // Their guides and interactive analyses use only the current card.
-  return id === "aclgraph" || (id === "speculative-decoding" && specDecSection(query) !== "evidence");
+  // These guides and analyses use only the directory card. Their problem
+  // data ships with the analysis reader, so no topic shard is needed.
+  return id === "aclgraph" || id === "operator-optimization"
+    || (id === "speculative-decoding" && specDecSection(query) !== "evidence");
 }
 
 async function readShard(key: string, signal: AbortSignal) {

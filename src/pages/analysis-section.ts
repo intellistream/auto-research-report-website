@@ -8,6 +8,10 @@ export function analysisSection(query: URLSearchParams) {
     ? "analysis" : "guide";
 }
 
+export function operatorSection(query: URLSearchParams) {
+  return query.get("view") === "analysis" || query.has("problem") || query.has("card") ? "analysis" : "guide";
+}
+
 export function specDecSection(query: URLSearchParams) {
   const view = query.get("view");
   const part = query.get("part");
