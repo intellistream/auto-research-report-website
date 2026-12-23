@@ -139,13 +139,21 @@ async def notify_unified_failure(state, service):
         pass
 
 
+ORDINARY_TURN_SECONDS = 120.0
+
+
 @dataclass(frozen=True)
 class LoopPolicy:
     max_steps: int = 24
     max_paid_sends: int = 8
     max_tool_calls: int = 16
-    deadline_seconds: float = 45.0
+    deadline_seconds: float = ORDINARY_TURN_SECONDS
     no_progress_limit: int = 2
+
+    @property
+    def initial_seconds(self):
+        # This is also the full budget for skills and other non-ordinary turns.
+        return min(45.0, self.deadline_seconds)
 
     def __post_init__(self):
         for name in (
@@ -373,7 +381,7 @@ class TurnLoop:
 
     def __init__(self, service, state, policy=LoopPolicy(), *, clock=monotonic):
         self.service, self.state, self.policy, self.clock = service, state, policy, clock
-        self.deadline = clock() + min(45.0, policy.deadline_seconds)
+        self.deadline = clock() + policy.initial_seconds
         self.planner_call = None
         self.steps = self.paid_sends = self.tool_calls = self.no_progress = 0
         self.seen_calls, self.seen_evidence = set(), set()

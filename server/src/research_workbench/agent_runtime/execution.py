@@ -15,6 +15,7 @@ from .context_work import context_work
 from .skill_contract import SkillContext, SkillNotAllowedError, SkillOutput, requested_skill
 from .sse import AgentRuntimeError, fail, observe_lifecycle, split_message_delta_chunks
 from .turn_loop import (
+    ORDINARY_TURN_SECONDS,
     LoopPolicy,
     check_unified_completion,
     execution_scope,
@@ -47,6 +48,8 @@ async def execute_turn(service, state):
                 if body is None:
                     return
                 evidence = await _retrieve(host, state, body)
+                if state.ordinary_answer:
+                    _allow_ordinary_answer_time(host, state, turn_timeout)
                 await _answer(host, state, body, evidence)
             await _complete(host, state, body["message"], evidence)
         except asyncio.CancelledError:
@@ -100,6 +103,22 @@ async def _fail(host, state, code):
         await host._finish_locked(state, "failed", code)
 
 
+def _allow_ordinary_answer_time(host, state, turn_timeout):
+    # Keep classification and retrieval on their original budget. Move all
+    # deadline observers by the same delta, without restarting the turn clock.
+    policy = getattr(host, "turn_loop_policy", LoopPolicy())
+    extra = min(ORDINARY_TURN_SECONDS, policy.deadline_seconds) - policy.initial_seconds
+    if monotonic() >= state.turn_deadline:
+        raise fail("answer_timeout")
+    if extra <= 0:
+        return
+    if (loop := getattr(host.skills, "loop", None)) is not None:
+        loop.boundary()
+        loop.deadline += extra
+    state.turn_deadline += extra
+    turn_timeout.reschedule(turn_timeout.when() + extra)
+
+
 async def _begin(host, state, turn_timeout):
     if state.execution_began is None:
         state.execution_began = monotonic()
@@ -111,7 +130,7 @@ async def _begin(host, state, turn_timeout):
             timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
         )
     policy = getattr(host, "turn_loop_policy", LoopPolicy())
-    state.turn_deadline = state.execution_began + min(45.0, policy.deadline_seconds)
+    state.turn_deadline = state.execution_began + policy.initial_seconds
     remaining = state.turn_deadline - monotonic()
     if remaining <= 0:
         raise fail("answer_timeout")

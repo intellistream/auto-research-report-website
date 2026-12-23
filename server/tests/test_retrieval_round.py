@@ -578,6 +578,43 @@ def test_turn_cutoff_accounts_for_setup(monkeypatch, mode, worlds):
     assert [s["status"] for s in auto_data(response)["sources"]] == ["skipped"] * 3
 
 
+@pytest.mark.parametrize("cap,total", [(12, 12), (70, 70), (120, 120), (240, 120)])
+def test_ordinary_deadline_counts_preparation_and_honors_host_cap(monkeypatch, cap, total):
+    policy = LoopPolicy(deadline_seconds=cap)
+    state = SimpleNamespace(turn_deadline=policy.initial_seconds)
+    now = 0
+
+    def clock():
+        return now
+
+    monkeypatch.setattr(execution, "monotonic", clock)
+    loop = turn_loop.TurnLoop(None, state, policy, clock=clock)
+    host = SimpleNamespace(turn_loop_policy=policy, skills=SimpleNamespace(loop=loop))
+    now = 5
+
+    async def exercise():
+        started = asyncio.get_running_loop().time() - now
+        async with asyncio.timeout_at(started + policy.initial_seconds) as timer:
+            execution._allow_ordinary_answer_time(host, state, timer)
+            assert timer.when() - started == pytest.approx(total)
+            assert state.turn_deadline == loop.deadline == total
+
+    asyncio.run(exercise())
+    now = total
+    with pytest.raises(execution.AgentRuntimeError):
+        loop.boundary()
+    assert loop.reason == "deadline"
+
+
+def test_expired_preparation_cannot_be_extended(monkeypatch):
+    monkeypatch.setattr(execution, "monotonic", lambda: 45)
+    state, timer = SimpleNamespace(turn_deadline=45), Mock()
+    with pytest.raises(execution.AgentRuntimeError) as error:
+        execution._allow_ordinary_answer_time(SimpleNamespace(), state, timer)
+    assert error.value.code == "answer_timeout"
+    timer.reschedule.assert_not_called()
+
+
 def test_search_enforces_node_scope_below_shared_source(worlds, mode):
     world = worlds()
     key = world.seed_evidence("GPU shared")
@@ -716,7 +753,7 @@ def test_slow_tool_receipt_overlaps_expansion_and_reserves_answer(
     world = worlds()
     seed_note(world)
     now = [100.0]
-    times, phases, sent = [], [], []
+    reserved, times, phases, sent = [], [], [], []
     started, saved = asyncio.Event(), asyncio.Event()
     emit = engine.AgentRuntimeService.emit
     init = turn_loop.TurnLoop.__init__
@@ -736,6 +773,7 @@ def test_slow_tool_receipt_overlaps_expansion_and_reserves_answer(
         await emit(self, state, event, payload, **kwargs)
         if step and event == "tool.result":
             now[0] += persist
+            reserved.append(state.turn_deadline - clock())
             saved.set()
         if event == "message.delta" and payload.get("text"):
             times.append(state.turn_deadline - clock())
@@ -760,7 +798,8 @@ def test_slow_tool_receipt_overlaps_expansion_and_reserves_answer(
         assert unified.terminal(response) == "completed", response.text
         assert sent == ["expand", "answer"]
         assert phases == ["original", "supplement"][:reads]
-        assert times[0] == 45 - reads * (prepare + persist) >= 15
+        assert reserved[-1] == 45 - reads * (prepare + persist) >= 15
+        assert times[0] == 120 - reads * (prepare + persist)
         (item,) = auto_data(response)["sources"]
         assert item["status"] == "completed" and item["matchCount"] == 1
         assert item.get("partialReason") == ("skipped" if reads == 1 else None)

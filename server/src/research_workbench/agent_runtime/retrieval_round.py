@@ -392,7 +392,7 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
     loop = getattr(runtime, "loop", None)
     policy = loop.policy if loop else getattr(service, "turn_loop_policy", LoopPolicy())
     now = monotonic()
-    seconds = min(45.0, policy.deadline_seconds)
+    seconds = policy.initial_seconds
     remaining = (
         loop.deadline - loop.clock()
         if loop
