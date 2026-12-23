@@ -85,6 +85,7 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
         sent.append(data)
         assert not data["sourceCatalog"]
+        assert not any(url in request.content.decode() for url in BAD_LINKS)
         assert "INVALID_SOURCE_TEXT" not in request.content.decode()
         return full.response('{"paragraphs":[{"text":"No usable public evidence.","sources":[]}]}')
 
@@ -92,7 +93,10 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
     try:
         events, status, messages = full.ask(files, [], "查询公开资料“evidence”。")
         assert status["state"] == "completed", events.text
-        assert len(sent) == 1 and not messages[0]["citations"]
+        assert len(sent) == 1 and sent[0]["query"] == "查询公开资料“evidence”。"
+        assert not messages[0]["citations"] and messages[0]["body"].count("尚无法核实") == 1
+        for text in ("No usable public evidence.", "INVALID_SOURCE_TEXT"):
+            assert text not in messages[0]["body"] and text not in events.text
     finally:
         files[0].portal.call(client.aclose)
 

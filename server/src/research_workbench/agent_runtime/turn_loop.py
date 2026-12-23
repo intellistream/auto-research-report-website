@@ -23,9 +23,22 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ..blocking import drain_thread
-from .auto_retrieval import LABELS, keywords, merge_search_results, model_queries, plan_retrieval
+from .auto_retrieval import (
+    LABELS,
+    keywords,
+    merge_search_results,
+    model_queries,
+    ordinary_plan,
+    plan_retrieval,
+)
 from .ledger import AgentLedgerManager
-from .skill_contract import SkillContext, SkillOutput, SkillRegistry, SkillSpec
+from .skill_contract import (
+    PublicSearchUnavailable,
+    SkillContext,
+    SkillOutput,
+    SkillRegistry,
+    SkillSpec,
+)
 from .skills import SkillRuntime
 from .sse import AgentRuntimeError, fail, split_message_delta_chunks
 
@@ -54,7 +67,7 @@ _SAFE_PLANNING_ERRORS = frozenset(
         "answer_empty",
     }
 )
-UNKNOWN_MESSAGE = "本轮无法完成：模型调用用量不明，费用待核对；已停止后续模型请求。"
+UNKNOWN_MESSAGE = "本轮模型调用的费用待核对，已停止后续模型请求。请等用量核对完成后再手动重试。"
 
 
 def turn_loop_mode():
@@ -69,6 +82,13 @@ async def check_unified_completion(state):
     if loop is not None and loop.state is state:
         await drain_thread(loop.check_debt)
         loop.boundary()
+
+
+async def invoke_classification(state, callback):
+    loop = _active.get()
+    if loop is not None and loop.state is state:
+        return await loop.invoke(callback)
+    return await callback()
 
 
 async def run_unified_tail(state, callback):
@@ -92,7 +112,17 @@ async def run_unified_tail(state, callback):
         return ()
 
 
-async def notify_unified_failure(state):
+async def _emit_pending(service, state):
+    for payload in split_message_delta_chunks(
+        UNKNOWN_MESSAGE,
+        turn_id=state.turn_id,
+        message_id=f"{state.turn_id}:assistant",
+        at=service.clock(),
+    ):
+        await service.emit(state, "message.delta", payload)
+
+
+async def notify_unified_failure(state, service=None):
     loop = _active.get()
     if loop is not None and loop.state is state:
         if await drain_thread(loop.unresolved):
@@ -103,6 +133,23 @@ async def notify_unified_failure(state):
         except AgentRuntimeError:
             # Revocation can also fence a content event. Never let the optional
             # fee notice prevent the executor's durable failure/settlement path.
+            pass
+    elif service is not None and getattr(state, "ordinary_answer", False):
+        # Legacy has no TurnLoop. Notify only for a durable unknown delivery.
+        def pending(ctx):
+            with ctx.runtime.service.control_store.connection() as db:
+                return (
+                    db.execute(
+                        "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state='sent_unknown'",
+                        (ctx.turn_id,),
+                    ).fetchone()
+                    is not None
+                )
+
+        try:
+            if await SkillContext(service.skills, state).run_sync(pending, content=False):
+                await _emit_pending(service, state)
+        except AgentRuntimeError:
             pass
 
 
@@ -409,13 +456,7 @@ class TurnLoop:
     async def notify_unknown(self):
         if self.unknown and not self.notified:
             self.notified = True
-            for payload in split_message_delta_chunks(
-                UNKNOWN_MESSAGE,
-                turn_id=self.state.turn_id,
-                message_id=f"{self.state.turn_id}:assistant",
-                at=self.service.clock(),
-            ):
-                await self.service.emit(self.state, "message.delta", payload)
+            await _emit_pending(self.service, self.state)
 
     async def invoke(self, callback):
         self.boundary()
@@ -504,7 +545,7 @@ class _LoopSkills(SkillRuntime):
         return await self.loop.tool(self, state, name, arguments)
 
     async def kb_decision_search(self, context, query):
-        if _catalog(query):
+        if not getattr(context.state, "answer_policy", None) and _catalog(query):
             if _retrieving.get():
                 return await context.run_sync(lambda ctx: _project_catalog(ctx, query))
             return await _retrieve(self, context, query, only_kb=True)
@@ -545,14 +586,15 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
 
     settings, selected = await context.run_sync(routing, content=False)
     try:
-        plan = plan_retrieval(query, selected)
+        policy = getattr(context.state, "answer_policy", None)
+        plan = ordinary_plan(query) if policy else plan_retrieval(query, selected)
     except ValueError:
         raise fail("invalid_request") from None
     if only_kb:
         plan["sources"] = [
             dict(tool="kb_decision_search", arguments=dict(query=keywords(query) or query))
         ]
-    catalog = _catalog(query)
+    catalog = not policy and _catalog(query)
     if catalog:
         plan["sources"] = [dict(tool="kb_decision_search", arguments=dict(query=query))]
     enabled = {
@@ -562,6 +604,7 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
         "feedback_lookup": True,
     }
     pages, outputs, expansions = {}, [], []
+    unavailable = set()
     failed = False
     actions = [(source, True) for source in plan["sources"] if enabled[source["tool"]]]
     phase = "local"
@@ -576,11 +619,18 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
             if actions:
                 source, local = actions.pop(0)
                 arguments = runtime.reference_arguments(
-                    source["tool"], source["arguments"], context.state.references
+                    source["tool"], source["arguments"], () if policy else context.state.references
                 )
                 local_token = _local_only.set(local)
                 try:
                     output = await runtime.call(context.state, source["tool"], arguments)
+                except PublicSearchUnavailable:
+                    if not getattr(context.state, "answer_policy", None):
+                        raise
+                    # Keep this reader's failure distinct from a completed empty
+                    # result, without changing action order, deadlines or retries.
+                    unavailable.add(source["tool"])
+                    continue
                 finally:
                     _local_only.reset(local_token)
                 pages.setdefault(source["tool"], []).append(output.data)
@@ -595,7 +645,7 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
             planner = getattr(runtime.service.answer_generator, "plan_query", None)
             if (
                 planner is None
-                or not keywords(query)
+                or not (policy or keywords(query))
                 or getattr(context.state, "full_file_context", None)
                 or any(c in query for c in ('"', "“", "「"))
             ):
@@ -633,7 +683,16 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
         dict(
             tool=source["tool"],
             label=LABELS[source["tool"]],
-            status="completed" if source["tool"] in pages else "disabled",
+            status="completed"
+            if source["tool"] in pages
+            else "unavailable"
+            if source["tool"] in unavailable
+            else "disabled",
+            **(
+                {"partialFailure": True}
+                if source["tool"] in unavailable and source["tool"] in pages
+                else {}
+            ),
             **(
                 {
                     "data": pages[source["tool"]][0]
@@ -667,6 +726,8 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
             ) and citation not in citations:
                 citations.append(citation)
     summary = "自动选择（仅本人权限）：已按原词优先检索。"
+    if unavailable:
+        plan["warnings"].append("公开资料检索未完整执行，不能据此断定没有相关资料。")
     if catalog:
         page = next((source["data"] for source in sources if source.get("data")), {})
         summary = page.get("clarification") or (
@@ -725,7 +786,9 @@ class _LoopAnswer:
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, ctx.state.source_ids),
             content=False,
         )
-        if _catalog(query) or context.state.answer_tool in {
+        if (
+            not getattr(context.state, "answer_policy", None) and _catalog(query)
+        ) or context.state.answer_tool in {
             "research_query",
             "research_query_draft",
         }:

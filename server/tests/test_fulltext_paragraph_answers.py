@@ -47,6 +47,7 @@ def ask(
     *,
     tool="auto_retrieval",
     arguments=None,
+    automatic=True,
 ):
     client, _, _, _, session = files
     created = client.post(
@@ -54,7 +55,7 @@ def ask(
         json=dict(
             message=query,
             **(
-                dict(tool=tool, arguments=arguments or dict(query=query, automatic=True))
+                dict(tool=tool, arguments=arguments or dict(query=query, automatic=automatic))
                 if tool
                 else {}
             ),
@@ -213,9 +214,12 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
                     paragraphs=[
                         dict(
                             text="引用末尾的真实方法。",
-                            sources=[first, first, "invented", {"sourceId": first, "page": 999}],
+                            sources=[first, first],
                         ),
-                        dict(text="这段没有取材来源。", sources=[]),
+                        dict(
+                            text="未核验的数字。",
+                            sources=["invented", {"sourceId": first, "page": 999}],
+                        ),
                         dict(text="另一段复用两处。", sources=[first, last]),
                     ]
                 ),
@@ -235,6 +239,8 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         assert len(messages) == 1
         paragraphs = messages[0]["paragraphs"]
         assert [len(p["citations"]) for p in paragraphs] == [1, 0, 2]
+        assert paragraphs[1]["text"].startswith("尚无法核实")
+        assert "未核验的数字" not in events.text
         assert messages[0]["body"] == "\n\n".join(p["text"] for p in paragraphs)
         assert (
             paragraphs[0]["citations"][0]["resourceId"]
@@ -343,11 +349,11 @@ def test_mandatory_prompt_over_limit_never_reserves_or_calls_provider(files, byt
         files[0].portal.call(client.aclose)
 
 
-def test_plain_model_output_is_readable_without_inferred_citations(files):
+def test_manual_plain_model_output_is_readable_without_inferred_citations(files):
     file = h.ready(files)
     client = model(files, lambda request: response("自然语言正文，不提供来源编号。"))
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "completed", events.text
         assert messages[0]["paragraphs"] == [
             dict(text="自然语言正文，不提供来源编号。", citations=[])
@@ -441,14 +447,26 @@ def test_unselected_file_keeps_original_public_routing_and_never_becomes_full_co
             return response('{"queries":["paper"]}')
         data = json.loads(payload["messages"][-1]["content"])
         assert "selectedFiles" not in data["evidence"]
-        assert [s["tool"] for s in data["evidence"]["sources"]] == ["public_daily_search"]
+        assert [s["tool"] for s in data["evidence"]["sources"]] == [
+            "kb_decision_search",
+            "public_daily_search",
+            "note_lookup",
+        ]
         return response('{"paragraphs":[{"text":"Public only.","sources":[]}]}')
 
     client = model(files, provider)
     try:
         events, status, messages = ask(files, [])
         assert status["state"] == "completed", events.text
-        assert len(sent) == 2 and messages[0]["paragraphs"][0]["citations"] == []
+        # No classifier: the mixed fallback can still answer an independent request.
+        from research_workbench.agent_runtime import research_guidance as guide
+
+        assert len(sent) == 2 and "rewrite keywords" in sent[0]["messages"][0]["content"]
+        system, user = sent[1]["messages"]
+        assert guide.HYBRID in system["content"] and guide.COLLABORATION not in system["content"]
+        assert json.loads(user["content"])["sourceCatalog"] == []
+        assert not messages[0]["citations"] and messages[0]["body"].count("尚无法核实") == 1
+        assert "Public only." not in events.text and "Public only." not in messages[0]["body"]
     finally:
         files[0].portal.call(client.aclose)
 
@@ -471,8 +489,12 @@ def test_only_actual_existing_external_link_is_accepted(files):
                     paragraphs=[
                         dict(
                             text="External paragraph.",
+                            sources=[existing],
+                        ),
+                        dict(
+                            text="Bad source",
                             sources=[existing, "https://invented.test/unprovided", "S999"],
-                        )
+                        ),
                     ]
                 )
             )
@@ -482,6 +504,7 @@ def test_only_actual_existing_external_link_is_accepted(files):
     try:
         events, status, messages = ask(files, [], "查询公开资料“external”。")
         assert status["state"] == "completed", events.text
+        assert "Bad source" not in events.text and "Bad source" not in messages[0]["body"]
         assert [c["url"] for c in messages[0]["paragraphs"][0]["citations"]] == [
             "https://example.test/provided"
         ]
@@ -540,25 +563,25 @@ def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(fi
         assert status["settlementState"] == ("settled" if known_usage else "pending")
         assert calls == [1]
         notice = "未完成草稿（流式中断，不可作为最终结论）\n\n"
-        assert messages[0]["body"] == notice + "First visible paragraph.\n\nSecond visible partial"
+        assert messages[0]["body"] == notice + "First visible paragraph."
+        assert "Second visible partial" not in events.text
         assert [p["text"] for p in messages[0]["paragraphs"]] == [
             notice + "First visible paragraph.",
-            "Second visible partial",
         ]
-        assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1, 0]
+        assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1]
         assert status["errorCode"] == "answer_stream_interrupted"
         assert "sources" not in messages[0]["body"]
     finally:
         files[0].portal.call(client.aclose)
 
 
-def test_finished_but_incomplete_structure_preserves_only_recognized_text(files):
+def test_manual_finished_but_incomplete_structure_preserves_only_recognized_text(files):
     file = h.ready(files)
     client = model(
         files, lambda request: response('{"paragraphs":[{"text":"Readable unfinished paragraph')
     )
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "completed", events.text
         assert messages[0]["paragraphs"] == [
             dict(text="Readable unfinished paragraph", citations=[])
@@ -567,7 +590,7 @@ def test_finished_but_incomplete_structure_preserves_only_recognized_text(files)
         files[0].portal.call(client.aclose)
 
 
-def test_uncited_private_answer_is_still_redacted_after_source_deletion(files):
+def test_manual_uncited_private_answer_is_still_redacted_after_source_deletion(files):
     file = h.ready(files)
     client = model(
         files,
@@ -576,7 +599,7 @@ def test_uncited_private_answer_is_still_redacted_after_source_deletion(files):
         ),
     )
     try:
-        _, status, messages = ask(files, [file])
+        _, status, messages = ask(files, [file], automatic=False)
         assert messages[0]["body"] == "Private dependent answer."
         files[1].delete(h.OWNER, file["fileId"])
         detail = files[0].get("/api/agent/sessions/" + files[-1]).json()
@@ -835,7 +858,7 @@ def test_uncited_answer_loses_access_when_its_only_binding_is_removed(files):
 
 
 @pytest.mark.parametrize("disconnected", [False, True])
-def test_cancellation_preserves_visible_paragraph_without_resending(files, disconnected):
+def test_manual_cancellation_preserves_visible_paragraph_without_resending(files, disconnected):
     import asyncio
 
     file = h.ready(files)
@@ -878,7 +901,7 @@ def test_cancellation_preserves_visible_paragraph_without_resending(files, disco
 
     client = model(files, provider)
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "cancelled", events.text
         assert calls == [1]
         assert messages[0]["paragraphs"] == [
@@ -1225,7 +1248,7 @@ def test_answer_kind_revoked_at_final_history_check(files, env, archived):
 
 
 @pytest.mark.parametrize("after", [False, True])
-def test_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypatch, after):
+def test_manual_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypatch, after):
     runtime = files[3]
     emitted = runtime.emit
     boundaries = []
@@ -1243,7 +1266,7 @@ def test_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypa
         files, lambda _: response('{"paragraphs":[{"text":"Visible answer","sources":[]}]}')
     )
     try:
-        events, status, messages = ask(files, [h.ready(files)])
+        events, status, messages = ask(files, [h.ready(files)], automatic=False)
         assert boundaries == ["synthesized"]
         assert status["state"] == "cancelled", events.text
         assert ("answerKind" in events.text) == after
