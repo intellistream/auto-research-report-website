@@ -101,7 +101,11 @@ export function staticJsonFetchCache(input: string, baseUrl: string = import.met
 export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const url = reportAsset(path);
   const cache = staticJsonFetchCache(url);
-  return publicResource(url, signal, worker => publicJson<T>(url, worker, cache), cache === "default" ? 600_000 : 0);
+  // Use the page's HTTP/2 connection for sealed daily articles. Chrome otherwise
+  // opens a separate anonymous connection on the first click into a report.
+  const daily = cache === "default" && /^\d{4}-\d{2}-\d{2}\/[a-f0-9]{64}\/report\.json$/.test(path);
+  return publicResource(url, signal, worker => publicJson<T>(url, worker, cache, daily ? "same-origin" : "omit"),
+    cache === "default" ? 600_000 : 0);
 }
 
 export function canPrefetch() {
