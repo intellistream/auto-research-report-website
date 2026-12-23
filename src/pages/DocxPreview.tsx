@@ -167,7 +167,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
   }
 
   const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : workloadRoute ? "workloads" : pathname;
-  const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (days.length > 0 && (daily || (overview && (reader || flow?.data)))))
+  const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (daily && days.length > 0))
     && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN);
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
