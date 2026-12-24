@@ -99,6 +99,9 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
     || !agentObject(payload.result)
     // Older producers may omit this flag; an explicit flag must still be boolean.
     || (payload.sourceArchived !== undefined && typeof payload.sourceArchived !== "boolean"))) throw invalidFrame();
+  if (event === "message.delta" && payload.answerFormat !== undefined && payload.answerFormat !== "markdown-citations-v1") throw invalidFrame();
+  if (event === "citation.attached" && payload.citationSourceId !== undefined
+    && (typeof payload.citationSourceId !== "string" || !/^[A-Za-z0-9_-]+$/.test(payload.citationSourceId))) throw invalidFrame();
   if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string"
     || (payload.answerKind !== undefined && !isAnswerKind(payload.answerKind)))) throw invalidFrame();
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined

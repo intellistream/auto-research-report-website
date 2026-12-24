@@ -103,6 +103,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
     const stamp = row.createdAt ?? row.created_at;
     const createdAt = typeof stamp === "number" ? new Date(stamp * 1000).toISOString() : requiredString(stamp);
     if (!Number.isFinite(Date.parse(createdAt))) throw new Error("Invalid timestamp");
+    if (row.answerFormat !== undefined && row.answerFormat !== "markdown-citations-v1") throw new Error("Invalid answer format");
     if (row.answerKind !== undefined && !isAnswerKind(row.answerKind)) throw new Error("Invalid answer kind");
     const redacted = row.sourceRedacted ?? row.source_redacted;
     if (redacted !== undefined && typeof redacted !== "boolean") throw new Error("Invalid redaction");
@@ -119,6 +120,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
       requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(!redacted && row.role === "assistant" && row.answerKind ? { answerKind: row.answerKind } : {}),
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
+      ...(!redacted && row.role === "assistant" && row.answerFormat === "markdown-citations-v1" ? { answerFormat: row.answerFormat } : {}),
       ...(consistent ? { paragraphs } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && typeof row.citationNotice === "string" ? { citationNotice: row.citationNotice } : {}),

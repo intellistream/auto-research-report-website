@@ -19,6 +19,7 @@ FIELDS = (
     "aiReviewed",
     "publicTarget",
     "paragraphIndex",
+    "citationSourceId",
 )
 
 

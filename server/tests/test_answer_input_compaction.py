@@ -60,7 +60,7 @@ def test_invalid_public_items_do_not_abort_valid_answer(files, style, with_file)
             if x.get("url") == "https://example.test/valid"
         )
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(paragraphs=[dict(text="Valid evidence remains usable.", sources=[source])])
             )
         )
@@ -93,16 +93,18 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
         data = json.loads(messages[-1]["content"])
         sent.append(data)
         assert not data["sourceCatalog"]
-        return full.response('{"paragraphs":[{"text":"No usable public evidence.","sources":[]}]}')
+        return full.response("No usable public evidence.")
 
     client = full.model(files, supplier)
     try:
         events, status, messages = full.ask(files, [], "查询公开资料“evidence”。")
         assert status["state"] == "completed", events.text
         assert len(sent) == 1 and sent[0]["query"] == "查询公开资料“evidence”。"
-        assert not messages[0]["citations"] and messages[0]["body"].count("尚无法核实") == 1
-        for text in ("No usable public evidence.", "INVALID_SOURCE_TEXT"):
-            assert text not in messages[0]["body"] and text not in events.text
+        assert not messages[0]["citations"] and messages[0]["body"] == "No usable public evidence."
+        assert (
+            "INVALID_SOURCE_TEXT" not in messages[0]["body"]
+            and "INVALID_SOURCE_TEXT" not in events.text
+        )
     finally:
         files[0].portal.call(client.aclose)
 

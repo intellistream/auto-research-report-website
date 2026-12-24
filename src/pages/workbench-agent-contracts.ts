@@ -87,7 +87,9 @@ export function isAnswerKind(value: unknown): value is AnswerKind {
   return value === "synthesized" || value === "retrieval_only";
 }
 export interface AgentParagraph { text: string; citations: AgentCitation[]; }
+export type AnswerFormat = "markdown-citations-v1";
 export interface AgentMessage {
+  answerFormat?: AnswerFormat;
   answerKind?: AnswerKind;
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
@@ -152,6 +154,7 @@ export interface TurnEvidence {
   hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
+  citationSourceId?: string;
   sourceDeleted?: boolean;
   publicTarget?: { dailyReportId: string; anchor: string };
   citationId?: string; messageId?: string; resourceId?: string; url?: string; title?: string;
@@ -168,7 +171,7 @@ export interface AgentSSEPayloads {
   "tool.called": { callId: string; tool: AgentToolName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
   "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived?: boolean };
-  "message.delta": { answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
+  "message.delta": { answerFormat?: AnswerFormat; answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
   "citation.attached": AgentCitation & { paragraphIndex?: number };
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };

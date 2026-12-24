@@ -109,6 +109,7 @@ def restore_links(
                             "title",
                             "publicTarget",
                             "paragraphIndex",
+                            "citationSourceId",
                         )
                         if key in payload
                     }
@@ -119,7 +120,11 @@ def restore_links(
             service, owner, db, session_id, message, authorized_sources, meta, events, result
         )
     if message["role"] == "assistant":
+        from .answer_markdown import ANSWER_FORMAT
         from .answer_paragraphs import restore_paragraphs
+
+        if meta.get("answerFormat") == ANSWER_FORMAT:
+            result["answerFormat"] = ANSWER_FORMAT
 
         paragraphs = restore_paragraphs(meta, message.get("body", ""), result["citations"])
         if paragraphs is not None:

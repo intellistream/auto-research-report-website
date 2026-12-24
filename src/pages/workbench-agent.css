@@ -409,3 +409,5 @@
 }
 .wb-agent-workspace .wb-selection-suggestions button:hover { background: var(--brand-soft-hover); }
 @media (pointer: coarse) { .wb-agent-workspace .wb-selection-suggestions button { min-height: 44px; } }
+
+.wb-agent-workspace .wb-agent-formula { white-space: pre-wrap; }

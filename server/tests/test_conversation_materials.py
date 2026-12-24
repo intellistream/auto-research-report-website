@@ -66,7 +66,9 @@ def test_selection_never_whitelists_and_citations_point_to_actual_supplement(
         observed.append((selected, others))
         hit = next((s for s in others if s["fileId"] == b["fileId"]), None)
         sources = [hit["citationSourceId"]] if hit else []
-        return full.response(json.dumps(dict(paragraphs=[dict(text="离线回执", sources=sources)])))
+        return full.response(
+            full.markdown_fixture(dict(paragraphs=[dict(text="离线回执", sources=sources)]))
+        )
 
     client = full.model(files, provider)
     files[3].answer_generator.plan_query = None
@@ -133,7 +135,7 @@ def test_turn_restrictions_apply_to_actual_wire_and_history(files, env, monkeypa
         docs = full.inspect_wire_files(data, files) if data["evidence"].get("selectedFiles") else []
         sent.append((json.dumps(messages, ensure_ascii=False), [d["fileId"] for d in docs]))
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(paragraphs=[dict(text="FROM_PRIOR", sources=[full.first_source(data)])])
             )
         )
@@ -257,7 +259,9 @@ def test_exact_location_survives_reopen_separately_from_retrieved_siblings(files
         assert chosen["resourceId"] == segment["resourceId"] and "84 毫秒" not in chosen["text"]
         seen.append(data["evidence"]["sources"])
         return full.response(
-            json.dumps(dict(paragraphs=[dict(text="已定位", sources=[chosen["citationSourceId"]])]))
+            full.markdown_fixture(
+                dict(paragraphs=[dict(text="已定位", sources=[chosen["citationSourceId"]])])
+            )
         )
 
     client = full.model(files, provider)
@@ -396,7 +400,7 @@ def test_page_five_reaches_actual_request(files, monkeypatch, loop):
             )
         )
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(
                     paragraphs=[
                         dict(
@@ -626,7 +630,9 @@ def test_scoped_page_keeps_supplementary_sources_and_original_question(
         docs = full.inspect_wire_files(data, files) if data["evidence"].get("selectedFiles") else []
         sent.append((json.dumps(messages, ensure_ascii=False), [d["fileId"] for d in docs]))
         sources = [full.first_source(data)] if docs and policy != answer_policy.GENERAL else []
-        return full.response(json.dumps(dict(paragraphs=[dict(text="Synthetic", sources=sources)])))
+        return full.response(
+            full.markdown_fixture(dict(paragraphs=[dict(text="Synthetic", sources=sources)]))
+        )
 
     client = full.model(files, provider)
     # A factual or hybrid search may use the upstream keyword planner.
@@ -731,7 +737,9 @@ def test_focus_and_inherited_segment_keep_independent_hit_citations(files, env, 
         ]
         assert len(set(sources)) == len(sources)
         seen.append(sources)
-        return full.response(json.dumps(dict(paragraphs=[dict(text="Verified", sources=sources)])))
+        return full.response(
+            full.markdown_fixture(dict(paragraphs=[dict(text="Verified", sources=sources)]))
+        )
 
     client = full.model(files, provider)
     runtime.answer_generator.plan_query = None
@@ -757,7 +765,10 @@ def test_focus_and_inherited_segment_keep_independent_hit_citations(files, env, 
             if inherited:
                 expected.append((a, sibling))
             assert len(reply["citations"]) == len(expected)
-            for citation, (file, row) in zip(reply["citations"], expected, strict=True):
+            for citation, (file, row), source in zip(
+                reply["citations"], expected, seen[-1], strict=True
+            ):
+                assert citation["citationSourceId"] == source
                 assert citation["fileId"] == file["fileId"]
                 assert citation["parseVersion"] == file["parseVersion"]
                 assert citation["locationId"] == row["locationId"]
@@ -800,7 +811,9 @@ def test_project_locator_stays_bounded_when_other_file_matches(files, env, proje
         assert [row["resourceId"] for row in direct["segments"]] == [chosen["resourceId"]]
         sent.append(request.content)
         return full.response(
-            json.dumps(dict(paragraphs=[dict(text="Pinned", sources=[full.first_source(data)])]))
+            full.markdown_fixture(
+                dict(paragraphs=[dict(text="Pinned", sources=[full.first_source(data)])])
+            )
         )
 
     client = full.model(files, provider)

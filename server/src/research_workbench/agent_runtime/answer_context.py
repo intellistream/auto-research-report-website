@@ -7,6 +7,7 @@ from dataclasses import asdict
 from time import perf_counter
 
 from . import research_guidance as guide
+from .answer_markdown import MARKDOWN_INSTRUCTION
 from .answer_paragraphs import PARAGRAPH_INSTRUCTION
 from .answer_policy import GENERAL, GROUNDED
 from .context_plan import ContextPlan, ContextPlanExceeded, context_mode
@@ -34,20 +35,15 @@ def answer_system(policy=None):
     if policy.guidance and policy.kind != GROUNDED:
         parts.append(guide.COLLABORATION)
         parts.extend(guide.GUIDANCE[key] for key in policy.guidance)
-    if general:
-        parts.append(guide.GENERAL_FORMAT)
-    else:
-        parts.extend(
-            [
-                EVIDENCE_SCOPE.format(scope="factual claims in auto_retrieval"),
-                PARAGRAPH_INSTRUCTION,
-            ]
-        )
-        parts.append(
-            "事实段必须附上有效来源。证据缺口单独成段，以“尚无法核实”开头，sources 为空数组。"
-            if policy.kind == GROUNDED
-            else guide.HYBRID_FORMAT
-        )
+    if not general:
+        parts.append(EVIDENCE_SCOPE.format(scope="factual claims in auto_retrieval"))
+    # Ordinary answers use Markdown. Keep the legacy structured instruction only
+    # for independent tools and other entrances where policy is None.
+    parts.append(MARKDOWN_INSTRUCTION)
+    parts.append(
+        "Evidence entries use citationSourceId or citationSourceIds (note fields use fieldSources). "
+        + PARAGRAPH_INSTRUCTION[PARAGRAPH_INSTRUCTION.index("Keep the original question") :]
+    )
     return "\n\n".join(parts)
 
 
