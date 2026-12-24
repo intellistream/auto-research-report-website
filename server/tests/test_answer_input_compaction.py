@@ -6,6 +6,8 @@ import pytest
 import test_fulltext_paragraph_answers as full
 import test_local_files as h
 
+from research_workbench.agent_runtime.answer_markdown import NO_SOURCE_NOTICE
+
 env, files, no_network, pdf_samples = h.env, h.files, h.no_network, h.pdf_samples
 
 BAD_LINKS = [
@@ -100,11 +102,19 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
         events, status, messages = full.ask(files, [], "查询公开资料“evidence”。")
         assert status["state"] == "completed", events.text
         assert len(sent) == 1 and sent[0]["query"] == "查询公开资料“evidence”。"
-        assert not messages[0]["citations"] and messages[0]["body"] == "No usable public evidence."
-        assert (
-            "INVALID_SOURCE_TEXT" not in messages[0]["body"]
-            and "INVALID_SOURCE_TEXT" not in events.text
+        message = messages[0]
+        assert not message["citations"]
+        assert message["body"] == "No usable public evidence.\n\n" + NO_SOURCE_NOTICE
+        assert message["body"].count(NO_SOURCE_NOTICE) == 1
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+        detail = files[0].get("/api/agent/sessions/" + files[4]).json()
+        restored = next(
+            row for row in detail["messages"] if row["messageId"] == message["messageId"]
         )
+        assert restored["body"] == message["body"] and not restored["citations"]
+        visible = events.text + replay.text + json.dumps(restored, ensure_ascii=False)
+        assert "INVALID_SOURCE_TEXT" not in visible
+        assert not any(url in visible for url in BAD_LINKS)
     finally:
         files[0].portal.call(client.aclose)
 
