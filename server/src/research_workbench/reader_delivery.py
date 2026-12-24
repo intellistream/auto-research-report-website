@@ -17,6 +17,7 @@ from starlette.responses import Response
 
 from .public_content_search import PublicationIndex
 from .reader_index import PAGES, ReaderIndex, encode
+from .reader_lookup import LookupIndex, add_lookup
 from .reader_render import render
 from .report_release import MAX_JSON_BYTES, ReleaseValidationError, SafeDirectory, strict_json_loads
 from .security import CSP, error_response
@@ -91,6 +92,7 @@ class ReaderPublication:
     shell: Document
     pages: dict[str, Document]
     search: PublicationIndex | None
+    lookup: LookupIndex | None = None
 
     def entry(self, path, query):
         # Never hand a link to a pinned revision or a filter the default markup.
@@ -298,7 +300,8 @@ class ReaderTemplate:
             search = None
             if self.prepare_search and PAGES in files:
                 search = PublicationIndex.build(files, lambda path: strict_json_loads(read(path)))
-            return ReaderPublication(index, shell, documents, search)
+            lookup = LookupIndex.build(index, search) if search is not None else None
+            return ReaderPublication(index, shell, documents, search, lookup)
         except ReleaseValidationError:
             raise
         except (
@@ -390,4 +393,5 @@ def reader_router(publication, negotiate):
         headers["Vary"] = "Accept-Encoding"
         return Response(raw, media_type="application/json", headers=headers)
 
+    add_lookup(router, publication, response)
     return router

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>公开日报检索 · SAGE Workbench</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f7f5;--surface:#fff;--ink:#142620;--muted:#435a50;--line:#d2dfd8;--brand:#13634c;--tint:#e6f3ed;--btn:#13634c;--warn:#9e3a2b}
+@media(prefers-color-scheme:dark){:root{--bg:#101a16;--surface:#16251f;--ink:#edf7f1;--muted:#b1cbbf;--line:#354c41;--brand:#88d9b5;--tint:#233b31;--btn:#146348;--warn:#ffada1}}
+*{box-sizing:border-box}
+body{margin:0;font:1rem/1.65 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink)}
+header{border-bottom:1px solid var(--line);background:var(--surface)}
+nav,main{width:min(92%,49rem);margin:auto}
+nav{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.82rem 0;font-size:.92rem}
+nav strong{font-size:1.06rem;letter-spacing:.025em}
+nav a{text-decoration:none;padding:.25rem 0}
+a{color:var(--brand);text-underline-offset:.18em}
+h1{font-size:clamp(1.55rem,4.3vw,2.15rem);font-weight:680;line-height:1.26;margin:0 0 .4rem}
+main{padding:clamp(1.3rem,6vw,3.5rem) 0 3rem}
+p{margin:.42rem 0 0}
+.intro,small,#status,details{font-size:.92rem;color:var(--muted)}
+form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.7rem;align-items:end;margin:1.3rem 0 .9rem}
+label{display:grid;gap:.34rem;color:var(--muted);font-size:.88rem;font-weight:550}
+input,select,button{font:inherit;font-weight:450;font-size:1rem;min-height:2.94rem;border:1px solid var(--line);border-radius:.55rem;padding:.54rem .8rem;color:var(--ink);background:var(--surface);min-width:0}
+select,button,summary{cursor:pointer}
+button{background:var(--btn);border-color:var(--btn);color:white;font-weight:600;padding-inline:1.6rem}
+button:disabled{opacity:.7;cursor:wait}
+button:hover{filter:brightness(1.1)}
+:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
+#status{min-height:1.5rem}
+#status.error{color:var(--warn)}
+#results{margin:.8rem 0 1.1rem;padding:0;list-style:none}
+li{background:var(--surface);padding:1.18rem 1.35rem;border:1px solid var(--line);border-radius:.8rem;margin:.8rem 0;overflow-wrap:anywhere}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;font-size:.86rem}
+.meta span{background:var(--tint);color:var(--brand);padding:.1rem .48rem;border-radius:.35rem;font-weight:560}
+h2{margin:.6rem 0 .2rem;line-height:1.45;font-size:1.12rem}
+h2 a{text-decoration:none;color:var(--ink)}
+h2 a:hover{text-decoration:underline;color:var(--brand)}
+li p{font-size:.96rem;color:var(--muted)}
+details{border-top:1px solid var(--line);padding-top:1rem;margin-top:1.3rem}
+summary{font-weight:600;color:var(--brand);padding:.5rem 0}
+pre{background:var(--surface);border:1px solid var(--line);border-radius:.5rem;padding:1rem;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none}
+@media(max-width:38rem){form{grid-template-columns:minmax(0,1fr) auto}form label:first-child{grid-column:1/-1}nav{flex-wrap:wrap;gap:.5rem}li{padding:1rem}}
+@media(max-width:21rem){form{display:flex;flex-direction:column;align-items:stretch}}
+</style>
+<script src="/api/reader/lookup.js" defer></script>
+</head>
+<body>
+<header><nav aria-label="站点导航"><a href="/"><strong>SAGE</strong> Workbench</a><a href="/reports">浏览日报 →</a></nav></header>
+<main>
+<h1>公开日报检索</h1>
+<p class="intro">从 vLLM、vLLM Ascend 的 PR 和论文中查找优化思路。只查已发布的日报。</p>
+<form method="post" action="/api/reader/lookup" role="search">
+<label>关键词<input id="keywords" type="search" required maxlength="120" value="prefill" autocomplete="off" placeholder="输入 1–8 个中英文关键词"></label>
+<label>来源<select id="scope"><option value="all">全部来源</option><option value="ascend">vLLM Ascend</option><option value="vllm">vLLM</option><option value="papers">论文</option></select></label>
+<button type="submit">检索</button>
+</form>
+<noscript>请启用 JavaScript，或使用下方的 API 接口。</noscript>
+<p id="status" role="status" aria-live="polite"></p>
+<ol id="results"></ol>
+<small id="boundary" hidden>摘录来自公开日报，适用条件和性能收益需在目标环境中验证。</small>
+<details><summary>用 curl 调用检索接口</summary>
+<pre id="curl"></pre>
+<a href="/api/reader/lookup/schema">查看 Agent 工具参数</a>
+</details>
+</main>
+</body></html>
