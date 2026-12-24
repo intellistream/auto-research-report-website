@@ -1,8 +1,6 @@
 """Only the current public daily projection is a source for the one-call reader."""
 
 import ast
-import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,15 +142,17 @@ def test_one_call_same_origin_no_state_and_atomically_changed_snapshot():
             ).status_code
             == 403
         )
-        for sub in ("", ".js", "/schema", "/stdio"):
+        redirect = client.get(PATH, follow_redirects=False)
+        assert redirect.status_code == 307 and redirect.headers["location"] == "/reports#mcp"
+        assert "no-store" in redirect.headers["cache-control"]
+        assert "set-cookie" not in redirect.headers
+        assert client.get(PATH + ".js").status_code == 404
+        for sub in ("/schema", "/stdio"):
             doc = client.get(PATH + sub)
             assert doc.status_code == 200
             assert "no-store" in doc.headers["cache-control"]
             assert "set-cookie" not in doc.headers
         assert client.get(PATH + "/schema").json()["name"] == "sage_lookup"
-        assert "script-src 'self'" in client.get(PATH).headers["content-security-policy"]
-        assert 'type="search"' in client.get(PATH).text
-        assert "innerHTML" not in client.get(PATH + ".js").text
         client.headers.update({"Origin": ORIGIN})
         args = dict(keywords="decode", scope="ascend")
         first = client.post(PATH, json=args)
@@ -178,8 +178,6 @@ def test_mcp_setup_uses_the_download_and_an_executable_public_example():
     )
     app.include_router(reader_router(lambda: view, negotiate_encoding))
     with TestClient(app, base_url=ORIGIN) as client:
-        page = client.get(PATH).text
-        assert 'href="#mcp"' in page and f'href="{PATH}/stdio"' in page
         download = client.get(PATH + "/stdio")
         assert download.headers["content-type"].startswith("text/plain")
         assert (
@@ -199,13 +197,11 @@ def test_mcp_setup_uses_the_download_and_an_executable_public_example():
             )
         ]
 
-        def snippet(name):
-            return json.loads(re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.S)[1])
-
-        config = snippet("mcp-config")["mcpServers"]["sage-daily"]
-        assert config["command"] == "uv" and config["args"][-1].endswith("/sage_lookup_mcp.py")
-        example = snippet("mcp-call")
-        assert tools == [example["name"]] == [client.get(PATH + "/schema").json()["name"]]
-        response = client.post(PATH, headers={"Origin": ORIGIN}, json=example["arguments"])
+        assert tools == ["sage_lookup"] == [client.get(PATH + "/schema").json()["name"]]
+        response = client.post(
+            PATH,
+            headers={"Origin": ORIGIN},
+            json={"keywords": "chunked prefill", "scope": "ascend", "limit": 1},
+        )
         assert response.status_code == 200 and response.json()["scope"] == "public_daily"
         assert client.get(PATH + "/stdio/unknown").status_code == 404

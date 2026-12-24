@@ -8,24 +8,22 @@
 .archive-v3 button:hover:enabled, .archive-v3 a:hover { color: var(--brand-primary); }
 .archive-v3 button svg { flex: none; }
 .archive-heading span, .archive-heading button { color: var(--ink-secondary); font-size: 14px; }
-.archive-heading button { margin-left: auto; }
+.archive-actions { display: flex; align-items: center; gap: clamp(12px, 2vw, 28px); margin-left: auto; }
+.archive-v3 .archive-actions button { min-height: 44px; gap: 6px; }
+.archive-v3 .archive-actions button[aria-expanded="true"] { color: var(--brand-primary); }
+.archive-actions [aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+@media (max-width: 480px) {
+  .site-shell-root .archive-heading { gap: 4px 8px; }
+  .archive-v3 .archive-actions button { gap: 4px; }
+  .archive-actions [aria-expanded] svg:last-child { display: none; }
+  .archive-actions [aria-expanded="true"] { text-decoration: underline; text-underline-offset: 5px; }
+}
 .archive-layout { display: grid; gap: clamp(40px, 5vw, 72px); grid-template-columns: minmax(0, 1fr) 300px; }
 .archive-layout :is(ul, li, div, span) { min-width: 0; }
 .archive-layout ul { list-style: none; padding: 0; margin: 0; }
 .archive-tools, .archive-tallies, .archive-month h2,
 .archive-calendar header, .archive-sheet header { display: flex; align-items: center; gap: 12px; }
 .archive-tools > .search-field { flex: 1; }
-.archive-integrations {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px;
-  margin-top: 4px; font-size: .8125rem; color: var(--ink-secondary);
-}
-.archive-integrations a {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
-  font-weight: 600; color: var(--brand-primary); border-radius: 4px;
-}
-.archive-integrations a:hover { text-decoration: underline; text-underline-offset: 3px; }
-.archive-integrations a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.archive-integrations ~ .archive-month:first-of-type h2 { margin-top: 10px; }
 .archive-month > ul > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .archive-v3 .archive-preview { min-width: 44px; min-height: 44px; color: var(--brand-primary); font-size: .875rem; }
 .archive-month .archive-hits { grid-column: 1 / -1; }

@@ -11,7 +11,7 @@ from typing import Literal
 
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
 from .public_content_search import PublicationIndex
 from .reader_index import ReaderIndex
@@ -216,17 +216,12 @@ class LookupIndex:
 
 
 def add_lookup(router, publication, response):
-    page = (_ASSETS / "reader_lookup.html").read_bytes()
-    script = (_ASSETS / "reader_lookup.js").read_bytes()
     adapter = (_ASSETS / "sage_lookup_mcp.py.txt").read_bytes()
 
     @router.get("/lookup")
-    def form():
-        return Response(page, media_type="text/html")
-
-    @router.get("/lookup.js")
-    def javascript():
-        return Response(script, media_type="text/javascript")
+    def archive():
+        # Keep the old bookmark working without serving a second reader UI.
+        return RedirectResponse("/reports#mcp", status_code=307)
 
     @router.get("/lookup/stdio")
     def stdio_adapter():
