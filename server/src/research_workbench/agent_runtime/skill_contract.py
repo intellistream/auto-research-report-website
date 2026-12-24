@@ -158,14 +158,16 @@ class SkillContext:
                             raise
             await service.wait_connected(state)
 
-    async def run_sync(self, function, *, content=True):
+    async def run_sync(self, function, *, content=True, reader=False):
         from .context_work import context_work
+        from .retrieval_round import current_read
 
         return await context_work(
             self.runtime.service,
             self.state,
             lambda worker, snapshot: function(SkillContext(worker.skills, snapshot, self.call_id)),
             content=content,
+            reader=current_read.get() if reader else None,
         )
 
 

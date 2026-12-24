@@ -291,43 +291,42 @@ def test_scan_once(publication, monkeypatch):
     assert read.call_count == 4  # two manifests plus two documents
 
 
-@pytest.mark.parametrize("count,expected", [(0, 3), (3, 1), (None, 1)])
-def test_bounded_sources(monkeypatch, count, expected):
-    async def check():
-        generator = SimpleNamespace(
-            plan_query=AsyncMock(return_value='{"queries":["alpha","beta"]}')
-        )
-        calls = []
-        stopped = asyncio.Event()
+@pytest.mark.parametrize("count,expected", [(0, 2), (1, 2), (3, 2), (None, 1)])
+def test_bounded_sources(worlds, monkeypatch, count, expected):
+    from test_agent_auto_retrieval import auto_data
 
-        async def lookup(state, tool, args):
-            calls.append(tool)
-            if count is None:
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    stopped.set()
-            return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+    world = worlds()
+    calls = []
+    stopped = asyncio.Event()
 
-        runtime = SimpleNamespace(
-            service=SimpleNamespace(answer_generator=generator, public_source_resolver=None),
-            settings=lambda _: dict(use_public_daily=True),
-            call=lookup,
-            reference_arguments=skills.SkillRuntime.reference_arguments,
-        )
-        ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
-        ctx.checkpoint = AsyncMock()
-        ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
-        monkeypatch.setattr(skills, "SOURCE_SECONDS", 0.05)
-        before = asyncio.all_tasks()
-        result = await skills.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
-        assert calls == ["public_daily_search"] * expected
-        assert before == asyncio.all_tasks()
+    async def lookup(context, query):
+        calls.append((query, skills._public_expansions.get()))
         if count is None:
-            assert stopped.is_set() and "超时" in str(result.data["warnings"])
-            assert result.data["sources"][0]["status"] == "unavailable"
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
-    asyncio.run(check())
+    answer = Mock(return_value="offline answer")
+    answer.plan_query = AsyncMock(return_value='{"queries":["alpha","beta"]}')
+    world.runtime.answer_generator = answer
+    world.runtime.public_source_resolver = None
+    name = "public_daily_search"
+    monkeypatch.setitem(
+        world.runtime.skills.registry._specs,
+        name,
+        skills.SkillSpec(name, lookup, frozenset({"query"})),
+    )
+    monkeypatch.setattr(skills, "SOURCE_SECONDS", 0.05)
+    _, response = world.run_turn("公开资料 GPU", tool="auto_retrieval")
+    result = auto_data(response)
+    assert calls == [("GPU", ()), ("alpha", ("beta",))][:expected]
+    if count is None:
+        assert stopped.is_set() and "超时" in str(result["warnings"])
+        assert result["sources"][0]["status"] == "timeout"
+    else:
+        assert result["sources"][0]["matchCount"] == count
 
 
 def test_stage_privacy(caplog, monkeypatch):
@@ -392,7 +391,7 @@ def test_direct_selection_revoked_before_output(worlds, sealed, monkeypatch):
     assert '"status":"failed"' in response.text
 
 
-def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
+def test_one_supplement_for_two_new_public_queries(worlds, publication, monkeypatch):
     world = search.configure(worlds, publication, monkeypatch)
     answer = Mock(return_value="offline general answer")
     answer.plan_query = AsyncMock(return_value='{"queries":["absent","重复"]}')
@@ -402,14 +401,14 @@ def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
     query = "请搜索公开资料 GPU"
     world.run_turn(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     answer.plan_query.assert_awaited_once()
-    scan.assert_called_once()
-    assert scan.call_args.kwargs["expansions"] == ("absent", "重复")
-    source = next(
-        s
-        for s in answer.call_args.kwargs["evidence"].data["sources"]
-        if s["tool"] == "public_daily_search"
-    )
-    assert source["status"] == "completed" and source["data"]["results"]
+    assert [(args.args[1], args.kwargs["expansions"]) for args in scan.call_args_list] == [
+        (query, ()),
+        ("absent", ("重复",)),
+    ]
+    sources = {item["tool"]: item for item in answer.call_args.kwargs["evidence"].data["sources"]}
+    assert set(sources) == {"kb_decision_search", "public_daily_search", "note_lookup"}
+    public = sources["public_daily_search"]
+    assert public["status"] == "completed" and public["data"]["results"]
 
 
 def test_cancelled_scan_joins_reader():
@@ -563,7 +562,11 @@ def test_separate_public_windows_keep_variant_priority(publication):
     ],
 )
 def test_explicit_note_scope(intent, expected):
-    assert asyncio.run(_source_calls(intent + "讲 GPU", 3)).count("note_lookup") == int(expected)
+    plan = plan_retrieval(intent + "讲 GPU")
+    assert plan["explicit_notes"] == expected
+    assert asyncio.run(_source_calls(intent + "讲 GPU", 3)).count("note_lookup") == int(
+        expected or intent == "结合摘录"
+    )
     if not expected and intent != "结合摘录":
         assert "note_lookup" not in asyncio.run(_source_calls(intent + "讲 GPU", 0))
         assert "note_lookup" not in asyncio.run(_source_calls(intent, 0))

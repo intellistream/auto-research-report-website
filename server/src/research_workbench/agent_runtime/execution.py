@@ -15,6 +15,8 @@ from .context_work import context_work
 from .skill_contract import SkillContext, SkillNotAllowedError, SkillOutput, requested_skill
 from .sse import AgentRuntimeError, fail, observe_lifecycle, split_message_delta_chunks
 from .turn_loop import (
+    ORDINARY_TURN_SECONDS,
+    LoopPolicy,
     check_unified_completion,
     execution_scope,
     invoke_classification,
@@ -37,14 +39,18 @@ async def execute_turn(service, state):
     """Keep the active policy through failure handling, even for invalid configuration."""
     state.answer_progress = dict(pieces=[], paragraphs=[], citations=[])
     host = service
+    turn_timeout = asyncio.timeout(None)
     with ExitStack() as scope:
         try:
             host = scope.enter_context(execution_scope(service, state))
-            body = await _begin(host, state)
-            if body is None:
-                return
-            evidence = await _retrieve(host, state, body)
-            await _answer(host, state, body, evidence)
+            async with turn_timeout:
+                body = await _begin(host, state, turn_timeout)
+                if body is None:
+                    return
+                evidence = await _retrieve(host, state, body)
+                if state.ordinary_answer:
+                    _allow_ordinary_answer_time(host, state, turn_timeout)
+                await _answer(host, state, body, evidence)
             await _complete(host, state, body["message"], evidence)
         except asyncio.CancelledError:
             state.settling = True
@@ -53,7 +59,13 @@ async def execute_turn(service, state):
         except Exception as exc:
             state.settling = True
             if not state.terminal:
-                code = exc.code if isinstance(exc, AgentRuntimeError) else "internal_error"
+                code = (
+                    exc.code
+                    if isinstance(exc, AgentRuntimeError)
+                    else "answer_timeout"
+                    if turn_timeout.expired()
+                    else "internal_error"
+                )
                 if code in {"unauthenticated", "authz_stale", "forbidden"}:
                     await host.cancel_turn(state.turn_id)
                 else:
@@ -91,7 +103,23 @@ async def _fail(host, state, code):
         await host._finish_locked(state, "failed", code)
 
 
-async def _begin(host, state):
+def _allow_ordinary_answer_time(host, state, turn_timeout):
+    # Keep classification and retrieval on their original budget. Move all
+    # deadline observers by the same delta, without restarting the turn clock.
+    policy = getattr(host, "turn_loop_policy", LoopPolicy())
+    extra = min(ORDINARY_TURN_SECONDS, policy.deadline_seconds) - policy.initial_seconds
+    if monotonic() >= state.turn_deadline:
+        raise fail("answer_timeout")
+    if extra <= 0:
+        return
+    if (loop := getattr(host.skills, "loop", None)) is not None:
+        loop.boundary()
+        loop.deadline += extra
+    state.turn_deadline += extra
+    turn_timeout.reschedule(turn_timeout.when() + extra)
+
+
+async def _begin(host, state, turn_timeout):
     if state.execution_began is None:
         state.execution_began = monotonic()
         observe_lifecycle(
@@ -101,6 +129,14 @@ async def _begin(host, state):
             executor_kind="python",
             timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
         )
+    policy = getattr(host, "turn_loop_policy", LoopPolicy())
+    state.turn_deadline = state.execution_began + policy.initial_seconds
+    remaining = state.turn_deadline - monotonic()
+    if remaining <= 0:
+        raise fail("answer_timeout")
+    if (loop := getattr(host.skills, "loop", None)) is not None:
+        loop.deadline = min(loop.deadline, loop.clock() + remaining)
+    turn_timeout.reschedule(asyncio.get_running_loop().time() + remaining)
     if host.memory_config.enabled and not host.legacy_memory_proposals:
         from ..agent_storage.memory_records import migrate_proposals
 

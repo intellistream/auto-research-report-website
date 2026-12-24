@@ -160,6 +160,29 @@ class MetadataOnlyFormatter(logging.Formatter):
                 value = getattr(record, key, None)
                 if type(value) in (int, float) and 0 <= value < 2**63:
                     metadata[key] = value
+            if event == "agent_stage":
+                for key, allowed in (
+                    (
+                        "retrieval_source",
+                        (
+                            "kb_decision_search",
+                            "public_daily_search",
+                            "note_lookup",
+                            "feedback_lookup",
+                            "expansion",
+                        ),
+                    ),
+                    ("retrieval_phase", ("original", "supplement", "assist", "planning")),
+                    (
+                        "retrieval_reason",
+                        ("completed", "disabled", "skipped", "unavailable", "timeout"),
+                    ),
+                ):
+                    value = getattr(record, key, None)
+                    if type(value) is str and value in allowed:
+                        metadata[key] = value
+                if type(getattr(record, "retrieval_started", None)) is bool:
+                    metadata["retrieval_started"] = record.retrieval_started
             if event == "agent_stage" and getattr(record, "fallback_reason", None) in (
                 "snapshot_changed",
                 "capacity_or_stale",

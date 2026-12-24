@@ -103,7 +103,11 @@ function retrievalHits(result: Record<string, unknown>): RetrievalTraceHit[] | u
   const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
   const groups = [result, ...(Array.isArray(result.sources) ? result.sources.flatMap(source => record(source) && record(source.data) ? [source.data] : []) : [])];
   const arrays = groups.flatMap(group => [group.hits, group.results].filter(Array.isArray));
-  if (!arrays.length) return;
+  if (!arrays.length) {
+    const known = (value: unknown) => record(value) && ["disabled", "skipped", "timeout", "unavailable", "completed"].includes(String(value.status));
+    if (typeof result.summary === "string" && (known(result) || (Array.isArray(result.sources) && result.sources.some(known)))) return [];
+    return;
+  }
   const seen = new Set<string>();
   return arrays.flat().filter(record).flatMap(hit => {
     const text = (key: string) => typeof hit[key] === "string" ? hit[key] as string : "";

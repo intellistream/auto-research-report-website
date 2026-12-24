@@ -1,6 +1,6 @@
 """Unified loop acceptance matrix: real stores/readers/ledger, offline transports.
 
-The shared worlds fixture denies sockets. No existing test or assertion is altered.
+The shared worlds fixture denies sockets. Gates control the ordering of expansion and local results.
 """
 
 # ruff: noqa: F811 -- shared disk-backed application fixtures
@@ -195,10 +195,23 @@ def test_ten_public_questions_local_first_and_citation_anchors(
     world = public_world
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
     calls = []
+    planning_started = asyncio.Event()
+    from research_workbench.agent_runtime.engine import SkillRuntime
+
+    original = SkillRuntime.call
+
+    async def gated(self, state, name, arguments):
+        if name == "public_daily_search":
+            await planning_started.wait()
+        return await original(self, state, name, arguments)
+
+    monkeypatch.setattr(SkillRuntime, "call", gated)
 
     def provider(request):
         planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
         calls.append("planning" if planning else "answer")
+        if planning:
+            planning_started.set()
         return stream_response(
             json.dumps(dict(queries=[topic])) if planning else answer_payload(request)
         )
@@ -207,7 +220,8 @@ def test_ten_public_questions_local_first_and_citation_anchors(
     try:
         _, response = run_turn(world, f"解释公开资料中的 {topic} 原理", tool="auto_retrieval")
         assert terminal(response) == "completed", response.text
-        assert calls == (["answer"] if mode == "unified" else ["planning", "answer"])
+        assert calls == ["planning", "answer"]
+        assert not auto_data(response)["expandedQueries"]
         assert "综合结论" in response.text and '"answerKind":"synthesized"' in response.text
         citations = [
             f["payload"] for f in events(response) if f["eventType"] == "citation.attached"
@@ -259,7 +273,6 @@ def test_insufficient_recall_expands_and_merges_without_duplicate_evidence(
 def test_five_safe_expansion_failures_still_synthesize(public_world, monkeypatch, failure):
     world = public_world
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
-    world.runtime.turn_loop_policy = LoopPolicy(min_local_hits=4)
     sends, attempts = [], []
 
     def provider(request):
@@ -337,20 +350,18 @@ def test_five_unknown_usage_positions_zero_later_paid_sends(
             # Transport sent, then closes without an authoritative usage receipt.
             body = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
-        return stream_response(
-            (
-                '{"queries":["KV cache","memory"]}'
-                if position == "tool_continuation"
-                else '{"queries":["KV cache"]}'
-            )
-            if planning
-            else answer_payload(request)
-        )
+        # Two empty variants would intentionally stop at the no-progress cap
+        # before the second metered tree decision under test.
+        return stream_response('{"queries":["KV cache"]}' if planning else answer_payload(request))
 
     client = install_model(world, provider)
     model = None
     if position in {"decision", "tool_continuation"}:
-        world.seed_evidence("KV cache saves memory. " + CANARY)
+        world.seed_evidence("Offline allocation results. " + CANARY)
+        if position == "tool_continuation":
+            # Two leaves force multiple metered calls in the one permitted
+            # assisted walk, rather than one walk for each expansion.
+            world.seed_evidence("Second allocation measurement.")
 
         class UnknownSystemOne(FakeSystemOne):
             async def _before(self):
@@ -378,8 +389,6 @@ def test_five_unknown_usage_positions_zero_later_paid_sends(
 
         world.runtime.answer_generator = retrying
     query = "解释项目知识库的显存优化" if model else "解释公开资料中的 PagedAttention 原理"
-    if position == "expansion":
-        world.runtime.turn_loop_policy = LoopPolicy(min_local_hits=4)
     try:
         turn, response = run_turn(world, query, tool="auto_retrieval")
         assert terminal(response) == "failed", response.text
@@ -603,6 +612,27 @@ def test_default_legacy_never_enters_new_controller(worlds, monkeypatch):
     assert terminal(response) == "completed" and "LEGACY_ANSWER" in response.text
 
 
+def delay_planning_admission(world, monkeypatch):
+    # The planner may already be running when the last required hit arrives.
+    # A final pre-prepare check must still be able to avoid a paid request.
+    ready = asyncio.Event()
+    original = _LoopSkills.call
+    plan = world.runtime.answer_generator.plan_query
+
+    async def completed(self, state, name, arguments):
+        result = await original(self, state, name, arguments)
+        if name in {"kb_decision_search", "public_daily_search"}:
+            ready.set()
+        return result
+
+    async def after_read(**kwargs):
+        await ready.wait()
+        return await plan(**kwargs)
+
+    monkeypatch.setattr(_LoopSkills, "call", completed)
+    world.runtime.answer_generator.plan_query = after_read
+
+
 def test_default_kb_uses_real_local_fts_before_any_model(worlds, monkeypatch):
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
     world = worlds()
@@ -616,6 +646,7 @@ def test_default_kb_uses_real_local_fts_before_any_model(worlds, monkeypatch):
         return stream_response(answer_payload(request))
 
     client = install_model(world, provider)
+    delay_planning_admission(world, monkeypatch)
     try:
         _, response = run_turn(world, "解释 PagedAttention 原理")
         assert terminal(response) == "completed", response.text
@@ -648,7 +679,7 @@ def test_heavy_mention_only_creates_confirmation_card(worlds, monkeypatch):
 def test_real_executor_hard_caps_stop_before_next_send(public_world, monkeypatch, limit):
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
     world = public_world
-    world.runtime.turn_loop_policy = replace(LoopPolicy(min_local_hits=4), **{limit: 1})
+    world.runtime.turn_loop_policy = replace(LoopPolicy(), **{limit: 1})
     paid = []
 
     def provider(request):
@@ -685,6 +716,8 @@ def test_semantic_review_example_still_synthesizes(public_world, monkeypatch, mo
         )
 
     client = install_model(world, provider)
+    if mode == "unified":
+        delay_planning_admission(world, monkeypatch)
     try:
         _, response = run_turn(
             world, "列出并总结公开资料中 PagedAttention 的三项优势", tool="auto_retrieval"
@@ -918,17 +951,22 @@ def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monke
     assert [row["body"] for row in saved] == ["截止前完成并保存的主回答。"]
 
 
-def test_legacy_optional_memory_keeps_its_original_timeout(worlds, monkeypatch):
+@pytest.mark.parametrize("expired", [True, False])
+def test_legacy_optional_memory_respects_turn_timeout(worlds, monkeypatch, expired):
     from test_agent_memory_extraction import Extractor
 
     monkeypatch.delenv("WORKBENCH_TURN_LOOP_MODE", raising=False)
     memory = Extractor(delay=0.02)
     world = worlds(agent_answer_generator=_settled_main_answer)
     world.runtime.memory_client = memory
-    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.001)
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.001 if expired else 45)
     turn, response = run_turn(
         world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
     )
+    if expired:
+        assert terminal(response) == "failed"
+        assert not memory.requests and not world.rows("SELECT * FROM wb_agent_calls")
+        return
     assert terminal(response) == "completed", response.text
     assert len(memory.requests) == 1
     assert [row["state"] for row in world.rows("SELECT state FROM wb_agent_calls")] == [

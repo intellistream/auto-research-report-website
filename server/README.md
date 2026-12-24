@@ -218,6 +218,13 @@ pagination and evidence compaction. Merely binding a file to a scope does not se
 it. Other selected reports/notes keep their existing switches and selection rules;
 a valid explicit file can answer with all four corpus switches disabled.
 
+Ordinary automatic Q&A keeps the original 45-second preparation ceiling,
+including classification, expansion and retrieval. After retrieval its deadline
+moves to 120 seconds from the original turn start. A shorter host deadline still
+wins. Single model calls retain their own timeout (45 seconds by default for the
+answer stream, including active streaming). Explicit skills and other entry
+points retain their 45-second ceiling.
+
 The existing metered answer adapter asks for ordered paragraphs and IDs from the
 source catalog in the actual request. It does not attach the candidate citation
 list by default. Invalid/unknown IDs are ignored; live revocation still denies the

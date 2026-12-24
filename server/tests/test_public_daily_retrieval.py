@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from test_agent_runtime_and_sse import OWNER, context_for, service
 from research_workbench.agent_runtime import SkillOutput
 from research_workbench.agent_runtime.answer_llm import deterministic_answer
 from research_workbench.agent_runtime.public_daily import PublishedDailySearch
+from research_workbench.public_content_source import SourceResolutionError
 
 env = runtime_tests.env
 
@@ -61,9 +63,20 @@ def test_missing_or_changed_published_files_do_not_become_facts(published):
     unavailable = PublishedDailySearch(
         SimpleNamespace(directory=published.website.directory, files={}, live_reports=None)
     )
-    result = unavailable.search("Prefill")
-    assert result["results"] == []
-    assert result["coverage"]["status"] == "unavailable"
+    for cancellation in (None, threading.Event()):
+        result = unavailable.search("Prefill", cancelled=cancellation)
+        assert result["results"] == []
+        assert result["coverage"]["status"] == "unavailable"
+
+
+def test_changed_catalog_is_fatal_for_retrieval(published):
+    key = "word-reports/catalog.json"
+    files = {key: dict(published.website.files[key], sha256="0" * 64)}
+    changed = PublishedDailySearch(
+        SimpleNamespace(directory=published.website.directory, files=files, live_reports=None)
+    )
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        changed.search("Prefill", cancelled=threading.Event())
 
 
 @pytest.mark.parametrize("only_public", [False, True])
@@ -276,3 +289,10 @@ def test_published_search_completes_real_turn_and_persists_citations(env, publis
         await runtime.aclose()
 
     asyncio.run(scenario())
+
+
+def test_grouped_aliases_keep_independent_date_and_pr_filters(published):
+    result = published.search("2030-01-01 PR #999999999", expansions=("2026-12-05 PR #67510",))
+    assert [row["url"] for row in result["results"]] == [
+        "https://github.com/vllm-project/vllm/pull/67510"
+    ]

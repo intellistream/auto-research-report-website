@@ -29,7 +29,7 @@ export function ToolStepCard({ call }: { call: AgentToolCallState }) {
 export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
   hits?: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
 }) {
-  return <details className="wb-agent-retrieval-card" aria-label="检索来源"><summary>{hits ? `已检索 ${hits.length} 条资料` : "检索结果待确认"}</summary>
+  return <details className="wb-agent-retrieval-card" aria-label="检索来源"><summary>{hits?.length === 0 && summary ? "查看检索范围" : hits ? `已检索 ${hits.length} 条资料` : "检索结果待确认"}</summary>
     <p className="wb-agent-meta">检索相关性表示资料与查询的匹配程度，不代表事实准确性。</p>
     {summary && <p>{summary}</p>}
     {sourceArchived && <span className="wb-agent-archived-badge">原文已归档</span>}

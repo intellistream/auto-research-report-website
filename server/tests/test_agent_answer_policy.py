@@ -650,7 +650,7 @@ def test_malformed_or_failed_answer(offline, case):
         "service": lambda _: httpx.Response(503),
     }[case]
     assert site.send("论文表 3 “KV”") == "failed", site.response.text
-    assert site.order == ["classify", "answer"]
+    assert site.order == ["classify", "expand", "answer"]
     assert (
         "LEAK" not in site.response.text
         and guide.NOTICE not in site.body
@@ -1090,13 +1090,11 @@ def test_no_more_paid_sends_after_unknown(offline, stage):
     public(site)
     query = "解释公开资料中的 PagedAttention 原理"
     if stage == "retrieve":
-        # Other readers can commit tool events while the KB snapshot is built,
-        # causing a safe local FTS fallback before the injected send. Exercise
-        # the real metered reader without concurrent writes from sibling tools.
+        # Keep the expansion a miss so the metered KB fallback is actually exercised.
+        site.world.seed_evidence("Offline allocation results.")
         site.world.control.upsert_project_settings(
-            matrix.OWNER, site.world.study["id"], use_notes=False, use_public_daily=False
+            matrix.OWNER, site.world.study["id"], use_public_daily=False, use_notes=False
         )
-        site.world.seed_evidence("KV cache saves memory.")
         query = "解释项目知识库的显存优化"
         original = site.noul
 
@@ -1201,11 +1199,10 @@ def test_composer_does_not_guess_a_command_before_classification(offline, query,
     # Only the structured tool and the returned decision should control routing.
     from unittest.mock import Mock
 
-    from research_workbench.agent_runtime import skills, turn_loop
+    from research_workbench.agent_runtime import retrieval_round, turn_loop
 
     parser = Mock(side_effect=AssertionError("manual retrieval parser"))
-    for module in (skills, turn_loop):
-        monkeypatch.setattr(module, "plan_retrieval", parser)
+    monkeypatch.setattr(retrieval_round, "plan_retrieval", parser)
     monkeypatch.setattr(turn_loop, "_catalog", parser)
     assert offline.send(query) == "completed", offline.response.text
     assert offline.order == ["classify", "answer"]
@@ -1248,8 +1245,12 @@ def test_oversize_is_not_truncated_and_not_sent(offline):
     assert policy._input(query, [], [], validate_model("jev-1.14")) is None
     site.result = paragraphs(("NO_SOURCE", []), ("通用建议：固定基线。", []))
     assert site.send(query) == "completed", site.response.text[-1000:]
-    assert site.order == ["answer"] and len(site.ledger) == 1
-    system, user = site.calls[0][1]
+    # Only Jev's framing limit was exceeded. The mixed fallback can expand
+    # a quoted search, and neither authorized request may lose the query tail.
+    assert site.order == ["expand", "answer"]
+    assert site.ledger == [("deepseek-v4.1-flash", "completed", 100000)] * 2
+    assert json.loads(site.calls[0][1][-1]["content"]) == {"query": query}
+    system, user = site.calls[-1][1]
     assert guide.HYBRID in system["content"] and guide.COLLABORATION not in system["content"]
     assert json.loads(user["content"])["query"] == query
     assert "retrieving" in site.response.text and site.body.count("尚无法核实") == 1
@@ -1375,11 +1376,12 @@ def test_mandatory_selected_material_independent_of_lexical_match(worlds, mode, 
         assert site.send("这篇论文“unmatched”提到什么？", references=[chip]) == "completed", (
             site.response.text
         )
-        assert site.order == ["classify", "answer"], site.body
+        assert site.order == ["classify", "expand", "answer"], site.body
         assert expected not in site.calls[0][1][0]
-        assert expected in site.calls[1][1][-1]["content"]
+        assert expected not in site.calls[1][1][-1]["content"]
+        assert expected in site.calls[-1][1][-1]["content"]
         if kind == "anchor":
-            assert "可信内容" not in site.calls[1][1][-1]["content"]
+            assert "可信内容" not in site.calls[-1][1][-1]["content"]
             assert "可信内容" not in site.response.text
         assert "citation.attached" in site.response.text
     finally:
@@ -1409,7 +1411,7 @@ def test_public_scope_in_no_evidence_answer(offline, case):
         reader.start()
     try:
         assert site.send("这篇论文表 3 中的“KV”有多少？") == "completed", site.response.text
-        assert site.order == ["classify"]
+        assert site.order == ["classify", "expand"]
         assert {
             "disabled": "已关闭，未检索",
             "unavailable": "暂不可用",
@@ -1639,7 +1641,7 @@ def test_selected_file_and_optional_public_evidence(files, env, mode, mixed, rea
     def public_reader(query):
         searches.append(query)
         if reader == "unavailable":
-            from research_workbench.agent_runtime.turn_loop import PublicSearchUnavailable
+            from research_workbench.agent_runtime.skill_contract import PublicSearchUnavailable
 
             raise PublicSearchUnavailable()
         return [dict(text="B 记录预热 5 分钟。", url=url)]
@@ -1724,7 +1726,7 @@ def test_selected_range_does_not_admit_sibling_text_or_hide_another_source(
     site.result = answer
     try:
         assert site.send(query, references=[chip]) == "completed", site.response.text
-        assert site.order == ["classify", "answer"]
+        assert site.order == ["classify", "expand", "answer"]
         assert outside not in site.response.text
         assert len(check_saved_and_replayed(site)["citations"]) >= 2
     finally:

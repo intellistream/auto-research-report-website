@@ -238,6 +238,8 @@ class AgentRuntimeService:
         while True:
             if state.terminal or state.cancelled or state.cancel_event.is_set():
                 raise asyncio.CancelledError
+            if state.revoked_event.is_set():
+                raise fail("stream_resume_unavailable")
             owner = (state.connection_id, state.fence)
             revision = validation.snapshot()
             try:
@@ -948,6 +950,8 @@ class AgentRuntimeService:
         first_token_ms = None
         reconnect = False
         while True:
+            if state.revoked_event.is_set():
+                raise fail("stream_resume_unavailable")
             # _emit_checked performs admission under the lock. Wait separately
             # only when a disconnected turn actually needs to resume.
             if reconnect or not state.allow_new_side_effects:

@@ -476,8 +476,17 @@ def test_only_actual_existing_external_link_is_accepted(files):
         dict(text="External evidence present this turn.", url="https://example.test/provided")
     ]
 
+    query = "查询公开资料“external”。"
+    calls = []
+
     def provider(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        messages = json.loads(request.content)["messages"]
+        data = json.loads(messages[-1]["content"])
+        if "rewrite keywords" in messages[0]["content"]:
+            calls.append("expand")
+            assert data == {"query": query}
+            return response('{"queries":["external"]}')
+        calls.append("answer")
         existing = next(
             s["sourceId"]
             for s in data["sourceCatalog"]
@@ -502,8 +511,9 @@ def test_only_actual_existing_external_link_is_accepted(files):
 
     client = model(files, provider)
     try:
-        events, status, messages = ask(files, [], "查询公开资料“external”。")
+        events, status, messages = ask(files, [], query)
         assert status["state"] == "completed", events.text
+        assert calls == ["expand", "answer"] and status["settlementState"] == "settled"
         assert "Bad source" not in events.text and "Bad source" not in messages[0]["body"]
         assert [c["url"] for c in messages[0]["paragraphs"][0]["citations"]] == [
             "https://example.test/provided"

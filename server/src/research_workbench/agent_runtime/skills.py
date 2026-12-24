@@ -39,16 +39,9 @@ from ..retrieval.tree_builder import (
     estimate_tokens,
 )
 from ..retrieval.tree_cache import TreeCacheCapacityError, estimate_tree_entry_bytes
-from .auto_retrieval import LABELS as AUTO_LABELS
-from .auto_retrieval import (
-    merge_search_results,
-    model_queries,
-    ordinary_plan,
-    plan_retrieval,
-    search_variants,
-)
 from .metered_client import MeteredSystemOneClient
 from .reference_contract import clean_string, public_url_or_none
+from .retrieval_round import ReadFailure, current_read, read_source, retrieve
 from .skill_contract import (
     PublicSearchUnavailable,
     SkillContext,
@@ -99,7 +92,8 @@ async def _joined_read(function, *args, **kwargs):
             timeout is not None
             and timeout.expired()
             and asyncio.current_task().cancelling() == 1
-            and isinstance(error, (SourceResolutionError, AgentRuntimeError))
+            and error is not None
+            and not isinstance(error, TimeoutError)
         ):
             raise error
         raise
@@ -224,6 +218,11 @@ class SkillRuntime:
                     ),
                 )
 
+        step = current_read.get()
+        if step is not None and not step.can_start():
+            output = SkillOutput(step.failure("skipped"))
+            step.persisted(output.data)
+            return output
         with stage("tool_tx_ms"):
             await context.journal_write(start)
         if not draft:
@@ -231,9 +230,19 @@ class SkillRuntime:
                 state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
             )
         try:
-            output = spec.handler(context, **arguments)
-            if inspect.isawaitable(output):
-                output = await output
+            if step is None:
+                output = spec.handler(context, **arguments)
+                if inspect.isawaitable(output):
+                    output = await output
+            else:
+                # The child still gets a durable tool.result when its reader
+                # finishes with a recoverable status. Never downgrade a failed
+                # admission, provenance check, transaction or event write.
+                step.prepared()
+                try:
+                    output = await step.run(spec.handler, context, arguments)
+                except ReadFailure as exc:
+                    output = SkillOutput(step.failure(exc.status))
             if not isinstance(output, SkillOutput):
                 raise fail("tool_failed")
         except (AgentRuntimeError, asyncio.CancelledError):
@@ -324,6 +333,8 @@ class SkillRuntime:
             source_ids=refs,
             retained_source_ids=output.retained_source_ids,
         )
+        if step is not None:
+            step.persisted(output.data)
         return output
 
     def settings(self, context):
@@ -390,6 +401,28 @@ class SkillRuntime:
                 raise fail("stream_resume_unavailable")
             if identity:
                 refs.add(f"{kind}:{identity}")
+        excluded = getattr(context.state, "retrieval_excluded", ())
+        # Nodes may be narrower than their source. For committed memories
+        # session_id records origin; their current scope is verified below.
+        if hasattr(context.state, "retrieval_excluded") and not row["memory_id"]:
+            if row["session_id"] not in (None, context.session_id) or (
+                row["study_id"] is not None
+                and row["study_id"]
+                != self.service.kb_store._session(db, context.session_id, writable=False)[
+                    "study_id"
+                ]
+            ):
+                raise fail("stream_resume_unavailable")
+        if "note_lookup" in excluded and any(key.startswith("note:") for key in refs):
+            raise fail("stream_resume_unavailable")
+        if (
+            "public_daily_search" in excluded
+            and db.execute(
+                "SELECT 1 FROM kb_sources WHERE source_key=? AND source_type IN ('public_daily','public_selection')",
+                (row["source_id"],),
+            ).fetchone()
+        ):
+            raise fail("stream_resume_unavailable")
         retention = row["retention_class"]
         if retention not in {"source_excerpt", "user_summary", "user_note", "metadata"}:
             raise fail("stream_resume_unavailable")
@@ -702,6 +735,7 @@ class SkillRuntime:
                             (
                                 context.session_id,
                                 sorted(getattr(context.state, "excluded_file_ids", ())),
+                                getattr(context.state, "retrieval_excluded", None),
                                 [
                                     (c.get("fileId"), c.get("parseVersion"))
                                     for c in context.state.references
@@ -797,6 +831,24 @@ class SkillRuntime:
         settings = await context.run_sync(
             lambda context: context.runtime.settings(context), content=False
         )
+        step = current_read.get()
+        if step is not None:
+            if step.catalog:
+                step.scanning()
+                from .turn_loop import _project_catalog
+
+                return await context.run_sync(lambda ctx: _project_catalog(ctx, query))
+            if step.phase == "assist" and not any(
+                settings[key] for key in ("use_reports", "use_notes", "use_global_memory")
+            ):
+                raise SkillNotAllowedError()
+            if step.phase == "assist" or any(
+                chip["kind"] in {"report", "section", "local_file"}
+                for chip in context.state.references
+            ):
+                step.scanning()
+                return await self._private_decision_search(context, query)
+            return await self._search_owner_fts(context, query)
         if getattr(context.state, "answer_policy", None):
             # Public search has its own reader. Never infer an exclusive
             # corpus inside a child search from the text of a keyword.
@@ -968,6 +1020,10 @@ class SkillRuntime:
                 if acquired:
                     await _joined_read(lease.__exit__, *sys.exc_info())
         except TreeCacheCapacityError as exc:
+            if current_read.get():
+                if isinstance(exc, SnapshotChanged):
+                    raise fail("not_found") from None
+                raise ReadFailure("unavailable") from None
             reason = "snapshot_changed" if isinstance(exc, SnapshotChanged) else "capacity_or_stale"
         return await self._search_owner_fts(context, query, fallback_reason=reason)
 
@@ -1002,7 +1058,9 @@ class SkillRuntime:
         store's budget, not an uncharged allocation owned by KBTreeCache.
         """
         with stage("fts_ms", fallback_reason=fallback_reason):
-            result = await context.run_sync(lambda ctx: ctx.runtime._owner_fts(ctx, query))
+            result = await read_source(
+                context.run_sync, lambda ctx: ctx.runtime._owner_fts(ctx, query), reader=True
+            )
         await context.checkpoint()
         await context.run_sync(
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, result.source_refs)
@@ -1056,7 +1114,10 @@ class SkillRuntime:
                     else None
                 )
                 try:
+                    from .context_work import check_cancelled
+
                     for row in cursor or ():
+                        check_cancelled(context.state)
                         try:
                             refs, archived = self.authorize_node(context, db, row)
                         except AgentRuntimeError:
@@ -1141,9 +1202,21 @@ class SkillRuntime:
             policy=policy,
             notepad=notepad,
             circuit_breaker=self.service.circuit_breaker,
+            **({"max_concurrency": 1} if current_read.get() else {}),
         )
         async with engine:
             result = await engine.retrieve(query, cancel_event=context.cancel_event)
+        if step := current_read.get():
+            step.end_read()
+        if current_read.get() and result.degraded:
+            from .answer_policy import check_accounting
+
+            await context.run_sync(check_accounting, content=False)
+            if result.degrade_reason in {"timeout", "transport_error", "circuit_open"}:
+                raise ReadFailure(
+                    "timeout" if result.degrade_reason == "timeout" else "unavailable"
+                )
+            raise fail("provider_unavailable")
         await context.checkpoint()
         await context.run_sync(lambda ctx: ctx.runtime.service.verify_sources(ctx.state, refs))
         notepad.reauthorize(tree, policy)
@@ -1528,8 +1601,11 @@ class SkillRuntime:
         )
 
     async def note_lookup(self, context, query="", noteId=None, offset=0, limit=20):
-        return await context.run_sync(
-            lambda ctx: ctx.runtime._read_notes(ctx, query, noteId, offset, limit), content=False
+        return await read_source(
+            context.run_sync,
+            lambda ctx: ctx.runtime._read_notes(ctx, query, noteId, offset, limit),
+            content=False,
+            reader=True,
         )
 
     def _read_notes(self, context, query, noteId, offset, limit):
@@ -1621,285 +1697,11 @@ class SkillRuntime:
         if type(automatic) is not bool:
             raise fail("invalid_request")
 
-        def routing_inputs(ctx):
-            runtime = ctx.runtime
-            settings = runtime.settings(ctx)
-            selected = []
-            for chip in ctx.state.references:
-                if chip["kind"] == "public_selection":
-                    if not settings["use_public_daily"]:
-                        raise SkillNotAllowedError()
-                    selected.append(
-                        runtime.service.references.public_selection(chip)["highlightText"]
-                    )
-                elif chip["kind"] == "section" and "anchor" in chip:
-                    if not settings["use_reports"]:
-                        raise SkillNotAllowedError()
-                    selected.append(
-                        runtime.service.references.private_selection(
-                            ctx.owner_user_id, chip, context=ctx
-                        )["highlightText"]
-                    )
-            return settings, selected
-
-        settings, selected = await context.run_sync(routing_inputs, content=False)
-        try:
-            policy = getattr(context.state, "answer_policy", None)
-            plan = ordinary_plan(query) if policy else plan_retrieval(query, " ".join(selected))
-        except ValueError:
-            raise fail("invalid_request") from None
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + RETRIEVAL_SECONDS
-        expansion = []
-        planning_failed = False
-        planner = getattr(self.service.answer_generator, "plan_query", None)
-        # Quoted phrases are exact-match intent. Selection-only/list/status requests
-        # retain the existing deterministic path; no private excerpt is sent to the planner.
-        from .auto_retrieval import keywords
-
-        if (
-            planner is not None
-            and not plan["clarification"]
-            and (policy or keywords(query))
-            and not getattr(context.state, "full_file_context", None)
-            and not any(c in query for c in ('"', "“", "「"))
-        ):
-            try:
-                async with asyncio.timeout_at(min(deadline, loop.time() + SOURCE_SECONDS)):
-                    expansion = model_queries(await planner(context=context, query=query))
-                plan["mode"] = "model_keywords_v1"
-                plan["warnings"].append("使用模型扩展关键词；来源、状态与权限仍由后端限定。")
-            except TimeoutError:
-                planning_failed = True
-            except ValueError:
-                planning_failed = True
-                plan["warnings"].append("模型查询计划无效，已使用原关键词检索。")
-            except AgentRuntimeError as exc:
-                if exc.code not in {
-                    "provider_unavailable",
-                    "answer_timeout",
-                    "answer_stream_interrupted",
-                    "answer_invalid_response",
-                    "answer_empty",
-                }:
-                    raise
-                planning_failed = True
-        answer_blocked = False
-        if planning_failed:
-
-            def unresolved(ctx):
-                with ctx.runtime.service.control_store.connection() as db:
-                    return bool(
-                        db.execute(
-                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                            (ctx.turn_id,),
-                        ).fetchone()
-                    )
-
-            answer_blocked = await context.run_sync(unresolved, content=False)
-            # Rule/FTS retrieval is still useful; never add a paid retrieval call
-            # after an expansion failure whose usage is unknown.
-            context.state.retrieval_model_blocked = True
-            plan["warnings"].append(
-                "扩词未完成，已按原词检索；调用费用仍待核对，本轮仅保留检索结果，不追加模型请求。"
-                if answer_blocked
-                else "扩词未完成，已按原词检索，将基于可用证据继续综合回答。"
-            )
-        sources, refs, excerpts, citations = [], set(), set(), []
-        groups = {}
-
-        steps = []
-        for source in plan["sources"]:
-            variants = search_variants(source, expansion)
-            if (
-                source["tool"] == "public_daily_search"
-                and self.service.public_source_resolver is not None
-            ):
-                variants[0]["expansions"] = tuple(v["arguments"]["query"] for v in variants[1:])
-                variants = variants[:1]
-            steps.extend(variants)
-        deadlines = {}
-        finished = set()
-        retrieval_slots = asyncio.Semaphore(2)
-
-        async def retrieve_source(source_steps):
-            async with retrieval_slots:
-                for step in source_steps:
-                    tool = step["tool"]
-                    if tool in finished or tool in plan["excluded"]:
-                        continue
-                    enabled = (
-                        settings["use_notes"]
-                        if tool == "note_lookup"
-                        else settings["use_public_daily"]
-                        if tool == "public_daily_search"
-                        else any(
-                            settings[k]
-                            for k in (
-                                "use_reports",
-                                "use_notes",
-                                "use_public_daily",
-                                "use_global_memory",
-                            )
-                        )
-                        if tool == "kb_decision_search"
-                        else True
-                    )
-                    if not enabled:
-                        groups.setdefault(
-                            tool,
-                            dict(tool=tool, label=AUTO_LABELS[tool], status="disabled", pages=[]),
-                        )
-                        continue
-                    arguments = self.reference_arguments(
-                        tool, step["arguments"], () if policy else context.state.references
-                    )
-                    until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
-                    try:
-                        if loop.time() >= until:
-                            raise TimeoutError
-                        token = _public_expansions.set(step.get("expansions", ()))
-                        deadline_scope = asyncio.timeout_at(until)
-                        scope_token = _source_timeout.set(deadline_scope)
-                        try:
-                            async with deadline_scope:
-                                await context.checkpoint()
-                                output = await self.call(context.state, tool, arguments)
-                        finally:
-                            _source_timeout.reset(scope_token)
-                            _public_expansions.reset(token)
-                        if any(
-                            len(output.data.get(k) or []) >= 3
-                            for k in ("hits", "results", "notes", "items")
-                        ):
-                            finished.add(tool)
-                    except TimeoutError:
-                        finished.add(tool)
-                        group = groups.setdefault(
-                            tool,
-                            dict(
-                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
-                            ),
-                        )
-                        group["partialFailure"] = True
-                        await context.checkpoint()
-                        plan["warnings"].append(
-                            AUTO_LABELS[tool] + "检索超时，仅包含截止前完成的结果。"
-                        )
-                        continue
-                    except AgentRuntimeError as exc:
-                        # Authorization, cancellation, source revocation and budget failures are fatal.
-                        if exc.code not in {"provider_unavailable", "tool_failed"}:
-                            raise
-                        group = groups.setdefault(
-                            tool,
-                            dict(
-                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
-                            ),
-                        )
-                        group["partialFailure"] = True
-                        continue
-                    group = groups.setdefault(
-                        tool, dict(tool=tool, label=AUTO_LABELS[tool], pages=[])
-                    )
-                    group["status"] = "completed"
-                    group["pages"].append(output.data)
-                    refs.update(output.source_refs)
-                    excerpts.update(output.excerpt_source_ids)
-                    citations.extend(output.citations)
-
-        by_tool = {}
-        for step in steps:
-            by_tool.setdefault(step["tool"], []).append(step)
-        implicit_notes = (
-            by_tool.pop("note_lookup", None) if not plan.get("explicit_notes") else None
-        )
-        tasks = [asyncio.create_task(retrieve_source(variants)) for variants in by_tool.values()]
-        try:
-            await asyncio.gather(*tasks)
-        except BaseException:
-            # A fatal authorization/budget error must stop all sibling sources.
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        if implicit_notes:
-            if any(
-                page.get("hits") or page.get("results")
-                for group in groups.values()
-                for page in group["pages"]
-            ):
-                plan["warnings"].append("已有相关来源，未另查笔记。")
-            else:
-                await retrieve_source(implicit_notes)
-        # Completion order must not reorder the evidence shown to the user.
-        groups = {
-            source["tool"]: groups[source["tool"]]
-            for source in plan["sources"]
-            if source["tool"] in groups
-        }
-        for group in groups.values():
-            pages = group.pop("pages")
-            if pages:
-                group["data"] = merge_search_results(pages)
-            if group.get("partialFailure"):
-                plan["warnings"].append(group["label"] + "部分关键词查询失败，结果不完整。")
-            sources.append(group)
-        identities = {
-            row.get("resourceId")
-            for source in sources
-            for key in ("hits", "results")
-            for row in source.get("data", {}).get(key, [])
-        }
-        urls = {
-            row.get("url")
-            for source in sources
-            for key in ("hits", "results")
-            for row in source.get("data", {}).get(key, [])
-        }
-        citations = list(
-            {
-                json.dumps(c, sort_keys=True): c
-                for c in citations
-                if (c.get("resourceId") is not None and c.get("resourceId") in identities)
-                or (c.get("url") is not None and c.get("url") in urls)
-            }.values()
-        )
-        summary = "；".join(
-            item["label"]
-            + {
-                "completed": "已检索",
-                "disabled": "已关闭，未检索",
-                "unavailable": "暂不可用，未取得结果",
-            }[item["status"]]
-            for item in sources
-        )
-        if not summary:
-            summary = plan["clarification"] or "没有可用的检索范围，请补充主题或通过 @ 选择功能。"
-        data = dict(
-            mode="auto_retrieval",
-            routingMode=plan["mode"],
-            modelPlanningFailed=planning_failed,
-            modelAnswerBlocked=answer_blocked,
-            expandedQueries=expansion,
-            sources=sources,
-            warnings=plan["warnings"],
-            clarification=plan["clarification"],
-            summary="自动选择（仅本人权限）：" + summary,
-            truncated=any(
-                item.get("partialFailure") or item.get("data", {}).get("truncated")
-                for item in sources
-            ),
-        )
-        return SkillOutput(
-            data,
-            tuple(sorted(refs)),
-            tuple(citations),
-            any(item.get("data", {}).get("sourceArchived") for item in sources),
-            tuple(sorted(refs - excerpts)),
-        )
+        return await retrieve(self, context, query)
 
     async def feedback_lookup(self, context, **arguments):
+        if self.service.feedback_store is None and current_read.get() is not None:
+            raise ReadFailure("unavailable")
         return await context.run_sync(
             lambda ctx: ctx.runtime._feedback_lookup(ctx, **arguments), content=False
         )
@@ -1949,7 +1751,8 @@ class SkillRuntime:
         if not catalog_only and self.service.public_source_resolver is not None:
             try:
                 with stage("public_scan_ms"):
-                    page = await _joined_read(
+                    page = await read_source(
+                        _joined_read,
                         search_publications,
                         self.service.public_source_resolver,
                         query,
@@ -1960,6 +1763,8 @@ class SkillRuntime:
                 if exc.code in ("version_mismatch", "artifact_mismatch"):
                     raise fail("not_found") from None
                 if exc.code == "source_unavailable":
+                    if current_read.get() is not None:
+                        raise ReadFailure("unavailable") from None
                     raise PublicSearchUnavailable() from None
                 raise fail("provider_unavailable") from None
             await context.checkpoint()
@@ -2010,16 +1815,45 @@ class SkillRuntime:
             )
         rows = None
         if provider is not None:
-            rows = await _joined_read(provider, query)
-            if inspect.isawaitable(rows):
-                rows = await rows
+            from .public_daily import PublishedDailySearch
+
+            if isinstance(provider, PublishedDailySearch) and current_read.get() is not None:
+                try:
+                    rows = await read_source(
+                        _joined_read,
+                        provider.search,
+                        query,
+                        expansions=_public_expansions.get(),
+                        cancelled=threading.Event(),
+                    )
+                except SourceResolutionError:
+                    raise fail("not_found") from None
+            else:
+                try:
+
+                    async def load():
+                        rows = await _joined_read(provider, query)
+                        return await rows if inspect.isawaitable(rows) else rows
+
+                    rows = await read_source(load)
+                except PublicSearchUnavailable:
+                    if current_read.get() is None:
+                        raise
+                    raise ReadFailure("unavailable") from None
             if isinstance(rows, dict):
+                coverage = rows.get("coverage") or {}
+                if current_read.get() and coverage.get("status") == "unavailable":
+                    raise ReadFailure("unavailable")
                 return await context.journal_write(
                     lambda ctx: ctx.runtime._daily_rows(ctx, query, rows)
                 )
-        return await context.run_sync(
-            lambda ctx: ctx.runtime._daily_rows(ctx, query, rows), content=False
-        )
+
+        def collect(ctx):
+            return ctx.runtime._daily_rows(ctx, query, rows)
+
+        if provider is None:
+            return await read_source(context.run_sync, collect, content=False, reader=True)
+        return await context.run_sync(collect, content=False)
 
     def _daily_rows(self, context, query, rows):
         results, provenance = [], []
@@ -2067,6 +1901,7 @@ class SkillRuntime:
                 data = self.bounded_items(
                     "hits", hits, mode="published_catalog", coverage=rows.get("coverage")
                 )
+                data["truncated"] |= (rows.get("coverage") or {}).get("status") == "partial"
                 output = SkillOutput(
                     data,
                     tuple(sorted(refs)),
@@ -2084,30 +1919,7 @@ class SkillRuntime:
                 results.append(dict(text=str(row.get("text", "")), url=url))
                 provenance.append((refs, set(refs), archived))
         else:
-            with self.service.kb_store.connection(context.owner_user_id) as db:
-                rows = db.execute(
-                    "SELECT n.* FROM kb_nodes n JOIN kb_sources s ON n.source_id=s.source_key WHERE s.source_type='public_daily' AND n.body LIKE ? LIMIT 20",
-                    ("%" + query + "%",),
-                ).fetchall()
-                for row in rows:
-                    try:
-                        refs, archived = self.authorize_node(context, db, row)
-                    except AgentRuntimeError:
-                        continue
-                    source = db.execute(
-                        "SELECT title FROM kb_sources WHERE source_key=?", (row["source_id"],)
-                    ).fetchone()
-                    url = public_url_or_none(source[0])
-                    if url is None:
-                        continue
-                    results.append(dict(text=row["body"], url=url))
-                    provenance.append(
-                        (
-                            set(refs),
-                            set(refs) if row["retention_class"] == "source_excerpt" else set(),
-                            archived,
-                        )
-                    )
+            results, provenance = self._public_index(context, query)
         data = self.bounded_items("results", results)
         refs, excerpts = set(), set()
         archived = False
@@ -2122,6 +1934,37 @@ class SkillRuntime:
             archived,
             tuple(sorted(refs - excerpts)),
         )
+
+    def _public_index(self, context, query):
+        results, provenance = [], []
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            terms = (query, *_public_expansions.get())
+            matches = " OR ".join("n.body LIKE ?" for _ in terms)
+            rows = db.execute(
+                "SELECT n.* FROM kb_nodes n JOIN kb_sources s ON n.source_id=s.source_key "
+                f"WHERE s.source_type='public_daily' AND ({matches}) LIMIT 20",
+                tuple("%" + term + "%" for term in terms),
+            ).fetchall()
+            for row in rows:
+                try:
+                    refs, archived = self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                source = db.execute(
+                    "SELECT title FROM kb_sources WHERE source_key=?", (row["source_id"],)
+                ).fetchone()
+                url = public_url_or_none(source[0])
+                if url is None:
+                    continue
+                results.append(dict(text=row["body"], url=url))
+                provenance.append(
+                    (
+                        set(refs),
+                        set(refs) if row["retention_class"] == "source_excerpt" else set(),
+                        archived,
+                    )
+                )
+        return results, provenance
 
     async def research_query_draft(self, context, query, days, studyId=None, projectId=None):
         if studyId is not None and projectId is not None and studyId != projectId:

@@ -200,6 +200,7 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   getTurnSources(turnId: string, signal?: AbortSignal): Promise<TurnEvidence> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}/sources`, { signal, parse: value => {
       if (!agentObject(value) || value.turnId !== turnId || typeof value.sessionId !== "string" || !Array.isArray(value.hits)
+        || (value.summary !== undefined && typeof value.summary !== "string")
         || !["ready", "unavailable", "not_recorded"].includes(String(value.status))) throw new Error("Invalid turn evidence");
       if (value.hits.length > 50 || (value.status !== "ready" && value.hits.length > 0) || value.hits.some(hit =>
         !agentObject(hit) || ["resourceId", "text", "sourceId", "sourcePath", "title"].some(key => typeof hit[key] !== "string")

@@ -4,7 +4,7 @@ import json
 
 from .sse import AgentRuntimeError
 
-SEARCH_TOOLS = ("kb_decision_search", "public_daily_search")
+SEARCH_TOOLS = ("kb_decision_search", "public_daily_search", "auto_retrieval")
 FIELDS = (
     "resourceId",
     "text",
@@ -58,6 +58,7 @@ def turn_sources(service, owner, turn_id):
     session_id = turn["sessionId"]
     session = service._recovery_session(owner, session_id)
     accepted, unavailable = [], 0
+    summary = None
     selected_contexts = []
     if session["archived_at"] is not None:
         return dict(
@@ -65,20 +66,30 @@ def turn_sources(service, owner, turn_id):
         )
     with service.kb_store.connection(owner) as db:
         rows = db.execute(
-            "SELECT call_id,tool_name,output_json,source_refs_json FROM agent_tool_calls WHERE turn_id=? AND tool_name IN (?,?) ORDER BY created_at,call_id LIMIT 21",
+            "SELECT call_id,tool_name,output_json,source_refs_json FROM agent_tool_calls WHERE turn_id=? AND tool_name IN (?,?,?) ORDER BY created_at,rowid LIMIT 21",
             (turn_id, *SEARCH_TOOLS),
         ).fetchall()
         for row in rows[:20]:
             try:
                 output = json.loads(row["output_json"])
                 refs = json.loads(row["source_refs_json"])
-                if "hits" not in output and "results" not in output:
-                    unavailable += 1
-                    continue
                 roots, retained = _provenance(service, db, turn_id, row["call_id"], refs)
                 service.journal.verify_sources(
                     owner, roots, retained_source_ids=retained, session_id=session_id, db=db
                 )
+                # Restore the authorized scope independently of the evidence
+                # rows. Completed tool receipts can describe a skipped or timed
+                # out reader; neither means the historical source was revoked.
+                if row["tool_name"] == "auto_retrieval" or output.get("routingMode"):
+                    if isinstance(output.get("summary"), str):
+                        summary = (output["summary"], roots, retained, refs)
+                    if row["tool_name"] == "auto_retrieval":
+                        continue
+                if output.get("status") in {"skipped", "timeout", "disabled", "unavailable"}:
+                    continue
+                if "hits" not in output and "results" not in output:
+                    unavailable += 1
+                    continue
                 hits = []
                 for index, stored in enumerate(output.get("hits", output.get("results", []))[:50]):
                     if not isinstance(stored, dict):
@@ -167,6 +178,17 @@ def turn_sources(service, owner, turn_id):
                 hits.extend(group)
             except (AgentRuntimeError, ValueError):
                 unavailable += 1
+        scope = {}
+        if summary:
+            text, roots, retained, recorded_refs = summary
+            try:
+                current, _ = service.journal.verify_sources(
+                    owner, roots, retained_source_ids=retained, session_id=session_id, db=db
+                )
+                if set(current) == set(recorded_refs):
+                    scope["summary"] = text
+            except AgentRuntimeError:
+                unavailable += 1
         result = service.skills.bounded_items(
             "hits",
             hits,
@@ -181,6 +203,7 @@ def turn_sources(service, owner, turn_id):
             unavailableCount=unavailable,
             callsTruncated=len(rows) > 20,
             selectedFileContexts=selected_contexts,
+            **scope,
         )
     service._recovery_session(owner, session_id)
     return result

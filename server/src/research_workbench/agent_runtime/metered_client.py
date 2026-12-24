@@ -10,6 +10,8 @@ from ..retrieval.systemone_client import (
     validate_model,
 )
 from .ledger import integer
+from .retrieval_round import ReadFailure, current_read, retrieval_guard
+from .sse import AgentRuntimeError
 
 
 class MeteredSystemOneClient:
@@ -43,6 +45,18 @@ class MeteredSystemOneClient:
         context, service = self.context, self.context.runtime.service
         state = context.state
         await context.checkpoint()
+        if current_read.get() is not None:
+            from .answer_policy import check_accounting
+            from .retrieval_round import can_assist
+            from .turn_loop import LoopPolicy
+
+            await context.run_sync(check_accounting, content=False)
+            if not await can_assist(
+                context,
+                getattr(service, "turn_loop_policy", LoopPolicy()),
+                getattr(context.runtime, "loop", None),
+            ):
+                raise ReadFailure("skipped")
         spec = self.checked_model()
         if kwargs.get("model", self.model) != self.model:
             raise SystemOneError("zdr_policy_violation")
@@ -52,6 +66,7 @@ class MeteredSystemOneClient:
         )
 
         def prepare(service, state):
+            retrieval_guard(state)
             service.check_side_effects(state)
             turn = service.ledger.turn(state.turn_id)
             with service.control_store.connection() as db:
@@ -87,6 +102,7 @@ class MeteredSystemOneClient:
                 service.check_side_effects(state)
                 validate_model(self.client.model)
                 service.verify_sources(state, state.source_ids)
+                retrieval_guard(state)
             except BaseException:
                 service.ledger.mark_call_not_started(call["call_id"])
                 raise
@@ -111,6 +127,11 @@ class MeteredSystemOneClient:
 
         received = False
         try:
+            try:
+                retrieval_guard(state)
+            except (AgentRuntimeError, ReadFailure):
+                await settle(service.ledger.mark_call_provably_unsent, call["call_id"])
+                raise
             result = await getattr(self.client, method)(
                 *args, **kwargs, cancel_event=state.cancel_event
             )
@@ -129,7 +150,7 @@ class MeteredSystemOneClient:
                 cached_tokens=integer(getattr(usage, "cached_tokens", 0)),
                 cost_nusd=cost,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, AgentRuntimeError, ReadFailure):
             raise
         except SystemOneError as exc:
             # Decode/usage failures can occur after delivery. A default error
