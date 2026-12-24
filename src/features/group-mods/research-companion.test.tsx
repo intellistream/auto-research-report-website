@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import archivedIndex from "../../../public/group-research/index.json";
 import archivedBundle from "../../../public/group-research/versions/02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7/bundle.json";
 import GroupMods from "../../pages/GroupMods";
@@ -14,7 +14,19 @@ vi.mock("./data", async importOriginal => ({
   }),
 }));
 
-afterEach(cleanup);
+const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  if (originalScroll) Object.defineProperty(Element.prototype, "scrollIntoView", originalScroll);
+  else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
 
 function open(url: string) {
   const router = createMemoryRouter([{ path: "/group-mods/*", element: <GroupMods /> }], { initialEntries: [url] });
@@ -52,6 +64,7 @@ describe("research questions in the current MOD directory", () => {
     expect(params.get("snapshot")).toBe(archivedBundle.payloadSha256);
     expect(params.get("question")).toBe("q-quant-profile");
     await screen.findByRole("heading", { level: 1 });
-    expect(document.getElementById("q-quant-profile")).toBeTruthy();
+    await waitFor(() => expect(document.getElementById("q-quant-profile")).toBeTruthy());
+    await waitFor(() => expect(document.activeElement?.id).toBe("q-quant-profile"));
   });
 });
