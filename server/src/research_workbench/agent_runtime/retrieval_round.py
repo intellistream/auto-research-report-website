@@ -420,13 +420,8 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         getattr(state, "retrieval_excluded", ()), scope.get("denied", ())
     )
     state.retrieval_excluded = tuple(sorted(excluded))
-    # Older readers cannot exclude the rest of an anchored source. An exact
-    # selection is already attached separately. Keep independent readers live.
-    unscoped = set()
-    if hasattr(state, "answer_policy") and not hasattr(state, "material_scope"):
-        for chip in state.references:
-            if "anchor" in chip:
-                unscoped.add(PUBLIC if chip["kind"] == "public_selection" else KB)
+    # Readers exclude the selected source before registering search results.
+    # Keep its lane open so independently authorized sources remain searchable.
 
     if loop:
         await loop.stage("searching")
@@ -443,8 +438,6 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         if s["tool"] not in excluded
     ]
     for lane in lanes:
-        if lane.status == "running" and lane.tool in unscoped:
-            lane.status = "skipped"
         if lane.status != "running":
             retrieval_sample(lane.tool, "original", lane.status, False, 0, 0, 0, 0)
     active = [lane for lane in lanes if lane.status == "running"]
