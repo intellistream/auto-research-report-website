@@ -49,7 +49,7 @@ def command(origin, fingerprint):
         "r=c.getresponse();r.status==200 or sys.exit('领取失败或已领取，请检查已有日志，勿重复运行');"
         f"b=r.read({LIMIT + 1});hashlib.sha256(b).hexdigest()==h or sys.exit('内容校验失败，未运行');"
         "os.umask(0o077);p=pathlib.Path(tempfile.mkdtemp(prefix='studio-run-',dir='.')).resolve()/'run.pyz';"
-        "p.write_bytes(b);rc=subprocess.call([sys.executable,'-I','-S',str(p)]);p.unlink();sys.exit(rc)"
+        "p.write_bytes(b);rc=subprocess.call([sys.executable,'-I','-S',str(p),*sys.argv[1:]]);p.unlink();sys.exit(rc)"
     )
     return "python3 -I -S -c " + shlex.quote(code)
 

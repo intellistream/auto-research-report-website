@@ -12,7 +12,7 @@ export function verifyCommands(out,spec,material=false){
     'id=$(python -I -c \'import json,sys; print(json.load(open(sys.argv[1]))["build_id"])\' "$out/receipt.json") &&\n'+cli+' validate "$id" && echo "$id"';
   out.insertAdjacentHTML("beforeend",'<h3>在服务器核验并构造</h3>'+
     (material?'<p>原文或轨迹不会写入命令。请在获准环境中保存这份配置，并将 STUDIO_INPUT 设为文件路径。配置包含材料，切勿公开。</p><button class="minor spec-save">保存本地配置</button>':'')+
-    '<p><button type="button" class="text-action" data-guide="server">首次使用实验服务器</button> · 在有权读取材料的 Bash 环境中执行。核对预览的 feasible 为 true 后，再在同一终端确认构造。</p><div class="cmd-pair"></div>'+
+    '<p>专用材料流程 · 在有权读取材料的 Bash 环境中执行。核对预览的 feasible 为 true 后，再在同一终端确认构造。</p><div class="cmd-pair"></div>'+
     '<p>构造成功会打印批次编号。可以在该服务器的实验记录中按编号复查。使用专用执行器时需单独适配模型和输入格式。</p>'+
     links([["runs","查看实验记录"]]));
   if(material)out.querySelector(".spec-save").onclick=()=>download("studio-input.json",JSON.stringify(spec));
