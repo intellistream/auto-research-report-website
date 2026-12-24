@@ -147,7 +147,7 @@ def test_one_call_same_origin_no_state_and_atomically_changed_snapshot():
         assert "no-store" in redirect.headers["cache-control"]
         assert "set-cookie" not in redirect.headers
         assert client.get(PATH + ".js").status_code == 404
-        for sub in ("/schema", "/stdio"):
+        for sub in ("/schema", "/stdio", "/research-stdio"):
             doc = client.get(PATH + sub)
             assert doc.status_code == 200
             assert "no-store" in doc.headers["cache-control"]
@@ -205,3 +205,25 @@ def test_mcp_setup_uses_the_download_and_an_executable_public_example():
         )
         assert response.status_code == 200 and response.json()["scope"] == "public_daily"
         assert client.get(PATH + "/stdio/unknown").status_code == 404
+
+        deep = client.get(PATH + "/research-stdio")
+        assert deep.headers["content-type"].startswith("text/plain")
+        assert deep.headers["content-disposition"] == 'attachment; filename="sage_research_mcp.py"'
+        assert deep.content == source.with_name("sage_research_mcp.py.txt").read_bytes()
+        root = ast.parse(deep.text)
+        assert sorted(
+            n.name
+            for n in ast.walk(root)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name.startswith("sage_")
+        ) == [
+            "sage_download_hypotheses",
+            "sage_download_markdown",
+            "sage_get_status",
+            "sage_submit_research",
+        ]
+        assert "SAGE_RESEARCH_BASE_URL" in deep.text
+        assert "/api/agent/research/jobs" not in deep.text
+        # No machine service or write route is installed on the reader.
+        client.headers.update({"Origin": ORIGIN})
+        assert client.post(PATH + "/research-stdio", json={}).status_code == 405
+        assert client.post("/api/agent/research/jobs", json={}).status_code == 404

@@ -217,6 +217,7 @@ class LookupIndex:
 
 def add_lookup(router, publication, response):
     adapter = (_ASSETS / "sage_lookup_mcp.py.txt").read_bytes()
+    research_adapter = (_ASSETS / "sage_research_mcp.py.txt").read_bytes()
 
     @router.get("/lookup")
     def archive():
@@ -230,6 +231,15 @@ def add_lookup(router, publication, response):
             adapter,
             media_type="text/plain",
             headers={"Content-Disposition": 'attachment; filename="sage_lookup_mcp.py"'},
+        )
+
+    @router.get("/lookup/research-stdio")
+    def research_stdio_adapter():
+        # Download only. No machine credentials or task endpoints are hosted here.
+        return Response(
+            research_adapter,
+            media_type="text/plain",
+            headers={"Content-Disposition": 'attachment; filename="sage_research_mcp.py"'},
         )
 
     @router.get("/lookup/schema")
