@@ -117,9 +117,27 @@ def selected_context(service, state):
     return files
 
 
-async def prepare_selected_context(service, state, query):
-    import inspect
+def check_selected_settings(context):
+    feature_flags = {
+        "report": "use_reports",
+        "section": "use_reports",
+        "note": "use_notes",
+        "daily_report": "use_public_daily",
+        "public_selection": "use_public_daily",
+    }
+    flags = {
+        feature_flags[chip["kind"]]
+        for chip in context.state.references
+        if chip["kind"] in feature_flags
+    }
+    settings = context.runtime.settings(context)
+    if any(not settings[flag] for flag in flags):
+        from ..agent_runtime.skill_contract import SkillNotAllowedError
 
+        raise SkillNotAllowedError()
+
+
+async def prepare_selected_context(service, state, query):
     from ..agent_runtime.context_work import context_work
     from ..agent_runtime.skill_contract import SkillContext
 
@@ -129,27 +147,7 @@ async def prepare_selected_context(service, state, query):
     if check_budget is not None:
         check_budget(query)
     context = SkillContext(service.skills, state)
-    feature_flags = {
-        "report": "use_reports",
-        "section": "use_reports",
-        "note": "use_notes",
-        "daily_report": "use_public_daily",
-        "public_selection": "use_public_daily",
-    }
-    flags = {
-        feature_flags[chip["kind"]] for chip in state.references if chip["kind"] in feature_flags
-    }
-    if flags:
-        settings = await context_work(
-            service,
-            state,
-            lambda worker, snapshot: worker.skills.settings(SkillContext(worker.skills, snapshot)),
-            content=False,
-        )
-        if any(not settings[flag] for flag in flags):
-            from ..agent_runtime.skill_contract import SkillNotAllowedError
-
-            raise SkillNotAllowedError()
+    await context.run_sync(check_selected_settings, content=False)
     state.full_file_context = await context_work(
         service,
         state,
@@ -189,12 +187,18 @@ async def prepare_selected_context(service, state, query):
     if selections:
         required["selectedContent"] = service.skills.bounded_items("items", selections)
     state.required_answer_data = required
-    preflight = getattr(service.answer_generator, "preflight", None)
+    await preflight_selected(context, query)
+    await context_work(service, state, persist_selected_context)
+
+
+async def preflight_selected(context, query):
+    import inspect
+
+    preflight = getattr(context.runtime.service.answer_generator, "preflight", None)
     if preflight is not None:
         result = preflight(context=context, query=query)
         if inspect.isawaitable(result):
             await result
-    await context_work(service, state, persist_selected_context)
 
 
 def persist_selected_context(service, state):

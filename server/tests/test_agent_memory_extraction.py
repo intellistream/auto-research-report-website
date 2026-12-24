@@ -16,6 +16,33 @@ from research_workbench.agent_runtime.answer_llm import (
 from research_workbench.agent_runtime.memory_extraction import MemoryExtractionConfig
 
 
+@pytest.fixture
+def ordered_memory_io(monkeypatch):
+    """Choose a deterministic order for short memory/stream storage checkouts.
+
+    These tests require a provider attempt to exercise later invariants. Real
+    optional work may yield after a 125ms handoff on busy CI runners. Keep all
+    original stream authorization and storage checks, and never hold this gate
+    over provider I/O. Other tests retain the unconstrained production schedule.
+    """
+    from research_workbench.agent_runtime import memory_extraction, sse
+
+    gate = asyncio.Lock()
+    memory_work, stream_work = memory_extraction.context_work, sse.stream_work
+
+    async def ordered_memory(*args, **kwargs):
+        async with gate:
+            return await memory_work(*args, **kwargs)
+
+    async def ordered_stream(*args, **kwargs):
+        async with gate:
+            return await stream_work(*args, **kwargs)
+
+    monkeypatch.setattr(memory_extraction, "context_work", ordered_memory)
+    monkeypatch.setattr(sse, "stream_work", ordered_stream)
+    return gate
+
+
 class Extractor:
     def __init__(self, response=None, *, error=None, delay=0, missing_usage=False):
         self.config = AnswerLLMConfig(
@@ -156,7 +183,7 @@ def test_confirmed_memory_usage_is_finalized_outside_optional_work(env, monkeypa
         {"delay": 3},
     ],
 )
-def test_optional_failure_preserves_answer_and_correct_accounting(env, options):
+def test_optional_failure_preserves_answer_and_correct_accounting(env, options, ordered_memory_io):
     runtime, turn, _ = run_turn(
         env,
         Extractor(**options),
@@ -185,6 +212,62 @@ def test_optional_failure_preserves_answer_and_correct_accounting(env, options):
     assert runtime.ledger.turn(turn["turnId"])["state"] == (
         "settled" if call["state"] in {"not_started", "completed"} else "running"
     )
+
+
+def test_busy_optional_storage_is_logged_and_preserves_answer(env, monkeypatch, caplog):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from research_workbench.agent_runtime import memory_extraction
+
+    claim = memory_extraction._claim
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_writer():
+        with env.kb.transaction(OWNER):
+            entered.set()
+            assert release.wait(5)
+
+    def contended_claim(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holder = pool.submit(hold_writer)
+            try:
+                assert entered.wait(5)
+                return claim(*args, **kwargs)
+            finally:
+                release.set()
+                holder.result()
+
+    monkeypatch.setattr(memory_extraction, "_claim", contended_claim)
+    extractor = Extractor()
+    runtime, turn, _ = run_turn(env, extractor)
+    assert extractor.requests == []
+    assert "memory_extraction_skipped stage=claim reason=storage_busy" in caplog.text
+    assert runtime.ledger.get_call(turn["turnId"] + ":2") is None
+    assert runtime.ledger.turn(turn["turnId"])["state"] == "settled"
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute("SELECT body FROM agent_messages WHERE role='assistant'").fetchone()[0]
+            == "回答已完成。"
+        )
+        assert not db.execute("SELECT 1 FROM agent_memories").fetchone()
+
+
+def test_optional_failure_diagnostics_never_log_exception_or_payload(env, caplog):
+    private = "private-prompt-key-source-89137"
+
+    class BrokenPayload(Extractor):
+        def payload(self, messages):
+            raise ValueError(private + str(messages))
+
+    extractor = BrokenPayload()
+    runtime, turn, _ = run_turn(env, extractor)
+    assert extractor.requests == []
+    assert "memory_extraction_skipped stage=request reason=error" in caplog.text
+    assert private not in caplog.text
+    assert "我默认使用中文回答。" not in caplog.text
+    assert runtime.ledger.get_call(turn["turnId"] + ":2") is None
+    assert runtime.ledger.turn(turn["turnId"])["state"] == "settled"
 
 
 @pytest.mark.parametrize(

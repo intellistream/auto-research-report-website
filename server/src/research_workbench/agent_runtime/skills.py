@@ -43,12 +43,14 @@ from .auto_retrieval import LABELS as AUTO_LABELS
 from .auto_retrieval import (
     merge_search_results,
     model_queries,
+    ordinary_plan,
     plan_retrieval,
     search_variants,
 )
 from .metered_client import MeteredSystemOneClient
 from .reference_contract import clean_string, public_url_or_none
 from .skill_contract import (
+    PublicSearchUnavailable,
     SkillContext,
     SkillNotAllowedError,
     SkillOutput,
@@ -795,6 +797,10 @@ class SkillRuntime:
         settings = await context.run_sync(
             lambda context: context.runtime.settings(context), content=False
         )
+        if getattr(context.state, "answer_policy", None):
+            # Public search has its own reader. Never infer an exclusive
+            # corpus inside a child search from the text of a keyword.
+            return await self._private_decision_search(context, query)
         if (
             not settings["use_public_daily"]
             or self.service.public_daily_provider is None
@@ -856,12 +862,19 @@ class SkillRuntime:
             selected,
         )
 
-    def _selected_decision_evidence(self, context, query):
+    def _selected_decision_evidence(self, context, query, *, mandatory=False):
         reports = [
-            chip for chip in context.state.references if chip["kind"] in {"report", "section"}
+            chip
+            for chip in context.state.references
+            if chip["kind"] in {"report", "section"}
+            # An exact selection is already present in selectedContent.
+            and not (
+                "anchor" in chip
+                and (mandatory or getattr(context.state, "full_file_context", None))
+            )
         ]
         local_files = [chip for chip in context.state.references if chip["kind"] == "local_file"]
-        if reports or local_files:
+        if reports or local_files or mandatory:
             from ..local_files.retrieval import selected_hits
 
             hits, refs, lineage = selected_hits(self, context, query)
@@ -891,7 +904,7 @@ class SkillRuntime:
                             jsonPointer=item["jsonPointer"],
                         )
                     )
-            if local_files and any(
+            if (mandatory or local_files) and any(
                 chip["kind"] != "local_file" for chip in context.state.references
             ):
                 # Give each explicitly selected source a first evidence slot before
@@ -918,6 +931,11 @@ class SkillRuntime:
         if not isinstance(query, str) or not query.strip():
             raise fail("invalid_request")
         await context.checkpoint()
+        # On a classified turn explicit material is already in the required
+        # context. Search other eligible records without widening the selection
+        # or sending a tree containing the rest of the chosen document.
+        if getattr(context.state, "answer_policy", None) and context.state.references:
+            return await self._search_owner_fts(context, query)
         if any(
             chip["kind"] in {"report", "section", "local_file"} for chip in context.state.references
         ):
@@ -991,11 +1009,32 @@ class SkillRuntime:
         )
         return result
 
+    @staticmethod
+    def _selected_roots(context, db):
+        """Already supplied at the verified version/range, including linked excerpts."""
+        if not getattr(context.state, "answer_policy", None):
+            return set()
+        roots = set()
+        for chip in context.state.references:
+            if chip["kind"] == "local_file":
+                roots.add("local_file:" + chip["fileId"])
+            elif chip["kind"] in {"report", "section"}:
+                roots.update(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT source_key FROM kb_sources WHERE source_type='report' "
+                        "AND (source_id=? OR source_key=?)",
+                        (chip["reportId"], chip["reportId"]),
+                    )
+                )
+        return roots
+
     def _owner_fts(self, context, query):
         hits, lineage = [], {}
         expression = build_safe_fts_query(query)
         self.service.tree_cache.record_owner_disk_fallback()
         with self.service.kb_store.connection(context.owner_user_id) as db:
+            selected = self._selected_roots(context, db)
             settings = {
                 name: db.execute(f"PRAGMA {name}").fetchone()[0]
                 for name in ("cache_size", "temp_store", "mmap_size")
@@ -1022,7 +1061,7 @@ class SkillRuntime:
                             refs, archived = self.authorize_node(context, db, row)
                         except AgentRuntimeError:
                             continue
-                        if not row["body"]:
+                        if not row["body"] or not selected.isdisjoint(refs):
                             continue
                         retained = refs if row["retention_class"] != "source_excerpt" else ()
                         lineage[row["node_id"]] = (refs, retained)
@@ -1506,6 +1545,7 @@ class SkillRuntime:
         notes, provenance, positions = [], {}, {}
         scanned = 0
         with stage("notes_auth_ms"), self.service.kb_store.connection(context.owner_user_id) as db:
+            selected = self._selected_roots(context, db)
             candidates = db.execute(
                 "SELECT note_id FROM highlight_notes WHERE deleted_at IS NULL AND (? IS NULL OR note_id=?) ORDER BY updated_at DESC,note_id LIMIT 101 OFFSET ?",
                 (noteId, noteId, offset),
@@ -1525,6 +1565,8 @@ class SkillRuntime:
                     try:
                         own, old = self.authorize_node(context, db, row)
                     except AgentRuntimeError:
+                        continue
+                    if not selected.isdisjoint(own):
                         continue
                     if row["retention_class"] == "user_note":
                         text = row["body"]
@@ -1602,7 +1644,8 @@ class SkillRuntime:
 
         settings, selected = await context.run_sync(routing_inputs, content=False)
         try:
-            plan = plan_retrieval(query, " ".join(selected))
+            policy = getattr(context.state, "answer_policy", None)
+            plan = ordinary_plan(query) if policy else plan_retrieval(query, " ".join(selected))
         except ValueError:
             raise fail("invalid_request") from None
         loop = asyncio.get_running_loop()
@@ -1617,7 +1660,7 @@ class SkillRuntime:
         if (
             planner is not None
             and not plan["clarification"]
-            and keywords(query)
+            and (policy or keywords(query))
             and not getattr(context.state, "full_file_context", None)
             and not any(c in query for c in ('"', "“", "「"))
         ):
@@ -1709,7 +1752,7 @@ class SkillRuntime:
                         )
                         continue
                     arguments = self.reference_arguments(
-                        tool, step["arguments"], context.state.references
+                        tool, step["arguments"], () if policy else context.state.references
                     )
                     until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
                     try:
@@ -1916,17 +1959,34 @@ class SkillRuntime:
             except SourceResolutionError as exc:
                 if exc.code in ("version_mismatch", "artifact_mismatch"):
                     raise fail("not_found") from None
+                if exc.code == "source_unavailable":
+                    raise PublicSearchUnavailable() from None
                 raise fail("provider_unavailable") from None
             await context.checkpoint()
+            # The public index can return overlapping windows or a different
+            # version of a selected page. Keep only the pinned excerpt from
+            # selectedContent, before registering, persisting or emitting hits.
+            results = page["results"]
+            if getattr(context.state, "answer_policy", None):
+                pinned = {
+                    chip["dailyReportId"].rsplit("@", 1)[0]
+                    for chip in context.state.references
+                    if chip["kind"] == "public_selection"
+                }
+                results = [
+                    item
+                    for item in results
+                    if item["target"]["dailyReportId"].rsplit("@", 1)[0] not in pinned
+                ]
             data = self.bounded_items(
                 "results",
-                page["results"],
+                results,
                 mode=page["mode"],
                 scannedDocuments=page["scannedDocuments"],
                 totalDocuments=page["totalDocuments"],
             )
             data["truncated"] |= page["truncated"]
-            originals = {item["resourceId"]: item for item in page["results"]}
+            originals = {item["resourceId"]: item for item in results}
             selected = [originals[item["resourceId"]] for item in data["results"]]
 
             def register(context):

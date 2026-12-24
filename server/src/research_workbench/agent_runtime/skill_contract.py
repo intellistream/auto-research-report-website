@@ -63,6 +63,13 @@ def requested_skill(request):
     return name if isinstance(name, str) and name in _PUBLIC_SKILL_NAMES else None
 
 
+class PublicSearchUnavailable(AgentRuntimeError):
+    """Only the public content reader failed, not authorization or a paid send."""
+
+    def __init__(self):
+        super().__init__(502, "provider_unavailable")
+
+
 class SkillNotAllowedError(AgentRuntimeError):
     def __init__(self):
         super().__init__(403, "forbidden")

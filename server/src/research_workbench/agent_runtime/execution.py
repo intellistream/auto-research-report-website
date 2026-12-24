@@ -8,14 +8,16 @@ from contextlib import ExitStack
 from time import monotonic
 from uuid import uuid4
 
+from . import answer_policy
 from .answer_llm import deterministic_answer
-from .auto_retrieval import direct_selection, names_selection
+from .answer_policy import GENERAL, check_accounting, ordinary_request
 from .context_work import context_work
 from .skill_contract import SkillContext, SkillNotAllowedError, SkillOutput, requested_skill
 from .sse import AgentRuntimeError, fail, observe_lifecycle, split_message_delta_chunks
 from .turn_loop import (
     check_unified_completion,
     execution_scope,
+    invoke_classification,
     notify_unified_failure,
     run_unified_tail,
 )
@@ -67,7 +69,7 @@ async def execute_turn(service, state):
 
 
 async def _fail(host, state, code):
-    await notify_unified_failure(state)
+    await notify_unified_failure(state, host)
     async with state.lock:
         progress = state.answer_progress
         if progress["paragraphs"] and (answer := "".join(progress["pieces"])).strip():
@@ -125,7 +127,6 @@ async def _begin(host, state):
             requestedSkill=requested_skill(meta.get("request")),
         ),
     )
-    await host.emit(state, "thinking.delta", dict(phase="retrieving", status="started"))
     return meta["request"]
 
 
@@ -196,19 +197,28 @@ async def _retrieve(host, state, body):
                 break
     arguments = host.skills.reference_arguments(tool, arguments, references)
     state.answer_tool = tool
-    if (
-        references
-        and tool == "kb_decision_search"
-        and not (
-            getattr(state, "full_file_context", None)
-            and all(chip["kind"] == "local_file" for chip in references)
-        )
+    context = SkillContext(host.skills, state)
+    ordinary = host.answer_generator is not None and ordinary_request(body)
+    state.ordinary_answer = ordinary
+    if ordinary:
+        host.skills.registry.resolve(tool, arguments)
+        if not query.strip() or len(query) > 32000:
+            raise fail("invalid_request")
+    if (ordinary or tool == "kb_decision_search") and not (
+        getattr(state, "full_file_context", None)
+        and all(chip["kind"] == "local_file" for chip in references)
     ):
         # Attached private references enter the same lineage fence as retrieved evidence.
         def attach_sources(context):
             from .context_work import check_cancelled
 
             service, snapshot = context.runtime.service, context.state
+            if ordinary:
+                from ..local_files.full_context import check_selected_settings
+
+                check_selected_settings(context)
+            if not snapshot.references:
+                return
             with service.kb_store.connection(snapshot.owner_user_id) as db:
                 refs = set()
                 for chip in snapshot.references:
@@ -230,41 +240,40 @@ async def _retrieve(host, state, body):
                 service.track_sources(snapshot, refs)
                 service.verify_sources(snapshot, refs, db=db)
 
-        await SkillContext(host.skills, state).run_sync(attach_sources, content=False)
-    from .answer_context import has_prior_turn
+        await context.run_sync(attach_sources, content=False)
 
+    general = False
+    if ordinary:
+        # Explicit reports/notes must survive a lexical miss, a different
+        # source intent or an optional search failure. No new search here.
+        if not getattr(state, "full_file_context", None) and any(
+            chip["kind"] in {"report", "section", "note"} and "anchor" not in chip
+            for chip in references
+        ):
+            selected = await context.run_sync(
+                lambda ctx: ctx.runtime._selected_decision_evidence(ctx, query, mandatory=True)
+            )
+            host.track_sources(state, selected.source_refs, selected.retained_source_ids)
+            state.required_answer_data = dict(selectedMaterials=selected.data)
+        state.answer_policy = await invoke_classification(
+            state, lambda: answer_policy.classify(context, query)
+        )
+        general = state.answer_policy.kind == GENERAL
+        if getattr(state, "full_file_context", None):
+            from ..local_files.full_context import preflight_selected
+
+            await preflight_selected(context, query)
+    if not general:
+        await host.emit(state, "thinking.delta", dict(phase="retrieving", status="started"))
     file_settings = None
     if tool == "kb_decision_search" and getattr(state, "full_file_context", None):
         file_settings = await SkillContext(host.skills, state).run_sync(
             lambda context: context.runtime.settings(context), content=False
         )
-    if file_settings is not None and not any(file_settings.values()):
+    if general:
+        evidence = SkillOutput()
+    elif file_settings is not None and not any(file_settings.values()):
         evidence = SkillOutput(dict(mode="selected_files", hits=[]), tuple(state.source_ids))
-    elif (
-        tool == "auto_retrieval"
-        and arguments.get("automatic") is True
-        and arguments.get("query") == query
-        and len(references) == 1
-        and references[0]["kind"] == "public_selection"
-        and direct_selection(query)
-        and (
-            names_selection(query)
-            or not await SkillContext(host.skills, state).run_sync(
-                lambda ctx: has_prior_turn(ctx.runtime.service, ctx.state), content=False
-            )
-        )
-    ):
-        # Resolution above and live registration below share the normal
-        # version, settings, budget and settlement fences.
-        evidence = SkillOutput(
-            dict(
-                mode="auto_retrieval",
-                routingMode="selected_public",
-                sources=[],
-                warnings=[],
-                summary="仅使用已核验的公开选文。",
-            )
-        )
     else:
         evidence = await host.skills.call(state, tool, arguments)
 
@@ -342,7 +351,10 @@ async def _retrieve(host, state, body):
                 ),
             ]
         )
-    await host.emit(state, "thinking.delta", dict(phase="retrieving", status="completed"))
+    if not general:
+        await host.emit(state, "thinking.delta", dict(phase="retrieving", status="completed"))
+    if ordinary:
+        await context.run_sync(check_accounting, content=False)
     return evidence
 
 
@@ -355,6 +367,7 @@ async def _answer(host, state, body, evidence):
         progress["citations"],
     )
     context = SkillContext(host.skills, state)
+    ordinary = getattr(state, "answer_policy", None) is not None
     if host.answer_generator is None or (
         tool == "auto_retrieval"
         and not getattr(state, "full_file_context", None)
@@ -410,6 +423,18 @@ async def _answer(host, state, body, evidence):
             or type(new_citations) is not list
         ):
             raise fail("invalid_request")
+        # Policy paragraphs carry text and IDs together. Validate the entire
+        # batch before appending to either the stream or the durable draft.
+        checked = None
+        if ordinary and index is not None and new_citations:
+            catalog = getattr(state, "answer_source_catalog", {})
+            if any(c not in catalog.values() for c in new_citations):
+                raise fail("answer_invalid_response")
+            verified = await context.run_sync(
+                lambda ctx: ctx.runtime.service.validate_citations(ctx.state, new_citations),
+                content=False,
+            )
+            checked = verified
         if index is not None:
             if type(index) is not int or not 0 <= index <= len(paragraphs) or index >= 4096:
                 raise fail("invalid_request")
@@ -439,7 +464,7 @@ async def _answer(host, state, body, evidence):
         if index is None:
             citations.extend(new_citations)
             return
-        for citation in new_citations:
+        for position, citation in enumerate(new_citations):
             if type(citation) is not dict:
                 continue
             identity = (index, citation.get("resourceId"), citation.get("url"))
@@ -449,11 +474,15 @@ async def _answer(host, state, body, evidence):
             if catalog is not None and citation not in catalog.values():
                 continue
             try:
-                validated, refs = await context_work(
-                    host,
-                    state,
-                    lambda worker, snapshot: worker.validate_citation(snapshot, citation),
-                    content=False,
+                validated, refs = (
+                    checked[position]
+                    if checked is not None
+                    else await context_work(
+                        host,
+                        state,
+                        lambda worker, snapshot: worker.validate_citation(snapshot, citation),
+                        content=False,
+                    )
                 )
             except AgentRuntimeError:
                 # Invalid numbering drops only this entry; revocation still fences the answer.
@@ -488,6 +517,8 @@ async def _answer(host, state, body, evidence):
                 await close()
     else:
         await consume(answer)
+    if ordinary and answer_error is None:
+        await context.run_sync(check_accounting, content=False)
     if not "".join(pieces).strip():
         await context.run_sync(
             lambda ctx: ctx.runtime.service.journal.update_metadata(

@@ -181,7 +181,7 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
     return history
 
 
-def planned_conversation_turns(service, state, *, max_turns):
+def planned_conversation_turns(service, state, *, max_turns, user_refs_only=False):
     """Read live authorized pairs without registering trial/evicted sources.
 
     Unlike legacy replay, a partially hidden or unfinished turn is omitted as a
@@ -236,6 +236,8 @@ def planned_conversation_turns(service, state, *, max_turns):
                 ):
                     break
                 entries.append(dict(role=message["role"], content=message["body"]))
+                if user_refs_only and message["role"] != "user":
+                    continue
                 sources.update(refs | {service.journal.history_ref(db, message)})
                 retained_sources.update(retained)
             else:

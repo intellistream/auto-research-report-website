@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import logging
 import math
+import sqlite3
 from dataclasses import dataclass, replace
 from functools import partial
 from time import monotonic
@@ -17,6 +19,34 @@ from .answer_llm import ZDR_BASE_URLS, ZDR_MODELS, AnswerLLMError, build_configu
 from .answer_send import authorize_answer_send
 from .context_work import context_work
 from .memory_policy import build_verified_claim_units, parse_candidates, user_assertions
+
+LOG = logging.getLogger(__name__)
+
+
+def _skip(stage, reason, *, failed=False):
+    # Fixed stage/reason codes only: never log prompts, candidates, identities,
+    # provider messages or exception text from this optional, privacy-bound tail.
+    log = LOG.warning if failed else LOG.debug
+    log("memory_extraction_skipped stage=%s reason=%s", stage, reason)
+
+
+def _failure_reason(exc):
+    if isinstance(exc, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(exc, TimeoutError):
+        if str(exc) in {"optional_lock_busy", "revocation_lock_busy"}:
+            return str(exc)
+        return "deadline"
+    if isinstance(exc, sqlite3.OperationalError):
+        if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF in {
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        }:
+            return "storage_busy"
+        return "storage_error"
+    if isinstance(exc, AnswerLLMError):
+        return "provider_not_sent" if exc.delivery_state == "not_sent" else "provider_unknown"
+    return "error"
 
 
 @dataclass(frozen=True)
@@ -91,6 +121,7 @@ async def extract(service, state, *, query, answer, evidence, cited):
     from ..agent_storage.optional_work import bounded_work
 
     if any(ref.startswith("local_file:") for ref in state.source_ids):
+        _skip("eligibility", "local_file")
         return ()
     state.memory_deadline = monotonic() + service.memory_config.timeout_seconds
     try:
@@ -98,7 +129,8 @@ async def extract(service, state, *, query, answer, evidence, cited):
             return await _extract(
                 service, state, query=query, answer=answer, evidence=evidence, cited=cited
             )
-    except (Exception, asyncio.CancelledError):
+    except (Exception, asyncio.CancelledError) as exc:
+        _skip("deadline_scope", _failure_reason(exc), failed=True)
         return ()
 
 
@@ -116,11 +148,13 @@ def _claim(service, state, query, answer, evidence, cited):
             "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
             (state.turn_id,),
         ).fetchone():
+            _skip("claim", "pending_call")
             return ()
     _verify(service, state)
     with service.kb_store.transaction(owner) as db:
         metadata = service.journal.metadata(db, state.turn_id)
         if not metadata.get("answerPersisted"):
+            _skip("claim", "answer_not_persisted")
             return ()
         message = db.execute(
             "SELECT * FROM agent_messages WHERE turn_id=? AND role='user'",
@@ -150,6 +184,7 @@ def _claim(service, state, query, answer, evidence, cited):
                 ):
                     del registry[identity]
         if not assertions and not claims:
+            _skip("claim", "no_safe_candidates")
             return ()
         started = bool(
             db.execute(
@@ -158,6 +193,7 @@ def _claim(service, state, query, answer, evidence, cited):
             ).rowcount
         )
         if not started:
+            _skip("claim", "already_claimed")
             return ()
         return assertions, claims
 
@@ -181,20 +217,24 @@ async def _extract(service, state, *, query, answer, evidence, cited):
         or state.retained_source_ids
         or not getattr(state, "main_answer_reconciled", False)
     ):
+        _skip("eligibility", "unavailable")
         return ()
     call = None
     routed = False
     admitted = False
     started = False
+    stage = "claim_wait"
     try:
         async with asyncio.timeout_at(state.memory_deadline):
             async with state.lock:
                 await state.before_optional_io()
+                stage = "claim"
                 selected = await work(_claim, query, answer, evidence, cited)
                 if not selected:
                     return ()
                 started = True
                 assertions, claims = selected
+            stage = "request"
             messages = [
                 dict(
                     role="system",
@@ -219,6 +259,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
             encoded = json.dumps(client.payload(messages), ensure_ascii=False).encode()
             # A byte is a conservative upper bound on a text token, including schema.
             if len(encoded) > min(16 * 1024, config.max_input_tokens):
+                _skip(stage, "input_limit")
                 return ()
             tokens = len(encoded) + 1024 + config.max_output_tokens
             cost = max(client.config.max_cost_nusd, tokens * 10_000)
@@ -266,8 +307,10 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                         )
                 return prepared
 
+            stage = "prepare"
             call = await work(prepare)
             if not call["created"]:
+                _skip(stage, "already_prepared")
                 return ()
 
             def admit(worker, snapshot, call_id):
@@ -275,10 +318,13 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 worker.ledger.mark_call_sent_unknown(call_id)
 
             async def before_send():
-                nonlocal admitted
+                nonlocal admitted, stage
+                stage = "admission"
                 await work(admit, call["call_id"])
                 admitted = True
+                stage = "provider"
 
+            stage = "provider"
             text, usage = [], None
             stream = client.stream(
                 messages,
@@ -338,7 +384,9 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 async with asyncio.timeout_at(state.memory_deadline):
                     await stream.aclose()
             if not usage:
+                _skip(stage, "missing_usage")
                 return ()
+            stage = "candidates"
             candidates = parse_candidates(
                 "".join(text), assertions, claims, max_items=config.max_items
             )
@@ -346,6 +394,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
             await work(_verify)
             return candidates
     except (Exception, asyncio.CancelledError) as exc:
+        _skip(stage, _failure_reason(exc), failed=True)
         if (
             call
             and not routed
@@ -364,5 +413,5 @@ async def _extract(service, state, *, query, answer, evidence, cited):
         if started:
             try:
                 await work(_finish, cancellable=False)
-            except (Exception, asyncio.CancelledError):
-                pass
+            except (Exception, asyncio.CancelledError) as exc:
+                _skip("finish", _failure_reason(exc), failed=True)

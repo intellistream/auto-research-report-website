@@ -18,6 +18,7 @@ class MeteredSystemOneClient:
     def __init__(self, context, client):
         self.context, self.client = context, client
         self.model = client.model
+        self.call_id = None
 
     async def noul(self, *args, **kwargs):
         return await self._call("noul", *args, **kwargs)
@@ -25,12 +26,9 @@ class MeteredSystemOneClient:
     async def choice(self, *args, **kwargs):
         return await self._call("choice", *args, **kwargs)
 
-    async def _call(self, method, *args, **kwargs):
-        context, service = self.context, self.context.runtime.service
-        state = context.state
-        await context.checkpoint()
+    def checked_model(self):
         spec = validate_model(self.client.model)
-        if kwargs.get("model", self.model) != self.model:
+        if self.client.model != self.model:
             raise SystemOneError("zdr_policy_violation")
         config = getattr(self.client, "config", None)
         if config is not None and (
@@ -38,6 +36,15 @@ class MeteredSystemOneClient:
             or config.allow_non_zdr_models
             or config.endpoint not in ALLOWED_SYSTEMONE_ENDPOINTS
         ):
+            raise SystemOneError("zdr_policy_violation")
+        return spec
+
+    async def _call(self, method, *args, **kwargs):
+        context, service = self.context, self.context.runtime.service
+        state = context.state
+        await context.checkpoint()
+        spec = self.checked_model()
+        if kwargs.get("model", self.model) != self.model:
             raise SystemOneError("zdr_policy_violation")
         await context.run_sync(
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, ctx.state.source_ids),
@@ -92,6 +99,7 @@ class MeteredSystemOneClient:
             call = await context_work(
                 service, state, prepare, publish=("call_index",), content=False
             )
+            self.call_id = call["call_id"]
             state.inflight_calls.add(call["call_id"])
 
         async def settle(operation, *args, **kwargs):
@@ -124,7 +132,14 @@ class MeteredSystemOneClient:
         except asyncio.CancelledError:
             raise
         except SystemOneError as exc:
-            if not received and exc.delivery_state == "not_sent":
+            # Decode/usage failures can occur after delivery. A default error
+            # field cannot turn an ambiguous call into a zero-cost receipt.
+            if (
+                not received
+                and exc.delivery_state == "not_sent"
+                and exc.code
+                not in {"invalid_response", "invalid_usage", "usage_unknown", "usage_unreconciled"}
+            ):
                 await settle(service.ledger.mark_call_provably_unsent, call["call_id"])
             raise
         except Exception:

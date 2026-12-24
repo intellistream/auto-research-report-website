@@ -956,12 +956,22 @@ def build_configured_answer_client(config, gennova_9470=None, *, client_factory=
     return client
 
 
+def validate_answer_model(config):
+    from .sse import fail
+
+    if config.model not in ZDR_MODELS or config.base_url not in ZDR_BASE_URLS:
+        raise fail("provider_unavailable")
+
+
 def build_answer_generator(client, *, allow_fallback=True):
     if client is None or not client.config.configured:
         return None
 
     async def generate(*, context, query, evidence, _planning=False):
+        from .answer_policy import GROUNDED, evidence_gap
         from .sse import fail
+
+        policy = getattr(context.state, "answer_policy", None)
 
         service, state = context.runtime.service, context.state
         await context.checkpoint()
@@ -1008,8 +1018,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                 ).encode()
             # Budget the complete request, including history. Reviewed text-only
             # models use the same conservative $10 / million ceiling as other calls.
-            if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
-                raise fail("provider_unavailable")
+            validate_answer_model(client.config)
 
             from .flash_failover import primary_route
             from .model_provider_policy import (
@@ -1073,13 +1082,29 @@ def build_answer_generator(client, *, allow_fallback=True):
                 snapshot.inflight_calls.add(prepared["call_id"])
                 return prepared
 
-            call = await context_work(
-                service,
-                state,
-                prepare_call,
-                publish=("call_index", "inflight_calls"),
-                content=False,
+            # Use the final authorized catalog, including inline file segments.
+            no_support = not _planning and policy and policy.kind == GROUNDED and not catalog
+            if no_support:
+                await context.run_sync(
+                    lambda ctx: ctx.runtime.service.check_side_effects(ctx.state), content=False
+                )
+            else:
+                call = await context_work(
+                    service,
+                    state,
+                    prepare_call,
+                    publish=("call_index", "inflight_calls"),
+                    content=False,
+                )
+        if no_support:
+            await context.checkpoint()
+            await verify_live_sources(service, state)
+            yield dict(
+                text=evidence_gap(evidence.data),
+                paragraphIndex=0,
+                answerKind="retrieval_only",
             )
+            return
         emitted = False
         pieces = []
         last = AnswerLLMStreamChunk()
@@ -1227,9 +1252,16 @@ def build_answer_generator(client, *, allow_fallback=True):
         # otherwise backpressure the paid stream until its absolute deadline.
         buffered = ""
         last_flush = time.monotonic()
-        from .answer_paragraphs import ParagraphDecoder
+        from .answer_paragraphs import ParagraphDecoder, PolicyDecoder
 
-        decoder = None if _planning else ParagraphDecoder(catalog)
+        if _planning:
+            decoder = None
+        elif policy:
+            decoder = PolicyDecoder(
+                policy, catalog, evidence_gap(evidence.data, has_sources=bool(catalog))
+            )
+        else:
+            decoder = ParagraphDecoder(catalog)
         visible = []
 
         try:
@@ -1271,6 +1303,12 @@ def build_answer_generator(client, *, allow_fallback=True):
                     for value in decoder.feed(buffered):
                         visible.append(value.get("text", ""))
                         yield value
+            if policy and (not reconciled or not last.done):
+                raise fail("provider_unavailable")
+            if policy and not _planning:
+                if last.finish_reason == "length":
+                    raise fail("answer_invalid_response")
+                await verify_live_sources(service, state)
             if decoder is not None:
                 for value in decoder.feed("", final=True):
                     visible.append(value.get("text", ""))
@@ -1305,7 +1343,7 @@ def build_answer_generator(client, *, allow_fallback=True):
             await record_usage(receipt)
             metadata = await record_diagnostics(receipt, exc)
             LOG.info("answer_llm_failure", extra=metadata)
-            if allow_fallback and not _planning and exc.retryable and not emitted:
+            if allow_fallback and not policy and not _planning and exc.retryable and not emitted:
                 LOG.info("answer_llm_fallback", extra=metadata)
                 await context.checkpoint()
                 yield {"text": "暂时无法生成回答。", "paragraphIndex": 0}
