@@ -20,6 +20,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
   let version: "research-v2" | undefined;
   let loggedIn = false, calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
   let run = structuredClone(skillRunPartialFixture);
+  const chosen = new Map<string, { id: string }>();
   const unexpected: string[] = [], results: unknown[] = [];
   const evidenceDir = process.env.ITEM60_EVIDENCE_DIR || path.join(os.tmpdir(), "item60-csp");
   const login: Session = { authenticated: true, csrf_token: "offline-csrf", expires_at: "2099-01-01T00:00:00Z", member: {
@@ -47,6 +48,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
           if (pathname.endsWith("/jobs")) return json(response, { jobs: [], total: 0, offset: 0, limit: 20 });
           if (pathname === "/api/agent/sessions") return json(response, { sessions: [session], hasMore: false, total: 1 });
           if (pathname === "/api/agent/sessions/s1") return json(response, { ...session, messages: [], turns: [] });
+          if (pathname.endsWith("/materials")) {
+            for (const id of body.remove ?? []) chosen.delete(id);
+            for (const item of body.add ?? []) chosen.set(item.id, item);
+            return json(response, { studyId: session.studyId, references: [...chosen.values()], pending: false });
+          }
           if (pathname.endsWith("/settings")) return json(response, DEFAULT_PROJECT_SETTINGS);
           if (pathname === "/api/agent/local-files") return json(response, { files: [], total: 0, offset: 0, limit: 100 });
           if (pathname === "/api/agent/local-files/limits") return json(response, {
@@ -112,6 +118,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
     await close?.();
   });
   async function observedPage() {
+    chosen.clear();
     const context = await browser.newContext({ bypassCSP: false, viewport: { width: 1440, height: 1000 } });
     await context.addInitScript(() => {
       const state = window as typeof window & { cspViolations: string[] };
@@ -168,7 +175,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
       await page.getByRole("tab", { name: "项目资料", exact: true }).click();
-      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: item.sourceKey, exact: false }).check();
       await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("region", { name: "材料确认清单", exact: true }).waitFor();
@@ -269,7 +276,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
       await page.getByRole("tab", { name: "项目资料", exact: true }).click();
-      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: item.sourceKey, exact: false }).check();
       await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("button", { name: "确认并开始分析" }).click();

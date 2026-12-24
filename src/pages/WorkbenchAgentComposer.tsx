@@ -144,15 +144,19 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   }
   return <div className="wb-agent-compose-area" ref={areaRef} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) dismissMention(); }}>
     <form className="wb-agent-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <div className="wb-agent-reference-bar">
+      <div className="wb-agent-reference-bar" aria-label="当前对话的临时资料库">
+        {!!composer.references.length && <small className="wb-materials-label">已选资料 · {composer.references.length}</small>}
         {composer.references.map(reference => {
           const report = reportsById.get(reference.id);
           const quote = reference.kind === "public_selection" && excerpts?.get(selectionKey(reference));
+          const version = reference.parseVersion ?? reference.reportVersion ?? reference.pinnedRevision
+            ?? reference.noteVersion ?? reference.dailyVersion;
           return <span className="wb-agent-reference-chip" data-ref-id={reference.id} data-kind={reference.kind} key={reference.id} title={reference.label}>
             {report && <small className="wb-agent-reference-number">#{report.number}</small>}
             <span>{quote || (reference.kind === "report" ? report?.title ?? reportDisplayTitle(reference.label) : reference.label)}</span>
             {inlineCount && <small>{props.selectionLength} 字</small>}
-            <button className="wb-agent-reference-remove" type="button" aria-label={`移除引用：${reference.label}`} disabled={disabled}
+            {!reference.unavailable && version && <small title={version}>版本 {version.slice(0, 8)}</small>}
+            <button className="wb-agent-reference-remove" title="移除只取消优先使用，原文件仍可检索" type="button" aria-label={`移除引用：${reference.label}`} disabled={disabled}
               onClick={() => { if (!disabled) props.onChange({ references: composer.references.filter(item => item.id !== reference.id) }); }}><X size={14} aria-hidden /></button>
           </span>;
         })}
@@ -193,7 +197,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       <div className="wb-agent-composer-controls"><div className="wb-agent-composer-tools">
         <button type="button" className="wb-agent-composer-at" title="选择技能与引用" aria-label="选择技能与引用" aria-haspopup="listbox" aria-expanded={!!mention} aria-controls={mention ? listId : undefined} disabled={disabled}
           onClick={() => { if (mention) { dismissMention(true); return; } const caret = textareaRef.current?.selectionStart ?? composer.text.length; setMention({ start: caret, end: caret, filter: "" }); setSelected(0); setBrowsing(false); textareaRef.current?.focus(); }}><AtSign size={18} aria-hidden="true" /></button>
-        {props.onUpload && <button type="button" className="wb-agent-attach" aria-label="上传文献" title="上传文献" disabled={disabled} onClick={props.onUpload}><Paperclip size={18} aria-hidden="true" /></button>}
+        {props.onUpload && <button type="button" className="wb-agent-attach" aria-label="上传文献" title="上传并引用" disabled={disabled} onClick={props.onUpload}><Paperclip size={18} aria-hidden="true" /></button>}
         {props.onAvailableSources && <button type="button" className="wb-agent-composer-sources" aria-label="使用范围" title="使用范围"
           aria-haspopup="dialog" disabled={props.sourcesDisabled} onClick={props.onAvailableSources}><BookOpen size={18} aria-hidden="true" /></button>}
         {composer.selectedSkill && <span className="wb-agent-skill-pill" data-kind="skill">

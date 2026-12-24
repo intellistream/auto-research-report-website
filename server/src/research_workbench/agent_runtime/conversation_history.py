@@ -83,14 +83,28 @@ def enabled_history_sources(db, refs, settings):
     return True
 
 
-def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128 * 1024):
+def conversation_history(
+    service,
+    state,
+    *,
+    max_turns,
+    max_tokens,
+    max_bytes=128 * 1024,
+    register=True,
+    with_sources=False,
+):
     """Return recent turns oldest first; register only the history actually sent.
 
     Call after the final checkpoint under the turn lock. No contents are cached,
     logged, loaded from cold archives, or read from another owner's database.
     """
-    if not max_turns or not max_tokens or max_bytes <= 0:
-        return []
+    if (
+        getattr(state, "material_scope", {}).get("skip_history")
+        or not max_turns
+        or not max_tokens
+        or max_bytes <= 0
+    ):
+        return ([], []) if with_sources else []
     owner, session_id = state.owner_user_id, state.session_id
     from .skill_contract import SkillContext
 
@@ -173,12 +187,14 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
             selected.append(entries)
             used += cost
             used_bytes += size
-    history = []
+    history, dependencies = [], []
     for entries in reversed(selected):
         for message, refs, retained in entries:
-            service.track_sources(state, refs, retained)
+            if register:
+                service.track_sources(state, refs, retained)
             history.append(message)
-    return history
+            dependencies.append((refs, retained))
+    return (history, dependencies) if with_sources else history
 
 
 def planned_conversation_turns(service, state, *, max_turns, user_refs_only=False):
@@ -187,7 +203,7 @@ def planned_conversation_turns(service, state, *, max_turns, user_refs_only=Fals
     Unlike legacy replay, a partially hidden or unfinished turn is omitted as a
     unit. Only ContextPlan's final retained pairs become send dependencies.
     """
-    if not max_turns:
+    if getattr(state, "material_scope", {}).get("skip_history") or not max_turns:
         return ()
     from types import SimpleNamespace
 

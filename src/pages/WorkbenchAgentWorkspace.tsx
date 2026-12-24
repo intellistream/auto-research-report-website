@@ -11,6 +11,7 @@ import { readerPath, type ReaderPatch, useReaderLayout, useDrawerFocus, useRepor
 import type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 export type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
+import { useConversationMaterials } from "./workbench/useConversationMaterials";
 import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import { fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
@@ -242,7 +243,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current && !sourceRevoked.current;
   const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${renderedContext}`;
   const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
-    authzEpoch, props.available && !cleared.current, canWrite, contextCurrent,
+    `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}`, props.available && !cleared.current, canWrite, contextCurrent,
     state.sessionDetail?.sessionId === state.activeSessionId ? state.sessionDetail.composerFiles : null);
   // File transfers can finish after navigation or while recovery owns the input.
   function dispatchFileDraft(action: AgentWorkspaceAction) {
@@ -253,7 +254,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
   const quarantined = !!state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId);
   const sessionReady = sessionConfirmed(state);
+  const materials = useConversationMaterials({
+    api: agentApi, state, workspace: current, dispatch, enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
+      && !(state.activeSessionId && pendingNatureRef.current.has(state.activeSessionId)),
+    auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}`,
+    revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}`,
+    deferCreate: !!params.overview || overviewDismissed || !!state.reader.jobId || !!props.initialSelection,
+    create: () => perform(async signal => { await ensureSession(signal); })
+  });
   const nature = useWorkbenchNatureSkills({
+    onSelection: (reference,checked) => dispatchFileDraft(checked ? {type:"ADD_REFERENCE",reference} : {
+      type:"COMPOSER",patch:{references:current.current.composer.references.filter(item=>item.id!==reference.id)}
+    }),
     recoveryReady: !!state.activeSessionId && sessionReady,
     catalog: localFiles.files, draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
     authzEpoch,
@@ -288,7 +300,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingNatureRef.current.delete(operation.sessionId);
       if (started && current.current.activeSessionId === operation.sessionId && current.current.activeProjectId === operation.projectId) {
         dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
-        if (current.current.composer === prior.snapshot) dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
+        if (current.current.composer === prior.snapshot) dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, excludedFileIds: [] } });
         natureComposer.current = null;
       }
       dispatch({ type: "PATCH", patch: {} });
@@ -304,7 +316,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         sourceRevoked.current = true;
         setRevocationEditorEpoch(epoch => epoch + 1);
       }
-      contextChange(); natureComposer.current = null;
+      localFiles.resetTransfers(); contextChange(); natureComposer.current = null;
       supersededCards.current.clear(); setConfirmedSupersedes({}); setLegacyContext("");
       clearClient(rawNotesApi); clearClient(rawMemoryApi); localFilesApi.clear();
       // Clear before selecting: selectContext would otherwise park the revoked draft again.
@@ -489,7 +501,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingResearchConfirm.current = null;
     }
     resetNature(); natureComposer.current = null; setComposerNotice("");
-    resetDialogs(); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
+    resetDialogs(false); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined } });
     detailRefreshing.current = false;
     cardReads.current.clear();
@@ -865,7 +877,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!sessionId && newDraft) query.set("draft", "new");
     propsRef.current.onNavigate(researchPath(query.toString()));
   }
+  function confirmProjectChange(id: string | null) {
+    return id === current.current.activeProjectId || !localFiles.pending ||
+      window.confirm(`还有 ${localFiles.pending} 份文件未传完。切换项目将停止传输，已收到的文件会保留。继续切换？`);
+  }
   function selectProject(projectId: string | null) {
+    if (!confirmProjectChange(projectId)) return;
     if (!propsRef.current.available || cleared.current) return;
     const selected = current.current;
     if (sourceRevoked.current && selected.activeProjectId === projectId
@@ -874,6 +891,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     contextChange(); dispatch({ type: "SELECT_PROJECT", projectId }); navigateContext(projectId);
   }
   function selectSession(item: AgentSession) {
+    if (!confirmProjectChange(item.studyId)) return;
     if (!propsRef.current.available || cleared.current) return;
     sourceRevoked.current = false;
     contextChange(); dispatch({ type: "SELECT_SESSION", projectId: item.studyId, sessionId: item.sessionId }); navigateContext(item.studyId, item.sessionId);
@@ -960,6 +978,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return item.sessionId;
   }
   async function startNewSession(projectId: string | null) {
+    if (!confirmProjectChange(projectId)) return;
     if (!propsRef.current.available || cleared.current || session.member.role === "viewer" || writeLock.current) return;
     sourceRevoked.current = false;
     const selected = current.current;
@@ -1452,18 +1471,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       ...(automatic ? { arguments: { query: message, automatic: true } } : {}),
       ...(composer.selectedSkill === "note_lookup" && composer.noteLookup ? { arguments: { ...composer.noteLookup } } : {}),
       ...(composer.selectedSkill === "feedback_lookup" ? { arguments: composer.feedbackLookup ? { ...composer.feedbackLookup } : { query: "", offset: 0, limit: 10 } } : {}),
-      references: composer.references.map(item => ({ ...item })) };
+      references: composer.references.filter(item => !item.fileId || !composer.excludedFileIds?.includes(item.fileId)).map(item => ({ ...item })) };
   }
   // Floating selections can arrive even while the composer is locked. Only
   // remove the submitted prefix when it still matches the original request.
   function clearAcknowledgedInput(operation: Pick<PendingTurnOperation, "input" | "requestFingerprint">) {
     const composer = current.current.composer;
-    const count = operation.input.references?.length ?? 0;
-    const added = composer.references.slice(count);
-    if (added.length && (!props.floating || added.some(ref => ref.kind !== "public_selection"))) return;
-    const submitted = { ...composer, references: composer.references.slice(0, count) };
-    if (JSON.stringify(composerInput(submitted)) === operation.requestFingerprint)
-      dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: added, excludedFileIds: [] } });
+    // A completed upload or a newer selection can change the list in flight.
+    // Only acknowledge the text and tool belonging to this operation.
+    const submitted = { ...composerInput(composer), references: operation.input.references };
+    if (JSON.stringify(submitted) === operation.requestFingerprint)
+      dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, excludedFileIds: [] } });
   }
   // Recheck live ownership inside callbacks, including callbacks held by a reader
   // rendered before quarantine. Recovery submits its immutable snapshot separately.
@@ -1569,9 +1587,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
-    if (!retryInput && localFiles.uploading) { setComposerNotice("文件仍在传输中，请等待上传完成。"); return; }
-    if (!retryInput && localFiles.files.some(file => (!natureRequest || selected.composer.references.some(ref => ref.fileId === file.fileId)) && file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
-      setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
+    if (!retryInput && materials.loading) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
+    if (!retryInput && selected.composer.references.some(item=>item.unavailable)) {
+      setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
     }
     if (natureRequest) {
       natureComposer.current = selected.composer;
@@ -1580,9 +1598,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     if (!retryInput && selected.composer.selectedSkill === "research_query") {
       dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: draft, days: 30 }, localDraftComposer: selected.composer } }); return;
-    }
-    if (!retryInput && selected.composer.references.some(ref => ref.locationId)) {
-      setComposerNotice("段落引用仅用于科研技能，请选择科研技能或移除段落引用。"); return;
     }
     const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
     if (!selected.activeSessionId && !selected.draftId && !retryInput && !input.references?.length && !input.excludedFileIds?.length) {
@@ -1605,8 +1620,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
-      if (!retryInput && current.current.composer === selected.composer)
-        dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
+      if (!retryInput && current.current.composer.text === selected.composer.text)
+        dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, excludedFileIds: [] } });
       else if (!retryInput && props.floating) clearAcknowledgedInput(operation);
       await acceptTurn(turn, input);
     }, error => {
@@ -2108,7 +2123,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // dispatch updates current synchronously. Keep both pieces in the composer
     // until the regular send path acknowledges success, including on failure.
     if (!question.accept()) return;
-    dispatch({ type: "COMPOSER", patch: { text: question.text, references: [draft.reference] } });
+    dispatch({ type: "COMPOSER", patch: { text: question.text, references: upsertReference(current.current.composer.references,draft.reference) } });
     setComposerNotice("");
     void sendTurn();
   }, [props.initialSelection, props.available, session.member.role, state.activeProjectId, quarantined, pendingTurn, sessionReady, selectionBusy, dispatch]);
@@ -2120,7 +2135,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!append) return;
     const { text, references } = current.current.composer;
     dispatch({ type: "COMPOSER", patch: { text: [text, draft.question.text].filter(Boolean).join("\n\n"),
-      references: [...references, draft.reference] } });
+      references: upsertReference(references,draft.reference) } });
     setComposerNotice("已追加选文和问题，请核对后发送。");
     focusComposer();
   }
@@ -2342,8 +2357,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             <button type="button" onClick={() => handlePendingQuestion(false)}>放弃新问题</button>
           </div>}
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
-          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer()}
-          textDisabled={!props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
+          {materials.loading && <p className="wb-agent-composer-notice" role="status">正在恢复已选资料…</p>}
+          {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
+          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
+          textDisabled={materials.loading || !props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           floatingMode={props.floating ? state.sessionDetail?.messages.length ? "followUp" : "welcome" : undefined}
           onAvailableSources={props.floating ? openSources : undefined} sourcesDisabled={!props.available}

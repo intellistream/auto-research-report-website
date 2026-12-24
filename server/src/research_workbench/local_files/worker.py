@@ -383,6 +383,11 @@ class LocalFileWorker:
                 (version, now, file_id),
             )
             db.execute(
+                """UPDATE agent_session_materials SET chip_json=json_set(chip_json,'$.parseVersion',?)
+                          WHERE file_id=? AND json_extract(chip_json,'$.parseVersion') IS NULL""",
+                (version, file_id),
+            )
+            db.execute(
                 "UPDATE local_file_jobs SET state='done',lease_until=0,updated_at=? WHERE job_id=?",
                 (now, job["job_id"]),
             )

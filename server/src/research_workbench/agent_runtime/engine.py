@@ -608,6 +608,9 @@ class AgentRuntimeService:
         chips = request.get("references", [])
         if redacted or type(chips) is not list or len(chips) > 16:
             return [], True
+        from .answer_policy import ordinary_request
+
+        current_files = "message" in request and ordinary_request(request)
         valid, unavailable = [], False
         for chip in chips:
             try:
@@ -617,7 +620,9 @@ class AgentRuntimeService:
                     chip.get("kind") in {"report", "section"} and not chip.get("reportVersion")
                 ):
                     raise fail("invalid_request")
-                resolved = self.references.resolve(owner, [chip], context=context, resolved=True)[0]
+                resolved = self.references.resolve(
+                    owner, [chip], context=context, resolved=True, current_files=current_files
+                )[0]
                 valid.append({key: value for key, value in resolved.items() if key != "nodeIds"})
             except AgentRuntimeError:
                 unavailable = True
@@ -1352,6 +1357,7 @@ class AgentRuntimeService:
                 row,
                 control=control,
                 source_checks=checks,
+                file_search=row["node_id"] in getattr(state, "local_file_evidence", ()),
             )
         except AgentRuntimeError:
             raise fail("not_found") from None

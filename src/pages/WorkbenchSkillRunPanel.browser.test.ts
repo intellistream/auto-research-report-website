@@ -64,6 +64,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       const w = window as typeof window & { violations: string[] };
       w.violations = []; document.addEventListener("securitypolicyviolation", e => w.violations.push(e.effectiveDirective));
     });
+    const chosen = new Map<string, { id: string }>();
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url()), p = url.pathname;
       const json = (value: unknown) => route.fulfill({ json: value });
@@ -75,6 +76,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.endsWith("/jobs")) return json({jobs:[],total:0,offset:0,limit:20});
       if (p === "/api/agent/sessions") return json({ sessions:[session],total:1,hasMore:false });
       if (p === "/api/agent/sessions/s1") return json({...session,messages:[],turns:[]});
+      if (p.endsWith("/materials")) {
+        const request = route.request().method() === "PATCH" ? route.request().postDataJSON() : {};
+        for (const id of request.remove ?? []) chosen.delete(id);
+        for (const item of request.add ?? []) chosen.set(item.id, item);
+        return json({ studyId: session.studyId, references: [...chosen.values()], pending: false });
+      }
       if (p.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
       if (p.endsWith("/research-cards")) return json({sessionId:"s1",cards:[]});
       if (p.endsWith("/research-turns")) return json({items:[{...snapshot, runId:snapshot.id, artifactRefs:snapshot.artifacts, createdAt:1, summary:"离线长稿验收", nextAction: state === "failed" ? "retry" : "read",
@@ -184,7 +191,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       }
       if (confirmation) {
         await page.getByRole("tab",{name:"项目资料",exact:true}).click();
-        await page.getByRole("checkbox",{name:/本次引用 local_file:paper/}).check();
+        await page.getByRole("checkbox",{name:/local_file:paper/}).check();
         if (width < 1280) await page.getByRole("button", {name:"关闭报告栏",exact:true}).click();
         const selectSkill = async () => {
           await page.getByRole("button",{name:"选择技能与引用",exact:true}).click();

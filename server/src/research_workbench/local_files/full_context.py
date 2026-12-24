@@ -1,10 +1,10 @@
-"""Explicit selections bypass lexical retrieval; originals remain owner-private."""
+"""Resolve each selection independently; only scoped excerpts leave owner storage."""
 
 import hashlib
 import json
 
 from ..agent_runtime.sse import fail
-from .policy import verify_selected_versions
+from .policy import location_filter, selected_ranges, verify_selected_versions
 
 MAX_CONTEXT_SEGMENTS = 12000
 MAX_CONTEXT_TEXT_BYTES = 16 * 1024 * 1024
@@ -12,7 +12,7 @@ MAX_CONTEXT_TEXT_BYTES = 16 * 1024 * 1024
 
 def selected_context(service, state):
     """Read one immutable published version per selected file, in selection order."""
-    files, seen, evidence, sources = [], set(), set(), set()
+    files, seen, sources = [], set(), set()
     from ..agent_runtime.context_work import check_cancelled
 
     text_bytes, visited = 0, 0
@@ -50,10 +50,23 @@ def selected_context(service, state):
             if published is None:
                 verify_selected_versions(db, control, state)
                 raise fail("version_conflict")
+            # Legacy explicit lookups can replay an immutable old version. A
+            # saved choice must be reconfirmed if its published version changed.
+            if (
+                row["parse_version"] != version
+                and db.execute(
+                    "SELECT 1 FROM agent_session_materials WHERE session_id=? AND file_id=?",
+                    (state.session_id, identity),
+                ).fetchone()
+            ):
+                raise fail("version_conflict")
+            restriction, values = location_filter(state, identity)
+            predicate = "file_id=? AND parse_version=?" + restriction
+            params = (identity, version, *values)
             stats = db.execute(
-                "SELECT count(*),COALESCE(sum(length(CAST(text AS BLOB))),0) "
-                "FROM local_file_locations_read WHERE file_id=? AND parse_version=?",
-                (identity, version),
+                "SELECT count(*),COALESCE(sum(length(CAST(text AS BLOB))),0) FROM local_file_locations_read WHERE "
+                + predicate,
+                params,
             ).fetchone()
             segments = []
             # Reserve each remaining file a share before reading any segments;
@@ -70,9 +83,10 @@ def selected_context(service, state):
             )
             file_text_bytes = 0
             for location in db.execute(
-                "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? "
-                "AND ordinal % ? = 0 ORDER BY ordinal,location_id LIMIT ?",
-                (identity, version, stride, remaining),
+                "SELECT * FROM local_file_locations_read WHERE "
+                + predicate
+                + " AND ordinal % ? = 0 ORDER BY ordinal,location_id LIMIT ?",
+                (*params, stride, remaining),
             ):
                 check_cancelled(state)
                 visited += 1
@@ -94,7 +108,6 @@ def selected_context(service, state):
                         aiReviewed=bool(location["ai_reviewed"]),
                     )
                 )
-                evidence.add(location["node_id"])
             if not segments:
                 raise fail("local_file_context_too_large" if stats[0] else "version_conflict")
             files.append(
@@ -107,8 +120,34 @@ def selected_context(service, state):
                     segments=segments,
                 )
             )
+            if restriction:
+                # Whole-file diagnostics can disclose unrelated page/region locations.
+                pages = {seg["location"].get("page") for seg in segments} - {None}
+                _, whole_pages = selected_ranges(state, identity)
+                coverage = files[-1]["coverage"]
+                files[-1]["coverage"] = dict(
+                    usablePages=sorted(pages),
+                    **{
+                        field: [
+                            item
+                            for item in coverage.get(field, [])
+                            if item.get("page") in whole_pages
+                        ]
+                        for field in ("missing", "issues")
+                    },
+                )
+                files[-1]["selection"] = dict(
+                    mode="exact",
+                    selectedSegments=len(segments),
+                    totalSegments=stats[0],
+                    notice=(
+                        "这里是直接选中的页或段落。其他检索命中按各自来源和位置单独列出。"
+                        if getattr(state, "material_scope", None)
+                        else "仅可使用用户选定的页或段落。范围外的内容未知。"
+                    ),
+                )
             sources.add("local_file:" + identity)
-    state.local_file_evidence = evidence
+    state.local_file_evidence = {s["resourceId"] for file in files for s in file["segments"]}
     service.track_sources(state, sources)
     service.verify_sources(state, sources)
     state.full_file_context_bytes = json.dumps(
@@ -155,7 +194,9 @@ async def prepare_selected_context(service, state, query):
         publish=("local_file_evidence", "selected_file_revisions", "full_file_context_bytes"),
     )
     # The existing selected report/note rules are bounded independently of files.
-    selected = await service.skills._private_decision_search(context, query)
+    selected = await context.run_sync(
+        lambda ctx: ctx.runtime._selected_decision_evidence(ctx, query, mandatory=True)
+    )
     service.track_sources(state, selected.source_refs, selected.retained_source_ids)
     await context_work(
         service,
@@ -211,19 +252,31 @@ def persist_selected_context(service, state):
             state.turn_id,
             session_id=state.session_id,
         )
+    # Preparation is not a record of model delivery. Only final assembly writes
+    # selectedFileVersions with the exact positions that enter the request.
+    prepared = getattr(state, "prepared_local_context", None)
+    files = json.loads(prepared[1]) if prepared else state.full_file_context
     # No original text is duplicated into history, events or performance logs.
     service.journal.update_metadata(
         state.owner_user_id,
         state.turn_id,
-        selectedFileVersions=[
+        preparedFileVersions=[
             dict(
                 fileId=f["fileId"],
                 parseVersion=f["parseVersion"],
                 segmentCount=len(f["segments"]),
+                **(
+                    dict(
+                        locationIds=[s["locationId"] for s in f["segments"]],
+                        selection=f["selection"],
+                    )
+                    if f.get("selection")
+                    else {}
+                ),
                 contentSha256=hashlib.sha256(
                     json.dumps(f["segments"], ensure_ascii=False, sort_keys=True).encode()
                 ).hexdigest(),
             )
-            for f in state.full_file_context
+            for f in files
         ],
     )

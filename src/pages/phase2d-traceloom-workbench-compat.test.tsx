@@ -196,6 +196,8 @@ beforeEach(async () => {
     if (path === "/api/agent/projects/p1/settings") return json(DEFAULT_PROJECT_SETTINGS);
     if (path === "/api/agent/workspace") return json({ projects: [project], sessions: details.map(({ messages: _messages, ...row }) => row), nextCursor: null });
     if (path === "/api/agent/sessions/s1") return json(details[0]);
+    if (method === "GET" && path === "/api/agent/sessions/s1/materials" && !url.search)
+      return session ? json({ studyId: "p1", references: [], pending: false }) : denied("authentication_required");
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
     if (method === "GET" && path === "/api/agent/sessions/s1/research-turns" && !url.search)
       return json({ items: [], cursor: null, writable: false });

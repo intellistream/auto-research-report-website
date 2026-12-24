@@ -43,12 +43,21 @@ function previewResponse(body: { files: { fileId: string; parseVersion: string; 
   const original = view.manifest!.materials.at(-1)!;
   view.manifest!.materials = [...body.files.map(file => ({ ...original, sourceKey: "local_file:" + file.fileId,
     pinnedRevision: file.parseVersion, locator: { ...original.locator, locationId: file.locationId ?? null, page: null, parseVersion: file.parseVersion } })),
-    ...body.evidenceIds.map(evidenceId => ({ ...original, evidenceId }))];
+    ...body.evidenceIds.map((evidenceId): typeof original => {
+      const item = evidence.find(entry => entry.id === evidenceId);
+      if (!item) throw new Error("Missing preview evidence: " + evidenceId);
+      return { ...original, evidenceId, sourceKey: item.sourceKey, pinnedRevision: item.pinnedRevision, locator: item.locator,
+        expectedUse: item.kind === "local_file" || item.kind === "report_excerpt" ? "private_context" : "public_lookup" };
+    })];
   return json({ view, workflowVersion, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
-    files: view.manifest!.materials.map(m => ({ fileId: m.sourceKey.slice(11), filename: "paper.pdf", locationId: m.locator.locationId,
+    files: view.manifest!.materials.filter(m => m.sourceKey.startsWith("local_file:")).map(m => ({
+      fileId: m.sourceKey.slice(11), filename: "paper.pdf", locationId: m.locator.locationId,
       totalPages: 19, textPages: 19, parseVersion: m.pinnedRevision, selectedRanges: [[1,19]], visualPendingPages: [3,4], estimatedPages: [1,2], unreadablePages: [] })) }, 201);
 }
+type Material = import("./workbench-agent-contracts").StructuredReferenceChip;
+let savedMaterials: Record<string, Material[]>;
 beforeEach(() => {
+  savedMaterials = {};
   vi.stubGlobal("innerWidth", 1280); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   vi.stubGlobal("EventSource", vi.fn(() => { throw new Error("Use authenticated fetch SSE"); }));
@@ -60,6 +69,14 @@ beforeEach(() => {
     const intercepted = interceptor?.(path, init); if (intercepted) return intercepted;
     if (path === "/api/session") return json(login);
     const body = init.body ? JSON.parse(String(init.body)) : {};
+    const materialPath = /^\/api\/agent\/sessions\/([^/]+)\/materials$/.exec(url.pathname);
+    if (materialPath) {
+      const id = materialPath[1];
+      const saved = savedMaterials[id] ??= [];
+      if (method === "PATCH") savedMaterials[id] = [...saved.filter(item =>
+        !body.remove.includes(item.id) && !body.add.some((other: Material) => other.id === item.id)), ...body.add];
+      return json({ studyId: sessions.find(item => item.sessionId === id)?.studyId ?? null, references: savedMaterials[id], pending: false });
+    }
     if (path === "/api/agent/usage") return json({ track1: {}, track2: {} }); // Usage is independent of this flow.
     if (path === "/api/agent/workspace") return json({ projects, sessions, nextCursor: null });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
@@ -234,7 +251,12 @@ function materialHook() {
     ensureSession: async () => "s1", request: <T,>(work: (signal: AbortSignal) => Promise<T>) => work(new AbortController().signal),
     onInvalidated: vi.fn(), onChooseFiles: vi.fn(), onRemoveFile: vi.fn(), onOpenHistory: vi.fn(), onSubmitting: () => true, onSettled: vi.fn() };
   let nature!: ReturnType<typeof useWorkbenchNatureSkills>;
-  function Card({ options }: { options: Parameters<typeof useWorkbenchNatureSkills>[0] }) { nature = useWorkbenchNatureSkills(options); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
+  function Card({ options }: { options: Parameters<typeof useWorkbenchNatureSkills>[0] }) {
+    nature = useWorkbenchNatureSkills({ ...options, onSelection: (reference, checked) => {
+      const references = options.draft.references.filter(item => item.id !== reference.id);
+      if (checked) references.push(reference);
+      view.rerender(<Card options={{ ...options, draft: { ...options.draft, references } }} />);
+    }}); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
   const view = render(<Card options={initial} />);
   return { initial, get nature() { return nature; }, rerender: (options: Parameters<typeof useWorkbenchNatureSkills>[0]) => view.rerender(<Card options={options} />),
     async prepare() { await act(async () => { await nature.prepare("paper_reading", initial.draft.text, initial.draft.references, initial.draft.excludedFileIds); }); } };
@@ -294,7 +316,7 @@ it("accepts an in-flight preview across an equal composer rebuild and rejects on
 it("clears a confirmation when selected project evidence changes or a source is revoked", async () => {
   const hook = materialHook();
   act(() => { hook.nature.panelProps.onTabChange?.("项目资料"); });
-  const pin = await screen.findByRole("checkbox", { name: /本次引用 arxiv:/ });
+  const pin = await screen.findByRole("checkbox", { name: /arxiv:/ });
   fireEvent.click(pin); await hook.prepare();
   expect(await screen.findByRole("region", { name: "材料确认清单" })).toBeTruthy();
   fireEvent.click(pin);
@@ -1191,9 +1213,26 @@ it("adds a pinned source through the basket and includes it in the next manifest
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-new" } });
   fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("4"));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /本次引用 local_file:new-pdf/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /local_file:new-pdf/ }));
   await prepare(); const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
   expect(request.evidenceIds).toEqual(["new-evidence"]);
+});
+it("replaces a whole-file selection with its project page without passing the full file to the skill", async () => {
+  await mount();
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(screen.getByText("加入项目证据"));
+  fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:private-pdf" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-v1" } });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "原文页码（可选）" }), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /private-pdf.*第 2 页/ }));
+  await waitFor(() => expect(savedMaterials.s1).toEqual([expect.objectContaining({
+    kind: "local_file", fileId: "private-pdf", parseVersion: "parse-v1", page: 2, evidenceId: "new-evidence",
+  })]));
+  await prepare();
+  const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(request.evidenceIds).toEqual(["new-evidence"]);
+  expect(request.files).toEqual([]);
 });
 it("pins an explicitly referenced local PDF before preparing the material card", async () => {
   await mount(false, { initialSelection: { id: "pdf-selection", quote: "", reference: { id: "local:new-pdf", kind: "local_file", fileId: "new-pdf", parseVersion: "parse-new", label: "我的 PDF" } } });
@@ -1210,7 +1249,7 @@ it("saves scientific revisions while showing one current editor and its history"
   await screen.findByText("经过证据核查的新科学判断", { selector: ".wb-claim" });
   fireEvent.click(screen.getByRole("button", { name: "修订" }));
   await waitFor(() => expect(screen.getAllByRole("textbox", { name: "判断内容" })).toHaveLength(1));
-  const update = fetcher.mock.calls.find(([, init]) => init?.method === "PATCH");
+  const update = fetcher.mock.calls.find(([path, init]) => String(path).includes("/judgments/") && init?.method === "PATCH");
   expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ claim: "经过证据核查的新科学判断", readiness: "draft", expectedRevision: researchArtifactsFixture.judgments[0].revision });
 });
 it("privacy-deletes a judgment and clears dependent workspace caches", async () => {
@@ -1841,7 +1880,8 @@ it("pins a different paragraph in the same PDF and revision", async () => {
 });
 
 it.each(["project", "revoked", "late-project", "late-revoked", "late-close", "inflight-project", "inflight-revoked"] as const)(
-  "discards private transfers and pending quota checks on %s", async mode => {
+  "keeps uploads on close and stops private transfers on scope loss (%s)", async mode => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     const { WorkbenchLocalFilesApi } = await import("./workbench-local-files-api");
     const upload = vi.spyOn(WorkbenchLocalFilesApi.prototype, "upload").mockRejectedValue(new Error("offline"));
     const limits = { limits: { singleFileBytes: { pdf: 1000, md: 1000, txt: 1000, html: 1000 } }, remaining: { files: 8, bytes: 2000 } };
@@ -1877,6 +1917,12 @@ it.each(["project", "revoked", "late-project", "late-revoked", "late-close", "in
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "上传文献" })).toBeNull());
     if (mode.endsWith("project")) expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe("p2");
     if (finish) await act(async () => finish!());
+    if (mode === "late-close") {
+      expect(quotaSignal?.aborted).toBe(false);
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(await screen.findByText("重试上传")).toBeTruthy();
+      return;
+    }
     if (late) expect(quotaSignal?.aborted).toBe(true);
     if (inflight) expect(upload.mock.calls[0][4]?.aborted).toBe(true);
     const retry = screen.queryByText("重试上传");
@@ -2433,8 +2479,10 @@ it.each(["pdf", "evidence", "readable-evidence"] as const)("continues the first 
   await checkedWorkspace("/research?project=p1", kind === "pdf");
   if (kind !== "pdf") {
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    const pin = await screen.findByRole("checkbox", { name: kind === "evidence" ? /本次引用 arxiv:/ : /本次引用 local_file:/ });
+    const pin = await screen.findByRole("checkbox", { name: kind === "evidence" ? /arxiv:/ : /local_file:/ });
     fireEvent.click(pin);
+    await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s1"));
+    await readyRecoveryButton("选择技能与引用");
     fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
   }
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
@@ -2445,8 +2493,10 @@ it.each(["pdf", "evidence", "readable-evidence"] as const)("continues the first 
   await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s1"));
   expect(previewSignal?.aborted).toBe(false);
   const payload = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
-  if (kind !== "pdf") expect(payload.evidenceIds).toHaveLength(1);
-  else expect(payload.files).toHaveLength(1);
+  if (kind !== "pdf") {
+    expect(payload.evidenceIds).toEqual([kind === "evidence" ? "paper" : "private-pdf"]);
+    expect(payload.files).toEqual([]);
+  } else expect(payload.files).toHaveLength(1);
   await act(async () => { finish(previewResponse(payload)); });
   expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
   expect(posts("/api/agent/sessions")).toHaveLength(1);

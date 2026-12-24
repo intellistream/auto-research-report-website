@@ -119,7 +119,7 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, s
     if (status) attached.add(status.turnId);
     return <div key={message.messageId} data-history-message={message.messageId}>
       <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
-      {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && onLoadTurnSources && <WorkbenchTurnEvidence
+      {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.turnId && onLoadTurnSources && <WorkbenchTurnEvidence
         key={`${message.turnId}:${settingsKey}`}
         turnId={message.turnId} load={onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
       {status && <Receipt turn={status} />}
@@ -190,7 +190,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         </>}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p className={turn.terminalStatus === "completed" && !awaitingAnswer && !retrievalOnly ? "wb-sr-only" : undefined} role="status">{turn.terminalStatus === "completed" ? (awaitingAnswer ? "执行已结束" : retrievalOnly ? "检索材料已返回" : "回答完成") : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {turn.terminalStatus && !savedTurn && turn.settlementState === "pending" && <p role="status">费用待结算，实际消费暂未知</p>}
-        {!contentUnavailable && !paragraphAnswer && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
+        {!contentUnavailable && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
         {turn.failure && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.recoveryBusy} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}

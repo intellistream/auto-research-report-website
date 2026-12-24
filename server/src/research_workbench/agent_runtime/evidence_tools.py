@@ -144,7 +144,9 @@ def _scope(runtime, context, db, control, owner, project):
 
 
 def _verify_refs(runtime, context, db, control, refs):
-    _, archived = runtime.service.journal.verify_sources(
+    from ..local_files.retrieval import filter_refs
+
+    verified, archived = runtime.service.journal.verify_sources(
         context.owner_user_id,
         refs,
         excerpt=False,
@@ -152,6 +154,7 @@ def _verify_refs(runtime, context, db, control, refs):
         db=db,
         control=control,
     )
+    filter_refs(context, db, verified)
     # This tool reads original evidence. Even retained notes/summaries do not
     # turn an expired ancestor into a route back to the original.
     if archived:
@@ -199,7 +202,14 @@ def _source(runtime, context, db, control, source_id, kind, project):
         # journal.verify_sources above enforces ready/online/finite 30-day
         # readable_until and tombstones against this same control connection.
         revision.extend([report["report_version"], report["updated_at"]])
+    if kind == "report" and any(
+        c["kind"] == "section" and c["reportId"] == source["source_id"]
+        for c in context.state.references
+    ):
+        raise EvidenceRangeError("scope_denied")
     if kind == "local_file":
+        from ..local_files.policy import selected_ranges
+
         file = db.execute(
             "SELECT * FROM local_files_read WHERE file_id=?", (source["source_id"],)
         ).fetchone()
@@ -226,6 +236,8 @@ def _source(runtime, context, db, control, source_id, kind, project):
             or coverage.get("totalPages", 0) < 0
         ):
             raise EvidenceRangeError("source_unavailable")
+        if any(selected_ranges(context.state, file["file_id"])):
+            coverage = {}
         revision.extend([file["sha256"], file["parse_version"], file["updated_at"]])
     if note is not None:
         revision.extend([note["version"], note["content_digest"], note["updated_at"]])
@@ -235,17 +247,22 @@ def _source(runtime, context, db, control, source_id, kind, project):
 
 def _segments(runtime, context, db, control, source, note, kind, project):
     if kind == "local_file":
+        from ..local_files.policy import location_filter
+
+        restriction, values = location_filter(context.state, source["source_id"])
+        predicate = (
+            "file_id=? AND parse_version=(SELECT parse_version FROM local_files WHERE file_id=?)"
+            + restriction
+        )
+        params = (source["source_id"], source["source_id"], *values)
         rows = db.execute(
             "SELECT n.*,l.location_json,l.location_id,l.representation,l.ai_reviewed,l.parse_version "
-            "FROM local_file_locations_read l JOIN kb_nodes n ON n.node_id=l.node_id "
-            "WHERE l.file_id=? AND l.parse_version=(SELECT parse_version FROM local_files WHERE file_id=?) "
-            "ORDER BY l.ordinal,l.location_id LIMIT ?",
-            (source["source_id"], source["source_id"], MAX_CONTEXT_SEGMENTS + 1),
+            "FROM (SELECT * FROM local_file_locations_read WHERE " + predicate + ") l "
+            "JOIN kb_nodes n ON n.node_id=l.node_id ORDER BY l.ordinal,l.location_id LIMIT ?",
+            (*params, MAX_CONTEXT_SEGMENTS + 1),
         ).fetchall()
         count = db.execute(
-            "SELECT count(*) FROM local_file_locations WHERE file_id=? AND parse_version="
-            "(SELECT parse_version FROM local_files WHERE file_id=?)",
-            (source["source_id"], source["source_id"]),
+            "SELECT count(*) FROM local_file_locations_read WHERE " + predicate, params
         ).fetchone()[0]
         if count != len(rows):
             raise EvidenceRangeError("source_unavailable")
@@ -437,6 +454,7 @@ def read_evidence_range(
                 runtime, context, db, control, source, note, source_kind, project_id
             )
             source_hash = hashlib.sha256(_json(segments).encode()).hexdigest()
+            revision.append(getattr(context.state, "turn_id", None))
             revision = hashlib.sha256(_json(revision).encode()).hexdigest()
             binding = [
                 user_id,

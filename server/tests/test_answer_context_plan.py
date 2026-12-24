@@ -555,7 +555,7 @@ def test_citation_catalog_and_file_position_table_remain_whole(runtime, monkeypa
     assert registry == {"S1": dict(resourceId="loc-42")}
     packed = json.loads(messages[-1]["content"])["evidence"]["selectedFiles"][0]
     assert packed["version"] == "v2" and packed["segments"][0][0] == "S1"
-    assert packed["segments"][0][1] == [42, None, 0, 9]
+    assert packed["segments"][0][1] == [42]
     assert packed["segments"][0][-1] == '中文 "\\ 🧪'
     assert runtime.meta["answerContext"]["contextPlan"]["request_bytes"] == len(encoded)
 

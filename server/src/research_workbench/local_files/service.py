@@ -418,6 +418,29 @@ class LocalFileService:
             if invalidate:
                 invalidate(owner)
 
+    def receipt(self, owner, key, target):
+        """A lost acknowledgement must not force another upload of the body."""
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
+            raise fail("invalid_request")
+        scope, target_id = self.target(owner, target)
+        with self.kb.connection(owner) as db:
+            row = db.execute(
+                "SELECT state,descriptor,file_id FROM local_file_uploads WHERE request_key=?",
+                (hashlib.sha256(key.encode()).hexdigest(),),
+            ).fetchone()
+        if not row or row["state"] == "aborted":
+            return dict(file=None)
+        if json.loads(row["descriptor"])[2:] != [scope, target_id]:
+            raise fail("idempotency_conflict")
+        if row["state"] == "receiving":
+            raise fail("upload_in_progress")
+        return self.detail(
+            owner,
+            row["file_id"],
+            session_id=target.get("sessionId"),
+            study_id=target.get("studyId"),
+        )
+
     def begin(self, owner, filename, mime, key, target, length=None):
         if (
             not isinstance(filename, str)
@@ -542,7 +565,15 @@ class LocalFileService:
             if prior:
                 if digest != prior["sha256"]:
                     raise fail("idempotency_conflict")
-                self._get(db, prior["file_id"])
+                # A replay acknowledges the original upload. It must never
+                # recreate a binding that has since been revoked.
+                self.authorize(
+                    owner,
+                    db,
+                    prior["file_id"],
+                    session_id=target if scope == "session" else None,
+                    study_id=target if scope == "study" else None,
+                )
                 file_id = prior["file_id"]
                 reused = True
                 receipt = db.execute(
@@ -618,7 +649,15 @@ class LocalFileService:
                                 (file_id,),
                             )
                             self._enqueue(db, file_id)
-            self._bind(db, file_id, scope, target)
+            if not prior:
+                self._bind(db, file_id, scope, target)
+            selection_full = False
+            if upload.get("referenceSessionId") and not prior:
+                from ..agent_runtime.session_materials import remember_upload
+
+                selection_full = not remember_upload(
+                    db, upload["referenceSessionId"], file_id, target if scope == "study" else None
+                )
             self.kb._bump(db, generation=True)
         if getattr(self, "worker", None):
             self.worker.notify()
@@ -627,7 +666,11 @@ class LocalFileService:
                 os.unlink(upload["uploadId"] + ".part", dir_fd=fd)
             except FileNotFoundError:
                 pass
-        return dict(file=self.detail(owner, file_id)["file"], reused=reused)
+        return dict(
+            file=self.detail(owner, file_id)["file"],
+            reused=reused,
+            **({"selectionFull": True} if selection_full else {}),
+        )
 
     def _enqueue(self, db, file_id, *, plan=None):
         version = "v" + str(

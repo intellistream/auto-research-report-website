@@ -135,6 +135,9 @@ export interface AgentTurnMemoryProposal {
   unavailable?: boolean; conflict?: boolean;
 }
 export interface AgentLiveTurn {
+  // Only an unchanged empty composer can recover the submitted selection.
+  // Keep the empty array as an identity marker, never a copy of private chips.
+  emptySelectionAtSend?: StructuredReferenceChip[];
   turnId: string; sessionId: string; messageId: string;
   streamState: "connecting" | "connected" | "reconnecting" | "completed" | "cancelled" | "failed";
   // lastSeq tracks observations. Only a contiguous applied event advances the resume ID.
@@ -183,7 +186,22 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
   };
 }
 export function upsertReference(references: StructuredReferenceChip[], reference: StructuredReferenceChip): StructuredReferenceChip[] {
-  return [...references.filter(item => item.id !== reference.id), { ...reference }];
+  const kept = references.filter(item => {
+    if (item.id === reference.id) return false;
+    if (item.fileId && item.fileId === reference.fileId) {
+      // A deliberate excerpt replaces whole-file focus. Never widen an excerpt in the background.
+      return !!(item.locationId || item.page) && !!(reference.locationId || reference.page)
+        && item.parseVersion === reference.parseVersion && (item.locationId !== reference.locationId || item.page !== reference.page);
+    }
+    if (item.noteId && item.noteId === reference.noteId) return false;
+    if (item.dailyReportId && item.dailyReportId === reference.dailyReportId) return item.anchor !== reference.anchor;
+    if (item.reportId && item.reportId === reference.reportId) {
+      return item.kind === "section" && reference.kind === "section" && item.reportVersion === reference.reportVersion
+        && (item.anchor !== reference.anchor || (item.jsonPointer ?? item.sectionId ?? item.nodeId) !== (reference.jsonPointer ?? reference.sectionId ?? reference.nodeId));
+    }
+    return true;
+  });
+  return [...kept, { ...reference }];
 }
 export function isTurnStreaming(turn: AgentLiveTurn | null): boolean {
   return !!turn && !turn.terminalStatus && ["connecting", "connected", "reconnecting"].includes(turn.streamState);
@@ -529,11 +547,13 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       break;
     case "error": {
       const p = event.payload;
-      if (p.code === "local_file_context_too_large" && !hasComposerDraft(state.composer)) {
+      if (p.code === "local_file_context_too_large" && !state.composer.text && !state.composer.selectedSkill) {
         const user = state.sessionDetail?.messages.find(message => message.turnId === turn.turnId && message.role === "user" && !message.sourceRedacted);
         const receipt = state.sessionDetail?.turns?.find(receipt => receipt.turnId === turn.turnId);
         if (user) state = { ...state, composer: { text: user.body, selectedSkill: user.requestedSkill ?? receipt?.requestedSkill ?? null,
-          references: [...(user.references || receipt?.references || [])], excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
+          references: state.composer.references === active.emptySelectionAtSend && !state.turnDenials.has(turn.turnId)
+            ? [...(user.references ?? receipt?.references ?? [])] : state.composer.references,
+          excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
       }
       turn.failure = agentFailure(new AgentApiError(p.code === "local_file_context_too_large" ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
       if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.bodyIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
@@ -591,7 +611,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       if (!source || source.sessionId !== action.sessionId || action.sessionId !== state.activeSessionId) return state;
       const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[action.callId];
       return { ...state, researchComposerSources,
-        composer: state.composer === source.snapshot ? { text: "", selectedSkill: null, references: [] } : state.composer };
+        composer: state.composer === source.snapshot ? { text: "", selectedSkill: null, references: state.composer.references } : state.composer };
     }
     case "READER": return { ...state, reader: { ...state.reader, ...action.patch } };
     case "SELECT_PROJECT": return selectContext(state, action.projectId, null, action.legacyConversationId ? `legacy:${action.legacyConversationId}` : "project");
@@ -686,6 +706,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         sessionDetail: message && detail && !detail.messages.some(item => item.messageId === message.messageId)
           ? { ...detail, messages: [...detail.messages, message] } : detail,
         activeTurn: { turnId: action.turn.turnId, sessionId: action.turn.sessionId, messageId: "", streamState: terminal || "connecting", terminalStatus: terminal,
+          emptySelectionAtSend: message && !state.composer.references.length ? state.composer.references : undefined,
           replayIncomplete: receipt.replayStartSeq > 1 || receipt.referencesUnavailable,
           lastEventId: null, lastSeq: 0, lastAppliedSeq: 0, streamingBody: "", citations: [], toolCalls: [], memoryProposals: [], usageRecords: [] } }, receipt);
     }

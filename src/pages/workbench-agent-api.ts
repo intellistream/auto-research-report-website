@@ -24,12 +24,14 @@ function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
   if (!Array.isArray(value)) throw new Error("Invalid turn references");
   return value.map(ref => {
     if (!agentObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string"
-      || !["report", "section", "note", "daily_report", "public_selection", "local_file"].includes(String(ref.kind))) throw new Error("Invalid reference");
+      || !["report", "section", "note", "daily_report", "public_selection", "local_file", "project"].includes(String(ref.kind))) throw new Error("Invalid reference");
     const chip: Record<string, string> = { id: ref.id, label: ref.label, kind: String(ref.kind) };
-    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion"]) {
+    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion", "locationId", "noteVersion", "dailyVersion", "evidenceId", "pinnedRevision"]) {
       if (ref[key] !== undefined) chip[key] = requiredString(ref[key]);
     }
-    return chip as unknown as StructuredReferenceChip;
+    if (ref.page !== undefined && (!Number.isSafeInteger(ref.page) || Number(ref.page) < 1 || Number(ref.page) > 1_000_000))
+      throw new Error("Invalid reference page");
+    return { ...chip, ...(ref.page !== undefined ? { page: ref.page } : {}), ...(ref.unavailable === true ? {unavailable:true} : {}) } as unknown as StructuredReferenceChip;
   });
 }
 /** Only the public recovery DTO crosses into UI state, never runtime metadata. */
@@ -135,6 +137,14 @@ export class WorkbenchAgentApi extends WorkspaceClient {
     const options = { signal, parse: parseWorkspace };
     return Object.keys(query).length ? this.queryWorkspaceRequest(query, options) : this.getWorkspaceRequest(options);
   }
+  materials(sessionId: string, signal: AbortSignal, change?: { studyId: string | null; add: StructuredReferenceChip[]; remove: string[] }) {
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/materials`, {
+      signal, ...(change ? { method: "PATCH", body: change } : {}), parse: value => {
+        if (!agentObject(value) || typeof value.pending !== "boolean" || !(value.studyId === null || typeof value.studyId === "string")) throw new Error("Invalid materials");
+        return { references: normalizeTurnReferences(value.references), pending: value.pending, studyId: value.studyId };
+      }
+    });
+  }
   getReportOrigin(projectId: string, jobId: string, signal?: AbortSignal): Promise<ResearchReportOrigin | null> {
     return this.request(`/api/agent/projects/${agentPathId(projectId)}/jobs/${agentPathId(jobId)}/origin`, { signal, parse: value => {
       if (!agentObject(value)) throw new Error("Invalid report origin");
@@ -201,6 +211,7 @@ export class WorkbenchAgentApi extends WorkspaceClient {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}/sources`, { signal, parse: value => {
       if (!agentObject(value) || value.turnId !== turnId || typeof value.sessionId !== "string" || !Array.isArray(value.hits)
         || (value.summary !== undefined && typeof value.summary !== "string")
+        || (value.materialReadings !== undefined && (!Array.isArray(value.materialReadings) || value.materialReadings.some(item => typeof item !== "string")))
         || !["ready", "unavailable", "not_recorded"].includes(String(value.status))) throw new Error("Invalid turn evidence");
       if (value.hits.length > 50 || (value.status !== "ready" && value.hits.length > 0) || value.hits.some(hit =>
         !agentObject(hit) || ["resourceId", "text", "sourceId", "sourcePath", "title"].some(key => typeof hit[key] !== "string")

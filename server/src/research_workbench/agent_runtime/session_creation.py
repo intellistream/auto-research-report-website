@@ -77,6 +77,7 @@ def _already_created(db, control, session, study):
         ).fetchone()
         or db.execute(
             """SELECT 1 FROM agent_messages WHERE session_id=:id
+               UNION ALL SELECT 1 FROM agent_session_materials WHERE session_id=:id
                UNION ALL SELECT 1 FROM agent_turns WHERE session_id=:id
                UNION ALL SELECT 1 FROM agent_memories WHERE session_id=:id
                UNION ALL SELECT 1 FROM agent_source_refs WHERE target_type='session' AND target_id=:id

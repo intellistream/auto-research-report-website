@@ -144,6 +144,17 @@ def build_local_files_router(
         parameters(request, set())
         return service.usage(owner)
 
+    @router.get("/api/agent/local-files/upload-receipt")
+    def receipt(request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "studyId"})
+        keys = request.headers.getlist("idempotency-key")
+        if len(keys) != 1 or ("sessionId" in params) == ("studyId" in params):
+            raise fail("invalid_request")
+        return service.receipt(
+            owner, keys[0], dict(scope="session" if "sessionId" in params else "study", **params)
+        )
+
     @router.get("/api/admin/local-files/limits")
     def admin_limits(request: Request, member=Depends(member_dependency)):
         administrator(request, member)
@@ -165,7 +176,13 @@ def build_local_files_router(
     @router.post("/api/agent/local-files", status_code=202)
     async def upload(request: Request, member=Depends(member_dependency)):
         owner = await run_in_threadpool(authenticate, request, member)
-        params = parameters(request, {"filename", "sessionId", "studyId"})
+        params = parameters(request, {"filename", "sessionId", "studyId", "referenceSessionId"})
+        reference_session = params.pop("referenceSessionId", None)
+        if (
+            reference_session is not None
+            and params.get("sessionId", reference_session) != reference_session
+        ):
+            raise fail("invalid_request")
         if ("sessionId" in params) == ("studyId" in params) or "filename" not in params:
             raise fail("invalid_request")
         keys = request.headers.getlist("idempotency-key")
@@ -193,6 +210,7 @@ def build_local_files_router(
             target,
             length,
         )
+        admission["referenceSessionId"] = reference_session
         size = 0
         digest = hashlib.sha256()
         descriptor = None

@@ -1,8 +1,10 @@
 """Regression cases from the #174 real joint acceptance failures."""
 
+import json
 from uuid import uuid4
 
 import pytest
+import test_fulltext_paragraph_answers as full
 import test_local_files as harness
 
 OWNER, ready, upload = harness.OWNER, harness.ready, harness.upload
@@ -94,17 +96,20 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
 def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     file = ready(files)
 
-    async def generate(**kwargs):
-        hits = [
-            segment
-            for file in kwargs["evidence"].data["selectedFiles"]
-            for segment in file["segments"]
-        ]
+    # Mock the transport so the real request records the delivered file positions.
+    def provider(request):
+        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        (document,) = data["evidence"]["selectedFiles"]
+        hits = document["segments"]
         assert len(hits) > 1
-        return dict(text=hits[0]["text"], citations=[dict(resourceId=hits[0]["resourceId"])])
+        source, _, text = hits[0]
+        return full.response(json.dumps(dict(paragraphs=[dict(text=text, sources=[source])])))
 
-    files[3].answer_generator = generate
-    turn, events, status = ask(files, file, "概述全文")
+    client = full.model(files, provider)
+    try:
+        turn, events, status = ask(files, file, "概述全文")
+    finally:
+        files[0].portal.call(client.aclose)
     assert status["state"] == "completed", events.text
     first = assistant(files, turn)
     assert len(first["citations"]) == 1
@@ -228,13 +233,15 @@ def test_oversize_rejection_leaves_no_reservation_and_allows_next_upload(files, 
 
 
 def test_retrieval_without_an_answer_citation_adds_neither_citations_nor_legacy_warning(files):
-    async def generate(**kwargs):
-        return dict(text="No claim is made from the retrieved material.", citations=[])
-
-    files[3].answer_generator = generate
-    turn, events, status = ask(files, ready(files))
+    reply = "No claim is made from the retrieved material."
+    client = full.model(files, lambda request: full.response(reply))
+    try:
+        turn, events, status = ask(files, ready(files))
+    finally:
+        files[0].portal.call(client.aclose)
     assert status["state"] == "completed", events.text
     message = assistant(files, turn)
+    assert message["body"] == reply
     assert message["citations"] == [] and message["citationNotice"] is None
     sources = files[0].get("/api/agent/turns/" + turn["turnId"] + "/sources").json()
     assert sources["hits"]

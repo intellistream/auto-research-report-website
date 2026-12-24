@@ -5,33 +5,95 @@ import re
 
 from ..agent_runtime.sse import fail
 from ..agent_storage.queries import bind_groups
-from .policy import allowed, citation_fields
+from .policy import allowed, citation_fields, selected_ranges
 from .service import uuid_value
 
 
+def owner_fts_cursor(db, expression, scope):
+    """Literal owner FTS with source-diverse candidates for ordinary turns."""
+    if not expression:
+        return None
+    base = (
+        "FROM kb_nodes_fts JOIN kb_nodes n ON n.id=kb_nodes_fts.rowid "
+        "JOIN kb_sources s ON s.source_key=n.source_id WHERE kb_nodes_fts MATCH ? "
+    )
+    if not scope:
+        return db.execute(
+            "SELECT n.*,s.source_type,s.source_id AS original_source_id,rank AS fts_rank "
+            + base
+            + "ORDER BY fts_rank,node_id",
+            (expression,),
+        )
+    # Materialize only identities/ranks, not original bodies. Window ordering
+    # admits a best hit from each document before its next hit; the caller's
+    # existing authorization, cancellation and 20-item cap remain unchanged.
+    select = "SELECT n.id AS node_rowid,n.source_id AS document_source,rank AS fts_rank " + base
+    query, values = select, (expression,)
+    if not scope.get("quoted"):
+        terms = expression.split(" AND ")
+        pairs = [term for term in terms if term[1:-1].isascii() or len(term[1:-1]) == 2]
+        if len(pairs) > 1:
+            query = (
+                select
+                + "AND s.source_type!='local_file' UNION ALL "
+                + select
+                + "AND s.source_type='local_file' "
+            )
+            values = (expression, " OR ".join(pairs))
+    return db.execute(
+        "WITH matches AS MATERIALIZED (" + query + "), ranked AS ("
+        "SELECT *,row_number() OVER (PARTITION BY document_source ORDER BY fts_rank,node_rowid) AS document_position FROM matches) "
+        "SELECT n.*,s.source_type,s.source_id AS original_source_id,r.fts_rank "
+        "FROM ranked r JOIN kb_nodes n ON n.id=r.node_rowid JOIN kb_sources s ON s.source_key=n.source_id "
+        "ORDER BY r.document_position,r.fts_rank,n.node_id",
+        values,
+    )
+
+
 def filter_refs(context, db, refs):
-    selected = {
-        c["fileId"]
-        for c in getattr(context.state, "references", [])
-        if c.get("kind") == "local_file"
-    }
     excluded = set(getattr(context.state, "excluded_file_ids", ()))
-    selected_notes = {
-        "note:" + c["noteId"]
-        for c in getattr(context.state, "references", [])
-        if c.get("kind") == "note"
-    }
-    if not selected and not excluded:
+    if not excluded:
         return
     refs = set(refs)
-    restrict = selected and not (refs & selected_notes)
+    if any("local_file:" + identity in refs for identity in excluded):
+        raise fail("stream_resume_unavailable")
     for slots, group in bind_groups(refs):
         for (identity,) in db.execute(
             f"SELECT source_id FROM kb_sources WHERE source_type='local_file' AND source_key IN ({slots})",
             group,
         ):
-            if identity in excluded or (restrict and identity not in selected):
+            if identity in excluded:
                 raise fail("stream_resume_unavailable")
+
+
+def verify_derived_range(context, db, row, refs):
+    """Only an exact in-range note target can prove a derived node is in scope."""
+    for key in refs:
+        if not key.startswith("local_file:"):
+            continue
+        identity = key.removeprefix("local_file:")
+        locations, pages = selected_ranges(context.state, identity)
+        if not locations and not pages:
+            continue
+        # Summary and memory nodes do not carry a verified physical location.
+        # Absolute TXT selections may span multiple locations.
+        if not row["note_id"]:
+            raise fail("stream_resume_unavailable")
+        wire = db.execute(
+            "SELECT body FROM kb_nodes WHERE note_id=? AND kind='notes_wire_metadata'",
+            (row["note_id"],),
+        ).fetchone()
+        target = json.loads(wire[0]).get("target", {}) if wire else {}
+        if target.get("fileId") != identity or "textSelection" in target:
+            raise fail("stream_resume_unavailable")
+        page = db.execute(
+            "SELECT l.page_number FROM local_file_locations l JOIN local_files f "
+            "ON f.file_id=l.file_id AND f.parse_version=l.parse_version "
+            "WHERE l.file_id=? AND l.parse_version=? AND l.location_id=?",
+            (identity, target.get("parseVersion"), target.get("locationId")),
+        ).fetchone()
+        if not page or (target["locationId"] not in locations and page[0] not in pages):
+            raise fail("stream_resume_unavailable")
 
 
 def validate_exclusions(service, owner, session_id, value, references):
@@ -151,6 +213,36 @@ def selected_hits(runtime, context, query):
                     )
                 )
         for chip in context.state.references:
+            if chip.get("kind") == "daily_report":
+                source = db.execute(
+                    "SELECT * FROM kb_sources WHERE source_type='public_daily' AND (source_id=? OR source_key=?)",
+                    (chip["dailyReportId"], chip["dailyReportId"]),
+                ).fetchone()
+                if not source or source["source_version"] != chip["dailyVersion"]:
+                    raise fail("version_conflict")
+                rows = db.execute(
+                    "SELECT * FROM kb_nodes WHERE source_id=? AND body!='' AND note_id IS NULL AND memory_id IS NULL ORDER BY id LIMIT 12",
+                    (source["source_key"],),
+                ).fetchall()
+                for row in rows:
+                    own, archived = runtime.authorize_node(context, db, row)
+                    refs.update(own)
+                    lineage[row["node_id"]] = (own, ())
+                    hits.append(
+                        dict(
+                            resourceId=row["node_id"],
+                            sourceId=row["source_id"],
+                            sourceType="public_daily",
+                            title=row["title"] or source["title"],
+                            sourcePath=chip["label"],
+                            text=row["body"][:2500],
+                            sourceArchived=archived,
+                            score=None,
+                            modelId=None,
+                            level=row["level"],
+                        )
+                    )
+                continue
             if chip.get("kind") != "note":
                 continue
             for row in db.execute(
@@ -166,6 +258,9 @@ def selected_hits(runtime, context, query):
                         resourceId=row["node_id"],
                         sourceId=row["source_id"],
                         sourceType="note",
+                        contentKind="个人笔记"
+                        if row["retention_class"] == "user_note"
+                        else "划线原文",
                         noteId=chip["noteId"],
                         text=row["body"][:3000],
                         textTruncated=len(row["body"]) > 3000,
@@ -201,11 +296,18 @@ def enrich_output(runtime, context, output):
                 hit.update(fields)
                 if fields:
                     files.add(fields["fileId"])
+                    hit["filename"] = db.execute(
+                        "SELECT filename FROM local_files_read WHERE file_id=?", (fields["fileId"],)
+                    ).fetchone()[0]
             updated.append(hit)
         # Also report missing pages on selected documents when retrieval has no hit.
         files.update(c["fileId"] for c in context.state.references if c.get("kind") == "local_file")
         coverage = []
         for file_id in sorted(files):
+            # The scoped context already carries the permitted diagnostics.
+            # Never reattach a whole-file coverage report to a search hit.
+            if any(selected_ranges(context.state, file_id)):
+                continue
             if not allowed(
                 db, file_id, context.session_id, control=control, owner=context.owner_user_id
             ):
@@ -244,7 +346,7 @@ def enrich_output(runtime, context, output):
     if coverage:
         data["fileCoverage"] = coverage
         data["coverageNotice"] = (
-            "本轮显式文件的全部可用位置由 selectedFiles 提供；已识别页数不代表缺失区域已经可读，须依据各版本的 coverage 说明缺口。"
+            "选文与检索命中分别列出，未送入本轮的段落不能作为依据。已识别页数不代表缺失区域已经可读，须依据各版本的 coverage 说明缺口。"
             if getattr(context.state, "full_file_context", None)
             else "本轮仅取材下列片段；概述整篇时说明取材范围，问到缺失页/区域时说明缺口。文件的已识别总页数不代表本轮已取材的页数。无命中时说明未找到依据。"
         )

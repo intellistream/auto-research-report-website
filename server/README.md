@@ -211,12 +211,62 @@ reading and versioned location/note routes remain available.
 
 ### Explicit file context and paragraph sources (#174)
 
-An explicit `local_file` selection snapshots a published parse version. The answer
-request receives every available position, in selection and original ordinal order,
-including OCR and visual descriptions. File text bypasses lexical routing, search
-pagination and evidence compaction. Merely binding a file to a scope does not select
-it. Other selected reports/notes keep their existing switches and selection rules;
-a valid explicit file can answer with all four corpus switches disabled.
+The authenticated `GET` and `PATCH /api/agent/sessions/{id}/materials` routes store
+per-conversation pointers and pinned ranges in the owner's private database.
+The patch body contains `studyId`, `add` and `remove`. In an ordinary automatic
+turn, omitting `references` snapshots the saved selection at admission. A supplied
+list replaces it for that turn, including `[]` to clear it. Persist changes with
+PATCH. Removing a pointer preserves the original and its retrieval permissions.
+`excludedFileIds` suppresses those files and derived evidence for this turn.
+A filename in the prompt cannot authorize a file. The model receives the
+original question along with selected material and authorized search hits.
+
+The file manager saves uploads without selecting them. Chat uploads also carry
+`referenceSessionId` so that parsing can publish the selection back to the
+originating conversation. Retry checks `GET /api/agent/local-files/upload-receipt`
+with the same upload target and idempotency key before resending bytes.
+Replaying an upload rechecks access and cannot recreate a removed binding.
+Keep a pre-upgrade backup and the revocation log. Earlier recovery tools may
+reject backups containing `agent_session_materials` even if the earlier server
+can open the upgraded database. Use a compatible verifier for those backups.
+
+Ordinary queries prefer complete selected originals, using the actual encoded
+request and the authorized history retained for this turn. History consumes its
+measured wire cost rather than a fixed reserve. System instructions, the original
+question, source catalogs, retrieval status, JSON escaping and the existing output
+reserve all count toward the unchanged request and token limits.
+
+Model-visible file rows contain a source number, page or line range, and exact
+original text. Filename, parse version and common recognition quality are shared;
+quality exceptions and unreadable/unreviewed ranges remain explicit. Persistent
+file/version/location identities, geometry, character offsets and full diagnostics
+stay in owner storage and are restored when a numbered citation is validated.
+Retrieved file leaves use the same compact metadata during trial and final assembly.
+
+If complete selected originals do not fit, the existing owner keyword index remains
+open over the entire authorized range, including selected leaves not yet sent.
+Literal index hits, physical page/heading groups, adjacent text and dispersed
+coverage order excerpts; question wording does not select pages or infer intent.
+Files and other candidate sources contribute in turn, with small later candidates
+still considered after an oversized leaf. Preflight retains the full immutable
+input; final assembly recomputes the selection with actual retrieval and live
+history, and records only the exact sent locations in `selectedFileVersions`.
+`preparedFileVersions` describes preparation separately.
+
+Optional keyword expansion may run alongside original searches when selected
+originals still exceed the budget. It supplies search terms only and keeps the
+existing time, fee and paid-call reserve for the answer. An unavailable supplement
+does not discard original hits. General Jev routing still answers directly; factual
+and hybrid routing retains the knowledge-base, public-material and note lanes.
+An ordinary page or segment selection, including an inherited selection, fixes
+the priority excerpt in `selectedFiles`. With an independent live file grant,
+normal keyword search can return other matching segments on that page, other
+pages of the same file and other authorized files. Each hit keeps its own
+version and location for citations and never changes the saved selection.
+Project evidence locators and explicit range reads retain their exact bounds.
+Corpus switches, exclusions, versions, live revocation and the send fence still
+apply. Standalone skills remain available. No autonomous reading or post-answer
+recheck is enabled.
 
 Ordinary automatic Q&A keeps the original 45-second preparation ceiling,
 including classification, expansion and retrieval. After retrieval its deadline
@@ -258,10 +308,10 @@ error mapping is 413. Actual billable usage always comes from the supplier recei
 unknown delivery stays pending and is never implicitly resent.
 
 
-### Compact full-file model input and invalid retrieval links
+### Compact selected-file model input and invalid retrieval links
 
-Explicit files still supply every published position and exact text in the same
-answer request. The internal model input now uses request-local `F1`/`S1` labels;
+The answer request includes exact text and positions for the passages read.
+The internal model input uses request-local `F1`/`S1` labels;
 full file/version/location identities and precise citation receipts stay on the
 server. Each file supplies `name`, `version`, `positionKind`, and one page table
 `[page,width,height,rotation]`. Ordered `segments` are

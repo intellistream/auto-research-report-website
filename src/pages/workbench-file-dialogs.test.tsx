@@ -122,3 +122,27 @@ it("pauses processing polls in a hidden tab and cancels the next read at unmount
   }
   expect(composerFiles.mock.calls[0][1]?.aborted).toBe(true);
 });
+
+it("keeps a batch across dialog close, allows individual cancellation and reconciles a lost receipt", async () => {
+  let release!: (value: unknown) => void;
+  const quota = { limits: { singleFileBytes: { txt: 30 } } };
+  const received = { fileId: "done" };
+  const api = { quota: vi.fn().mockResolvedValue(quota).mockReturnValueOnce(new Promise(resolve => { release = resolve; })),
+    upload: vi.fn().mockRejectedValueOnce(new Error("lost")).mockResolvedValue({file: received}),
+    receipt: vi.fn().mockResolvedValue(received) };
+  let open = true;
+  const { result } = renderHook(() => useScopedLocalFiles(api as unknown as WorkbenchLocalFilesApi, "p", null, "u", true, () => true, () => true));
+  let batch!: Promise<void>;
+  act(() => { batch = result.current.upload(["a","b","c"].map(x => new File([x], x + ".txt")), {studyId:"p"}, "b", () => open); });
+  expect(result.current.transfers.map(row => row.state)).toEqual(["checking","waiting","waiting"]);
+  open = false;
+  act(() => result.current.dismissTransfer(result.current.transfers[1].id));
+  await act(async () => { release(quota); await batch; });
+  expect(api.upload.mock.calls.map(([file]) => file.name)).toEqual(["a.txt","c.txt"]);
+  const failed = result.current.transfers[0];
+  await act(async () => { await Promise.all([result.current.retryTransfer(failed), result.current.retryTransfer(failed)]); });
+  expect(api.receipt).toHaveBeenCalledOnce();
+  expect(api.receipt.mock.calls[0][1]).toBe(failed.key);
+  expect(api.upload).toHaveBeenCalledTimes(2);
+  expect(result.current.transfers.map(row => row.state)).toEqual(["uploaded","uploaded"]);
+});

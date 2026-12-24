@@ -1446,6 +1446,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                 "answer_source_catalog",
                 "public_sources",
                 "preflight_assembly_ms",
+                "selected_context_overflow",
             ),
         )
 

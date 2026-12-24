@@ -451,6 +451,30 @@ def build_agent_runtime_router(
     async def start_conversation(request: Request, member=Depends(member_dependency)):
         return await submit_turn(None, request, member)
 
+    @router.get("/sessions/{session_id}/materials")
+    @router.patch("/sessions/{session_id}/materials")
+    async def materials(session_id: str, request: Request, member=Depends(member_dependency)):
+        from .context_work import context_work
+        from .session_materials import session_materials
+        from .sse import TurnRuntimeState
+
+        if request.query_params:
+            raise fail("invalid_request")
+        write = request.method == "PATCH"
+        owner, epoch, _ = await authenticate_async(request, member, write=write)
+        fields = {"add", "remove", "studyId"}
+        body = await strict_body(request, fields, fields) if write else None
+        detached = detached_request(request)
+        state = TurnRuntimeState("materials", owner, session_id, epoch)
+
+        def access(worker, snapshot):
+            authenticate(detached, member, write=write)
+            result = session_materials(worker, snapshot, body)
+            authenticate(detached, member, write=write)
+            return result
+
+        return JSONResponse(await context_work(service, state, access, content=False))
+
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member)
@@ -502,13 +526,38 @@ def build_agent_runtime_router(
         def reserve_local(worker, snapshot):
             if local or hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
+            from .answer_policy import ordinary_request
+
+            automatic = ordinary_request(body)
             normalized = dict(body)
+            if automatic and session_id is not None and "references" not in body:
+                from .session_materials import session_materials
+
+                # Freeze the conversation's pointers at admission. Never replay a
+                # retrieved hit, a failed attempt or an old assistant message.
+                saved = session_materials(worker, snapshot)["references"]
+                if saved:
+                    omitted = body.get("excludedFileIds", [])
+                    if type(omitted) is not list:
+                        raise fail("invalid_request")
+                    saved = [c for c in saved if not c.get("fileId") or c["fileId"] not in omitted]
+                    if any(c.get("unavailable") for c in saved):
+                        raise fail("version_conflict")
+                    normalized["references"] = saved
+                    normalized["selectionOrigin"] = "inherited"
             if "references" in normalized:
                 normalized["references"] = worker.references.resolve(
                     owner,
                     normalized["references"],
+                    current_files=automatic,
                     context=SkillContext(worker.skills, snapshot),
                 )
+                if (
+                    not local
+                    and check_budget is not None
+                    and any(c["kind"] == "local_file" for c in normalized["references"])
+                ):
+                    check_budget(body["message"])
             if "excludedFileIds" in normalized:
                 from ..local_files.retrieval import validate_exclusions
 

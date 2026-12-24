@@ -104,6 +104,16 @@ it("uses the capacity message for HTTP errors and restores original question and
   let state=running();state=agentWorkspaceReducer(state,{type:"SSE_EVENT",event:event("error",{code,message:"backend diagnostic",retryable:false,traceId:"trace"},1)});
   expect(state.composer.text).toBe("  The original question?\n");expect(state.composer.references).toEqual([{id:"local:a",kind:"local_file",label:"Paper",fileId:"a",parseVersion:"v1"}]);expect(state.activeTurn!.failure!.message).toBe(error.message);
 });
+it("respects a newer selection or an explicit removal on a delayed capacity error", () => {
+  const rejection = event("error", {code:"local_file_context_too_large", message:"too large", retryable:false, traceId:"trace"}, 1);
+  const next = {id:"local:b", kind:"local_file" as const, label:"Second paper", fileId:"b", parseVersion:"v1"};
+  const selected = agentWorkspaceReducer(running(), {type:"COMPOSER", patch:{references:[next]}});
+  expect(agentWorkspaceReducer(selected, {type:"SSE_EVENT", event:rejection}).composer.references).toEqual([next]);
+  const removed = agentWorkspaceReducer(selected, {type:"COMPOSER", patch:{references:[]}});
+  const restored = agentWorkspaceReducer(removed, {type:"SSE_EVENT", event:rejection});
+  expect(restored.composer.text).toBe("  The original question?\n");
+  expect(restored.composer.references).toEqual([]);
+});
 it("does not replace a newer draft or restore redacted question text on capacity errors", () => {
   const e=event("error",{code:"local_file_context_too_large",message:"too large",retryable:false,traceId:"trace"},1);let state=running();state=agentWorkspaceReducer(state,{type:"COMPOSER",patch:{text:"New draft"}});expect(agentWorkspaceReducer(state,{type:"SSE_EVENT",event:e}).composer.text).toBe("New draft");
   state=running();state={...state,sessionDetail:{...state.sessionDetail!,messages:state.sessionDetail!.messages.map(m=>({...m,sourceRedacted:true}))}};expect(agentWorkspaceReducer(state,{type:"SSE_EVENT",event:e}).composer.text).toBe("");
