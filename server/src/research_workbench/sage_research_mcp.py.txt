@@ -7,7 +7,9 @@
 import asyncio
 import hashlib
 import importlib.util
+import json
 import os
+import re
 import stat
 from functools import lru_cache
 from pathlib import Path
@@ -87,6 +89,156 @@ async def invoke(method, *args, **kwargs):
         raise ToolError("服务或本地文件不可用，请检查连接与文件权限。") from None
 
 
+# Only examine the local file the pinned transport has just downloaded. This
+# projects a few v1 declarations, it does not independently verify any claim.
+_MAX_BYTES = 16 * 1024 * 1024
+_MAX_CARDS = 256
+_EXPECTED_POLICY = {
+    "suggestionsOnly": True,
+    "executesCommands": False,
+    "publishesConclusions": False,
+    "requiresHumanReview": True,
+}
+_REVIEW_ONLY = {
+    "humanReviewRequired": True,
+    "executionAuthorized": False,
+    "publishAuthorized": False,
+}
+
+
+def quality_status(value):
+    value = value.get("status") if isinstance(value, dict) else None
+    return value if value in ("limited", "sufficient", "insufficient", "unavailable") else "unknown"
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+def _non_finite(_):
+    raise ValueError
+
+
+def _unavailable(status):
+    return {**_REVIEW_ONLY, "status": status, "nextReview": "inspect_download"}
+
+
+def _summarize(document, job_id):
+    if not isinstance(document, dict):
+        raise ValueError
+    version = document.get("schemaVersion")
+    if (
+        type(version) is not int
+        or version != 1
+        or document.get("exporterVersion") != "hypotheses-v1"
+    ):
+        return _unavailable("unsupported_version")
+    policy = document["policy"]
+    if (
+        not isinstance(policy, dict)
+        or policy.keys() != _EXPECTED_POLICY.keys()
+        or any(policy[k] is not v for k, v in _EXPECTED_POLICY.items())
+        or document["report"]["jobId"] != job_id
+        or not re.fullmatch(r"[a-f0-9]{64}", document["report"]["reportDigest"])
+        or not all(isinstance(document[k], list) for k in ("sources", "citations", "hypotheses"))
+    ):
+        raise ValueError
+    cards = document["hypotheses"]
+    if len(cards) > _MAX_CARDS:
+        return _unavailable("too_large")
+    snapshot = document["reviewSnapshot"]
+    if not isinstance(snapshot, dict):
+        raise ValueError
+    seen = set()
+    ready = missing_numeric = missing_rule = unchecked = missing_conditions = 0
+    for card in cards:
+        key = card["hypothesisId"]
+        gaps = card["needsCompletion"]
+        claims = card["sourceConclusions"]
+        conditions = card["missingConditions"]
+        if (
+            not re.fullmatch(r"hyp-[0-9a-f]{64}", key)
+            or key in seen
+            or card["status"] not in ("ready_for_manual_review", "needs_completion")
+            or not all(isinstance(x, list) for x in (gaps, claims, conditions))
+            or not all(isinstance(x, str) and x.strip() for x in gaps + conditions)
+            or (card["status"] == "needs_completion") != bool(gaps)
+            or not set(conditions) <= set(gaps)
+        ):
+            raise ValueError
+        seen.add(key)
+        pending = 0
+        for claim in claims:
+            if claim["status"] in ("needs_review", "rejected", "withdrawn"):
+                pending += 1
+            elif claim["status"] not in ("source_reported", "reviewed_source_report"):
+                raise ValueError
+        groups = card["evidenceGroups"]
+        if not isinstance(groups, list):
+            raise ValueError
+        if not gaps and (
+            pending
+            or not claims
+            or not any(
+                measurement["effectType"] in ("ratio", "absolute", "difference")
+                and isinstance(measurement["valueText"], str)
+                and re.search(r"\d", measurement["valueText"])
+                for group in groups
+                for measurement in group["reportedMeasurements"]
+            )
+        ):
+            raise ValueError
+        ready += not gaps
+        unchecked += pending
+        missing_conditions += bool(conditions)
+        missing_numeric += "reported_measurement" in gaps
+        missing_rule += "falsification_threshold" in gaps
+    if not cards:
+        next_review = "inspect_report_coverage"
+    elif ready:
+        next_review = "manual_review"
+    else:
+        next_review = "inspect_evidence_and_local_conditions"
+    return {
+        **_REVIEW_ONLY,
+        "status": "available" if cards else "empty",
+        "quality": quality_status(snapshot.get("quality")),
+        "hypotheses": len(cards),
+        "readyForManualReview": ready,
+        "needsCompletion": len(cards) - ready,
+        "sourceClaimsToCheck": unchecked,
+        "missingSourceConditions": missing_conditions,
+        "missingNumericEvidence": missing_numeric,
+        "missingFalsificationThreshold": missing_rule,
+        "nextReview": next_review,
+    }
+
+
+def review_summary(path, job_id):
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return _unavailable("invalid")
+        if before.st_size > _MAX_BYTES:
+            return _unavailable("too_large")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+            if not os.path.samestat(before, os.fstat(stream.fileno())):
+                return _unavailable("invalid")
+            raw = stream.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            return _unavailable("too_large")
+        document = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_non_finite
+        )
+        return _summarize(document, job_id)
+    except (KeyError, TypeError, ValueError, OSError, RecursionError, OverflowError):
+        return _unavailable("invalid")
+
+
 def receipt(job):
     result = {
         key: job[key]
@@ -94,14 +246,17 @@ def receipt(job):
         if key in job
     }
     if isinstance(job.get("quality"), dict):
-        result["quality"] = job["quality"].get("status")
+        result["quality"] = quality_status(job["quality"])
     return result
 
 
 @server.tool(
     title="提交深度调研",
     annotations=ToolAnnotations(
-        readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
     ),
 )
 async def sage_submit_research(
@@ -135,12 +290,15 @@ async def download(job_id, method, suffix):
         if path.is_symlink():
             raise ToolError("请移除同名符号链接后再下载。")
         await invoke(method, job_id, path)
-        return {
+        result = {
             "id": job_id,
             "artifact": str(path),
             "bytes": path.stat().st_size,
             "requiresReview": True,
         }
+        if method == "download_hypotheses":
+            result["reviewSummary"] = review_summary(path, job_id)
+        return result
     except OSError:
         raise ToolError("无法保存调研文件，请检查本地目录权限。") from None
 
@@ -159,7 +317,7 @@ async def sage_download_markdown(job_id: JobId) -> dict[str, Any]:
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
 )
 async def sage_download_hypotheses(job_id: JobId) -> dict[str, Any]:
-    """在本机 ~/.sage-research 保存待核对的假设 JSON。只读建议，不执行实验。"""
+    """在本机 ~/.sage-research 保存假设 JSON，返回 reviewSummary 统计待补证据和人工复核条数。下载不授权实验或发布。"""
     return await download(job_id, "download_hypotheses", ".hypotheses.json")
 
 

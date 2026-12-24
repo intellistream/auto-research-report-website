@@ -9,7 +9,7 @@ const tools = [
   ["sage_submit_research", "提交问题", "query 为 2–120 字，days 为 7–365 天，默认 30 天。请把 idempotency_key 换成 1–128 个可打印的 ASCII 字符（不含空格）。同一任务重试时保持不变。"],
   ["sage_get_status", "查看进度", "job_id 取提交返回的 id。queued 或 running 时稍后再查，complete 时可以下载。failed 表示失败，请先核对原因。"],
   ["sage_download_markdown", "下载报告", "传入已完成任务的 job_id，保存带引用的 Markdown 报告。核对报告里的证据覆盖范围与限制。"],
-  ["sage_download_hypotheses", "下载实验假设", "使用同一个 job_id 保存假设 JSON。假设可能为空，复测前请检查缺失条件。"],
+  ["sage_download_hypotheses", "下载实验假设", "用同一个 job_id 下载假设。回执列出可人工复核的条数和待补证据。"],
 ] as const;
 
 // The example is inert. No submission, credential or research status travels through the public reader.
