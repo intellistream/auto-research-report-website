@@ -1,5 +1,9 @@
 // Public, read-only tool preview. Never interpret retrieved strings as markup.
 "use strict";
+try {
+  const theme = localStorage.getItem("sage-research-theme");
+  if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+} catch { /* Use the system preference when storage is unavailable. */ }
 const form = document.querySelector("form");
 const input = document.querySelector("#keywords");
 const scope = document.querySelector("#scope");
@@ -96,4 +100,52 @@ async function search() {
 form.addEventListener("submit", event => { event.preventDefault(); search(); });
 scope.addEventListener("change", search);
 setExample({keywords: "prefill", scope: "all", limit: 3});
-search();
+
+const lookupPane = document.querySelector("#lookup");
+const mcpPane = document.querySelector("#mcp");
+const sections = document.querySelectorAll(".sections a");
+function selectSection() {
+  const isMcp = location.hash === "#mcp" || location.hash === "#mcp-reference";
+  document.title = isMcp ? "MCP 接入 · 日报档案" : "公开日报检索 · SAGE Workbench";
+  lookupPane.hidden = isMcp;
+  mcpPane.hidden = !isMcp;
+  for (const link of sections) {
+    if (link.hash === (isMcp ? "#mcp" : "#lookup")) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  }
+  if (location.hash === "#mcp-reference") {
+    const reference = document.querySelector("#mcp-reference");
+    reference.open = true;
+    reference.scrollIntoView({block: "start"});
+  } else {
+    window.scrollTo(0, 0);
+  }
+  if (!isMcp && !pending) search();
+}
+window.addEventListener("hashchange", selectSection);
+selectSection();
+
+for (const button of document.querySelectorAll("[data-copy]")) {
+  const label = button.textContent;
+  const source = document.getElementById(button.dataset.copy);
+  let timer;
+  button.setAttribute("aria-live", "polite");
+  button.addEventListener("click", async () => {
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(source.textContent);
+      button.textContent = "已复制";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = "请手动复制";
+    }
+    timer = setTimeout(() => { button.textContent = label; }, 2200);
+  });
+}

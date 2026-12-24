@@ -218,6 +218,7 @@ class LookupIndex:
 def add_lookup(router, publication, response):
     page = (_ASSETS / "reader_lookup.html").read_bytes()
     script = (_ASSETS / "reader_lookup.js").read_bytes()
+    adapter = (_ASSETS / "sage_lookup_mcp.py.txt").read_bytes()
 
     @router.get("/lookup")
     def form():
@@ -226,6 +227,15 @@ def add_lookup(router, publication, response):
     @router.get("/lookup.js")
     def javascript():
         return Response(script, media_type="text/javascript")
+
+    @router.get("/lookup/stdio")
+    def stdio_adapter():
+        # Fixed public example. The website never executes downloaded client code.
+        return Response(
+            adapter,
+            media_type="text/plain",
+            headers={"Content-Disposition": 'attachment; filename="sage_lookup_mcp.py"'},
+        )
 
     @router.get("/lookup/schema")
     def schema():

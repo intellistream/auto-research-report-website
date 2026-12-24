@@ -6,7 +6,7 @@ import { normalizeTerms } from "../navigation-terms";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import { warmLinkedReport } from "../pages/report-intent";
 import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
-import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, CodeXml, Download, Layers, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { loadFlowIndex } from "../pages/report-index";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -168,6 +168,14 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
               <SlidersHorizontal size={17} /><span>筛选</span>{filters.length || null}
             </button>
           </div>
+          {import.meta.env.VITE_WORKBENCH_MODE === "enabled" && (
+            <div className="archive-integrations">
+              <a href="/api/reader/lookup#mcp" aria-describedby="archive-mcp-description">
+                <CodeXml size={16} aria-hidden /> MCP 接入 <ArrowRight size={14} aria-hidden />
+              </a>
+              <span id="archive-mcp-description">让 AI 助手检索日报中的 PR 和论文</span>
+            </div>
+          )}
           <ActiveFilters items={filters} remove={key => updateParam(key, "")} reset={() => setParams({})} />
           {flowResult?.error && <Recovery compact message="工程索引暂不可用" detail={flowResult.error} onRetry={() => retry(attempt + 1)} />}
           {isEntryFiltering && waiting ? <div className="archive-pending" role="status" aria-label="检索日报" /> :

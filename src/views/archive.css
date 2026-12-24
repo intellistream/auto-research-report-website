@@ -15,6 +15,17 @@
 .archive-tools, .archive-tallies, .archive-month h2,
 .archive-calendar header, .archive-sheet header { display: flex; align-items: center; gap: 12px; }
 .archive-tools > .search-field { flex: 1; }
+.archive-integrations {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px;
+  margin-top: 4px; font-size: .8125rem; color: var(--ink-secondary);
+}
+.archive-integrations a {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+  font-weight: 600; color: var(--brand-primary); border-radius: 4px;
+}
+.archive-integrations a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.archive-integrations a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.archive-integrations ~ .archive-month:first-of-type h2 { margin-top: 10px; }
 .archive-month > ul > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .archive-v3 .archive-preview { min-width: 44px; min-height: 44px; color: var(--brand-primary); font-size: .875rem; }
 .archive-month .archive-hits { grid-column: 1 / -1; }

@@ -2,6 +2,14 @@
 
 打开 [公开日报检索](https://workbench.sage.org.ai/api/reader/lookup) 可以直接试用。Agent 在同一地址提交一次 JSON 请求，由服务端固定当前已发布快照。无需先拉取版本、登录工作台或创建调研任务。
 
+## MCP 接入
+
+在主站 [日报档案](https://workbench.sage.org.ai/reports) 的搜索框下选择 [MCP 接入](https://workbench.sage.org.ai/api/reader/lookup#mcp)。下载 [本地脚本](https://workbench.sage.org.ai/api/reader/lookup/stdio)，按页面说明配置支持 stdio 的 MCP 客户端，并将示例路径替换为实际的绝对路径。已有 MCP 配置时只添加 `sage-daily` 条目。静态档案镜像不提供这个本地接口。
+
+客户端用 `uv run --no-project --script /absolute/path/sage_lookup_mcp.py` 启动脚本。首次启动需下载依赖。脚本仅注册只读工具 `sage_lookup`，每次调用通过 HTTPS 读取当前已发布的日报索引，不需要 API 密钥。网页地址不能直接用作远程 MCP 服务地址。未命中不会启动后台调研。
+
+## HTTP 调用
+
 ```sh
 curl -fsS 'https://workbench.sage.org.ai/api/reader/lookup' \
   -H 'Origin: https://workbench.sage.org.ai' \

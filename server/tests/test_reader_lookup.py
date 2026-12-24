@@ -1,6 +1,10 @@
 """Only the current public daily projection is a source for the one-call reader."""
 
+import ast
+import json
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -140,7 +144,7 @@ def test_one_call_same_origin_no_state_and_atomically_changed_snapshot():
             ).status_code
             == 403
         )
-        for sub in ("", ".js", "/schema"):
+        for sub in ("", ".js", "/schema", "/stdio"):
             doc = client.get(PATH + sub)
             assert doc.status_code == 200
             assert "no-store" in doc.headers["cache-control"]
@@ -164,3 +168,44 @@ def test_one_call_same_origin_no_state_and_atomically_changed_snapshot():
         assert b"<script>" not in second.content
         view.lookup = None
         assert client.post(PATH, json=args).status_code == 503
+
+
+def test_mcp_setup_uses_the_download_and_an_executable_public_example():
+    view = SimpleNamespace(lookup=edition())
+    app = _BoundaryFastAPI(
+        boundary_config=SimpleNamespace(origin=ORIGIN, host="workbench.example"),
+        static_token=StaticCacheToken(),
+    )
+    app.include_router(reader_router(lambda: view, negotiate_encoding))
+    with TestClient(app, base_url=ORIGIN) as client:
+        page = client.get(PATH).text
+        assert 'href="#mcp"' in page and f'href="{PATH}/stdio"' in page
+        download = client.get(PATH + "/stdio")
+        assert download.headers["content-type"].startswith("text/plain")
+        assert (
+            download.headers["content-disposition"] == 'attachment; filename="sage_lookup_mcp.py"'
+        )
+        source = Path(__file__).parents[1] / "src/research_workbench/sage_lookup_mcp.py.txt"
+        assert download.content == source.read_bytes()
+        tools = [
+            node.name
+            for node in ast.walk(ast.parse(download.text))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and any(
+                isinstance(d, ast.Call)
+                and isinstance(d.func, ast.Attribute)
+                and d.func.attr == "tool"
+                for d in node.decorator_list
+            )
+        ]
+
+        def snippet(name):
+            return json.loads(re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.S)[1])
+
+        config = snippet("mcp-config")["mcpServers"]["sage-daily"]
+        assert config["command"] == "uv" and config["args"][-1].endswith("/sage_lookup_mcp.py")
+        example = snippet("mcp-call")
+        assert tools == [example["name"]] == [client.get(PATH + "/schema").json()["name"]]
+        response = client.post(PATH, headers={"Origin": ORIGIN}, json=example["arguments"])
+        assert response.status_code == 200 and response.json()["scope"] == "public_daily"
+        assert client.get(PATH + "/stdio/unknown").status_code == 404
