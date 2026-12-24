@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import pytest
+import test_agent_memory_extraction as extraction_tests
 import test_agent_runtime_and_sse as runtime_tests
 from test_agent_memory_extraction import Extractor, run_turn
 from test_agent_memory_extraction_security import claim_context
@@ -14,6 +15,7 @@ from research_workbench.agent_runtime.memory_policy import (
 )
 
 env = runtime_tests.env
+ordered_memory_io = extraction_tests.ordered_memory_io
 OWNER = runtime_tests.OWNER
 
 
@@ -328,7 +330,7 @@ def test_entire_source_context_is_required(env, location, context):
     assert not build_verified_claim_units(runtime, state, fact, evidence, {source + ":leaf"})
 
 
-def test_context_change_between_selection_and_commit_cannot_persist(env):
+def test_context_change_between_selection_and_commit_cannot_persist(env, ordered_memory_io):
     from test_agent_memory_extraction import main_answer
 
     from research_workbench.retrieval.tree_builder import build_search_text
@@ -348,11 +350,12 @@ def test_context_change_between_selection_and_commit_cannot_persist(env):
 
     class ChangedContext(Extractor):
         async def stream(self, *args, **kwargs):
-            with env.kb.transaction(OWNER) as db:
-                db.execute(
-                    "UPDATE kb_nodes SET title='This result is false' WHERE node_id=?",
-                    (source + ":leaf",),
-                )
+            async with ordered_memory_io:
+                with env.kb.transaction(OWNER) as db:
+                    db.execute(
+                        "UPDATE kb_nodes SET title='This result is false' WHERE node_id=?",
+                        (source + ":leaf",),
+                    )
             async for chunk in super().stream(*args, **kwargs):
                 yield chunk
 
