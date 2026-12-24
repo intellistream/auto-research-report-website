@@ -1,6 +1,7 @@
 // The offline renderer owns the research records, exports and commands. Only
 // edit its display labels, never the underlying catalog or arbitrary user text.
 const labels = new Map([
+  ["只跑一次可保留“不启用 MOD”。做对照时请事先启动各组服务。", "单次实验可不启用 MOD。做开关对照时，默认由脚本在同一台服务器上依次运行。"],
   // Directory introductions repeat the adjacent controls.
   ["从熟悉的技术领域进入，查看每个方向的工作原理、关键因素和适用负载。", ""],
   ["从负载特征或数据集找配置，查看推荐 MOD、对照方法与服务器命令。", ""],

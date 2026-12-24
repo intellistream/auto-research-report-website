@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 RESEARCH = "https://github.com/intellistream/llm-workload-mod-evidence.git"
-PIN = "e92c0574cfeb36d444a9c359e9b3a6efcb8ba683"
+PIN = "4f3dbe5071343338e1b1307dbf7719d6ce5c9c51"
 
 
 def prepare(output, commit):
