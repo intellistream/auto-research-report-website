@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-22",
-        "days": 62,
-        "prs": 1664,
-        "distinctPrs": 1627,
-        "calendarDays": 62,
+        "lastDay": "2026-12-23",
+        "days": 63,
+        "prs": 1695,
+        "distinctPrs": 1658,
+        "calendarDays": 63,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-22",
+        "dailyThrough": "2026-12-23",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,96 @@
     {
       "counts": {
         "byLabel": {
-          "verification": 50,
-          "methods": 103,
+          "verification": 52,
+          "methods": 106,
           "runtime": 39
         },
         "byRepository": {
-          "vllm": 118,
-          "vllm-ascend": 74
+          "vllm": 121,
+          "vllm-ascend": 76
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 192
+        "total": 197
       },
       "coverage": {
-        "days": 62,
+        "days": 63,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-22",
-        "prs": 1664
+        "lastDay": "2026-12-23",
+        "prs": 1695
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-23",
+          "label": "verification",
+          "method": "rule",
+          "number": "V14",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "在两种上下文长度下，用承载目标词元所需的最少请求数采样；将前向耗时拆成词元计算与历史缓存读取两部分，使同批请求已需读取的缓存成本不再随草稿预算重复增长。",
+          "title": "分开计算验证开销，减少对划算草稿词元的误裁",
+          "url": "https://github.com/vllm-project/vllm/pull/74608",
+          "version": "745fdaaf5a0235d8f9465ea210412267d1aa74465d01694416d718eebdae3fd4",
+          "workId": "github:vllm-project/vllm#74608"
+        },
+        {
+          "day": "2026-12-23",
+          "label": "methods",
+          "method": "rule",
+          "number": "V15",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "仅允许草稿模型的量化输出头按自身量化方法计算，再转换为目标头所需类型；目标模型的 FP32 验证头保持原来的精度要求。",
+          "title": "在保留目标输出头精度时量化草稿输出头",
+          "url": "https://github.com/vllm-project/vllm/pull/75378",
+          "version": "745fdaaf5a0235d8f9465ea210412267d1aa74465d01694416d718eebdae3fd4",
+          "workId": "github:vllm-project/vllm#75378"
+        },
+        {
+          "day": "2026-12-23",
+          "label": "verification",
+          "method": "rule",
+          "number": "V16",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "将自适应验证的小词元捕获网格补齐至 8，保留更大图尺寸和原有密集头模式，减少为了复用计算图而执行的无效词元。",
+          "title": "补齐小批量验证图，减少无效填充计算",
+          "url": "https://github.com/vllm-project/vllm/pull/76856",
+          "version": "745fdaaf5a0235d8f9465ea210412267d1aa74465d01694416d718eebdae3fd4",
+          "workId": "github:vllm-project/vllm#76856"
+        },
+        {
+          "day": "2026-12-23",
+          "label": "methods",
+          "method": "rule",
+          "number": "A11",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "让草稿注意力直接按目标页表定位历史行，并按实际行跨度读取压缩载荷；局部因果前缀与目标历史共用一次注意力归一化，删除中间压实与暂存步骤。",
+          "title": "草稿注意力直接读取目标缓存，减少中间搬运",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/26563",
+          "version": "745fdaaf5a0235d8f9465ea210412267d1aa74465d01694416d718eebdae3fd4",
+          "workId": "github:vllm-project/vllm-ascend#26563"
+        },
+        {
+          "day": "2026-12-23",
+          "label": "methods",
+          "method": "rule",
+          "number": "A12",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "用 Triton 内核按请求和 1,024 通道分块，组内广播卷积系数，在请求内复用两组权重与前一行激活。两抽头、BF16/FP16、隐藏维度为 1,024 的倍数且组大小整除 1,024 时启用，其余合法形状走原实现。",
+          "title": "按请求复用卷积数据，加速 DFlash2 草稿计算",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/26978",
+          "version": "745fdaaf5a0235d8f9465ea210412267d1aa74465d01694416d718eebdae3fd4",
+          "workId": "github:vllm-project/vllm-ascend#26978"
+        },
         {
           "day": "2026-12-22",
           "label": "verification",
