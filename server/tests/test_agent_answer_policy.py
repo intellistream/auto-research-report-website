@@ -650,10 +650,11 @@ def test_malformed_or_failed_answer(offline, case):
     ), site.response.text
     assert site.order == ["classify", "expand", "answer"]
     if case in {"plain", "truncated"}:
-        assert site.body == site.result
+        assert site.body == site.result + "\n\n" + policy.evidence_gap({}, has_sources=True)
+        assert site.body.count("尚无法核实") == 1
     else:
-        assert "LEAK" not in site.response.text
-    assert guide.NOTICE not in site.body and "尚无法核实" not in site.body
+        assert "LEAK" not in site.response.text and "尚无法核实" not in site.body
+    assert guide.NOTICE not in site.body
 
 
 @pytest.mark.parametrize(

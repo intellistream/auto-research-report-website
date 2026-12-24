@@ -35,7 +35,7 @@ class MarkdownDecoder:
                 citations.append(dict(self.catalog[identity], citationSourceId=identity))
         return dict(text=text, paragraphIndex=0, citations=citations, answerFormat=ANSWER_FORMAT)
 
-    def feed(self, text, *, final=False):
+    def feed(self, text, *, final=False, draft=False):
         from .answer_markdown_syntax import markdown_blocks
 
         self.raw += text
@@ -60,6 +60,7 @@ class MarkdownDecoder:
             self.cursor = len(self.raw)
         if (
             final
+            and not draft
             and self.raw.strip()
             and self.require_sources
             and not self.bound

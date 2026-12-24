@@ -12,6 +12,7 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_runtime.answer_markdown import NO_SOURCE_NOTICE
 from research_workbench.agent_runtime.answer_paragraphs import ParagraphDecoder
 
 env, files, no_network, pdf_samples = h.env, h.files, h.no_network, h.pdf_samples
@@ -265,8 +266,11 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         paragraphs = messages[0]["paragraphs"]
         assert len(messages[0]["citations"]) == 2
         assert messages[0]["answerFormat"] == "markdown-citations-v1"
-        assert "未核验的数字" in messages[0]["body"]
-        assert "{{cite:invented}}" in messages[0]["body"]
+        assert "未核验的数字" not in messages[0]["body"] + events.text
+        assert "{{cite:invented}}" not in messages[0]["body"] + events.text
+        assert messages[0]["body"].count("尚无法核实") == 1
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+        assert "未核验的数字" not in replay.text and "{{cite:invented}}" not in replay.text
         assert messages[0]["body"] == "\n\n".join(p["text"] for p in paragraphs)
         supplied = json.loads(sent[0]["messages"][-1]["content"])
         repeated = supplied["evidence"]["selectedFiles"][0]["segments"][-1][0]
@@ -490,8 +494,8 @@ def test_unselected_file_keeps_original_public_routing_and_never_becomes_full_co
         system, user = sent[1]["messages"]
         assert guide.HYBRID in system["content"] and guide.COLLABORATION not in system["content"]
         assert json.loads(user["content"])["sourceCatalog"] == []
-        assert not messages[0]["citations"] and messages[0]["body"] == "Public only."
-        assert messages[0]["body"] == "Public only."
+        assert not messages[0]["citations"]
+        assert messages[0]["body"] == "Public only.\n\n" + NO_SOURCE_NOTICE
     finally:
         files[0].portal.call(client.aclose)
 

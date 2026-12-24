@@ -332,3 +332,15 @@ def test_commonmark_line_offsets_preserve_original_whitespace(newline):
     body = "".join(x["text"] for x in chunks)
     assert "First {{cite:S1}}" + newline * 2 in body
     assert "Last {{cite:S1}}" in body and "UNSUPPORTED" not in body
+
+
+def test_failed_draft_does_not_receive_a_completed_answer_missing_source_notice():
+    decoder = MarkdownDecoder({}, require_sources=True, missing_notice=NO_SOURCE_NOTICE)
+    chunks = decoder.feed("Interrupted partial") + decoder.feed("", final=True, draft=True)
+    assert "".join(x["text"] for x in chunks) == "Interrupted partial"
+
+    decoder = MarkdownDecoder({}, require_sources=True, missing_notice=NO_SOURCE_NOTICE)
+    chunks = decoder.feed("UNSUPPORTED [S999]") + decoder.feed("", final=True, draft=True)
+    body = "".join(x["text"] for x in chunks)
+    assert "UNSUPPORTED" not in body and "[S999]" not in body
+    assert body.count("尚无法核实") == 1 and NO_SOURCE_NOTICE not in body

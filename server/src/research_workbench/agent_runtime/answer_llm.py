@@ -1347,7 +1347,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     # Preserve the checked final draft block, while retaining
                     # the existing failed/truncated (never completed) outcome.
                     if isinstance(decoder, MarkdownDecoder):
-                        for value in decoder.feed("", final=True):
+                        for value in decoder.feed("", final=True, draft=True):
                             visible.append(value.get("text", ""))
                             yield value
                     raise fail("answer_invalid_response")
@@ -1389,7 +1389,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                 # Commit the known fee receipt (or retain sent_unknown) before
                 # any further draft yield, then recheck current authorization.
                 await verify_live_sources(service, state)
-                for value in decoder.feed("", final=True):
+                for value in decoder.feed("", final=True, draft=True):
                     visible.append(value.get("text", ""))
                     yield value
             if allow_fallback and not policy and not _planning and exc.retryable and not emitted:
