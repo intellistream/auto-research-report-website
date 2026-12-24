@@ -995,8 +995,9 @@ class CancellableSSEResponse(Response):
                         return
                 except AgentRuntimeError as exc:
                     abort.set()
+                    state.revoked_event.set()
+                    state.connected.set()
                     if exc.code in {"unauthenticated", "authz_stale", "forbidden"}:
-                        state.revoked_event.set()
                         await service.cancel_turn(state.turn_id)
                     return
                 except Exception:
@@ -1135,6 +1136,8 @@ class CancellableSSEResponse(Response):
                 pending_frame = None
         except AgentRuntimeError:
             abort.set()
+            state.revoked_event.set()
+            state.connected.set()
         finally:
             for task in [*watchers, aborted, producer]:
                 if task is not None and not task.done():
@@ -1710,6 +1713,11 @@ class StreamCoordinator:
                     await asyncio.gather(*waits, return_exceptions=True)
                 state.changed.clear()
         except AgentRuntimeError as exc:
+            # A rejected source/auth check permanently retires this turn's
+            # delivery. Wake the producer so it cannot mistake revocation for
+            # an ordinary disconnect with a reconnect grace period.
+            state.revoked_event.set()
+            state.connected.set()
             if exc.code in {"unauthenticated", "authz_stale", "forbidden"}:
                 await service.cancel_turn(state.turn_id)
             # Revocation never gets an explanatory content frame.

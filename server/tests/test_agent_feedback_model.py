@@ -3,6 +3,7 @@
 # ruff: noqa: F811 -- shared application fixtures
 import asyncio
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -16,12 +17,25 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_runtime.sse import EventJournal
 
 
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
 @pytest.mark.parametrize("withdraw_on_send", [False, True])
 @pytest.mark.parametrize("tool", ["feedback_lookup", "auto_retrieval"])
-def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withdraw_on_send, tool):
+def test_feedback_uses_answer_adapter_and_rechecks_sources(
+    feedback_world, withdraw_on_send, tool, mode, monkeypatch
+):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
     world, create = feedback_world
+    disconnected = asyncio.Event()
+    original_disconnect = world.runtime.streams._disconnect
+
+    async def observe_disconnect(state, connection_id, fence):
+        await original_disconnect(state, connection_id, fence)
+        disconnected.set()
+
+    monkeypatch.setattr(world.runtime.streams, "_disconnect", observe_disconnect)
     fid = create("OWNER_FEEDBACK_EVIDENCE")
     create("FOREIGN_FEEDBACK_MUST_NOT_SEND", owner=matrix.OTHER)
     world.runtime.feedback_store.assess(
@@ -39,7 +53,7 @@ def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withd
         )
     requests = []
 
-    def provider(request):
+    async def provider(request):
         requests.append(request)
         payload = json.loads(request.content)
         assert payload["model"] == "deepseek-v4.1-flash"
@@ -71,6 +85,9 @@ def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withd
         assert item["historicalCorrection"] is None and item["generationChange"] is None
         if withdraw_on_send:
             world.runtime.feedback_store.change(matrix.OWNER, fid, 1, "withdraw")
+            # Let source revocation close and release the real SSE lease before
+            # generation observes the revoked source. No timing-dependent sleep.
+            await asyncio.wait_for(disconnected.wait(), 5)
         chunks = [
             {"choices": [{"delta": {"content": "SYNTHETIC_MODEL_FEEDBACK_ANSWER"}}]},
             {"choices": [{"delta": {}, "finish_reason": "stop"}]},
@@ -118,6 +135,30 @@ def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withd
                 "SELECT state FROM agent_turns WHERE turn_id=?", (turn["turnId"],)
             )[0]["state"]
             assert state == "failed"
+            assert "费用待核对" not in response.text
+            calls = world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
+            assert len(calls) == 1 and calls[0]["state"] == "sent_unknown"
+            status_url = f"/api/agent/turns/{turn['turnId']}"
+            status = world.request("GET", status_url)
+            assert status.status_code == 200
+            assert status.json()["state"] == "failed"
+            assert status.json()["settlementState"] == "pending"
+            replay = world.request("GET", turn["eventsUrl"])
+            assert replay.status_code == 409
+            assert "SYNTHETIC_MODEL_FEEDBACK_ANSWER" not in replay.text
+            # An authoritative late receipt remains idempotent after revocation.
+            for _ in range(2):
+                settled = world.ledger.reconcile_call_usage(
+                    calls[0]["call_id"],
+                    input_tokens=10,
+                    output_tokens=2,
+                    cached_tokens=3,
+                    cost_nusd=12000,
+                )
+                assert settled["settlement_state"] == "settled"
+            assert world.ledger.turn(turn["turnId"])["actual_cost_nusd"] == 12000
+            assert world.request("GET", status_url).json()["settlementState"] == "settled"
+            assert len(requests) == 1
         else:
             events = matrix.frames(response.content)
             assert events[-1]["payload"]["status"] == "completed"
@@ -126,5 +167,52 @@ def test_feedback_uses_answer_adapter_and_rechecks_sources(feedback_world, withd
             assert len(usage) == 1 and usage[0]["costNusd"] == 12000
             assert usage[0]["state"] == "settled"
             assert "未调用回答模型" not in response.text
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_failure_notice_write_error_does_not_block_settlement(feedback_world, monkeypatch, mode):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    world, create = feedback_world
+    create("OWNER_FEEDBACK_EVIDENCE")
+    requests, failed_notices = [], []
+    original_append = EventJournal._append_event
+
+    def fail_notice(self, db, owner, turn_id, event_type, payload, **kwargs):
+        result = original_append(self, db, owner, turn_id, event_type, payload, **kwargs)
+        if event_type == "message.delta" and "费用待核对" in payload.get("text", ""):
+            failed_notices.append(turn_id)
+            # Fail after the optional INSERT. Its own transaction must roll back
+            # without rolling back the subsequent required failure/ledger writes.
+            raise sqlite3.OperationalError("synthetic optional notice failure")
+        return result
+
+    monkeypatch.setattr(EventJournal, "_append_event", fail_notice)
+
+    def provider(request):
+        requests.append(request)
+        raise httpx.ReadTimeout("synthetic sent request without a usage receipt")
+
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="synthetic-feedback-test-key"),
+        transport=httpx.MockTransport(provider),
+    )
+    world.runtime.answer_generator = build_answer_generator(client, allow_fallback=False)
+    try:
+        turn = world.reserve(
+            "这条反馈是否已发布", tool="auto_retrieval", arguments={"query": "查询我的笔记和反馈"}
+        )
+        response = world.request("GET", turn["eventsUrl"])
+        assert len(requests) == 1 and failed_notices == [turn["turnId"]]
+        assert "费用待核对" not in response.text
+        events = matrix.frames(response.content)
+        assert events[-1]["payload"] == dict(status="failed", settlementState="pending")
+        assert response.text.count("event: turn.completed\n") == 1
+        status = world.request("GET", f"/api/agent/turns/{turn['turnId']}")
+        assert status.status_code == 200 and status.json()["state"] == "failed"
+        assert status.json()["settlementState"] == "pending"
+        calls = world.rows("SELECT state FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
+        assert [call["state"] for call in calls] == ["sent_unknown"]
     finally:
         world.client.portal.call(client.aclose)

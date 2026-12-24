@@ -16,13 +16,16 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
 
+from ..agent_storage.optional_work import bounded_work
 from ..blocking import drain_thread
+from .context_work import context_work
 from .ledger import AgentLedgerManager
 from .retrieval_round import current_read, planning, retrieve
 from .skill_contract import (
@@ -109,6 +112,7 @@ def _unresolved(service, turn_id, except_call=None, *, sent_only=False):
 
 
 async def notify_unified_failure(state, service):
+    """A best-effort notice never delays the mandatory terminal/ledger writes."""
     loop = _active.get()
     unified = loop is not None and loop.state is state
     if unified:
@@ -116,26 +120,55 @@ async def notify_unified_failure(state, service):
             return
     elif not (getattr(state, "ordinary_answer", False) or hasattr(state, "retrieval_excluded")):
         return
+    if (
+        state.revoked_event.is_set()
+        or state.terminal
+        or state.cancelled
+        or not state.allow_new_side_effects
+        or not state.connected.is_set()
+    ):
+        return
     try:
-        # A prepared but provably unsent request blocks admission until cleanup.
-        # It does not by itself warrant a user-facing charge notice.
-        if not await SkillContext(service.skills, state).run_sync(
-            lambda ctx: _unresolved(ctx.runtime.service, ctx.turn_id, sent_only=True), content=False
-        ):
-            return
-        if unified:
-            loop.unknown = loop.notified = True
-            loop.reason = "usage_unknown"
-        for payload in split_message_delta_chunks(
-            UNKNOWN_MESSAGE,
-            turn_id=state.turn_id,
-            message_id=f"{state.turn_id}:assistant",
-            at=service.clock(),
-        ):
-            await service.emit(state, "message.delta", payload)
-    except AgentRuntimeError:
-        # Revocation can fence a content event. Never let the optional fee
-        # notice prevent the executor's durable failure/settlement path.
+        # At most one short store/authority handoff is allowed for a live
+        # stream. Contention skips the notice; revoked/disconnected turns above
+        # perform no optional I/O at all.
+        with bounded_work(monotonic() + 0.25):
+            # Prepared but provably unsent work never warrants a charge notice.
+            if not await context_work(
+                service,
+                state,
+                lambda worker, snapshot: _unresolved(worker, snapshot.turn_id, sent_only=True),
+                content=False,
+                cancellable=False,
+            ):
+                return
+            if unified:
+                loop.unknown = loop.notified = True
+                loop.reason = "usage_unknown"
+            async with state.lock:
+                if state.revoked_event.is_set() or not state.allow_new_side_effects:
+                    return
+                for payload in split_message_delta_chunks(
+                    UNKNOWN_MESSAGE,
+                    turn_id=state.turn_id,
+                    message_id=f"{state.turn_id}:assistant",
+                    at=service.clock(),
+                ):
+                    # Keep the existing control→KB authorization/source/lease
+                    # checks, but never enter emit's reconnect/backpressure loop.
+                    await context_work(
+                        service,
+                        state,
+                        lambda worker, snapshot: worker._emit_checked(
+                            snapshot, "message.delta", payload, (), None
+                        ),
+                        content=False,
+                        cancellable=False,
+                    )
+    except (AgentRuntimeError, asyncio.CancelledError, sqlite3.Error, TimeoutError):
+        # Optional notification has its own transaction. Neither its write nor
+        # a failed authorization read can roll back mandatory failure storage.
+        # Authorized status/history reads retain the pending settlement state.
         pass
 
 
