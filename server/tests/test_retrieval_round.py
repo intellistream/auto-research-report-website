@@ -1087,7 +1087,10 @@ def test_ordinary_expansion_keeps_last_paid_send_for_answer(worlds, mode, notes_
 
     def provider(request):
         calls.append("rewrite keywords" in json.loads(request.content)["messages"][0]["content"])
-        return stream_response(unified.answer_payload(request))
+        # Synthetic new-protocol answer. Independent tool fixtures keep JSON.
+        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        source = data["sourceCatalog"][0]["sourceId"]
+        return stream_response("综合结论。{{cite:" + source + "}}")
 
     client = unified.install_model(world, provider)
     try:

@@ -146,6 +146,7 @@ export interface AgentLiveTurn {
   streamingBody: string; citations: AgentCitation[]; paragraphs?: AgentLiveParagraph[]; toolCalls: AgentToolCallState[];
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
   answerKind?: AgentMessage["answerKind"];
+  answerFormat?: AgentMessage["answerFormat"];
   terminalStatus?: "completed" | "cancelled" | "failed"; settlementState?: AgentSettlementState;
   resumeUnavailable?: boolean; replayIncomplete?: boolean; failure?: AgentFailureRecord;
   streamRecoveryPending?: boolean; // SSE error on a handle that can still reconnect.
@@ -285,7 +286,7 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
   if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.bodyIncomplete || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
-    sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
+    sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, answerFormat: turn.answerFormat, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
 // A turn cannot restart or become unsettled. Keep newer visibility and
@@ -422,7 +423,7 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
   const denial = state.turnDenials.get(receipt.turnId);
   if (denial) receipt = deniedReceipt(receipt, denial);
   if (state.activeTurn?.turnId === receipt.turnId && liveTurnContentUnavailable(receipt)) state = { ...state, activeTurn: {
-    ...state.activeTurn, streamingBody: "", answerKind: undefined, citations: [], paragraphs: undefined, toolCalls: [], replayIncomplete: true,
+    ...state.activeTurn, streamingBody: "", answerKind: undefined, answerFormat: undefined, citations: [], paragraphs: undefined, toolCalls: [], replayIncomplete: true,
   } };
   if (!state.sessionDetail) return state;
   const detail = state.sessionDetail;
@@ -480,6 +481,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       if (turn.replayIncomplete || typeof event.payload.text !== "string") break;
       const { paragraphIndex, text } = event.payload;
       if (event.payload.answerKind) turn.answerKind = event.payload.answerKind;
+      if (event.payload.answerFormat) turn.answerFormat = event.payload.answerFormat;
       turn.messageId = event.payload.messageId;
       if (paragraphIndex === undefined) { if (turn.paragraphs === undefined) turn.streamingBody += text; }
       else if (Number.isSafeInteger(paragraphIndex) && paragraphIndex >= 0) {
@@ -494,6 +496,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     case "citation.attached": {
       if (turn.replayIncomplete) break;
       const { paragraphIndex, ...citation } = event.payload;
+      if (citation.citationSourceId && !turn.citations.some(item => item.citationSourceId === citation.citationSourceId)) turn.citations = [...turn.citations, citation];
       if (paragraphIndex === undefined) {
         const key = citation.citationId || citation.resourceId || citation.url;
         if (turn.paragraphs === undefined && key && !turn.citations.some(item => (item.citationId || item.resourceId || item.url) === key)) turn.citations = [...turn.citations, citation];

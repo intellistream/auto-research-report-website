@@ -973,7 +973,7 @@ def build_answer_generator(client, *, allow_fallback=True):
         return None
 
     async def generate(*, context, query, evidence, _planning=False):
-        from .answer_policy import GROUNDED, evidence_gap
+        from .answer_policy import GENERAL, GROUNDED, HYBRID, evidence_gap
         from .retrieval_round import PlanningSkipped, planning, retrieval_guard
         from .sse import fail
 
@@ -1100,7 +1100,8 @@ def build_answer_generator(client, *, allow_fallback=True):
                 snapshot.inflight_calls.add(prepared["call_id"])
                 return prepared
 
-            # Use the final authorized catalog, including inline file segments.
+            # Preserve the existing zero-generation path when a grounded turn
+            # has no usable evidence. This change adds no model calls.
             no_support = not _planning and policy and policy.kind == GROUNDED and not catalog
             if no_support:
                 await context.run_sync(
@@ -1117,10 +1118,13 @@ def build_answer_generator(client, *, allow_fallback=True):
         if no_support:
             await context.checkpoint()
             await verify_live_sources(service, state)
+            from .answer_markdown import ANSWER_FORMAT
+
             yield dict(
                 text=evidence_gap(evidence.data),
                 paragraphIndex=0,
                 answerKind="retrieval_only",
+                answerFormat=ANSWER_FORMAT,
             )
             return
         emitted = False
@@ -1280,13 +1284,17 @@ def build_answer_generator(client, *, allow_fallback=True):
         # otherwise backpressure the paid stream until its absolute deadline.
         buffered = ""
         last_flush = time.monotonic()
-        from .answer_paragraphs import ParagraphDecoder, PolicyDecoder
+        from .answer_markdown import NO_SOURCE_NOTICE, MarkdownDecoder
+        from .answer_paragraphs import ParagraphDecoder
 
         if _planning:
             decoder = None
         elif policy:
-            decoder = PolicyDecoder(
-                policy, catalog, evidence_gap(evidence.data, has_sources=bool(catalog))
+            decoder = MarkdownDecoder(
+                catalog,
+                gap=evidence_gap(evidence.data, has_sources=bool(catalog)),
+                require_sources=policy.kind != GENERAL,
+                missing_notice=NO_SOURCE_NOTICE if policy.kind == HYBRID else None,
             )
         else:
             decoder = ParagraphDecoder(catalog)
@@ -1334,9 +1342,15 @@ def build_answer_generator(client, *, allow_fallback=True):
             if policy and (not reconciled or not last.done):
                 raise fail("provider_unavailable")
             if policy and not _planning:
-                if last.finish_reason == "length":
-                    raise fail("answer_invalid_response")
                 await verify_live_sources(service, state)
+                if last.finish_reason == "length":
+                    # Preserve the checked final draft block, while retaining
+                    # the existing failed/truncated (never completed) outcome.
+                    if isinstance(decoder, MarkdownDecoder):
+                        for value in decoder.feed("", final=True, draft=True):
+                            visible.append(value.get("text", ""))
+                            yield value
+                    raise fail("answer_invalid_response")
             if decoder is not None:
                 for value in decoder.feed("", final=True):
                     visible.append(value.get("text", ""))
@@ -1371,6 +1385,13 @@ def build_answer_generator(client, *, allow_fallback=True):
             await record_usage(receipt)
             metadata = await record_diagnostics(receipt, exc)
             LOG.info("answer_llm_failure", extra=metadata)
+            if isinstance(decoder, MarkdownDecoder):
+                # Commit the known fee receipt (or retain sent_unknown) before
+                # any further draft yield, then recheck current authorization.
+                await verify_live_sources(service, state)
+                for value in decoder.feed("", final=True, draft=True):
+                    visible.append(value.get("text", ""))
+                    yield value
             if allow_fallback and not policy and not _planning and exc.retryable and not emitted:
                 LOG.info("answer_llm_fallback", extra=metadata)
                 await context.checkpoint()

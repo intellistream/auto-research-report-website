@@ -96,16 +96,8 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind):
         requests.append(payload)
         data = json.loads(payload["messages"][-1]["content"])
         return stream_response(
-            json.dumps(
-                dict(
-                    paragraphs=[
-                        dict(
-                            text="offline natural answer",
-                            sources=[row["sourceId"] for row in data["sourceCatalog"]],
-                        )
-                    ]
-                )
-            )
+            "offline natural answer"
+            + "".join("{{cite:" + row["sourceId"] + "}}" for row in data["sourceCatalog"])
         )
 
     client = OpenAICompatibleAnswerLLMClient(
@@ -502,7 +494,7 @@ def test_followup_keeps_previous_messages_with_selection(worlds, sealed, monkeyp
         data = json.loads(messages[-1]["content"])
         source = data["sourceCatalog"][0]["sourceId"]
         text = "GPU_UNIQUE_HISTORY" if len(requests) == 1 else "offline next"
-        return stream_response(json.dumps(dict(paragraphs=[dict(text=text, sources=[source])])))
+        return stream_response(text + "{{cite:" + source + "}}")
 
     client = OpenAICompatibleAnswerLLMClient(
         AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)

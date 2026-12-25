@@ -238,7 +238,7 @@ def test_overflow_retrieves_outside_sent_prefix_and_other_file(files, monkeypatc
         )
         seen.append(data)
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(paragraphs=[dict(text="Offline original evidence.", sources=[eligible[0]])])
             )
         )
@@ -249,7 +249,7 @@ def test_overflow_retrieves_outside_sent_prefix_and_other_file(files, monkeypatc
         assert status["state"] == "completed", events.text
         assert stages == ["expansion", "answer"]
         assert len(seen) == 1
-        assert "answerFormat" not in messages[0]
+        assert messages[0]["answerFormat"] == "markdown-citations-v1"
         assert messages[0]["paragraphs"][0]["citations"][0]["fileId"] == a["fileId"]
     finally:
         files[0].portal.call(client.aclose)
@@ -339,7 +339,7 @@ def test_authorized_b_is_not_hidden_by_many_matching_a_leaves(files, monkeypatch
             }
         assert b["fileId"] in supplied_files
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(
                     paragraphs=[dict(text="Offline A citation.", sources=[full.first_source(data)])]
                 )

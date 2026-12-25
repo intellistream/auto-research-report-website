@@ -432,9 +432,10 @@ async def _answer(host, state, body, evidence):
     proposals, citations = [], []
     attached_identities = set()
     answer_kind = None
+    answer_format = None
 
     async def consume(value):
-        nonlocal answer_kind
+        nonlocal answer_kind, answer_format
         if isinstance(value, str):
             value = {"text": value}
         if type(value) is not dict or set(value) - {
@@ -443,8 +444,22 @@ async def _answer(host, state, body, evidence):
             "memory_proposals",
             "paragraphIndex",
             "answerKind",
+            "answerFormat",
         }:
             raise fail("invalid_request")
+        if "answerFormat" in value:
+            from .answer_markdown import ANSWER_FORMAT
+
+            if not ordinary or value["answerFormat"] != ANSWER_FORMAT:
+                raise fail("invalid_request")
+            if answer_format is None:
+                await context.run_sync(
+                    lambda ctx: ctx.runtime.service.journal.update_metadata(
+                        ctx.owner_user_id, ctx.turn_id, answerFormat=ANSWER_FORMAT
+                    ),
+                    content=False,
+                )
+            answer_format = ANSWER_FORMAT
         text = value.get("text", "")
         new_proposals = value.get("memory_proposals", [])
         new_citations = value.get("citations", [])
@@ -468,10 +483,19 @@ async def _answer(host, state, body, evidence):
         checked = None
         if ordinary and index is not None and new_citations:
             catalog = getattr(state, "answer_source_catalog", {})
-            if any(c not in catalog.values() for c in new_citations):
-                raise fail("answer_invalid_response")
+            candidates = []
+            for citation in new_citations:
+                if not isinstance(citation, dict):
+                    raise fail("answer_invalid_response")
+                source_id = citation.get("citationSourceId")
+                candidate = {k: v for k, v in citation.items() if k != "citationSourceId"}
+                if candidate not in catalog.values() or (
+                    answer_format and catalog.get(source_id) != candidate
+                ):
+                    raise fail("answer_invalid_response")
+                candidates.append(candidate)
             verified = await context.run_sync(
-                lambda ctx: ctx.runtime.service.validate_citations(ctx.state, new_citations),
+                lambda ctx: ctx.runtime.service.validate_citations(ctx.state, candidates),
                 content=False,
             )
             checked = verified
@@ -486,20 +510,27 @@ async def _answer(host, state, body, evidence):
         else:
             wire_text = text
         pieces.append(wire_text)
-        refs = tuple(state.source_ids)
-        extra = {"sourceArchived": False} if refs else {}
+        extra = {"sourceArchived": False} if state.source_ids else {}
         if index is not None:
             extra["paragraphIndex"] = index
         if "answerKind" in value:
             extra["answerKind"] = answer_kind
-        for payload in split_message_delta_chunks(
-            wire_text,
-            turn_id=state.turn_id,
-            message_id=f"{state.turn_id}:assistant",
-            at=host.clock(),
-            payload_extra=extra,
-        ):
-            await host.emit(state, "message.delta", payload, source_ids=refs)
+        if answer_format:
+            extra["answerFormat"] = answer_format
+
+        async def emit_text():
+            refs = tuple(state.source_ids)
+            for payload in split_message_delta_chunks(
+                wire_text,
+                turn_id=state.turn_id,
+                message_id=f"{state.turn_id}:assistant",
+                at=host.clock(),
+                payload_extra=extra,
+            ):
+                await host.emit(state, "message.delta", payload, source_ids=refs)
+
+        if not answer_format or index is None:
+            await emit_text()
         proposals.extend(new_proposals)
         if index is None:
             citations.extend(new_citations)
@@ -507,11 +538,17 @@ async def _answer(host, state, body, evidence):
         for position, citation in enumerate(new_citations):
             if type(citation) is not dict:
                 continue
-            identity = (index, citation.get("resourceId"), citation.get("url"))
+            identity = (
+                index,
+                citation.get("resourceId"),
+                citation.get("url"),
+                citation.get("citationSourceId"),
+            )
             if identity in attached_identities:
                 continue
             catalog = getattr(state, "answer_source_catalog", None)
-            if catalog is not None and citation not in catalog.values():
+            candidate = {k: v for k, v in citation.items() if k != "citationSourceId"}
+            if catalog is not None and candidate not in catalog.values():
                 continue
             try:
                 validated, refs = (
@@ -537,10 +574,13 @@ async def _answer(host, state, body, evidence):
                 citationId=str(uuid4()),
                 paragraphIndex=index,
                 **validated,
+                **({"citationSourceId": citation["citationSourceId"]} if answer_format else {}),
             )
             await host.emit(state, "citation.attached", attached, source_ids=refs)
             saved_citations.append(attached)
             paragraph["citations"].append(attached)
+        if answer_format:
+            await emit_text()
 
     answer_error = None
     if hasattr(answer, "__aiter__"):

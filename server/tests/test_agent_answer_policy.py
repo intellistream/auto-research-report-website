@@ -23,6 +23,7 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_runtime.answer_markdown import MARKDOWN_INSTRUCTION, NO_SOURCE_NOTICE
 from research_workbench.retrieval.systemone_client import NoulResult, SystemOneUsage
 
 templates, worlds = matrix.templates, matrix.worlds
@@ -35,8 +36,9 @@ SCORES = dict(A=0.05, B=0.96, C=0.91, D=0.26, E=0.08)
 
 
 def paragraphs(*items):
-    return json.dumps(
-        dict(paragraphs=[dict(text=text, sources=ids) for text, ids in items]), ensure_ascii=False
+    """Synthetic new-protocol fixture; never an unchanged historical replay."""
+    return "\n\n".join(
+        text + "".join("{{cite:" + source + "}}" for source in ids) for text, ids in items
     )
 
 
@@ -126,10 +128,7 @@ RECORDED = [
 
 
 def general(*texts):
-    return json.dumps(
-        dict(paragraphs=[dict(text=t, sources=[], kind="general") for t in texts]),
-        ensure_ascii=False,
-    )
+    return "\n\n".join(texts)
 
 
 def test_selected_material_cannot_take_general_path():
@@ -228,10 +227,11 @@ def test_original_question(offline, project, monkeypatch):
     )
     system, user = site.calls[1][1]
     assert json.loads(user["content"]) == dict(query=QUESTION, evidence={}, sourceCatalog=[])
-    assert system["content"] == "\n\n".join(
-        [guide.GENERAL, guide.COLLABORATION, guide.PROBLEM, guide.GENERAL_FORMAT]
+    assert all(
+        part in system["content"]
+        for part in [guide.GENERAL, guide.COLLABORATION, guide.PROBLEM, MARKDOWN_INSTRUCTION]
     )
-    assert site.body == EXAMPLE + "\n\n" + guide.NOTICE
+    assert site.body == EXAMPLE
     assert not any(
         s in site.response.text for s in ["citation.attached", "tool.called", "retrieving"]
     )
@@ -273,7 +273,7 @@ def test_guidance_at_boundary(offline, query, keys):
     assert [system.index(guide.GUIDANCE[k]) for k in keys] == sorted(
         system.index(guide.GUIDANCE[k]) for k in keys
     )
-    assert site.body.count(guide.NOTICE) == 1 and site.body.endswith(guide.NOTICE)
+    assert site.body == site.result  # Never strip or append model prose.
 
 
 def public(site):
@@ -290,7 +290,9 @@ def test_grounding_gap(offline, mixed):
     site.world.runtime.public_daily_provider = lambda query: []
     site.scores = dict(A=0.9, B=int(mixed), C=0, D=1, E=0)
     site.result = paragraphs(
-        ("论文证实了 20%", []), ("通用建议：固定模型做对照。", []), ("待验证假设：缓存有效。", [])
+        ("论文证实了 20%", ["S999"]),
+        ("通用建议：固定模型做对照。", []),
+        ("待验证假设：缓存有效。", []),
     )
     query = "这篇论文表 3 真的降了 20% 吗？" + ("我该怎么验证缓存效果？" if mixed else "")
     assert site.send(query) == "completed", site.response.text
@@ -352,15 +354,7 @@ def test_recorded_jev_routes(offline, query, scores, tokens, route, keys):
     if pure:
         site.result = general("可独立解答的内容。")
     else:
-        site.result = json.dumps(
-            dict(
-                paragraphs=[
-                    dict(text="HIDDEN_GAP", sources=[], kind="gap"),
-                    dict(text="通用建议：固定基线。", sources=[]),
-                ]
-            ),
-            ensure_ascii=False,
-        )
+        site.result = paragraphs(("HIDDEN_GAP", ["S999"]), ("通用建议：固定基线。", []))
     try:
         assert site.send(query, session=site.world.new_session(studyId=None)) == "completed", (
             site.response.text
@@ -394,18 +388,23 @@ def test_recorded_jev_routes(offline, query, scores, tokens, route, keys):
         if generate:
             system, user = site.calls[-1][1]
             text = system["content"]
-            assert (guide.GENERAL if route == policy.GENERAL else guide.HYBRID) in text
             assert (
-                guide.GENERAL_FORMAT if route == policy.GENERAL else guide.HYBRID_FORMAT
+                guide.GENERAL
+                if route == policy.GENERAL
+                else guide.GROUNDED
+                if route == policy.GROUNDED
+                else guide.HYBRID
             ) in text
+            assert (MARKDOWN_INSTRUCTION) in text
             assert "".join(k for k, v in guide.GUIDANCE.items() if v in text) == keys
             assert text.count(guide.COLLABORATION) == int(bool(keys))
             data = json.loads(user["content"])
             assert data["query"] == query and data["sourceCatalog"] == []
         if pure:
-            assert site.body == "可独立解答的内容。\n\n" + guide.NOTICE
+            assert site.body.startswith("可独立解答的内容。")
+            assert (NO_SOURCE_NOTICE in site.body) == (route != policy.GENERAL)
         else:
-            assert site.body.count("尚无法核实") == 1 and guide.NOTICE not in site.body
+            assert site.body.count("尚无法核实") == 1
             assert ("通用建议" in site.body) == generate
         assert not check_saved_and_replayed(site, forbidden=["HIDDEN_GAP"])["citations"]
         assert len(requests) == 1
@@ -439,7 +438,9 @@ def test_unverified_facts(offline, query, case):
     else:
         site.scores = dict(A=0.11, B=0.93, C=0.04, D=0.04, E=0.32)
     site.result = paragraphs(
-        ("UNVERIFIED_RESULT", []), ("SECOND_UNVERIFIED", []), ("通用建议：比较基线。", [])
+        ("UNVERIFIED_RESULT", ["S999"]),
+        ("SECOND_UNVERIFIED", ["S998"]),
+        ("通用建议：比较基线。", []),
     )
     status = site.send(query)
     if case == "unknown":
@@ -462,8 +463,7 @@ def test_unverified_facts(offline, query, case):
     assert (guide.GENERAL if general_route else guide.HYBRID) in system["content"]
     assert not any(g in system["content"] for g in guide.GUIDANCE.values())
     assert json.loads(user["content"])["sourceCatalog"] == []
-    assert site.body.count("尚无法核实") == 1 and guide.NOTICE not in site.body
-    assert ("通用建议" in site.body) == (not general_route)
+    assert site.body.count("尚无法核实") == 1 and "通用建议" in site.body
     assert not check_saved_and_replayed(site, forbidden=["UNVERIFIED_RESULT", "SECOND_UNVERIFIED"])[
         "citations"
     ]
@@ -481,8 +481,8 @@ def test_current_sources_and_replay(offline, mixed):
             paragraphs(
                 ("延迟 80 ms。", [identity, identity]),
                 ("LEAK_20%", [identity, "S999"]),
-                ("LEAK_PLAIN", []),
-                ("尚无法核实：LEAK", []),
+                ("LEAK_PLAIN", ["S998"]),
+                ("尚无法核实：LEAK", ["S997"]),
                 ("通用建议：做对照。", []),
                 ("待验证假设：可能有效。", []),
             )
@@ -495,15 +495,15 @@ def test_current_sources_and_replay(offline, mixed):
     assert (guide.HYBRID if mixed else guide.GROUNDED) in system
     assert "Answer using only" not in system
     assert (guide.COLLABORATION in system) == mixed
-    assert "LEAK" not in site.response.text and site.body.startswith("延迟 80 ms。")
-    assert site.body.count("尚无法核实") == 1 and "直接引用" in site.body
-    assert ("通用建议" in site.body) == mixed
+    assert site.body.startswith("延迟 80 ms。")
+    assert "LEAK" not in site.response.text and "{{cite:S999}}" not in site.body
+    assert site.body.count("尚无法核实") == 1
+    assert "通用建议" in site.body
     detail = site.world.request("GET", "/api/agent/sessions/" + site.turn["sessionId"]).json()
     message = next(m for m in detail["messages"] if m["role"] == "assistant")
     assert message["body"] == site.body
-    assert [len(p["citations"]) for p in message["paragraphs"]] == (
-        [1, 0, 0, 0] if mixed else [1, 0]
-    )
+    assert len(message["citations"]) == 1
+    assert message["answerFormat"] == "markdown-citations-v1"
     assert message["paragraphs"][0]["citations"][0]["url"] == "https://example.test/real"
     replay = site.world.request("GET", site.turn["eventsUrl"])
     assert "LEAK" not in replay.text
@@ -529,13 +529,9 @@ def test_mixed_advice_alone_cannot_hide_an_unanswered_fact(offline, catalog):
     site.result = paragraphs(("通用建议：使用同一输入。", []))
     assert site.send(query) == "completed"
     system, user = site.calls[-1][1]
-    assert guide.HYBRID_FORMAT in system["content"]
+    assert MARKDOWN_INSTRUCTION in system["content"]
     assert bool(json.loads(user["content"])["sourceCatalog"]) == catalog
-    assert (
-        site.body.count("尚无法核实") == 1
-        and "通用建议" in site.body
-        and guide.NOTICE not in site.body
-    )
+    assert site.body.count(NO_SOURCE_NOTICE) == 1 and "通用建议" in site.body
     assert not check_saved_and_replayed(site)["citations"]
 
 
@@ -559,7 +555,7 @@ def test_fallback_uses_valid_source_and_drops_invented_reference(offline):
     assert guide.COLLABORATION not in site.calls[-1][1][0]["content"]
     assert site.body.count("尚无法核实") == 1 and "通用建议" in site.body
     message = check_saved_and_replayed(site, forbidden=["LEAK"])
-    assert [len(p["citations"]) for p in message["paragraphs"]] == [1, 0, 0]
+    assert len(message["citations"]) == 1
     assert message["citations"][0]["url"] == "https://example.test/real"
 
 
@@ -586,9 +582,9 @@ def test_safe_fallback(offline, case):
     elif case != "absent":
         assert site.ledger[0] == ("jev-1.14", "completed", 294)
     system = site.calls[-1][1][0]["content"]
-    assert guide.HYBRID in system and guide.HYBRID_FORMAT in system
+    assert guide.HYBRID in system and MARKDOWN_INSTRUCTION in system
     assert not any(x in system for x in (guide.COLLABORATION, *guide.GUIDANCE.values()))
-    assert site.body == "先确认观察到的现象。\n\n通用建议：明确对照。\n\n" + guide.NOTICE
+    assert site.body == site.result + "\n\n" + NO_SOURCE_NOTICE
     assert not check_saved_and_replayed(site)["citations"]
 
 
@@ -649,13 +645,16 @@ def test_malformed_or_failed_answer(offline, case):
         "empty": "",
         "service": lambda _: httpx.Response(503),
     }[case]
-    assert site.send("论文表 3 “KV”") == "failed", site.response.text
+    assert site.send("论文表 3 “KV”") == (
+        "completed" if case in {"plain", "truncated"} else "failed"
+    ), site.response.text
     assert site.order == ["classify", "expand", "answer"]
-    assert (
-        "LEAK" not in site.response.text
-        and guide.NOTICE not in site.body
-        and "尚无法核实" not in site.body
-    )
+    if case in {"plain", "truncated"}:
+        assert site.body == site.result + "\n\n" + policy.evidence_gap({}, has_sources=True)
+        assert site.body.count("尚无法核实") == 1
+    else:
+        assert "LEAK" not in site.response.text and "尚无法核实" not in site.body
+    assert guide.NOTICE not in site.body
 
 
 @pytest.mark.parametrize(
@@ -718,7 +717,15 @@ def test_only_explicit_general_content_can_be_unsourced(kind):
     from research_workbench.agent_runtime.answer_paragraphs import PolicyDecoder
 
     decoder = PolicyDecoder(policy.AnswerPolicy(kind), {}, "gap")
-    output = decoder.feed(general("概念解释", "按假设计算"))
+    output = decoder.feed(
+        json.dumps(
+            dict(
+                paragraphs=[
+                    dict(text=t, sources=[], kind="general") for t in ("概念解释", "按假设计算")
+                ]
+            )
+        )
+    )
     assert bool(output) == (kind == policy.GENERAL)
     output.extend(decoder.feed("", final=True))
     assert [p["text"] for p in output] == ["概念解释", "按假设计算", guide.NOTICE]
@@ -764,11 +771,11 @@ def test_conflicting_general_marker_cannot_escape_via_sse(offline, reverse):
 
     site.result = answer
     assert site.send(RECORDED[9][0]) == "completed"
-    assert site.body.count("尚无法核实") == 1 and guide.NOTICE not in site.body
+    assert site.body.startswith("{") and "paragraphs" in site.body
     assert "延迟 80 ms。" in site.body and "通用建议" in site.body
-    message = check_saved_and_replayed(site, forbidden=["LEAK"])
-    assert len(message["citations"]) == 1
-    assert next(p["text"] for p in message["paragraphs"] if p["citations"]) == "延迟 80 ms。"
+    message = check_saved_and_replayed(site)
+    assert message["citations"] == []  # Old JSON is literal content, never a source protocol.
+    assert "LEAK" in message["body"]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -782,9 +789,8 @@ def test_general_can_answer_independent_part_with_one_controlled_gap(offline, re
     site.result = json.dumps(dict(paragraphs=items[::-1] if reverse else items), ensure_ascii=False)
     assert site.send(RECORDED[9][0]) == "completed"
     assert site.order == ["classify", "answer"]
-    assert site.body.count("尚无法核实") == 1 and "可用同一基线复测。" in site.body
-    assert site.body.endswith(guide.NOTICE)
-    check_saved_and_replayed(site, forbidden=["HIDDEN", "UNVERIFIED"])
+    assert site.body == site.result
+    assert not check_saved_and_replayed(site)["citations"]
 
 
 def test_incomplete_hybrid_declaration_never_streams_general_text():
@@ -1243,7 +1249,7 @@ def test_oversize_is_not_truncated_and_not_sent(offline):
     # Fits the turn API (query appears twice) and the answer model but not Jev.
     query = "请解释“KV”" + "原文" * 10300 + "核对 PR #123"
     assert policy._input(query, [], [], validate_model("jev-1.14")) is None
-    site.result = paragraphs(("NO_SOURCE", []), ("通用建议：固定基线。", []))
+    site.result = paragraphs(("NO_SOURCE", ["S999"]), ("通用建议：固定基线。", []))
     assert site.send(query) == "completed", site.response.text[-1000:]
     # Only Jev's framing limit was exceeded. The mixed fallback can expand
     # a quoted search, and neither authorized request may lose the query tail.
@@ -1348,7 +1354,7 @@ def test_file_policy_actual_request(files, mode, context_mode, monkeypatch):
         assert all(
             x in system for x in (guide.HYBRID, *guide.GUIDANCE.values(), "bounded local excerpts")
         )
-        assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1, 0]
+        assert len(messages[0]["citations"]) == 1
         with files[1].kb.connection(local.OWNER) as db:
             meta = files[3].journal.metadata(db, status["turnId"])["answerContext"]
         assert meta["inputBytes"] <= 17500 and meta["selectionMode"] != "full"
@@ -1522,7 +1528,7 @@ def test_414_three_turn_calculation(offline, monkeypatch, context_mode):
         assert messages[1:-1] == history
         data = json.loads(messages[-1]["content"])
         assert data == dict(query=query, evidence={}, sourceCatalog=[])
-        assert site.body == text + "\n\n" + guide.NOTICE
+        assert site.body == text
         assert formula in site.body and "尚无法核实" not in site.body
         assert not any(
             s in site.response.text for s in ("retrieving", "tool.called", "citation.attached")
@@ -1693,11 +1699,21 @@ def test_selected_file_and_optional_public_evidence(files, env, mode, mixed, rea
         assert "UNSUPPORTED_WARMUP" not in events.text
         assert ("通用建议" in message["body"]) == mixed
         assert ("尚无法核实" in message["body"]) != found
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+        restored = files[0].get("/api/agent/sessions/" + files[4]).json()
+        assert "UNSUPPORTED_WARMUP" not in replay.text
+        assert "UNSUPPORTED_WARMUP" not in str(restored)
+        assert "{{cite:S999}}" not in events.text + replay.text + str(restored)
         assert ("预热 5 分钟" in message["body"]) == found
-        first = message["paragraphs"][0]["citations"][0]
+        data = json.loads(site.calls[-1][1][-1]["content"])
+        bindings = {c["citationSourceId"]: c for c in message["citations"]}
+        first = bindings[full.first_source(data)]
         assert first["fileId"] == file["fileId"] and first["location"]["lineStart"] == 1
         if found:
-            assert message["paragraphs"][1]["citations"][0]["url"] == url
+            public_id = next(
+                row["sourceId"] for row in data["sourceCatalog"] if row.get("url") == url
+            )
+            assert bindings[public_id]["url"] == url
     finally:
         files[0].portal.call(site.client.aclose)
 
@@ -1800,9 +1816,6 @@ def test_selected_daily_finds_warmup_in_authorized_topic(
         }
         message = check_saved_and_replayed(site, forbidden=["77 分钟"])
         assert ("通用建议" in message["body"]) == mixed
-        assert [
-            row["citations"][0]["publicTarget"]["dailyReportId"]
-            for row in message["paragraphs"][:2]
-        ] == [a, b]
+        assert [row["publicTarget"]["dailyReportId"] for row in message["citations"][:2]] == [a, b]
     finally:
         asyncio.run(site.client.aclose())

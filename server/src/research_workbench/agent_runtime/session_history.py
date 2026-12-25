@@ -305,6 +305,7 @@ def check_messages(runtime, owner, session, result, page, *, private=None):
                     else facts.metadata.get(turn_id, {})
                 )
                 message["citationNotice"] = None
+                message.pop("answerFormat", None)
                 message.pop("paragraphs", None)
                 message.update(
                     restore_links(
@@ -321,6 +322,7 @@ def check_messages(runtime, owner, session, result, page, *, private=None):
                 )
             except AgentRuntimeError:
                 message.pop("answerKind", None)
+                message.pop("answerFormat", None)
                 message.pop("paragraphs", None)
                 message.update(
                     body="",

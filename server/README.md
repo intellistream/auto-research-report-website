@@ -275,23 +275,41 @@ wins. Single model calls retain their own timeout (45 seconds by default for the
 answer stream, including active streaming). Explicit skills and other entry
 points retain their 45-second ceiling.
 
-The existing metered answer adapter asks for ordered paragraphs and IDs from the
-source catalog in the actual request. It does not attach the candidate citation
-list by default. Invalid/unknown IDs are ignored; live revocation still denies the
-answer. Plain supplier text remains readable with no inferred sources. Text deltas
-contain no JSON framing. New `message.delta` and `citation.attached` events carry
-optional zero-based `paragraphIndex`; the first delta of a subsequent paragraph
-includes two newlines for old clients. A paragraph deduplicates source identities,
-while the same source may be attached to several paragraphs.
+Ordinary automatic Q&A uses the `markdown-citations-v1` body protocol. The actual
+answer prompt requests natural Markdown without a JSON response mode, paragraph
+types, or mandatory citations. Only an explicit `{{cite:S156}}` token can request
+an inline citation. The server binds IDs to the exact authorized catalog of this
+answer and checks complete top-level Markdown blocks before delivery. A block
+containing an unknown prose `{{cite:ID}}` or bare `[S999]` is withheld and replaced
+with one explicit evidence gap before SSE, formal storage and replay. Other
+accepted blocks retain their original Markdown and verified attachments. Factual
+answers with no active binding receive an evidence-gap notice. Hybrid answers
+without an active binding receive only a neutral missing-citation notice; general
+advice is not classified as an unsupported factual claim. The server does not classify prose, infer semantic support or insert sources. A successful
+render is not a factual or semantic verification of the answer.
 
-New message DTOs have optional `paragraphs: [{text, citations}]`; `body` joins those
-texts with two newlines. Old messages are not assigned guessed paragraph sources.
-Durable metadata stores answer character boundaries and verified attachments, not
-another copy of file text. Hot/cold reads recheck the original source dependencies.
-Missing citations never remove the body permissions. Interruptions preserve already
-displayed, still-authorized paragraphs and keep the existing failed/cancelled and
-settled/pending accounting states. Full selected-file text is cleared from the
-in-memory turn at the end of execution.
+`message.delta` and message DTOs carry optional `answerFormat`; attachments carry
+`citationSourceId`. Their existing `paragraphIndex=0` transport/storage envelope is
+retained for draft recovery and older consumers; it is not a model paragraph
+protocol. The new frontend parses one complete Markdown document and replaces
+explicit tokens only in prose text nodes. Code, formulas, real links such as
+`[S999](https://example.org/)`, escaped/entity text and JSON code examples retain
+literal meaning. Bare source-syntax examples must be escaped or placed in those
+protected contexts; valid bare catalog IDs remain ordinary text. Usable sources
+are numbered by first appearance within each answer; repeats reuse the number
+and every occurrence opens the original target. Existing unavailable stored
+bindings have a non-link unavailable label. Streaming waits for complete blocks;
+possible reference-link labels wait for later definitions before validation.
+
+Independent tool entrances retain their existing structured protocols. Previously
+saved answers retain their paragraph boundaries and original attachments; their
+IDs are never resolved against the latest turn. Hot/cold reads recheck the original
+source dependencies. Missing citations never remove body permission checks.
+Interruptions preserve already displayed, still-authorized content and the
+existing failed/cancelled and settled/pending accounting states. No format repair,
+additional model pass or paid automatic retry is introduced. Full selected-file
+text is cleared from memory at the end of execution. Contract and offline checks:
+[ordinary answer Markdown v1](../docs/contracts/ordinary-answer-markdown-v1.md).
 
 `WORKBENCH_ANSWER_LLM_MAX_REQUEST_BYTES` (default 131072) and
 `WORKBENCH_ANSWER_LLM_CONTEXT_WINDOW_TOKENS` (default 128000) bound requests.
@@ -322,7 +340,7 @@ values are omitted; unfamiliar position objects/fields remain lossless.
 
 Each segment declares its source ID directly, so its file identity and geometry
 are not repeated in `sourceCatalog`. The catalog still covers other actual
-materials. Existing paragraph output, history and reader citation objects are
+materials. Existing tool paragraph output, historical replies and reader citation objects are
 unchanged: the server validates the model's short ID and restores the complete
 versioned source object. This internal input format is not a frontend API.
 

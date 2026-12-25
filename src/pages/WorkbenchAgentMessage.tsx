@@ -1,7 +1,11 @@
 import { useContext } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { SelectionExcerpts, selectionKey } from "./AgentSelectionContext";
-import { WorkbenchAnswerMarkdown, markdownGroups } from "./WorkbenchAnswerMarkdown";
+import Markdown from "react-markdown";
+import type { ReactNode } from "react";
+import remarkGfm from "remark-gfm";
+import { citationMatches, inlineCitationPlugin, prepareCitationMarkdown, visibleCitationText, MARKDOWN_CITATIONS } from "./workbench-inline-citations";
+import { WorkbenchAnswerMarkdown, hasAnswerMarkdown, markdownGroups } from "./WorkbenchAnswerMarkdown";
 import { isSafeHttpUrl } from "../shell/safe-http-url";
 import { agentCitationIdentity } from "./workbench-agent-paragraphs";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
@@ -90,6 +94,54 @@ function ParagraphAnswer({ paragraphs, ...callbacks }: { paragraphs: AgentParagr
     </div>
   )}</div>;
 }
+function InlineAnswer({ message, streaming, ...callbacks }: { message: AgentMessage; streaming: boolean } & CitationCallbacks) {
+  // The bindings belong only to this answer. Never resolve IDs from session/current retrieval state.
+  const bindings = new Map<string, AgentCitation>(), numbers = new Map<string, number>();
+  for (const citation of [...(message.citations || []), ...(message.paragraphs || []).flatMap(p => p.citations)]) {
+    if (citation.citationSourceId) bindings.set(citation.citationSourceId, citation);
+  }
+  const text = visibleCitationText(message.body, streaming);
+  const prepared = prepareCitationMarkdown(text, streaming);
+  if (!text.includes("{{cite:") && prepared.text === text) return <WorkbenchAnswerMarkdown text={text} />;
+  const numberFor = (source: string) => {
+    const citation = bindings.get(source), target = citation && paragraphCitationTarget(citation, callbacks);
+    if (!citation || !target || target.kind === "deleted") return;
+    const key = agentCitationIdentity(citation);
+    if (!key) return;
+    if (!numbers.has(key)) numbers.set(key, numbers.size + 1);
+    return numbers.get(key);
+  };
+  function renderCitation(source: string, number: unknown, children: ReactNode) {
+    const citation = bindings.get(source), target = citation && paragraphCitationTarget(citation, callbacks);
+    if (!citation || !target || target.kind === "deleted" || number === undefined) return <span className="wb-agent-citation-unavailable">引用不可用</span>;
+    const props = { className: "wb-agent-citation-chip", title: citation.title || citation.sourcePath || undefined, "aria-label": `来源 ${number}` };
+    return target.kind === "local" ? <button {...props} type="button" onClick={() => callbacks.onOpenLocalFile!(citation as LocalFileAnchor)}>{children}</button>
+      : target.kind === "report" ? <button {...props} type="button" onClick={() => callbacks.onOpenReport!(target.id, citation.sectionId)}>{children}</button>
+      : target.kind === "public" ? <Link {...props} to={target.href}>{children}</Link>
+      : <a {...props} href={target.href} rel="noopener noreferrer" target="_blank">{children}</a>;
+  }
+  if (!hasAnswerMarkdown(text) && prepared.text === text) {
+    const parts: ReactNode[] = []; let previous = 0;
+    for (const match of citationMatches(text)) {
+      parts.push(text.slice(previous, match.index));
+      const number = numberFor(match[1]);
+      parts.push(<span key={match.index}>{renderCitation(match[1],number,number === undefined ? "引用不可用" : `〔${number}〕`)}</span>);
+      previous = match.index + match[0].length;
+    }
+    parts.push(text.slice(previous));
+    return <div className="wb-agent-message-body wb-agent-inline-answer" style={{whiteSpace:"pre-wrap"}}>{parts}</div>;
+  }
+  const plugin = inlineCitationPlugin(prepared.text, numberFor);
+  return <div className="wb-agent-message-body wb-agent-inline-answer"><Markdown skipHtml={false} remarkPlugins={[remarkGfm, plugin, prepared.restore]} components={{
+    img: ({ alt }) => <>{alt}</>,
+    table: ({ children }) => <div className="research-assistant-table" role="region" aria-label="回答表格" tabIndex={0}><table>{children}</table></div>,
+    a: ({ href, children, node }) => {
+      const source = node?.properties["data-citation-source"];
+      if (typeof source !== "string") return href && isSafeHttpUrl(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>;
+      return renderCitation(source, node?.properties["data-citation-number"], children);
+    },
+  }}>{prepared.text}</Markdown></div>;
+}
 export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLocalFile, streaming = false }: {
   message: AgentMessage; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void; streaming?: boolean;
 }) {
@@ -106,7 +158,8 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
         <strong>未生成综合回答，以下仅为检索材料。</strong>
         <p>可查看原始来源，核对本次用量后，稍后重新提问或修改问题再发送。</p>
       </aside>}
-      {paragraphAnswer ?
+      {message.role === "assistant" && message.answerFormat === MARKDOWN_CITATIONS ?
+      <InlineAnswer message={message} streaming={streaming} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} /> : paragraphAnswer ?
       <ParagraphAnswer paragraphs={message.paragraphs!} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} /> : <>
       {message.role === "assistant" ? <><WorkbenchAnswerMarkdown text={message.body} />{selections}</>
         : <div className="wb-agent-message-body">
