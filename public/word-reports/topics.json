@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-23",
-        "days": 63,
-        "prs": 1695,
-        "distinctPrs": 1658,
-        "calendarDays": 63,
+        "lastDay": "2026-12-24",
+        "days": 64,
+        "prs": 1725,
+        "distinctPrs": 1688,
+        "calendarDays": 64,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-23",
+        "dailyThrough": "2026-12-24",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,68 @@
     {
       "counts": {
         "byLabel": {
-          "verification": 52,
-          "methods": 106,
+          "methods": 107,
+          "verification": 54,
           "runtime": 39
         },
         "byRepository": {
-          "vllm": 121,
-          "vllm-ascend": 76
+          "vllm": 123,
+          "vllm-ascend": 77
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 197
+        "total": 200
       },
       "coverage": {
-        "days": 63,
+        "days": 64,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-23",
-        "prs": 1695
+        "lastDay": "2026-12-24",
+        "prs": 1725
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-24",
+          "label": "methods",
+          "method": "rule",
+          "number": "V18",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "为标准因果语言模型输出头绑定已有选择器，各进程先计算局部最佳候选，再归约候选而非完整词表；调用时读取当前权重和偏置，并接受多词元预测步索引。自定义输出头及通用分数处理路径保持原行为。",
+          "title": "用本地取最大值减少草稿解码的词表通信",
+          "url": "https://github.com/vllm-project/vllm/pull/73843",
+          "version": "b07f16fe33df0eff09066279e39dd89c3ac501d1e7d7325b511bafabc3389aed",
+          "workId": "github:vllm-project/vllm#73843"
+        },
+        {
+          "day": "2026-12-24",
+          "label": "verification",
+          "method": "rule",
+          "number": "V19",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "在张量并行且开启融合时，将专家全归约与归一化合为一次调用，不支持则回退；同一前向中按 KV 组复用验证窗口槽位，让解码准备直接写出按更新排列的键值，消除逐层复制。另按 SM103 与输入规模调整激活、宽残差内核的线程块和流水级数，小形状保持原参数。",
+          "title": "融合 Mistral 5 专家通信，并减少推测验证的逐层开销",
+          "url": "https://github.com/vllm-project/vllm/pull/76066",
+          "version": "b07f16fe33df0eff09066279e39dd89c3ac501d1e7d7325b511bafabc3389aed",
+          "workId": "github:vllm-project/vllm#76066"
+        },
+        {
+          "day": "2026-12-24",
+          "label": "verification",
+          "method": "rule",
+          "number": "A8",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "复用检查点自带的多词元预测（MTP）头和核心草稿前向，支持 1 至 3 个顺序草稿词元；每个验证槽保存完整卷积历史与 FP32 循环状态，从已接受列恢复，只收集活跃 GDP 缓存行并用 Ascend 循环内核验证窗口。当前仅支持 BF16 文本生成，必须关闭前缀缓存。",
+          "title": "为 Mistral 5 Nano 增加原生 MTP 草稿验证加速",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/27913",
+          "version": "b07f16fe33df0eff09066279e39dd89c3ac501d1e7d7325b511bafabc3389aed",
+          "workId": "github:vllm-project/vllm-ascend#27913"
+        },
         {
           "day": "2026-12-23",
           "label": "verification",
