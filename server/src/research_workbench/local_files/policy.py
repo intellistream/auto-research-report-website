@@ -1,11 +1,59 @@
 """Live scope checks shared by HTTP readers, trees, FTS and historical provenance."""
 
 
+def selected_ranges(state, file_id, *, for_search=False):
+    """Limit direct excerpts and range tools to the exact selection.
+
+    Only ordinary file search and its admitted citations can use a separate
+    live file grant. A project evidence locator remains a strict boundary.
+    """
+    refs = [c for c in state.references if c["kind"] == "local_file" and c["fileId"] == file_id]
+    if for_search and getattr(state, "material_scope", None):
+        refs = [c for c in refs if c.get("evidenceId")]
+    return (
+        {c["locationId"] for c in refs if c.get("locationId")},
+        {c["page"] for c in refs if c.get("page") and not c.get("locationId")},
+    )
+
+
+def location_filter(state, file_id):
+    """SQL shared by the ordinary input and the optional read-only range API."""
+    import json
+
+    locations, pages = selected_ranges(state, file_id)
+    if not locations and not pages:
+        return "", ()
+    return (
+        " AND (location_id IN (SELECT value FROM json_each(?))"
+        " OR json_extract(location_json,'$.page') IN (SELECT value FROM json_each(?)))",
+        (json.dumps(sorted(locations)), json.dumps(sorted(pages))),
+    )
+
+
 def verify_selected_versions(db, control, state):
     """Recheck scope, deletion and revision at every disclosure boundary."""
     from ..agent_runtime.sse import fail
 
     for chip in state.references:
+        if (
+            chip.get("kind") == "note"
+            and chip.get("noteVersion")
+            and not db.execute(
+                "SELECT 1 FROM highlight_notes WHERE note_id=? AND deleted_at IS NULL AND version=?",
+                (chip["noteId"], chip["noteVersion"]),
+            ).fetchone()
+        ):
+            raise fail("version_conflict")
+        if (
+            chip.get("kind") == "daily_report"
+            and chip.get("dailyVersion")
+            and not db.execute(
+                "SELECT 1 FROM kb_sources WHERE source_type='public_daily' AND "
+                "(source_id=? OR source_key=?) AND source_version=?",
+                (chip["dailyReportId"], chip["dailyReportId"], chip["dailyVersion"]),
+            ).fetchone()
+        ):
+            raise fail("version_conflict")
         if chip.get("kind") != "local_file":
             continue
         identity = chip["fileId"]
@@ -21,6 +69,25 @@ def verify_selected_versions(db, control, state):
             raise fail("source_deleted")
         if not allowed(db, identity, state.session_id, control=control, owner=state.owner_user_id):
             raise fail("file_scope_unavailable")
+        if identity in getattr(state, "excluded_file_ids", ()):
+            raise fail("invalid_request")
+        if chip.get("evidenceId"):
+            import json
+
+            pin = db.execute(
+                "SELECT projection_json FROM agent_project_evidence WHERE evidence_id=? AND "
+                "study_id=(SELECT study_id FROM agent_sessions WHERE session_id=?)",
+                (chip["evidenceId"], state.session_id),
+            ).fetchone()
+            if not pin:
+                raise fail("not_found")
+            item = json.loads(pin[0])
+            if (
+                item["pinnedRevision"] != chip["pinnedRevision"]
+                or item["sourceKey"] != "local_file:" + identity
+                or any(item["locator"].get(k) != chip.get(k) for k in ("locationId", "page"))
+            ):
+                raise fail("version_conflict")
         expected = getattr(state, "selected_file_revisions", {}).get(identity)
         if (
             expected
@@ -28,6 +95,8 @@ def verify_selected_versions(db, control, state):
         ):
             raise fail("version_conflict")
         version = chip.get("parseVersion")
+        if version and hasattr(state, "material_scope") and row["parse_version"] != version:
+            raise fail("version_conflict")
         if (
             version is not None
             and not db.execute(

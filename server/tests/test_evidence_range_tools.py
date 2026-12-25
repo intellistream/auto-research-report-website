@@ -991,3 +991,30 @@ def test_oversized_query_is_rejected_before_any_service_read():
         ),
         "invalid_request",
     )
+
+
+def test_exact_selected_ranges_bound_reads_preview_and_continuation(rig):
+    source = add_file(rig, material()[:12])
+    state = rig.context.state
+    (chip,) = state.references
+    original = read(rig, source, limit=1)
+    assert original["next_cursor"]
+    with rig.env.kb.connection(OWNER) as db:
+        ids = [
+            r[0]
+            for r in db.execute(
+                "SELECT location_id FROM local_file_locations WHERE file_id=? AND page_number=2 ORDER BY ordinal",
+                (chip["fileId"],),
+            )
+        ]
+    state.references = [dict(chip, locationId=ids[i], page=2) for i in (1, 3)]
+    assert_denied(read(rig, source, cursor=original["next_cursor"]))
+    assert_denied(read(rig, source, page=1))
+    for kwargs in ({}, {"page": 2}, {"mode": "preview", "query": "throughput"}):
+        result = read(rig, source, **kwargs)
+        assert result["ok"] and result["total_segments"] == 2
+        assert result["total_pages"] == 2
+        assert [item["locationId"] for item in result["items"]] == [ids[1], ids[3]]
+        assert CANARY not in json.dumps(result, ensure_ascii=False)
+    state.excluded_file_ids = [chip["fileId"]]
+    assert_denied(read(rig, source))

@@ -255,6 +255,13 @@ class SkillRuntime:
             lambda context: enrich_output(context.runtime, context, output)
         )
         await context.checkpoint()
+        # Only publish locations that survived authorization and the result byte cap.
+        # Worker snapshots do not share mutable evidence with concurrent readers.
+        for hit in output.data.get("hits", []):
+            if hit.get("fileId") and hit.get("locationId") and hit.get("resourceId"):
+                state.local_file_evidence = getattr(state, "local_file_evidence", set()) | {
+                    hit["resourceId"]
+                }
         if len(json_line(output.data).encode()) > 32_000:
             raise fail("tool_failed")
 
@@ -376,7 +383,9 @@ class SkillRuntime:
             finally:
                 resolve.cache_clear()
 
-    def authorize_node(self, context, db, row, *, control=None, source_checks=None, resolve=None):
+    def authorize_node(
+        self, context, db, row, *, control=None, source_checks=None, resolve=None, file_search=False
+    ):
         """One policy for every reader and citation, including linked identities."""
         if db.execute(
             "SELECT 1 FROM kb_tombstones WHERE source_id IN (?,?) AND permanently_blocked=1",
@@ -447,7 +456,7 @@ class SkillRuntime:
         from ..local_files.retrieval import filter_refs
 
         location = db.execute(
-            "SELECT l.file_id,l.parse_version,f.parse_version AS current_version FROM local_file_locations l JOIN local_files f ON f.file_id=l.file_id WHERE l.node_id=?",
+            "SELECT l.file_id,l.parse_version,l.location_id,l.page_number,f.parse_version AS current_version FROM local_file_locations l JOIN local_files f ON f.file_id=l.file_id WHERE l.node_id=?",
             (row["node_id"],),
         ).fetchone()
         if location:
@@ -459,8 +468,29 @@ class SkillRuntime:
                 ),
                 location["current_version"],
             )
+            from ..local_files.policy import selected_ranges
+
+            # Only a real leaf on the authorized file's current revision can
+            # contribute a search hit outside a user's direct selection.
+            locations, pages = selected_ranges(
+                context.state,
+                location["file_id"],
+                for_search=(
+                    file_search
+                    and row["source_id"] == "local_file:" + location["file_id"]
+                    and location["parse_version"] == location["current_version"]
+                ),
+            )
+            if (locations or pages) and (
+                location["location_id"] not in locations and location["page_number"] not in pages
+            ):
+                raise fail("stream_resume_unavailable")
             if location["parse_version"] != chosen:
                 raise fail("stream_resume_unavailable")
+        elif any(c.get("page") or c.get("locationId") for c in context.state.references):
+            from ..local_files.retrieval import verify_derived_range
+
+            verify_derived_range(context, db, row, refs)
         filter_refs(context, db, refs)
         if set(refs) & getattr(context.state, "memory_replacements", set()):
             raise fail("stream_resume_unavailable")
@@ -842,17 +872,17 @@ class SkillRuntime:
                 settings[key] for key in ("use_reports", "use_notes", "use_global_memory")
             ):
                 raise SkillNotAllowedError()
-            if step.phase == "assist" or any(
-                chip["kind"] in {"report", "section", "local_file"}
-                for chip in context.state.references
+            if (
+                step.phase == "assist"
+                or not hasattr(context.state, "material_scope")
+                and any(
+                    chip["kind"] in {"report", "section", "local_file"}
+                    for chip in context.state.references
+                )
             ):
                 step.scanning()
                 return await self._private_decision_search(context, query)
             return await self._search_owner_fts(context, query)
-        if getattr(context.state, "answer_policy", None):
-            # Public search has its own reader. Never infer an exclusive
-            # corpus inside a child search from the text of a keyword.
-            return await self._private_decision_search(context, query)
         if (
             not settings["use_public_daily"]
             or self.service.public_daily_provider is None
@@ -1068,15 +1098,28 @@ class SkillRuntime:
         return result
 
     @staticmethod
+    def _overlaps_focus(state, refs):
+        for chip in state.references:
+            for attribute, prefix in (
+                ("reportId", "report:"),
+                ("noteId", "note:"),
+            ):
+                if chip.get(attribute) and prefix + chip[attribute] in refs:
+                    return True
+        return False
+
+    @staticmethod
     def _selected_roots(context, db):
-        """Already supplied at the verified version/range, including linked excerpts."""
-        if not getattr(context.state, "answer_policy", None):
+        """Bounded non-file selections already supplied, including linked excerpts.
+
+        Files stay searchable throughout their authorized range: the prepared
+        file input can be larger than the final request.
+        """
+        if not hasattr(context.state, "material_scope"):
             return set()
         roots = set()
         for chip in context.state.references:
-            if chip["kind"] == "local_file":
-                roots.add("local_file:" + chip["fileId"])
-            elif chip["kind"] in {"report", "section"}:
+            if chip["kind"] in {"report", "section"}:
                 roots.update(
                     row[0]
                     for row in db.execute(
@@ -1090,6 +1133,7 @@ class SkillRuntime:
     def _owner_fts(self, context, query):
         hits, lineage = [], {}
         expression = build_safe_fts_query(query)
+        scope = getattr(context.state, "material_scope", {})
         self.service.tree_cache.record_owner_disk_fallback()
         with self.service.kb_store.connection(context.owner_user_id) as db:
             selected = self._selected_roots(context, db)
@@ -1102,28 +1146,52 @@ class SkillRuntime:
                 db.execute("PRAGMA cache_size=-128")
                 db.execute("PRAGMA temp_store=FILE")
                 db.execute("PRAGMA mmap_size=0")
-                cursor = (
-                    db.execute(
-                        "SELECT n.*,s.source_type,s.source_id AS original_source_id "
-                        "FROM kb_nodes_fts JOIN kb_nodes n ON n.id=kb_nodes_fts.rowid "
-                        "JOIN kb_sources s ON s.source_key=n.source_id "
-                        "WHERE kb_nodes_fts MATCH ? ORDER BY rank,n.node_id",
-                        (expression,),
-                    )
-                    if expression
-                    else None
-                )
+                from ..local_files.retrieval import owner_fts_cursor
+
+                cursor = owner_fts_cursor(db, expression, scope)
                 try:
                     from .context_work import check_cancelled
 
                     for row in cursor or ():
                         check_cancelled(context.state)
                         try:
-                            refs, archived = self.authorize_node(context, db, row)
+                            refs, archived = self.authorize_node(context, db, row, file_search=True)
                         except AgentRuntimeError:
                             continue
                         if not row["body"] or not selected.isdisjoint(refs):
                             continue
+                        if scope:
+                            if any(
+                                row["original_source_id"]
+                                in (
+                                    chip.get("reportId"),
+                                    chip.get("dailyReportId"),
+                                    chip.get("noteId"),
+                                )
+                                for chip in context.state.references
+                            ):
+                                continue
+                            if self._overlaps_focus(context.state, refs) or row["source_type"] in {
+                                "session",
+                                "history",
+                            }:
+                                continue
+                            if scope["skip_history"] and row["memory_id"]:
+                                continue
+                            if (
+                                row["source_type"] == "local_file"
+                                and not db.execute(
+                                    "SELECT 1 FROM local_file_locations WHERE node_id=?",
+                                    (row["node_id"],),
+                                ).fetchone()
+                            ):
+                                continue
+                            if row["source_type"] in {"public_daily", "public_selection"} and any(
+                                c["kind"] == "public_selection"
+                                and c["dailyReportId"] in row["original_source_id"]
+                                for c in context.state.references
+                            ):
+                                continue
                         retained = refs if row["retention_class"] != "source_excerpt" else ()
                         lineage[row["node_id"]] = (refs, retained)
                         hits.append(
@@ -1298,7 +1366,10 @@ class SkillRuntime:
             report_id=chip["reportId"],
             version=chip["reportVersion"],
             json_pointer=chip.get("jsonPointer"),
-            node_id=chip["nodeId"] if "jsonPointer" not in chip else None,
+            node_id=chip["nodeId"]
+            if "jsonPointer" not in chip and chip["kind"] == "section"
+            else None,
+            section_id=chip.get("sectionId"),
             context=context,
         )
 
@@ -1651,6 +1722,11 @@ class SkillRuntime:
                         excerpts.update(own)
                     refs.update(own)
                     archived |= old
+                if hasattr(context.state, "material_scope") and (
+                    any(c.get("noteId") == note["note_id"] for c in context.state.references)
+                    or self._overlaps_focus(context.state, refs)
+                ):
+                    continue
                 if not refs or query.casefold() not in (text + highlight).casefold():
                     continue
                 notes.append(
@@ -1772,7 +1848,7 @@ class SkillRuntime:
             # version of a selected page. Keep only the pinned excerpt from
             # selectedContent, before registering, persisting or emitting hits.
             results = page["results"]
-            if getattr(context.state, "answer_policy", None):
+            if hasattr(context.state, "material_scope"):
                 pinned = {
                     chip["dailyReportId"].rsplit("@", 1)[0]
                     for chip in context.state.references

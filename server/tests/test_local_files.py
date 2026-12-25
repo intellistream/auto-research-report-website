@@ -219,6 +219,16 @@ def test_duplicate_idempotency_and_zero_binding_quota(files):
     assert files[1].usage(OWNER)["usage"]["files"] == 1
     key = str(uuid4())
     one = upload(files, text="another distinct paragraph with verified text", key=key)
+
+    def receipt(upload_key):
+        return files[0].get(
+            "/api/agent/local-files/upload-receipt",
+            params={"sessionId": files[-1]},
+            headers={"Idempotency-Key": upload_key},
+        )
+
+    assert receipt(str(uuid4())).json() == {"file": None}
+    assert receipt(key).json()["file"]["fileId"] == one.json()["file"]["fileId"]
     repeat = upload(files, text="another distinct paragraph with verified text", key=key)
     assert one.status_code == repeat.status_code == 202
     assert one.json()["file"]["fileId"] == repeat.json()["file"]["fileId"]
@@ -1301,3 +1311,40 @@ def test_selected_note_and_local_document_are_both_evidence(files, env):
         "turn.completed" in events and "Alpha 12 ms" in events and "UniqueNoteMarker" in events
     ), events[-1500:]
     assert "MUST_NOT_RETRIEVE" not in events
+
+
+def test_session_materials_survive_upload_reopen_and_clear_independently(files, env):
+    client, service, worker, _, session = files
+    path = f"/api/agent/sessions/{session}/materials"
+    other = env.kb.create_session(OWNER)
+    plain = ready(files)
+    assert client.get(path).json()["references"] == []
+    result = upload(
+        files,
+        text="A separate body with scoped data",
+        filename="test.txt",
+        target=dict(sessionId=session, referenceSessionId=session),
+    )
+    assert result.status_code == 202, result.text
+    assert client.get(path).json()["pending"]
+    assert worker.run_once()
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    (ref,) = response.json()["references"]
+    assert ref["fileId"] == result.json()["file"]["fileId"] and ref["parseVersion"]
+    assert client.get(f"/api/agent/sessions/{other}/materials").json()["references"] == []
+    add = dict(
+        id="new",
+        label="untrusted",
+        kind="local_file",
+        fileId=plain["fileId"],
+        parseVersion=plain["parseVersion"],
+    )
+    body = dict(studyId=None, add=[add], remove=[ref["id"]])
+    saved = client.patch(path, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["references"] == [dict(add, label=plain["filename"])]
+    assert client.get(path).json() == saved.json()
+    assert client.patch(f"/api/agent/sessions/{other}/materials", json=body).status_code >= 400
+    assert client.patch(path, json=dict(body, add=[], remove=["new"])).json()["references"] == []
+    assert service.detail(OWNER, plain["fileId"])["file"]["state"] == "ready"

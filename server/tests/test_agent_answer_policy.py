@@ -1317,6 +1317,7 @@ def test_file_policy_actual_request(files, mode, context_mode, monkeypatch):
 
     def answer(data):
         assert data["sourceCatalog"] == []
+        assert data["query"] == "结合这篇论文帮我设计实验"
         item = data["evidence"]["selectedFiles"][0]
         assert len(item["segments"]) < item["selection"]["totalSegments"]
         return full.response(
@@ -1327,7 +1328,13 @@ def test_file_policy_actual_request(files, mode, context_mode, monkeypatch):
     try:
         events, status, messages = full.ask(files, [file], "结合这篇论文帮我设计实验")
         assert status["state"] == "completed", events.text
-        assert site.order == ["classify", "answer"]
+        assert site.order == ["classify", "expand", "answer"]
+        assert "结合这篇论文帮我设计实验" in site.calls[1][1][-1]["content"]
+        with files[3].control_store.connection() as db:
+            calls = db.execute(
+                "SELECT state FROM wb_agent_calls WHERE turn_id=?", (status["turnId"],)
+            ).fetchall()
+        assert len(calls) == 3 and all(row[0] == "completed" for row in calls)
         state = site.calls[0][1][0]
         assert (
             "PRIVATE_DOC" not in state

@@ -19,7 +19,7 @@ export interface LocalFileRecord {
 export interface LocalFileReaderMetadata {
   fileId: string; filename: string; format: LocalFileFormat; byteLength: number; parseVersion: string | null; totalPages: number;
 }
-export interface FileTransfer { id: string; file: File; key: string; state: "uploading" | "failed" | "uploaded"; batchId?: string; record?: LocalFileRecord; loaded: number; total: number; error?: string; target: LocalFileUploadTarget; }
+export interface FileTransfer { id: string; file: File; key: string; state: "waiting" | "checking" | "uploading" | "failed" | "uploaded"; referenceSession?: string; batchId?: string; record?: LocalFileRecord; loaded: number; total: number; error?: string; target: LocalFileUploadTarget; }
 export type ComposerFile = Pick<LocalFileRecord, "fileId" | "filename" | "state" | "phase" | "parseVersion" | "error"> & {
   coverage: { totalPages: number; usableCount?: number };
 };

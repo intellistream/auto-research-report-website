@@ -896,7 +896,7 @@ def test_final_retry_check_does_not_invent_options_after_request_erasure(env, ru
 
 
 @pytest.mark.parametrize("kind", ["note", "daily_report"])
-@pytest.mark.parametrize("fault", ["valid", "blocked", "foreign_study"])
+@pytest.mark.parametrize("fault", ["valid", "blocked", "foreign_study", "wrong_version"])
 def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
     if kind == "note":
         source = harness.add_report(env)
@@ -920,6 +920,9 @@ def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
             id="reference", kind=kind, label="private reference label", dailyReportId=source
         )
     chip["studyId"] = env.studies[OTHER] if fault == "foreign_study" else env.studies[OWNER]
+    version_key = "noteVersion" if kind == "note" else "dailyVersion"
+    if fault == "wrong_version":
+        chip[version_key] = "2"
     row = failed(env, runtime, body=dict(message="Question", references=[chip]))
     if fault == "blocked":
         with env.kb.transaction(OWNER) as db:
@@ -927,8 +930,13 @@ def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
     payload = runtime.turn_payload(OWNER, row["turn_id"])
     assert payload["referencesUnavailable"] is (fault != "valid")
     assert payload["retryable"] is (fault == "valid")
-    assert payload["references"] == ([chip] if fault == "valid" else [])
-    if fault != "valid":
+    if fault == "valid":
+        pinned = {**chip, version_key: "1"}
+        assert payload["references"] == [pinned]
+        assert payload["retryInput"]["references"] == [pinned]
+    else:
+        assert payload["references"] == []
+        assert payload["retryInput"] is None
         assert "private reference label" not in json.dumps(payload)
 
 

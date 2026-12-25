@@ -13,7 +13,7 @@ vi.mock("./WorkbenchLocalFileReader", () => ({
   default: ({ onBack, onSelectSegment }: { onBack: () => void; onSelectSegment: (segment: object, filename: string) => void }) =>
     h("div", null, h("button", { onClick: onBack }, "返回测试列表"),
       h("button", { onClick: () => onSelectSegment({ fileId: paper.fileId, parseVersion: "parse-v2",
-        locationId: "segment-6", location: { kind: "pdf", page: 6 } }, paper.filename) }, "选此段精读")),
+        locationId: "segment-6", location: { kind: "pdf", page: 6 } }, paper.filename) }, "引用此段")),
 }));
 
 const login = { authenticated: true, csrf_token: "test", expires_at: "2099-01-01T00:00:00Z",
@@ -90,7 +90,7 @@ it.each([true, false])("keeps citation mode through the reader, skill first %s",
   fireEvent.click(await screen.findByRole("button", { name: "返回测试列表" }));
   fireEvent.click(list.getByRole("button", { name: "引用本文件" }));
   if (!first) skill();
-  expect((await open()).getByRole("button", { name: "已选中" })).toHaveProperty("disabled", true);
+  expect((await open()).getByRole("button", { name: "取消优先使用" })).toHaveProperty("disabled", false);
   click("关闭本地文献与引用"); send();
   const card = await screen.findByRole("region", { name: "材料确认清单" });
   expect(card.textContent).toContain(paper.filename);
@@ -158,7 +158,7 @@ async function chooseSegment() {
   const list = await open();
   fireEvent.click(list.getByRole("button", { name: /展开/ }));
   fireEvent.click(list.getByRole("button", { name: "阅读原文与笔记" }));
-  click("选此段精读");
+  click("引用此段");
 }
 
 const conflict = () => json({ detail: { code: "version_conflict" } }, 409);

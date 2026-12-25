@@ -1,23 +1,25 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import WorkbenchLocalFileUpload from "./WorkbenchLocalFileUpload";
+import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
+import { renderHook, act } from "@testing-library/react";
 import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 afterEach(cleanup);
 it("uses freshly configured limits, rejects an oversized TXT, then uploads a legal file", async () => {
  const quota={limits:{singleFileBytes:{txt:2097152,pdf:20971520,md:2097152,html:2097152}},usage:{bytes:0,files:0},remaining:{bytes:209715200,files:100}};
- const api={quota:vi.fn().mockResolvedValue(quota)},upload=vi.fn().mockResolvedValue(undefined);
- render(<WorkbenchLocalFileUpload api={api as unknown as WorkbenchLocalFilesApi} onUpload={upload}/>);
- await screen.findByText(/TXT 2.0 MiB/);
- fireEvent.change(screen.getByLabelText("选择本地文献文件"),{target:{files:[new File([new Uint8Array(2097153)],"over.TXT")]}});
- await screen.findByRole("alert");expect(screen.getByRole("alert").textContent).toContain("TXT 文件超过当前单文件上限 2.0 MiB");expect(upload).not.toHaveBeenCalled();
+ const upload=vi.fn().mockResolvedValue({ file:{fileId:"f1"} });
+ const api={quota:vi.fn().mockResolvedValue(quota),upload} as unknown as WorkbenchLocalFilesApi;
+ const { result }=renderHook(()=>useScopedLocalFiles(api,"p",null,"owner",true,()=>true,()=>true));
+ const send=(files:File[])=>result.current.upload(files,{studyId:"p"},"batch",()=>true);
+ await act(()=>send([new File([new Uint8Array(2097153)],"over.TXT")]));
+ expect(result.current.transfers[0].error).toContain("TXT 文件超过当前单文件上限 2.0 MiB");expect(upload).not.toHaveBeenCalled();
  quota.limits.singleFileBytes.txt=1048576;
- fireEvent.change(screen.getByLabelText("选择本地文献文件"),{target:{files:[new File([new Uint8Array(1048577)],"changed.txt")]}});
- await waitFor(()=>expect(screen.getByRole("alert").textContent).toContain("1.0 MiB"));
- const legal=new File(["legal"],"legal.txt");fireEvent.change(screen.getByLabelText("选择本地文献文件"),{target:{files:[legal]}});
- await waitFor(()=>expect(upload).toHaveBeenCalledWith([legal]));expect(screen.queryByRole("alert")).toBeNull();
+ const legal=new File(["legal"],"legal.txt");
+ await act(()=>send([new File([new Uint8Array(1048577)],"changed.txt"),legal]));
+ expect(result.current.transfers[1].error).toContain("1.0 MiB");
+ expect(upload).toHaveBeenCalledOnce();expect(upload.mock.calls[0][0]).toBe(legal);
 });
 it("opens the same persisted location from an answer and from historical evidence",async()=>{
  const anchor={fileId:"f1",parseVersion:"v1",locationId:"loc1",location:{kind:"pdf" as const,page:8,bbox:[40,322,555,542] as [number,number,number,number]}},open=vi.fn();

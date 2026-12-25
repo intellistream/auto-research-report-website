@@ -925,6 +925,13 @@ def _verify_private(db, owner):
         def tables(conn):
             return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
+        # Older backups predate conversation pointers. Compare the exact
+        # additive table definition without mutating the candidate database.
+        if "agent_session_materials" in tables(db):
+            from .user_kb_store import install_session_materials
+
+            install_session_materials(expected)
+
         research_tables = {
             "agent_research_schema",
             "agent_project_evidence",

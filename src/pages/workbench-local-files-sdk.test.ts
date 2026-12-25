@@ -71,6 +71,9 @@ describe("local file transport contract", () => {
     const result = await api.createTurn("s1", input as Parameters<typeof api.createTurn>[1], { idempotencyKey: "turn-key" });
     expect(result.retryInput).toEqual(input); expect(result.excludedFileIds).toEqual(["f2"]);
     expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual(input);
+    for (const page of [0, "5", null, 5.5]) {
+      expect(() => normalizeAgentTurn({ ...turn, references: [{ ...references[0], page }] })).toThrow();
+    }
     expect(() => normalizeAgentTurn({ ...turn, retryInput: { ...input, excludedFileIds: [3] } })).toThrow();
   });
   it("lists file notes by a bounded page and original session without downloading originals", async () => {

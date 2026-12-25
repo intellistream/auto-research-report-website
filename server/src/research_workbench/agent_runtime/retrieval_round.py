@@ -414,14 +414,15 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         plan["sources"] = [
             dict(tool=KB, arguments=dict(query=query if catalog else keywords(query) or query))
         ]
-    # These bounds also apply to supplements and note nodes inside the KB.
+    if not only_kb and not catalog:
+        from .material_scope import restrict_plan
+
+        restrict_plan(state, plan)
+
+    # Exclusions also apply to supplements and note nodes inside the KB.
     scope = getattr(state, "material_scope", {})
-    excluded = set(plan["excluded"]).union(
-        getattr(state, "retrieval_excluded", ()), scope.get("denied", ())
-    )
+    excluded = set(plan["excluded"]).union(getattr(state, "retrieval_excluded", ()))
     state.retrieval_excluded = tuple(sorted(excluded))
-    # Readers exclude the selected source before registering search results.
-    # Keep its lane open so independently authorized sources remain searchable.
 
     if loop:
         await loop.stage("searching")
@@ -448,7 +449,10 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         not catalog
         and not plan["clarification"]
         and any(lane.source["arguments"]["query"] for lane in active)
-        and not getattr(state, "full_file_context", None)
+        and (
+            not getattr(state, "full_file_context", None)
+            or getattr(state, "selected_context_overflow", False)
+        )
         and not getattr(state, "retrieval_model_blocked", False)
     )
     planning_task = None
@@ -463,10 +467,12 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
             status = "skipped"
             step.persisted(step.failure(status))
         else:
-            # A selected note is attached independently by the ordinary entry.
-            # Do not pin a supplementary keyword search to that single note.
-            references = [] if hasattr(state, "answer_policy") else state.references
-            args = runtime.reference_arguments(lane.tool, variant["arguments"], references)
+            # Explicit notes already have a reserved slot. Leave the automatic note search open.
+            args = runtime.reference_arguments(
+                lane.tool,
+                variant["arguments"],
+                [] if hasattr(state, "material_scope") else state.references,
+            )
             token = current_read.set(step)
             public_token = _public_expansions.set(aliases)
             try:
@@ -540,7 +546,6 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         and optional
         and any(settings.get(key) for key in ("use_reports", "use_notes", "use_global_memory"))
         and not state.references
-        and not scope.get("blocked")
         and not scope.get("skip_history")
         and getattr(service, "systemone_client", None) is not None
         and not getattr(state, "retrieval_model_blocked", False)

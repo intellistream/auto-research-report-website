@@ -113,7 +113,7 @@ it("passes the original parsed segment to the research composer", async () => {
   const f = fixture("md"), select = vi.fn();
   render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
     canWrite onChanged={vi.fn()} onSelectSegment={select} />);
-  fireEvent.click((await screen.findAllByRole("button", { name: "选此段精读" }))[3]);
+  fireEvent.click((await screen.findAllByRole("button", { name: "引用此段" }))[3]);
   expect(select).toHaveBeenCalledWith(segments[3], file.filename);
 });
 
@@ -125,7 +125,7 @@ it("selects the published PDF paragraph with its real page and location", async 
   render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
     anchor={paragraph} canWrite onChanged={vi.fn()} onSelectSegment={select} />);
   fireEvent.click(await screen.findByText("查看解析内容"));
-  fireEvent.click(await screen.findByRole("button", { name: "选此段精读" }));
+  fireEvent.click(await screen.findByRole("button", { name: "引用此段" }));
   expect(select).toHaveBeenCalledWith(paragraph, file.filename);
 });
 

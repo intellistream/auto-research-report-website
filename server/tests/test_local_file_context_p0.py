@@ -515,7 +515,7 @@ def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files,
         report_sources = selection["citationSourceIds"]
         chosen_nodes.extend(report_sources)
         selected = data["evidence"]["selectedFiles"][0]
-        segment = next(s for s in selected["segments"] if "KVCacheNeedle" in s[4])
+        segment = next(s for s in selected["segments"] if "KVCacheNeedle" in s[-1])
         assert full.wire_position(selected, segment[1])["page"] == 6
         return full.response(
             json.dumps(
@@ -796,7 +796,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
         assert selected["selection"]["mode"] == "relevance"
         assert selected["selection"]["totalSegments"] == 800
         assert 0 < len(selected["segments"]) < 800
-        chosen = next(row for row in selected["segments"] if "KVCacheNeedle" in row[4])
+        chosen = next(row for row in selected["segments"] if "KVCacheNeedle" in row[-1])
         assert full.wire_position(selected, chosen[1])["page"] == 6
         return full.response(
             json.dumps(
@@ -1059,7 +1059,7 @@ def test_small_markdown_keeps_all_three_anchors(files):
                 "SELECT node_id,text,location_id FROM local_file_locations_read WHERE file_id=? ORDER BY ordinal",
                 (file["fileId"],),
             ).fetchall()
-        assert [s[4] for s in seen] == [r["text"] for r in expected]
+        assert [s[-1] for s in seen] == [r["text"] for r in expected]
         assert [c["locationId"] for c in citations] == [r["location_id"] for r in expected]
     finally:
         files[0].portal.call(client.aclose)
@@ -1288,8 +1288,8 @@ def test_cancel_during_call_preparation_keeps_call_provably_unsent(files, monkey
         files[0].portal.call(client.aclose)
 
 
-def test_preflight_selection_is_reused_across_worker_snapshots(files, monkeypatch):
-    from research_workbench.local_files import context_selection
+def test_preflight_full_input_is_reused_but_final_selection_is_recomputed(files, monkeypatch):
+    from research_workbench.agent_runtime import file_answer_context
 
     file = h.ready(
         files,
@@ -1298,14 +1298,14 @@ def test_preflight_selection_is_reused_across_worker_snapshots(files, monkeypatc
             for i in range(80)
         ),
     )
-    ranked = context_selection.ranked_segments
+    ranked = file_answer_context.indexed_ranked_segments
     calls = []
 
     def counted(*args):
         calls.append(1)
         return ranked(*args)
 
-    monkeypatch.setattr(context_selection, "ranked_segments", counted)
+    monkeypatch.setattr(file_answer_context, "indexed_ranked_segments", counted)
 
     def provider(request):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
@@ -1323,7 +1323,7 @@ def test_preflight_selection_is_reused_across_worker_snapshots(files, monkeypatc
     try:
         events, status, messages = full.ask(files, [file], tool=None)
         assert status["state"] == "completed", events.text
-        assert calls == [1]
+        assert calls == [1, 1]
         assert messages[0]["paragraphs"][0]["citations"]
     finally:
         files[0].portal.call(client.aclose)
@@ -1372,10 +1372,16 @@ def test_large_file_selection_reserves_recent_conversation_before_validation(fil
         assert sent[1]["messages"][1]["content"] == "Explain the earlier method details."
         first = json.loads(sent[0]["messages"][-1]["content"])["evidence"]["selectedFiles"][0]
         second = json.loads(sent[1]["messages"][-1]["content"])["evidence"]["selectedFiles"][0]
-        assert len(second["segments"]) < len(first["segments"])
+        assert len(second["segments"]) <= len(first["segments"])
         with files[1].kb.connection(h.OWNER) as db:
             metadata = files[3].journal.metadata(db, status["turnId"])["answerContext"]
-        assert metadata["historyReservedBytes"] == 3000 and metadata["historyMessages"] == 2
+        no_history = dict(sent[1], messages=[sent[1]["messages"][0], sent[1]["messages"][-1]])
+        actual = len(json.dumps(sent[1], ensure_ascii=False, separators=(",", ":")).encode()) - len(
+            json.dumps(no_history, ensure_ascii=False, separators=(",", ":")).encode()
+        )
+        assert metadata["historyReservedBytes"] == actual < 3000
+        assert metadata["historyMessages"] == 2
+        assert metadata["locationCount"] == len(second["segments"])
         assert messages[0]["paragraphs"][0]["citations"]
     finally:
         files[0].portal.call(client.aclose)

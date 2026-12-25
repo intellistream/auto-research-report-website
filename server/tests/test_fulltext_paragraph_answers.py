@@ -94,6 +94,12 @@ def first_source(data):
 
 
 def wire_position(file, position):
+    if file.get("segmentFields") and isinstance(position, list):
+        return (
+            dict(kind="pdf", page=position[0])
+            if file["positionKind"] == "pdf"
+            else dict(kind="text", lineStart=position[0], lineEnd=position[1])
+        )
     if position is None or isinstance(position, dict):
         return position
     kind = file["positionKind"]
@@ -133,7 +139,13 @@ def inspect_wire_files(data, files):
             assert wire["file"] == f"F{index + 1}"
             segments = []
             identities = set()
-            for source, position, representation, reviewed, text in wire["segments"]:
+            for source, position, text in wire["segments"]:
+                representation, reviewed = wire["quality"].values()
+                override = next(
+                    (q for q in wire.get("qualityOverrides", []) if q[0] == source), None
+                )
+                if override:
+                    representation, reviewed = override[1:]
                 identity = registry[source]["resourceId"]
                 row = db.execute(
                     "SELECT file_id,parse_version FROM local_file_locations WHERE node_id=?",

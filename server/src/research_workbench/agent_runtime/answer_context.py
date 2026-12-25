@@ -97,6 +97,19 @@ def catalogued_evidence(service, state, data, candidates, *, provisional=False):
         for file in getattr(state, "full_file_context", ())
         for segment in file["segments"]
     }
+
+    def file_nodes(value):
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                if item.get("fileId") and item.get("locationId") and item.get("resourceId"):
+                    yield item["resourceId"]
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+
+    local_ids.update(file_nodes(data))
     registry, identities, descriptions = {}, {}, []
     validated = None
 
@@ -225,16 +238,20 @@ def catalogued_evidence(service, state, data, candidates, *, provisional=False):
         }
         registry, identities, descriptions = {}, {}, []
         numbered = visit(data)
-    if numbered.get("selectedFiles"):
-        from ..local_files.model_context import compact_files
+    if numbered.get("selectedFiles") or local_ids:
+        from ..local_files.model_context import compact_files, compact_retrieved_files
 
+        selected = numbered.get("selectedFiles", [])
         if any(
-            "citationSourceId" not in segment
-            for file in numbered["selectedFiles"]
-            for segment in file["segments"]
+            "citationSourceId" not in segment for file in selected for segment in file["segments"]
         ):
             raise fail("not_found")
-        numbered["selectedFiles"] = compact_files(numbered["selectedFiles"])
+        numbered, file_sources = compact_retrieved_files(numbered)
+        if selected:
+            numbered["selectedFiles"] = compact_files(selected)
+        descriptions.extend(
+            dict(sourceId=source, file=code) for source, code in file_sources.items()
+        )
     return numbered, descriptions, registry
 
 
@@ -259,14 +276,13 @@ def request_messages(client, context, query, evidence, *, preflight=False):
 
     policy = getattr(state, "answer_policy", None)
     system = answer_system(policy)
+    scope = getattr(state, "material_scope", {})
+    if scope and (scope["references"] or scope["excluded"] or scope["metadata"]):
+        system += " 已选资料表示优先关注。依据当前问题和最近话题判断指代，逐份区分直接证据、个人笔记、划线原文及建议。仅引用真正支持本段的来源，冲突时分别列出条件。说明缺失、未命中、超时和只读到的范围，不能将未读内容说成原文没有。"
     check_budget(client, query, local=bool(files), policy=policy)
-    # Only immutable content is reused; authorization is never cached. The send
-    # fence and output boundaries recheck live scope and revision independently.
-    prepared = getattr(state, "prepared_local_context", None)
-    if prepared is not None and prepared[0] == request_cache_key(client, query, policy):
-        files = json.loads(prepared[1])
-        evidence_limit -= prepared[2]
     required = dict(getattr(state, "required_answer_data", {}))
+    if scope.get("metadata"):
+        required["unreadableSelections"] = scope["metadata"]
     if files:
         required["selectedFiles"] = files
     if (
@@ -295,7 +311,7 @@ def request_messages(client, context, query, evidence, *, preflight=False):
                 [*evidence.data.get("routingWarnings", []), *evidence.data.get("warnings", [])]
             )
         )
-    excluded = {segment["resourceId"] for file in files for segment in file["segments"]}
+    excluded = set()
     selected_hits = required.get("selectedMaterials", {}).get("hits", [])
     excluded.update(item["resourceId"] for item in selected_hits if item.get("resourceId"))
     optional = _without_duplicate_hits(evidence.data, excluded, omit_history=policy is not None)
@@ -304,12 +320,13 @@ def request_messages(client, context, query, evidence, *, preflight=False):
         dict(resourceId=item["resourceId"]) for item in selected_hits if item.get("resourceId")
     ]
 
-    def assemble(data, *, provisional=True):
+    def assemble(data, *, provisional=True, history=()):
         numbered, catalog, registry = catalogued_evidence(
             service, state, data, candidates, provisional=provisional
         )
         messages = [
             dict(role="system", content=system),
+            *history,
             dict(
                 role="user",
                 content=json.dumps(
@@ -325,20 +342,26 @@ def request_messages(client, context, query, evidence, *, preflight=False):
             encoded = b""
         return messages, registry, encoded
 
+    if files:
+        from .file_answer_context import file_request
+
+        return file_request(
+            client,
+            context,
+            query,
+            files,
+            required,
+            optional,
+            assemble,
+            fits,
+            limit=limit,
+            plan=plan,
+            preflight=preflight,
+            started=started,
+        )
+
     data = {}
-    metadata_overflow = any(
-        file.get("contextStats", {}).get("totalSegments", len(file["segments"]))
-        > len(file["segments"])
-        for file in files
-        if "selection" not in file
-    ) or (
-        bool(files)
-        and not any("selection" in file for file in files)
-        and sum(file.get("contextStats", {}).get("textBytes", 0) for file in files) > limit
-    )
     for supplement in (optional, {}):
-        if metadata_overflow:
-            continue
         data = dict(supplement, **required)
         if (
             not supplement
@@ -359,53 +382,9 @@ def request_messages(client, context, query, evidence, *, preflight=False):
         if fits(messages, encoded, evidence_limit):
             break
     else:
-        if not files:
-            raise fail("provider_unavailable")
-        if plan is not None:
-            plan_reasons.append("evidence_excerpts")
-        from ..local_files.context_selection import excerpt_files, ranked_segments
-        from .context_work import check_cancelled
-
-        # Prove the mandatory non-file envelope fits before any citation checks.
-        baseline = dict(required, selectedFiles=[])
-        minimum_messages, _, minimum = assemble(baseline)
-        if not fits(minimum_messages, minimum, limit):
-            raise fail("local_file_context_too_large")
-        ranked, mode = ranked_segments(files, query, state)
-        ranked = [
-            (fi, si)
-            for fi, si in ranked
-            if len(files[fi]["segments"][si]["text"].encode()) <= limit - len(minimum) - 512
-        ]
-        reserve = history_reserve(client, service, state, limit)
-        accepted = None
-        for fit_limit in dict.fromkeys((limit - reserve, limit)):
-            lo, hi = 1, len(ranked)
-            while lo <= hi:
-                check_cancelled(state)
-                mid = (lo + hi) // 2
-                selection = excerpt_files(files, ranked[:mid], mode)
-                trial = dict(required, selectedFiles=selection)
-                trial_messages, trial_registry, trial_bytes = assemble(trial)
-                if fits(trial_messages, trial_bytes, fit_limit):
-                    accepted = (selection, trial, trial_messages, trial_registry, trial_bytes)
-                    lo = mid + 1
-                else:
-                    hi = mid - 1
-            if accepted is not None:
-                evidence_limit = fit_limit
-                break
-        if accepted is None:
-            raise fail("local_file_context_too_large")
-        files, data, messages, registry, encoded = accepted
+        raise fail("provider_unavailable")
     if preflight:
         state.preflight_assembly_ms = round((perf_counter() - started) * 1000, 3)
-        if files:
-            state.prepared_local_context = (
-                request_cache_key(client, query, policy),
-                json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode(),
-                limit - evidence_limit,
-            )
         return messages, registry, encoded
     # No DB citation work is performed until the complete chosen envelope fits.
     validation_started = perf_counter()
@@ -544,26 +523,6 @@ def request_cache_key(client, query, policy=None):
         config.history_max_tokens,
     )
     return key if context_mode() == "legacy" else (*key, context_mode())
-
-
-def has_prior_turn(service, state):
-    with service.kb_store.connection(state.owner_user_id) as db:
-        return (
-            db.execute(
-                "SELECT 1 FROM agent_turns current JOIN agent_turns prior ON prior.session_id=current.session_id "
-                "WHERE current.turn_id=? AND (prior.created_at,prior.rowid)<(current.created_at,current.rowid) LIMIT 1",
-                (state.turn_id,),
-            ).fetchone()
-            is not None
-        )
-
-
-def history_reserve(client, service, state, limit):
-    """Metadata-only reserve before selecting excerpts; history is read live later."""
-    if not client.config.history_max_turns or not client.config.history_max_tokens:
-        return 0
-    previous = has_prior_turn(service, state)
-    return min(limit // 4, client.config.history_max_tokens * 4) if previous else 0
 
 
 def encode_request(client, messages):

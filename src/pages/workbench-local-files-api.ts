@@ -42,10 +42,14 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
   list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.map(fileRecord) } as LocalFileList; } }); }
   detail(fileId: string, context?: LocalFileContext, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}${agentQuery(context?.manage ? {} : context ?? {})}`, { signal, parse: wrappedFile }); }
   reader(fileId: string, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileReaderMetadata> { return this.request(`${path(fileId)}/reader${agentQuery(context.manage ? {} : context)}`, { signal, parse: readerMetadata }); }
-  upload(file: File, target: { sessionId: string; studyId?: never } | { studyId: string; sessionId?: never }, key: string, progress: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<{ file: LocalFileRecord; reused: boolean }> {
+  receipt(target: { sessionId?: string; studyId?: string }, key: string, signal: AbortSignal): Promise<LocalFileRecord | null> {
+    return this.request(`${root}/upload-receipt${agentQuery(target)}`, { signal, idempotencyKey: key,
+      parse: value => agentObject(value) && value.file === null ? null : wrappedFile(value) });
+  }
+  upload(file: File, target: { sessionId: string; studyId?: never } | { studyId: string; sessionId?: never }, key: string, progress: (loaded: number, total: number) => void, signal?: AbortSignal, referenceSessionId?: string): Promise<{ file: LocalFileRecord; reused: boolean; selectionFull?: boolean }> {
     if ((!target.sessionId && !target.studyId) || (target.sessionId && target.studyId)) return Promise.reject(new AgentApiError("请选择一个上传目标。", "invalid_request", 400));
-    return this.request(`${root}${agentQuery({ filename: file.name, ...target })}`, { method: "POST", rawBody: file,
-      headers: { "Content-Type": file.type || "application/octet-stream" }, idempotencyKey: key, onUploadProgress: progress, signal, parse: value => { if (!agentObject(value) || typeof value.reused !== "boolean") throw new Error("Invalid upload"); return { file: fileRecord(value.file), reused: value.reused }; } });
+    return this.request(`${root}${agentQuery({ filename: file.name, ...target, referenceSessionId })}`, { method: "POST", rawBody: file,
+      headers: { "Content-Type": file.type || "application/octet-stream" }, idempotencyKey: key, onUploadProgress: progress, signal, parse: value => { if (!agentObject(value) || typeof value.reused !== "boolean") throw new Error("Invalid upload"); return { file: fileRecord(value.file), reused: value.reused, ...(value.selectionFull === true ? {selectionFull:true} : {}) }; } });
   }
   bind(fileId: string, binding: NewFileBinding, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}/bindings`, { method: "POST", body: binding, signal, parse: wrappedFile }); }
   unbind(fileId: string, bindingId: string, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}/bindings/${agentPathId(bindingId)}`, { method: "DELETE", signal, parse: wrappedFile }); }

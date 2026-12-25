@@ -36,6 +36,7 @@ type Options = {
   onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
   onChooseFiles: () => void;
   onRemoveFile: (id: string) => void;
+  onSelection?: (reference: StructuredReferenceChip, checked: boolean) => void;
   onOpenHistory: () => void;
 
   pendingOperation?: PendingNatureOperation;
@@ -82,7 +83,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [options.sessionExpiresAt, unexpired, expiryTick]);
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [repair, setRepair] = useState<Attempt & { fileId: string }>();
-  const [evidenceIds, setEvidenceIds] = useState<string[]>([]);
+  const evidenceIds = options.draft.references.flatMap(ref => ref.evidenceId && !ref.unavailable ? [ref.evidenceId] : []);
   const [retry, setRetry] = useState<Retry>();
   const [comparison, setComparison] = useState<{ scope: string; session: string; lines: ScopeLine[] }>();
   const [pending, setPending] = useState<Pending>();
@@ -148,7 +149,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     guard.advance(); busy.current = false;
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
     for (const client of Object.values(clients)) client.clear();
-    setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setPending(undefined); setPreparing(false); setError(""); setTab("当前成果");
+    setComparison(undefined); setRetry(undefined); setRepair(undefined); setPending(undefined); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
     if (all) { citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
   }, [clients, guard, citationGuard, confirmationGuard]);
@@ -185,8 +186,6 @@ export function useWorkbenchNatureSkills(options: Options) {
     identity: JSON.stringify([scope, sessionBoundary, authIdentity, viewAvailable]),
     onEvidence(items, complete) {
       if (!projectId) return;
-      const ids = new Set(items.map(item => item.id));
-      setEvidenceIds(previous => previous.filter(key => ids.has(key)));
       citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
       setCounts(previous => {
         const counts = { ...previous };
@@ -249,7 +248,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [scope, sessionBoundary, available, authIdentity, clients, guard]);
   useLayoutEffect(() => () => { for (const client of Object.values(clients)) client.clear(); },
     [scope, sessionBoundary, viewAvailable, authIdentity, clients]);
-  useLayoutEffect(() => { setRepair(undefined); setEvidenceIds([]); }, [scope, sessionBoundary, viewAvailable, authIdentity, clients]);
+  useLayoutEffect(() => { setRepair(undefined); }, [scope, sessionBoundary, viewAvailable, authIdentity, clients]);
   useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionBoundary, viewAvailable, authIdentity]);
   const previous = viewAvailable && comparison?.scope === scope && comparison.session === sessionId ? comparison.lines : undefined;
   // Opening a report or changing project does not imply access to research collections.
@@ -276,6 +275,9 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [retry, retryMatches, viewAvailable, options.canWrite, projectId, sessionId]);
   const matches = viewAvailable && !!data;
   const citationMatches = viewAvailable && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
+  useEffect(() => {
+    if (evidenceIds.length && sessionId && available && !matches && !citationMatches) void loadCitationEvidence(evidenceIds);
+  }, [evidenceIds.length, sessionId, available, matches, citationMatches, loadCitationEvidence]);
   const runIds = [...(projectId && sessionId ? legacyRuns.current[projectId]?.[sessionId] ?? [] : []), ...feed.items.map(i => i.runId)];
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
     evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : undefined, runIds };
@@ -287,7 +289,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);
     if (!evidenceIds.length && !references.some(ref => ref.kind === "local_file" && ref.fileId && !excludedFileIds.includes(ref.fileId))) {
-      setError("请先引用已解析的文献或勾选项目证据。"); options.onChooseFiles(); return;
+      setError("当前技能需要可读的文件或项目资料。笔记和其他选文仍保留在已选资料中。"); options.onChooseFiles(); return;
     }
     // Fetch only the UI code alongside the preview. Authorization and draft
     // checks still gate whether any response can mount a confirmation card.
@@ -296,7 +298,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     const token = guard.capture();
     let targetSession = sessionId;
     try {
-      const files = selectedFiles(references, excludedFileIds);
+      const files = selectedFiles(references.filter(ref => !ref.evidenceId), excludedFileIds);
       const preview = await scopedRequest(async signal => {
         const id = await latest.current.ensureSession(signal, id => {
           if (attempt.session !== null || signal.aborted || !token.isCurrent() || currentScope.current !== scope
@@ -326,7 +328,8 @@ export function useWorkbenchNatureSkills(options: Options) {
         if (failure.status === 409 && failure.code === "version_conflict") {
           if (currentDraft.current !== attempt.draft || targetSession !== latest.current.sessionId) return;
           if (targetSession && !previous) setComparison({ scope, session: targetSession,
-            lines: selectionScope(references, excludedFileIds, visible.evidence.filter(item => evidenceIds.includes(item.id)), options.catalog) });
+            lines: selectionScope(references, excludedFileIds, visible.evidence.filter(item => evidenceIds.includes(item.id)
+              && !references.some(ref => ref.fileId && ref.evidenceId === item.id)), options.catalog) });
           setError("原选定范围或版本已变化，请移除旧引用，重新选择并核对新范围。"); return;
         }
         if (failure.status === 422 && failure.code === "duplicate_evidence") {
@@ -387,11 +390,24 @@ export function useWorkbenchNatureSkills(options: Options) {
       }),
     },
     renderEvidenceTools: () => projectId && <>
-      {visible.evidence.map(item => <label key={item.id}><input type="checkbox" checked={evidenceIds.includes(item.id)}
-        disabled={loading || preparing || !options.canWrite || !available} onChange={event => {
-          setPending(undefined); setRepair(undefined);
-          setEvidenceIds(event.target.checked ? [...evidenceIds, item.id] : evidenceIds.filter(id => id !== item.id));
-        }} />本次引用 {item.sourceKey} · {item.pinnedRevision}</label>)}
+      {visible.evidence.map(item => {
+        const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
+        const {locationId,page}=item.locator;
+        const file = options.catalog.find(record=>record.fileId===fileId);
+        const selected = options.draft.references.find(ref => ref.evidenceId === item.id || (!!fileId && ref.fileId === fileId &&
+          ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page)));
+        const label = (file?.filename ?? item.sourceKey) + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
+        const reference: StructuredReferenceChip = fileId ? {
+          id: locationId ? JSON.stringify([fileId, item.pinnedRevision, locationId])
+            : page ? JSON.stringify([fileId, item.pinnedRevision, page]) : "local:" + fileId,
+          kind:"local_file", fileId, evidenceId:item.id, pinnedRevision:item.pinnedRevision, parseVersion:item.pinnedRevision,label,locationId:locationId??undefined,page:page??undefined
+        } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
+        return <label key={item.id}><input type="checkbox" checked={!!selected}
+          disabled={loading || preparing || !options.canWrite || !available} onChange={event => {
+            setPending(undefined); setRepair(undefined);
+            options.onSelection?.(selected ?? reference, event.target.checked);
+          }} />{label} · {item.pinnedRevision}</label>;
+      })}
       <ResearchEvidenceForm disabled={!options.canWrite || loading || !available}
       onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} /></>,
     renderJudgmentTools: () => projectId && <button type="button" disabled={!options.canWrite || loading || !available}
@@ -467,7 +483,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         const project = legacyRuns.current[input.projectId] ??= {};
         project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
       }
-      setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onSettled(input, true);
+      setComparison(undefined); focusReport(false); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onSettled(input, true);
     } catch (error) {
       // A local timeout says nothing about server execution. Don't wait for
       // validation to release the busy lock, or offer another submit button.
@@ -522,6 +538,8 @@ export function useWorkbenchNatureSkills(options: Options) {
     <button type="button" disabled={loading || preparing || !options.canWrite || !available} onClick={() => void prepare(repair.skill, repair.query, repair.references, repair.excludedFileIds, repair.fileId)}>加入本项目并重新检查</button>
     <button type="button" onClick={() => { setRepair(undefined); options.onRemoveFile(repair.fileId); }}>移除此文件</button>
   </section> : pending && pending.scope === scope && pending.session === sessionId && pending.draft === draftSnapshot && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
+    {pending.references.filter(item => !item.evidenceId && item.kind !== "local_file").map(item =>
+      <p key={item.id}>{item.label} · 当前技能暂不支持，仍保留在已选资料中。</p>)}
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {

@@ -187,7 +187,7 @@ function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSel
       setPending({ segment, text: selected.text, start: selected.start, end: selected.end, nonce: Date.now() }); setNotesOpen(true);
     } }}><p className="wb-file-source-text">{parsedText(segment)}</p></LocalFileContentSelection>
     {canWrite && onSelectSegment && file && segment.locationId && segment.representation !== "visual_description" &&
-      <button type="button" onClick={() => onSelectSegment(segment, file.filename)}>选此段精读</button>}
+      <button type="button" onClick={() => onSelectSegment(segment, file.filename)}>引用此段</button>}
     {segment.representation === "visual_description" && canWrite && context.sessionId && <button type="button" onClick={() => { setPending({ segment, text: "", start: 0, end: 0, nonce: Date.now() }); setNotesOpen(true); }}>为此图写批注</button>}
   </div>;
   return <section className="wb-local-reader" aria-label="本地文献原文" aria-busy={loading} data-notes-open={notesOpen}>

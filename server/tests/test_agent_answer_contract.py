@@ -204,9 +204,12 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
                 200, stream=Interrupted(), headers={"content-type": "text/event-stream"}
             )
 
+        # Only the deadline case needs a shortened total deadline. Admission
+        # includes real storage checks and may exceed 250ms on a busy CI runner;
+        # other cases must reach their injected transport/protocol failure.
+        config_options = {"timeout_s": 0.25} if failure == "deadline" else {}
         async with OpenAICompatibleAnswerLLMClient(
-            # Exercise the same total-deadline path as the default 45s without waiting 45s.
-            AnswerLLMConfig(api_key=SECRET, timeout_s=0.25),
+            AnswerLLMConfig(api_key=SECRET, **config_options),
             transport=httpx.MockTransport(upstream),
         ) as client:
             events, meta, turn, answers, calls, ledger = await execute(env, client)
@@ -261,6 +264,25 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             await recovered.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("known_usage", [True, False])
+def test_invalid_response_after_slow_admission_keeps_partial_failure(env, monkeypatch, known_usage):
+    produce = OpenAICompatibleAnswerLLMClient._produce
+
+    async def delayed_produce(self, *args, before_send=None, **kwargs):
+        async def slow_admission():
+            await asyncio.sleep(0.3)
+            await before_send()
+
+        return await produce(self, *args, before_send=slow_admission, **kwargs)
+
+    monkeypatch.setattr(OpenAICompatibleAnswerLLMClient, "_produce", delayed_produce)
+    # Retain every failed-turn, paid/pending-usage, incomplete-draft, recovery
+    # and history assertion while deterministically crossing the old 250ms cap.
+    test_partial_body_failure_keeps_category_and_known_or_pending_usage(
+        env, failure="invalid_response", known_usage=known_usage
+    )
 
 
 @pytest.mark.parametrize("value", ["", " \n\t"])

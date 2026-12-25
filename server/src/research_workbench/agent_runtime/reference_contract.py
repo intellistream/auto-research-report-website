@@ -84,6 +84,12 @@ _FIELDS = frozenset(
         "anchor",
         "fileId",
         "parseVersion",
+        "page",
+        "locationId",
+        "evidenceId",
+        "pinnedRevision",
+        "noteVersion",
+        "dailyVersion",
     }
 )
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -144,6 +150,10 @@ def validate_chips(value):
         if type(chip) is not dict or not {"id", "kind", "label"} <= chip.keys() <= _FIELDS:
             raise fail("invalid_request")
         for key, item in chip.items():
+            if key == "page":
+                if type(item) is not int or item < 1 or item > 1000000:
+                    raise fail("invalid_request")
+                continue
             clean_string(
                 item,
                 1000 if key == "anchor" else 500 if key in {"label", "sectionTitle"} else 300,
@@ -157,7 +167,33 @@ def validate_chips(value):
             "daily_report",
             "public_selection",
             "local_file",
+            "project",
         }:
+            raise fail("invalid_request")
+        if kind == "project" and set(chip) != {
+            "kind",
+            "id",
+            "label",
+            "evidenceId",
+            "pinnedRevision",
+        }:
+            raise fail("invalid_request")
+        if ("evidenceId" in chip or "pinnedRevision" in chip) and (
+            kind not in {"project", "local_file"}
+            or not {"evidenceId", "pinnedRevision"} <= chip.keys()
+        ):
+            raise fail("invalid_request")
+        if "dailyVersion" in chip and kind != "daily_report":
+            raise fail("invalid_request")
+        if "noteVersion" in chip and kind != "note":
+            raise fail("invalid_request")
+        if kind != "local_file" and {"locationId", "page", "fileId", "parseVersion"} & chip.keys():
+            raise fail("invalid_request")
+        if (
+            kind == "local_file"
+            and (chip.get("locationId") or chip.get("page"))
+            and not chip.get("parseVersion")
+        ):
             raise fail("invalid_request")
         if kind == "public_selection":
             if set(chip) != {"id", "kind", "label", "dailyReportId", "anchor"}:
@@ -551,7 +587,7 @@ class ReferenceResolver:
             metadata=metadata,
         )
 
-    def resolve(self, owner, chips, *, context=None, resolved=False):
+    def resolve(self, owner, chips, *, context=None, resolved=False, current_files=False):
         if resolved:
             # Only server-persisted chips carry nodeIds. Rebuild their membership
             # from the verified artifact instead of trusting a stale selection.
@@ -560,12 +596,30 @@ class ReferenceResolver:
                     key: value
                     for key, value in chip.items()
                     if key != "nodeIds"
-                    and not (key == "nodeId" and "nodeIds" in chip and "jsonPointer" in chip)
+                    and not (
+                        key == "nodeId"
+                        and "nodeIds" in chip
+                        and ("jsonPointer" in chip or chip.get("kind") == "report")
+                    )
                 }
                 for chip in chips
             ]
         resolved = []
         for chip in validate_chips(chips):
+            if "evidenceId" in chip:
+                from .session_materials import project_chip
+
+                if not context:
+                    raise fail("invalid_request")
+                pinned = project_chip(self.service, context, chip)
+                if chip["kind"] == "local_file":
+                    if any(
+                        chip.get(k) != pinned.get(k)
+                        for k in ("fileId", "parseVersion", "page", "locationId")
+                    ):
+                        raise fail("version_conflict")
+                else:
+                    chip = pinned
             if chip["kind"] == "public_selection":
                 self.public_selection(chip)
             elif chip["kind"] in {"report", "section"}:
@@ -619,12 +673,25 @@ class ReferenceResolver:
                     ):
                         raise fail("not_found")
                     chosen = chip.get("parseVersion", file["parse_version"])
+                    if current_files and chosen != file["parse_version"]:
+                        raise fail("version_conflict")
                     if not db.execute(
                         "SELECT 1 FROM local_file_locations WHERE file_id=? AND parse_version=? LIMIT 1",
                         (chip["fileId"], chosen),
                     ).fetchone():
                         raise fail("version_conflict")
-                    chip = dict(chip, label=file["filename"], parseVersion=chosen)
+                    loc, page = chip.get("locationId"), chip.get("page")
+                    if (loc or page) and not db.execute(
+                        "SELECT 1 FROM local_file_locations WHERE file_id=? AND parse_version=? AND (? IS NULL OR location_id=?) AND (? IS NULL OR page_number=?) LIMIT 1",
+                        (chip["fileId"], chosen, loc, loc, page, page),
+                    ).fetchone():
+                        raise fail("version_conflict")
+                    label = file["filename"]
+                    if page:
+                        label += f" · 第 {page} 页"
+                    if loc:
+                        label += " · 选段"
+                    chip = dict(chip, label=label, parseVersion=chosen)
             elif chip["kind"] == "note":
                 with self.service.kb_store.connection(owner) as db:
                     note = db.execute(
@@ -633,6 +700,9 @@ class ReferenceResolver:
                     ).fetchone()
                     if note is None:
                         raise fail("not_found")
+                    if chip.get("noteVersion", str(note["version"])) != str(note["version"]):
+                        raise fail("version_conflict")
+                    chip = dict(chip, noteVersion=str(note["version"]))
                     source = db.execute(
                         "SELECT study_id FROM kb_sources WHERE source_key=?", (note["source_id"],)
                     ).fetchone()
@@ -658,13 +728,19 @@ class ReferenceResolver:
             elif chip["kind"] == "daily_report":
                 with self.service.kb_store.connection(owner) as db:
                     source = db.execute(
-                        "SELECT source_key,study_id FROM kb_sources WHERE source_type='public_daily' AND (source_id=? OR source_key=?)",
+                        "SELECT source_key,study_id,source_version FROM kb_sources WHERE source_type='public_daily' AND (source_id=? OR source_key=?)",
                         (chip["dailyReportId"], chip["dailyReportId"]),
                     ).fetchone()
                     if source is None or (
                         "studyId" in chip and chip["studyId"] != source["study_id"]
                     ):
                         raise fail("not_found")
+                    if (
+                        chip.get("dailyVersion", source["source_version"])
+                        != source["source_version"]
+                    ):
+                        raise fail("version_conflict")
+                    chip = dict(chip, dailyVersion=source["source_version"])
                     self.service.journal.verify_sources(
                         owner,
                         (source[0],),

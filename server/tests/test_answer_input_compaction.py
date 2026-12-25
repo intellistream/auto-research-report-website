@@ -176,18 +176,20 @@ def test_compact_input_retains_complete_positions_states_and_gaps(kind):
     compact = compact_files([file])[0]
     assert compact["version"] == "v3"
     assert [row[0] for row in compact["segments"]] == ["S1", "S2"]
-    assert [row[4] for row in compact["segments"]] == [row["text"] for row in file["segments"]]
-    assert [(row[2], row[3]) for row in compact["segments"]] == [
-        ("ocr", False),
-        ("visual_description", True),
-    ]
-    assert all(full.wire_position(compact, row[1]) == loc for row in compact["segments"])
-    assert sum(len(group[2]) for group in compact["coverage"]["gaps"]) == 2
-    assert full.wire_position(compact, compact["coverage"]["gaps"][0][2][0]) == loc
-    if kind == "pdf":
-        assert len(compact["pages"]) == 1
-        region = full.wire_position(compact, compact["coverage"]["gaps"][0][1])
-        assert region["bbox"] == [0, 0, 100, 100]
+    assert [row[2] for row in compact["segments"]] == [row["text"] for row in file["segments"]]
+    assert compact["quality"] == dict(representation="ocr", aiReviewed=False)
+    assert compact["qualityOverrides"] == [["S2", "visual_description", True]]
+    expected_position = [1] if kind == "pdf" else [2, 3]
+    assert all(row[1] == expected_position for row in compact["segments"])
+    assert (
+        sum(group["count"] for group in compact["coverage"]["gaps"] if group["kind"] == "missing")
+        == 2
+    )
+    assert all("bbox" not in group for group in compact["coverage"]["gaps"])
+    # Full geometry, character offsets, diagnostics and identities remain on the
+    # original server-side record, unchanged by compacting the model view.
+    assert file["segments"][0]["location"] == loc
+    assert file["coverage"]["missing"][0] == gap
     serialized = json.dumps(compact)
     assert "PRIVATE_" not in serialized
     assert "Repeated internal diagnostic" not in serialized

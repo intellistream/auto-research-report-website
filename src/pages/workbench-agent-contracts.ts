@@ -129,16 +129,18 @@ export function agentTurnErrorMessage(code: string | null): string {
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
 // Execution tools may grow independently of the user-selectable skills.
 export type AgentToolName = AgentSkillName | (string & {});
-export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
+export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file" | "project";
 // Selection-time UI metadata. Symbol keys survive composer copies but never enter JSON requests.
 export const selectionPageCount = Symbol("selectionPageCount");
 export interface StructuredReferenceChip {
   [selectionPageCount]?: number;
+  evidenceId?: string; pinnedRevision?: string; noteVersion?: string; dailyVersion?: string; unavailable?: boolean;
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
   dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string; locationId?: string; page?: number;
 }
 export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
+  cited?: boolean;
   resourceId: string; text: string; sourceId: string; sourceArchived: boolean; score: number | null;
   scoreKind?: "retrieval_relevance"; modelId: string | null; sourcePath: string; title: string; level: number;
   reportId?: string; sectionId?: string; jsonPointer?: string;
@@ -146,6 +148,7 @@ export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
 }
 export interface TurnEvidence {
   turnId: string; sessionId: string; status: "ready" | "unavailable" | "not_recorded";
+  materialReadings?: string[];
   hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {

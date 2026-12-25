@@ -95,6 +95,79 @@ def ranked_segments(files, query, state):
     return result, "relevance" if lexical else "representative"
 
 
+def indexed_ranked_segments(files, query, state, hits=()):
+    """Literal index hits, authorized page/heading groups and adjacent original text.
+
+    No intent, page number or table number is inferred from the question. The
+    standalone legacy preview above remains independent of ordinary answers.
+    """
+    from ..agent_storage.user_kb_store import build_search_text
+
+    tokens = set(build_search_text(query[:4096]).casefold().split())
+    # Single CJK characters have little discriminating value; retain indexed
+    # ASCII literals (including numbers) and CJK pairs without semantic rules.
+    tokens = {t for t in tokens if t.isascii() or len(t) > 1}
+    indexed = {h.get("resourceId"): len(hits) - i for i, h in enumerate(hits)}
+    result = []
+    matched = False
+    for fi, file in enumerate(files):
+        segments = file["segments"]
+        groups = defaultdict(list)
+        scores = {}
+        for si, segment in enumerate(segments):
+            check_cancelled(state)
+            loc = segment.get("location", {})
+            group = (loc.get("kind"), loc.get("page", loc.get("heading", "")))
+            groups[group].append(si)
+            words = set(build_search_text(segment["text"]).casefold().split())
+            scores[si] = (indexed.get(segment["resourceId"], 0), len(tokens & words))
+        order, seen = [], set()
+
+        def add(si):
+            if 0 <= si < len(segments) and si not in seen:
+                seen.add(si)
+                order.append((fi, si))
+
+        grouped = list(groups.values())
+        group_index = {si: gi for gi, members in enumerate(grouped) for si in members}
+        seeds = sorted(
+            (si for si in scores if any(scores[si])),
+            key=lambda si: (tuple(-v for v in scores[si]), si),
+        )
+        matched |= bool(seeds)
+        # Seed neighborhoods first, then complete their physical groups. A
+        # boundary includes the next/previous group's edge (e.g. a split table).
+        for si in seeds:
+            for neighbor in range(si - 2, si + 3):
+                add(neighbor)
+        for si in seeds:
+            for neighbor in grouped[group_index[si]]:
+                add(neighbor)
+        # With no lexical hit, each group receives original text before deeper
+        # coverage. Bisect within groups so a short prefix cannot hide the tail.
+        queues = []
+        for members in grouped:
+            indices = [0]
+            pending = deque([(1, len(members))])
+            while pending:
+                lo, hi = pending.popleft()
+                if lo < hi:
+                    mid = (lo + hi) // 2
+                    indices.append(mid)
+                    pending.extend(((lo, mid), (mid + 1, hi)))
+            queues.append(deque(members[i] for i in indices))
+        while any(queues):
+            for queue in queues:
+                if queue:
+                    add(queue.popleft())
+        result.append(order)
+    from itertools import zip_longest
+
+    return [
+        entry for batch in zip_longest(*result) for entry in batch if entry is not None
+    ], "relevance" if matched else "representative"
+
+
 def excerpt_files(files, entries, mode):
     selected = defaultdict(set)
     for fi, si in entries:

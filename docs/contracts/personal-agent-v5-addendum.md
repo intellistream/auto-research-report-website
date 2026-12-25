@@ -136,13 +136,14 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Workspace（4） | `wb_workspace_meta`, `wb_research_independent_roots`, `wb_research_conversations`, `wb_research_conversation_jobs` |
 | Agent / integration（12） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts` |
 
-每个 owner 的 Private KB 当前为 **27 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
-共 32 个 SQLite table entries；不计入 36 个 Control-Plane 表。历史基线为 19 个业务表
-（原 15 个加静默记忆 v2 的 4 个辅助表）；#174 本地文献增加 8 个独立表：
+每个 owner 的 Private KB（不含独立研究扩展）当前为 **28 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
+共 33 个 SQLite table entries，另有 36 个 Control-Plane 表。历史基线为 19 个业务表
+（原 15 个加静默记忆 v2 的 4 个辅助表）。#174 本地文献增加 8 个独立表，对话引用增加 1 个表。
 
 ```text
 agent_kb_meta
 agent_sessions
+agent_session_materials
 agent_turns
 agent_messages
 agent_turn_events
@@ -356,8 +357,10 @@ memory consent/undo；notes version/tombstones；30d cutoff 与主动删除全�
 Control-Plane 保持 36 表，站点上传限额保存在 `wb_runtime_meta` 的
 `@local-files:limits:v1`。Private KB 仍使用 schema v1 标记；本地文件子系统由
 `local_file_storage_schema` 标记存储版本 2，首次访问时事务安装或迁移上述八个独立表。
-离线验证分别接收完整的旧版 19 表基线、旧本地文件 25 表结构和精简后的 27 表结构；
-不修改正在验证的备份，不接收缺少部分扩展表的数据库。
+`agent_session_materials` 按会话和引用 ID 保存所选资料的指针，随会话物理删除而级联清理。
+使用引用时仍须重新校验访问范围、版本和定位信息。离线验证兼容完整的旧版 19 表基线、
+旧本地文件 25 表结构和精简后的 27 表结构。若存在对话引用表，验证时也精确比对其定义。
+验证过程不修改备份，不接收缺少部分扩展表的数据库。
 
 `local_files` 保存所有者库内的稳定文件身份、原始字节数与摘要、当前版本和状态；
 完整覆盖与诊断只保存在 `local_file_versions.coverage_json`，当前文件按 parse_version 关联。

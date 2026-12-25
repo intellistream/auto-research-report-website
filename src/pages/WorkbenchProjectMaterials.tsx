@@ -57,7 +57,7 @@ export default function WorkbenchProjectMaterials({
   const unavailable = async () => { throw new Error("Read-only view"); };
   return <>
     <details className="wb-originals" open={view === "cards"}>
-      <summary>我带来的原文 · {evidence.length}{evidencePaging && "+"}</summary>
+      <summary>项目资料 · {evidence.length}{evidencePaging && "+"}</summary>
     {renderEvidenceTools?.()}
     <WorkbenchProjectEvidencePanel projectId={projectId} items={evidence} kind={kind}
       {...evidenceActions} canWrite={canWrite && !!evidenceActions} onRemove={evidenceActions?.onRemove ?? unavailable}

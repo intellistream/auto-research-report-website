@@ -713,6 +713,9 @@ class SessionService:
                     # Denial and the recovery receipt must land before any cold
                     # I/O or cancellation can let another runtime copy evidence.
                     self._deny(db, "session", session_id, now)
+                    db.execute(
+                        "DELETE FROM agent_session_materials WHERE session_id=?", (session_id,)
+                    )
                     for row in db.execute(
                         "SELECT memory_id FROM agent_memories WHERE session_id=?", (session_id,)
                     ).fetchall():

@@ -206,9 +206,6 @@ async def _retrieve(host, state, body):
         host, state, prepare, publish=("memory_replacements",), content=False
     )
     state.references = references
-    from ..local_files.full_context import prepare_selected_context
-
-    await prepare_selected_context(host, state, query)
     if "tool" not in body:
         for mention, name in (
             ("@研究查询", "research_query"),
@@ -234,12 +231,32 @@ async def _retrieve(host, state, body):
     arguments = host.skills.reference_arguments(tool, arguments, references)
     state.answer_tool = tool
     context = SkillContext(host.skills, state)
-    ordinary = host.answer_generator is not None and ordinary_request(body)
+    automatic = ordinary_request(body)
+    ordinary = host.answer_generator is not None and automatic
     state.ordinary_answer = ordinary
     if ordinary:
         host.skills.registry.resolve(tool, arguments)
         if not query.strip() or len(query) > 32000:
             raise fail("invalid_request")
+    from ..local_files.full_context import check_selected_settings, prepare_selected_context
+
+    general = False
+    if automatic:
+        from .material_scope import turn_scope
+
+        origin = body.get("selectionOrigin", "explicit" if references else "empty")
+        state.material_scope = turn_scope(state, origin)
+        # Preserve the existing quoted-search syntax when matching file passages.
+        state.material_scope["quoted"] = any(c in query for c in ('"', "“", "「"))
+        references = state.references = state.material_scope["references"]
+        state.excluded_file_ids = state.material_scope["excluded"]
+        if ordinary:
+            await context.run_sync(check_selected_settings, content=False)
+            state.answer_policy = await invoke_classification(
+                state, lambda: answer_policy.classify(context, query)
+            )
+            general = state.answer_policy.kind == GENERAL
+    await prepare_selected_context(host, state, query)
     if (ordinary or tool == "kb_decision_search") and not (
         getattr(state, "full_file_context", None)
         and all(chip["kind"] == "local_file" for chip in references)
@@ -249,10 +266,6 @@ async def _retrieve(host, state, body):
             from .context_work import check_cancelled
 
             service, snapshot = context.runtime.service, context.state
-            if ordinary:
-                from ..local_files.full_context import check_selected_settings
-
-                check_selected_settings(context)
             if not snapshot.references:
                 return
             with service.kb_store.connection(snapshot.owner_user_id) as db:
@@ -278,12 +291,11 @@ async def _retrieve(host, state, body):
 
         await context.run_sync(attach_sources, content=False)
 
-    general = False
     if ordinary:
         # Explicit reports/notes must survive a lexical miss, a different
         # source intent or an optional search failure. No new search here.
         if not getattr(state, "full_file_context", None) and any(
-            chip["kind"] in {"report", "section", "note"} and "anchor" not in chip
+            chip["kind"] in {"report", "section", "note", "daily_report"} and "anchor" not in chip
             for chip in references
         ):
             selected = await context.run_sync(
@@ -291,14 +303,6 @@ async def _retrieve(host, state, body):
             )
             host.track_sources(state, selected.source_refs, selected.retained_source_ids)
             state.required_answer_data = dict(selectedMaterials=selected.data)
-        state.answer_policy = await invoke_classification(
-            state, lambda: answer_policy.classify(context, query)
-        )
-        general = state.answer_policy.kind == GENERAL
-        if getattr(state, "full_file_context", None):
-            from ..local_files.full_context import preflight_selected
-
-            await preflight_selected(context, query)
     if not general:
         await host.emit(state, "thinking.delta", dict(phase="retrieving", status="started"))
     file_settings = None

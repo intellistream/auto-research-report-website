@@ -324,6 +324,13 @@ PROJECT_INDEXES = ReadIndexes(
 )
 
 
+def install_session_materials(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_session_materials (
+          session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+          chip_id TEXT NOT NULL,file_id TEXT,chip_json TEXT NOT NULL,
+          PRIMARY KEY(session_id,chip_id))""")
+
+
 def _execute_schema(db):
     statement = ""
     for line in KB_DDL.splitlines(keepends=True):
@@ -905,6 +912,11 @@ class UserKBConnectionPool:
                     if PROJECT_INDEXES.changes(db):
                         with writer_transaction(db):
                             PROJECT_INDEXES.install(db)
+                    if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session_materials'"
+                    ).fetchone():
+                        with writer_transaction(db):
+                            install_session_materials(db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
                     _sidecars(
                         directory,
