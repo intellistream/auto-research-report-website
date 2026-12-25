@@ -4,7 +4,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from .daily_report_contract import validate_daily_structure
+from .daily_report_contract import v2_entry_rows, validate_daily_structure
 
 
 def _text(value):
@@ -24,6 +24,7 @@ class DailyEntry:
     url: str | None
     searchable: str
     pointer: str
+    roles: tuple[str | None, ...] = ()
 
 
 def daily_entries(report):
@@ -54,6 +55,9 @@ def daily_entries(report):
                 next(links, None),
                 (title + " " + text + " " + work).casefold(),
                 f"/sections/{s}/blocks/{b}",
+                tuple(role for _, role, _ in v2_entry_rows(entry))
+                if report.get("schemaVersion") == 2
+                else (),
             )
 
 

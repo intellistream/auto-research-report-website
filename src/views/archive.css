@@ -8,7 +8,16 @@
 .archive-v3 button:hover:enabled, .archive-v3 a:hover { color: var(--brand-primary); }
 .archive-v3 button svg { flex: none; }
 .archive-heading span, .archive-heading button { color: var(--ink-secondary); font-size: 14px; }
-.archive-heading button { margin-left: auto; }
+.archive-actions { display: flex; align-items: center; gap: clamp(12px, 2vw, 28px); margin-left: auto; }
+.archive-v3 .archive-actions button { min-height: 44px; gap: 6px; }
+.archive-v3 .archive-actions button[aria-expanded="true"] { color: var(--brand-primary); }
+.archive-actions [aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+@media (max-width: 480px) {
+  .site-shell-root .archive-heading { gap: 4px 8px; }
+  .archive-v3 .archive-actions button { gap: 4px; }
+  .archive-actions [aria-expanded] svg:last-child { display: none; }
+  .archive-actions [aria-expanded="true"] { text-decoration: underline; text-underline-offset: 5px; }
+}
 .archive-layout { display: grid; gap: clamp(40px, 5vw, 72px); grid-template-columns: minmax(0, 1fr) 300px; }
 .archive-layout :is(ul, li, div, span) { min-width: 0; }
 .archive-layout ul { list-style: none; padding: 0; margin: 0; }

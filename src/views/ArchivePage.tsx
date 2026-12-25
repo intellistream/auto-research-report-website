@@ -6,12 +6,13 @@ import { normalizeTerms } from "../navigation-terms";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import { warmLinkedReport } from "../pages/report-intent";
 import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
-import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, SlidersHorizontal, X } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { ArrowRight, BookOpen, ChevronDown, ChevronLeft, ChevronRight, CodeXml, Download, Layers, SlidersHorizontal, X } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { loadFlowIndex } from "../pages/report-index";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
 import { historyArchive, useJson, type Catalog, type Report } from "../pages/report-preview-data";
+import { ArchiveMcp, useArchiveMcp } from "./ArchiveMcp";
 import "./archive.css";
 
 const stageOptions = Object.entries(inferenceStages);
@@ -40,7 +41,12 @@ function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: s
 
 export default function ArchivePage({ reader, catalog, days }: { reader?: Publication; catalog: Catalog; days: string[] }) {
   const intent = useReaderIntent(warmLinkedReport);
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const mcp = useArchiveMcp();
+  function setParams(next: URLSearchParams, { replace = false } = {}) {
+    navigate({ search: next.toString(), hash: mcp.hash }, { replace });
+  }
   const [attempt, retry] = useState(0);
   const preview = useJson<FlowIndex>(import.meta.env.DEV && !reader ? "flow-index.json" : undefined, { attempt, load: loadFlowIndex });
   const [sheet, setSheet] = useState<"stats" | "filter" | { day: string; path: string }>();
@@ -158,8 +164,18 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
   return (
     <div className="archive-v3" data-directory-pending={waiting || undefined}>
       <DirectoryHeading className="archive-heading" title="日报档案" count={`${days.length} 期`}>
-        <button type="button" onClick={() => show("stats")}><Download size={16} />统计与下载</button>
+        <div className="archive-actions">
+          {import.meta.env.VITE_WORKBENCH_MODE === "enabled" && (
+            <button type="button" ref={mcp.trigger} aria-controls="archive-mcp" aria-expanded={mcp.open}
+              onClick={() => mcp.select(mcp.open ? "" : "#mcp")}
+              onKeyDown={mcp.onKeyDown}>
+              <CodeXml size={17} aria-hidden />MCP 接入<ChevronDown size={14} aria-hidden />
+            </button>
+          )}
+          <button type="button" onClick={() => show("stats")}><Download size={16} aria-hidden />统计与下载</button>
+        </div>
       </DirectoryHeading>
+      {import.meta.env.VITE_WORKBENCH_MODE === "enabled" && <ArchiveMcp {...mcp} />}
       <div className="archive-layout">
         <div>
           <div className="archive-tools">
@@ -168,12 +184,12 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
               <SlidersHorizontal size={17} /><span>筛选</span>{filters.length || null}
             </button>
           </div>
-          <ActiveFilters items={filters} remove={key => updateParam(key, "")} reset={() => setParams({})} />
+          <ActiveFilters items={filters} remove={key => updateParam(key, "")} reset={() => setParams(new URLSearchParams())} />
           {flowResult?.error && <Recovery compact message="工程索引暂不可用" detail={flowResult.error} onRetry={() => retry(attempt + 1)} />}
           {isEntryFiltering && waiting ? <div className="archive-pending" role="status" aria-label="检索日报" /> :
             isEntryFiltering && flowResult?.error ? null : !filteredIssues.length ?
             <div className="archive-reset"><p role="status">0 期 · 没有匹配的日报</p>
-              <button type="button" onClick={() => setParams({}, { replace: true })}>查看全部日报</button></div> :
+              <button type="button" onClick={() => setParams(new URLSearchParams(), { replace: true })}>查看全部日报</button></div> :
             <>
               {(isEntryFiltering || filters.length > 0) && <p className="archive-found" role="status">
                 {issueCount} 期{isEntryFiltering && ` · ${totalMatchedPRs} 条工程更新`}
