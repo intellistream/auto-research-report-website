@@ -19,7 +19,7 @@ dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.14.14", "reportlab>=4,<6
 where = ["src"]
 
 [tool.setuptools.package-data]
-research_workbench = ["comment_emoji.json", "daily_text_rules.json", "legacy_daily_v1.json", "daily_flow_master.svg", "daily_pr_search_titles.json", "daily_flow_glyphs.json"]
+research_workbench = ["comment_emoji.json", "daily_text_rules.json", "legacy_daily_v1.json", "daily_flow_master.svg", "daily_pr_search_titles.json", "daily_flow_glyphs.json", "sage_lookup_mcp.py.txt", "sage_research_mcp.py.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
