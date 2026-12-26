@@ -1,6 +1,6 @@
-import { ReaderTool } from "../shell/ReaderTools";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, MessageCircle, X } from "lucide-react";
+import { ReaderTool } from "../shell/ReaderTools";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import { previewSize, usePreviews, type Thread, type useTopicThreads } from "./workbench-topic-discussions";
 import { TopicCommentForm, type CommentDraft } from "./WorkbenchTopicCommentForm";
@@ -9,8 +9,8 @@ import { CommentReactions } from "./WorkbenchCommentReactions";
 import "./workbench-comment-panel.css";
 
 type Props = {
-  local?: boolean;
   open: boolean;
+  dialog?: Element | null;
   source: PublicSource;
   blocks: PublicProjection;
   comments: ReturnType<typeof useTopicThreads>;
@@ -30,7 +30,7 @@ type Props = {
 type Row = { thread: Thread; selection?: PublicSelection; position: number };
 
 export default function WorkbenchCommentPanel({
-  local, open, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
+  open, dialog, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
   sending, onSaving, onOpen, onClose, onToggleMarks, onActivate,
 }: Props) {
   const id = useId();
@@ -92,26 +92,29 @@ export default function WorkbenchCommentPanel({
     if (!open) return;
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (dialog && event.target instanceof Element && !dialog.contains(event.target)) return;
       event.preventDefault();
       dismiss();
     }
     function collapse() {
       if (!sending) onClose();
     }
-    document.addEventListener("keydown", escape);
+    // Dismiss the drawer before the enclosing card handles Escape.
+    document.addEventListener("keydown", escape, !!dialog);
     document.addEventListener("workbench-close-comments", collapse);
     document.addEventListener("public-feedback-open", collapse);
     return () => {
-      document.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", escape, !!dialog);
       document.removeEventListener("workbench-close-comments", collapse);
       document.removeEventListener("public-feedback-open", collapse);
     };
-  }, [open, sending, onClose]);
+  }, [open, sending, onClose, dialog]);
 
+  const tab = <button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
+    aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled || sending}
+    onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button>;
   return <>
-    <ReaderTool local={local}><button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
-      aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled || sending}
-      onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button></ReaderTool>
+    <ReaderTool dialog={dialog}>{tab}</ReaderTool>
     {open && <aside className="wb-comments" id={id} aria-label="本页评论" data-selection-ignore="true" data-topic-comment="">
       <header>
         <h2>评论 <span>{total}</span></h2>

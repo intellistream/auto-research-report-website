@@ -48,7 +48,11 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
   const alignTrigger = useCallback((panel: HTMLElement | null) => {
     const bounds = anchor.current?.getBoundingClientRect();
     if (!bounds?.width || !bounds.height) return;
-    const point = constrainAssistant(bounds, panel?.getBoundingClientRect(), dock, viewportSize());
+    const viewport = viewportSize();
+    // A layout may reserve a slot in the header. Only the default anchor can
+    // use that slot. Manually dragged panels stay below the header as usual.
+    if (!anchor.current?.style.top && bounds.bottom <= (viewport.top ?? 0)) viewport.top = 0;
+    const point = constrainAssistant(bounds, panel?.getBoundingClientRect(), dock, viewport);
     if (point.x !== bounds.x || point.y !== bounds.y) setPosition(point);
   }, [dock]);
 

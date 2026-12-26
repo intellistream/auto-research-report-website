@@ -23,8 +23,8 @@ describe("technical topic directory", () => {
   it("keeps operator statistics and KV repository counts in the same directory snapshot", () => {
     const stats = getTopicDirectoryStats();
     expect(stats.operator).toMatchObject({ problems: 5, papers: 4, prs: 4, upstreamPrs: 2, ascendPrs: 2 });
-    expect(stats.kvQuantization).toMatchObject({ problems: 5, repositories: {
-      "vllm-project/vllm": 3, "vllm-project/vllm-ascend": 2, "vLLM-HUST/llm-workloads-and-benchmarks": 1,
+    expect(stats.kvQuantization).toMatchObject({ problems: 6, papers: 9, prs: 13, repositories: {
+      "vllm-project/vllm": 7, "vllm-project/vllm-ascend": 5, "vLLM-HUST/llm-workloads-and-benchmarks": 1,
     } });
     const cards = renderDirectory(index.topics);
     expect(cards.find(card => card.includes('href="/topics/operator-optimization"'))).toContain("4 条工程 PR");

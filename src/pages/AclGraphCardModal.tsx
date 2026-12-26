@@ -104,22 +104,20 @@ export default function AclGraphCardModal({
       const dialog = dialogRef.current;
       if (!dialog || event.defaultPrevented) return;
       if (event.key === "Tab") {
+        if (event.ctrlKey || event.metaKey) return;
+        // WebKit can skip links and buttons during native Tab traversal, so
+        // wrapping only at the first and last control lets focus escape.
         const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])',
-        )).filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0 && !element.closest('[hidden], [inert]'));
-        const first = focusable[0];
-        const last = focusable.at(-1);
-        const focused = document.activeElement;
-        if (!first) {
-          event.preventDefault();
-          dialog.focus();
-        } else if (event.shiftKey && (focused === first || focused === dialog || !dialog.contains(focused))) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && (focused === last || focused === dialog || !dialog.contains(focused))) {
-          event.preventDefault();
-          first.focus();
-        }
+          "a[href], button, input, select, textarea, summary, [tabindex]",
+        )).filter(element => element.tabIndex >= 0 && !element.matches(":disabled")
+          && !element.closest("[hidden], [inert]") && element.getClientRects().length > 0
+          && getComputedStyle(element).visibility === "visible");
+        const current = focusable.findIndex(element => element === document.activeElement);
+        const nextFocus = event.shiftKey
+          ? focusable.at(current > 0 ? current - 1 : -1)
+          : focusable[current + 1] ?? focusable[0];
+        event.preventDefault();
+        (nextFocus ?? dialog).focus();
         return;
       }
       const target = event.target instanceof Element ? event.target : null;
@@ -162,6 +160,7 @@ export default function AclGraphCardModal({
         <div className="acl-modal-topbar">
           <span className="acl-modal-breadcrumb">{groupLabel} {problemNumber} · {problem.shortTitle}</span>
           <span className="acl-modal-position">{position}</span>
+          <span data-reader-tools="" data-selection-ignore="true" />
           <button type="button" className="acl-modal-close" aria-label="关闭卡片详情" onClick={onClose}>×</button>
         </div>
         <div className="acl-modal-card-heading">
@@ -214,7 +213,7 @@ export default function AclGraphCardModal({
           <section className="acl-v2-section" aria-labelledby="acl-v2-method">
             <h3 id="acl-v2-method">2. 优化方法</h3>
             <div className="acl-v2-key-idea"><strong>Key Idea</strong><Prose text={card.method.keyIdea} /></div>
-            <div className="acl-v2-design-list" aria-label="核心 Design">
+            <div className="acl-v2-design-list" role="group" aria-label="核心设计">
               {card.method.designPoints.map((point, index) => <div className="acl-v2-design-item" key={index}>
                 <span className="acl-badge acl-tone-indigo">Design {index + 1}</span>
                 <h4>【{point.title}】</h4>

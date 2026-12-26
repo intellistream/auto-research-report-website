@@ -20,6 +20,7 @@ type Props = {
 
 export default function WorkbenchTopicCommentMarks({ container, source, blocks, segmentsFor, notes }: Props) {
   const identity = sourceIdentity(source);
+  const dialog = container.closest('dialog[open], [role="dialog"][aria-modal="true"]');
   const [panel, setPanel] = useState(false);
   const [discussion, setDiscussion] = useState<PublicSelection>();
   const [sending, setSending] = useState(false);
@@ -73,7 +74,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         if (!range || !range.getClientRects().length) throw Error();
         first.block.scrollIntoView({ block: "center", behavior: "instant" });
         const line = range.getClientRects()[0];
-        if (!container.closest("dialog[open]")) {
+        if (!dialog) {
           const mobile = window.matchMedia("(max-width: 900px)").matches;
           const target = (mobile ? window.innerHeight * .46 : window.innerHeight) / 2 + 28;
           window.scrollBy({ top: line.top - target, behavior: "instant" });
@@ -83,7 +84,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       } catch { setUnavailable(true); }
     });
     return () => cancelAnimationFrame(frame);
-  }, [discussion, container, segmentsFor]);
+  }, [discussion, container, dialog, segmentsFor]);
   const annotations = useMemo(() => {
     const groups = new Map<string, PublicNoteView[]>();
     for (const note of notes) {
@@ -215,7 +216,6 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
 
   const selected = marks.find(m => m.thread.key === active);
   const current = discussion?.target.anchor;
-  const host = container.closest("dialog[open]") ?? document.body;
   return <>
     <div ref={layer} className="topic-comment-marks" data-selection-ignore="true" data-topic-comment="">
       {marks.map(({thread, matching, count, selection, lines, top, left, width}) => <div key={thread.key}
@@ -233,11 +233,11 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         </button>
       </div>)}
     </div>
-    {createPortal(<WorkbenchCommentPanel local={host !== document.body} open={panel} source={source} blocks={blocks} comments={comments}
+    {createPortal(<WorkbenchCommentPanel open={panel} dialog={dialog} source={source} blocks={blocks} comments={comments}
       discussion={discussion} drafts={drafts} sending={sending} onSaving={setSending} unavailable={unavailable}
       hidden={hidden} disabled={savingNote} onToggleMarks={() => { setHidden(!hidden); setDiscussion(undefined); }}
       onOpen={() => { setActive(undefined); setPanel(true); }} onClose={closePanel}
-      onActivate={discuss} />, host)}
+      onActivate={discuss} />, dialog ?? document.body)}
     {selected && <WorkbenchTopicSelection key={selected.thread.key} notes={selected.matching}
       range={selected.range} selection={selected.selection} message="" threadOnly={!selected.matching}
       commentDrafts={drafts} onSending={setSending}

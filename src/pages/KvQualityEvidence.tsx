@@ -39,8 +39,9 @@ export default function KvQualityEvidence() {
         <tr><th scope="row">BF16 错</th><td><strong>24</strong></td><td>34</td></tr>
       </tbody>
     </table>
-    <p>有 21 题由对变错，24 题由错变对。按原记录复算，合计 45 题改变了对错。每组都有 21 题达到输出上限，均计入分母。单轮变化不足以证明质量等价或稳定提升。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对逐题结果与截断记录</a></p>
-    <div className="kv-guide-links">
+    <p>有 21 题由对变错，24 题由错变对。合计 45 题改变了对错，INT8 净多答对 3 题。每组都有 21 题达到输出上限，均计入分母。</p>
+    <p>INT8 的准确率比 BF16 高 1.5 个百分点。原报告给出的配对准确率差近似 95% 区间为 −5.09 至 +8.09 个百分点，仍有下降的可能。单轮变化不足以证明质量等价或稳定提升。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对逐题结果与截断记录</a></p>
+    <div className="kv-quant-links">
       <KvShareLink to={analysisLink("model-quality") + "#kv-pairs"} label="复制逐题对照链接" />
       <Link to={kvTopicPath + "#kv-error"}>看误差怎样改变加权结果</Link>
       <Link to={analysisLink("serving-benefit") + "#kv-ascend-results"}>看同一批题花了多久</Link>
