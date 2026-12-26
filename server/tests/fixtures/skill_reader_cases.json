@@ -1,0 +1,42 @@
+[
+  [
+    "[说明](./evidenceCoverage) evidenceCoverage",
+    "[说明](./evidenceCoverage) 证据覆盖范围"
+  ],
+  [
+    "[细节](../a_(b)/local_file:a?q=directoryTruncated \"scannedPagesBySource\")\r\nlocal_file:a",
+    "[细节](../a_(b)/local_file:a?q=directoryTruncated \"scannedPagesBySource\")\r\n＃ 备注.pdf"
+  ],
+  [
+    "[入口][ref]\n\n[ref]: ./evidenceCoverage\n\n# 说明\nlocal_file:a",
+    "[入口][ref]\n\n[ref]: ./evidenceCoverage\n\n# 说明\n＃ 备注.pdf"
+  ],
+  [
+    "<https://example.org/evidenceCoverage> https://example.org/local_file:a [源](https://example.org/directoryTruncated)",
+    "<https://example.org/evidenceCoverage> https://example.org/local_file:a [源](https://example.org/directoryTruncated)"
+  ],
+  [
+    "``a ` evidenceCoverage ` b`` 和 `local_file:a` scannedPagesBySource",
+    "``a ` evidenceCoverage ` b`` 和 `local_file:a` 各来源已扫描页码"
+  ],
+  [
+    "```\nevidenceCoverage\n```\n\n    local_file:a\n\n~~~txt\ndirectoryTruncated\n~~~",
+    "```\nevidenceCoverage\n```\n\n    local_file:a\n\n~~~txt\ndirectoryTruncated\n~~~"
+  ],
+  [
+    "> local_file:a\n\n“directoryTruncated”\n\n[材料:e1 p.2]",
+    "> local_file:a\n\n“directoryTruncated”\n\n[材料:＃ 备注.pdf p.2]"
+  ],
+  [
+    "|证据|范围|\n|---|---|\n|local_file:a|evidenceCoverage|",
+    "|证据|范围|\n|---|---|\n|＃ 备注.pdf|证据覆盖范围|"
+  ],
+  [
+    "local_file:a",
+    "＃ 备注.pdf"
+  ],
+  [
+    "![evidenceCoverage](./local_file:a) **directoryTruncated**",
+    "![evidenceCoverage](./local_file:a) **目录已截断**"
+  ]
+]

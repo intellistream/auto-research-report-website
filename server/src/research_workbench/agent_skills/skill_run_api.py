@@ -202,10 +202,13 @@ def build_skill_run_router(
                     raise fail(409, "pptx_requires_completed")
                 if format == "pptx":
                     paper_dossier.require_final(db, rid, aid, revision)
-                text = readable_markdown(text, export_names(db, manifest, artifact))
-                return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
+                prefix = "全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else ""
+                return prefix + text, export_names(db, manifest, artifact)
 
-        source = await asyncio.to_thread(check)
+        # Parse once outside both writers. Revalidate the exact source and names
+        # before each chunk, including changes hidden by display formatting.
+        snapshot = await asyncio.to_thread(check)
+        source = await asyncio.to_thread(readable_markdown, *snapshot)
         try:
             data = source.encode() if format == "md" else await asyncio.to_thread(_slides, source)
         except RuntimeError as exc:
@@ -220,7 +223,7 @@ def build_skill_run_router(
             raise fail(503, "export_unavailable") from None
 
         def verify():
-            if check() != source:
+            if check() != snapshot:
                 raise fail(409, "revision_conflict")
 
         await asyncio.to_thread(verify)

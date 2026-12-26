@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { materialNames, readerMarkdown } from "./workbench-skill-reader";
 import { projectEvidenceFixture } from "./workbench-project-evidence-fixtures";
+import cases from "../../server/tests/fixtures/skill_reader_cases.json";
+import type { Nodes } from "mdast";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 it("keeps literal examples, quotes and exact block numbers while rendering system labels", () => {
   const lines = ["evidenceCoverage scannedPagesBySource directoryTruncated", "已扫描 17 页 local_file:f", "[材料:e1 p.3]",
@@ -21,4 +25,22 @@ it("resolves only known material UUIDs and does not turn filenames into links", 
   const labels = materialNames("p1", [id], [file]);
   expect(readerMarkdown(id, labels)).toBe("［a］（b）｜c.pdf");
   expect(readerMarkdown(id, new Map())).toBe(id);
+});
+
+it.each(cases)("preserves Markdown structure in %s", (raw, expected) => {
+  const item = { ...projectEvidenceFixture, kind: "local_file" as const, sourceKey: "local_file:a", displayName: "# 备注.pdf" };
+  const labels = materialNames("p1", [item.id], [item]);
+  const shown = readerMarkdown(raw, labels);
+  expect(shown).toBe(expected);
+  function structure(node: Nodes): string[] {
+    return [...(node.type === "heading" ? ["heading"] : node.type === "link" ? [node.url] : []),
+      ...("children" in node ? node.children.flatMap(structure) : [])];
+  }
+  const parser = unified().use(remarkParse);
+  expect(structure(parser.parse(shown))).toEqual(structure(parser.parse(raw)));
+});
+
+it.each([["---", "－－－"], ["__a_b__.pdf", "＿＿a_b＿＿.pdf"]])("escapes filename delimiters in %s", (displayName, expected) => {
+  const item = { ...projectEvidenceFixture, displayName };
+  expect(materialNames("p1", [item.id], [item]).get(item.id)).toBe(expected);
 });

@@ -734,3 +734,30 @@ def test_export_filename_is_scoped_to_selected_material_and_revision(evidence, e
         assert export_names(db, manifest, artifact) == {}
     literal = "> evidenceCoverage\n`scannedPagesBySource`\n```json\ndirectoryTruncated\n```"
     assert readable_markdown(literal, labels) == literal
+
+
+def test_skill_reader_preserves_markdown_structure():
+    import json
+    from pathlib import Path
+
+    from markdown_it import MarkdownIt
+
+    from research_workbench.agent_skills.reader_text import markdown_name, readable_markdown
+
+    cases = json.loads((Path(__file__).parent / "fixtures/skill_reader_cases.json").read_text())
+    names = dict.fromkeys(("local_file:a", "e1"), markdown_name("# 备注.pdf"))
+
+    assert markdown_name("---") == "－－－"
+    assert markdown_name("__a_b__.pdf") == "＿＿a_b＿＿.pdf"
+
+    def structure(raw):
+        blocks = MarkdownIt().parse(raw)
+        return (
+            sum(t.type == "heading_open" for t in blocks),
+            [c.attrGet("href") for t in blocks for c in t.children or () if c.type == "link_open"],
+        )
+
+    for raw, expected in cases:
+        actual = readable_markdown(raw, names)
+        assert actual == expected
+        assert structure(actual) == structure(raw)

@@ -58,7 +58,9 @@ function citationProps(state: "ready" | "partial" = "ready") {
   const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf" as const, page: 123 } };
   const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123][材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
-  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }] };
+  // Receipts include other materials and can have a different order than this artifact.
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }],
+    receipts: [...completed.receipts, { ...completed.receipts[0], evidenceId: source.id }] };
   const feed = { items: [{ runId: run.id, projectId: "p1", sessionId: "s1", state: "completed", anchors: { [artifact.id]: [anchor] } }],
     options: { signal: new AbortController().signal }, reload: vi.fn(), record: vi.fn(), writable: true,
     focus: vi.fn(), select: vi.fn() } as unknown as ResearchFeed;

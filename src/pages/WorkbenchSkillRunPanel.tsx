@@ -689,8 +689,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                   if (source.sourceKey !== "local_file:" + anchor.fileId || source.pinnedRevision !== anchor.parseVersion
                     || !anchor.locationId || anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
                   const page = anchor.location.page;
-                  const receipt = run.receipts.findIndex(r => r.evidenceId === source.id);
-                  const number = 1 + (receipt < 0 ? artifact.evidenceIds.indexOf(source.id) : receipt);
+                  const number = 1 + artifact.evidenceIds.indexOf(source.id);
                   for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
                     anchor, shortLabel: (source.displayName || "材料 " + number) + " · p." + page, label: `${source.displayName || "材料 " + number} · 第 ${page} 页，查看原文`,
                   });
