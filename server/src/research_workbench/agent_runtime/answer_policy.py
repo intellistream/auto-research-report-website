@@ -33,7 +33,14 @@ QUESTIONS = {
 class AnswerPolicy:
     kind: str
     guidance: tuple[str, ...] = ()
-    version: str = "v2"
+    version: str = "v3"
+    # Selection or an unavailable classifier can also choose HYBRID without
+    # positively identifying a factual request. Keep independent work usable.
+    mixed_facts: bool = False
+
+    @property
+    def verify_blocks(self):
+        return self.kind == GROUNDED or self.mixed_facts
 
 
 def from_scores(scores, *, must_ground):
@@ -45,7 +52,10 @@ def from_scores(scores, *, must_ground):
     if scores["B"] < 0.5:
         return AnswerPolicy(GROUNDED)
     guidance = tuple(key for key in "CDE" if scores[key] >= 0.5)
-    return AnswerPolicy(HYBRID if must_ground or scores["A"] > 0.2 else GENERAL, guidance)
+    need_facts = scores["A"] > 0.2
+    return AnswerPolicy(
+        HYBRID if must_ground or need_facts else GENERAL, guidance, mixed_facts=need_facts
+    )
 
 
 def ordinary_request(body):

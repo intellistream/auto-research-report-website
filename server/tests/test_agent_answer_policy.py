@@ -352,7 +352,7 @@ def test_recorded_jev_routes(offline, query, scores, tokens, route, keys):
     site.world.runtime.systemone_client = client
     pure = query in [row[0] for row in RECORDED[3:7]]
     if pure:
-        site.result = general("可独立解答的内容。")
+        site.result = general("通用说明：可独立解答的内容。")
     else:
         site.result = paragraphs(("HIDDEN_GAP", ["S999"]), ("通用建议：固定基线。", []))
     try:
@@ -401,7 +401,7 @@ def test_recorded_jev_routes(offline, query, scores, tokens, route, keys):
             data = json.loads(user["content"])
             assert data["query"] == query and data["sourceCatalog"] == []
         if pure:
-            assert site.body.startswith("可独立解答的内容。")
+            assert site.body.startswith("通用说明：可独立解答的内容。")
             assert (NO_SOURCE_NOTICE in site.body) == (route != policy.GENERAL)
         else:
             assert site.body.count("尚无法核实") == 1
@@ -514,6 +514,34 @@ def test_current_sources_and_replay(offline, mixed):
             if "citationId" in e["payload"]
         ] == [0]
         assert "".join(e["payload"].get("text", "") for e in frames(response.content)) == site.body
+
+
+@pytest.mark.parametrize("with_source", [False, True])
+def test_mixed_answer_rejects_uncited_claim_before_stream_and_replay(offline, with_source):
+    site = offline
+    if with_source:
+        public(site)
+    else:
+        site.world.runtime.public_source_resolver = None
+        site.world.runtime.public_daily_provider = lambda _: []
+    site.scores = dict(A=0.98, B=0.98, C=0, D=1, E=0)
+
+    def provider(data):
+        first = ""
+        if with_source:
+            sid = data["sourceCatalog"][0]["sourceId"]
+            first = "延迟 80 ms。{{cite:" + sid + "}}\n\n"
+        return stream_response(
+            first + "论文表 3 显示提速 37.25%。\n\n通用建议：固定基线并重复 5 次。"
+        )
+
+    site.result = provider
+    assert site.send("这篇论文的提速是多少，如何复测？") == "completed"
+    assert site.body.count("尚无法核实") == 1
+    assert "重复 5 次" in site.body
+    assert ("80 ms" in site.body) == with_source
+    saved = check_saved_and_replayed(site, forbidden=["37.25%"])
+    assert len(saved["citations"]) == int(with_source)
 
 
 @pytest.mark.parametrize("catalog", [False, True])
@@ -650,7 +678,8 @@ def test_malformed_or_failed_answer(offline, case):
     ), site.response.text
     assert site.order == ["classify", "expand", "answer"]
     if case in {"plain", "truncated"}:
-        assert site.body == site.result + "\n\n" + policy.evidence_gap({}, has_sources=True)
+        assert site.body == policy.evidence_gap({}, has_sources=True)
+        assert "LEAK" not in site.response.text
         assert site.body.count("尚无法核实") == 1
     else:
         assert "LEAK" not in site.response.text and "尚无法核实" not in site.body
@@ -771,11 +800,11 @@ def test_conflicting_general_marker_cannot_escape_via_sse(offline, reverse):
 
     site.result = answer
     assert site.send(RECORDED[9][0]) == "completed"
-    assert site.body.startswith("{") and "paragraphs" in site.body
-    assert "延迟 80 ms。" in site.body and "通用建议" in site.body
-    message = check_saved_and_replayed(site)
-    assert message["citations"] == []  # Old JSON is literal content, never a source protocol.
-    assert "LEAK" in message["body"]
+    # Old JSON supplies no Markdown citation. Never let embedded IDs pass as authority.
+    assert site.body.count("尚无法核实") == 1
+    assert "80 ms" not in site.body  # The authorized search result itself still contains 80 ms.
+    message = check_saved_and_replayed(site, forbidden=["LEAK"])
+    assert message["citations"] == []
 
 
 @pytest.mark.parametrize("reverse", [False, True])

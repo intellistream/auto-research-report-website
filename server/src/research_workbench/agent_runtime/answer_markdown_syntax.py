@@ -113,7 +113,53 @@ def citation_parser():
 PARSER = citation_parser()
 
 
-def markdown_blocks(text, *, final=False):
+INDEPENDENT = re.compile(r"^(通用建议|通用说明|待验证假设|按题设计算)[：:]\s*\S")
+# Fallback routing has no positive classification. Preserve ordinary Markdown
+# there, but never silently release an unmarked measurement as a finding.
+MEASUREMENT = re.compile(
+    r"\d\s*(?:[%％倍]|(?:ms|us|μs|ns|seconds?|tokens?/s|requests?/s|tps|qps)\b)", re.I
+)
+
+
+def unsupported_block(tokens, *, verify):
+    """Apply the citation rule within a paragraph, list item or table row.
+    Code and formula tokens are not prose. No interpretation of user prompts.
+    """
+    row = None
+    header = False
+    structural = tokens[0].type == "heading_open"
+    for item in tokens:
+        if item.type == "thead_open":
+            header = True
+        if item.type == "thead_close":
+            header = False
+        if header:
+            continue
+        if item.type == "tr_open":
+            row = []
+        elif item.type == "tr_close":
+            if row and _unsupported(row, verify):
+                return True
+            row = None
+        elif item.type == "inline":
+            children = item.children or []
+            if row is not None:
+                row.extend(children)
+            elif _unsupported(children, verify and not structural):
+                return True
+    return False
+
+
+def _unsupported(children, verify):
+    if any(t.type == "answer_source" and t.meta["explicit"] for t in children):
+        return False
+    text = "".join(t.content for t in children if t.type == "text").strip()
+    if not text or INDEPENDENT.match(text):
+        return False
+    return verify or bool(MEASUREMENT.search(text))
+
+
+def markdown_blocks(text, *, final=False, verify=False, evidence=False):
     """Yield raw top-level blocks, parsed source requests and incomplete syntax."""
     tokens = PARSER.parse(text, dict(answer_final=final))
     starts = [i for i, token in enumerate(tokens) if token.level == 0 and token.map]
@@ -143,4 +189,5 @@ def markdown_blocks(text, *, final=False):
             sources,
             pending or (deferred_link and not final),
             next_index == len(tokens),
+            (evidence or verify) and unsupported_block(tokens[index:next_index], verify=verify),
         )
