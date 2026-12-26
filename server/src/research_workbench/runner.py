@@ -4,8 +4,10 @@ import argparse
 import json
 import logging.config
 import os
+import re
 import stat
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 CONFIG_KEYS = {
@@ -248,36 +250,136 @@ def runtime_environment(settings):
     return environment
 
 
+def _startup_identifier(value):
+    if (
+        type(value) is str
+        and len(value) <= 96
+        and re.fullmatch(
+            r"(?:[A-Za-z_][A-Za-z0-9_]*|<module>|<lambda>|<locals>)"
+            r"(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|<module>|<lambda>|<locals>))*",
+            value,
+        )
+    ):
+        return value
+    return "<invalid>"
+
+
+@lru_cache(maxsize=1)
+def _startup_package_files():
+    """Scan only our known package, once; unknown traceback paths are never opened."""
+    package = Path(__file__).parent
+    root = package.resolve(strict=True)
+    roots = {root}
+    if package.is_absolute() and ".." not in package.parts:
+        roots.add(package)
+    files = {}
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [
+            name
+            for name in dirs
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+            and not (Path(directory) / name).is_symlink()
+        ]
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.py", name):
+                continue
+            path = Path(directory) / name
+            if not stat.S_ISREG(path.stat(follow_symlinks=False).st_mode):
+                continue
+            relative = path.relative_to(root)
+            if len(relative.as_posix()) <= 160:
+                for alias in roots:
+                    files[str(alias / relative)] = "research_workbench/" + relative.as_posix()
+    return files
+
+
+def _startup_bounded_items(items, budget, truncated):
+    selected, size = [], 0
+    for item in items:
+        cost = len(item) + bool(selected)  # All accepted fields are ASCII.
+        if size + cost <= budget:
+            selected.append(item)
+            size += cost
+        else:
+            truncated.add("bytes")
+    return ",".join(selected)
+
+
 def _report_startup_exception(exc):
-    """Emit only exception types and code locations; never render exception values."""
+    """Emit a bounded metadata-only line; isolate even hostile diagnostic hooks."""
     try:
-        names, frames, seen = [], [], set()
-        package = Path(__file__).parent
-        while exc is not None and id(exc) not in seen and len(names) < 8:
-            seen.add(id(exc))
-            kind = type(exc)
-            names.append(f"{kind.__module__}.{kind.__qualname__}")
-            traceback = exc.__traceback__
-            while traceback is not None and len(frames) < 16:
+        files = _startup_package_files()
+        pending, seen, nodes, truncated = [exc], set(), [], set()
+        while pending and len(nodes) < 16:
+            error = pending.pop()
+            if id(error) in seen:
+                truncated.add("repeated")
+                continue
+            seen.add(id(error))
+            kind = type(error)
+            name = ".".join(
+                _startup_identifier(type.__getattribute__(kind, field))
+                for field in ("__module__", "__qualname__")
+            )
+            children = []
+            for descriptor in (BaseException.__cause__, BaseException.__context__):
+                child = descriptor.__get__(error)
+                if child is not None and all(child is not prior for prior in children):
+                    children.append(child)
+            if isinstance(error, BaseExceptionGroup):
+                members = BaseExceptionGroup.exceptions.__get__(error)
+                children.extend(members[:8])
+                if len(members) > 8:
+                    truncated.add("branches")
+            if len(children) > 8:
+                truncated.add("branches")
+            children = children[:8]
+            nodes.append((error, name, not children))
+            pending.extend(reversed(children))
+        if pending:
+            truncated.add("nodes")
+
+        frames = []
+        for error, _, leaf in nodes:
+            traceback = BaseException.__traceback__.__get__(error)
+            internal, external = [], []
+            for _ in range(128):
+                if traceback is None:
+                    break
                 code = traceback.tb_frame.f_code
-                path = Path(code.co_filename.replace("\\", "/"))
-                try:
-                    relative = path.relative_to(package)
-                except ValueError:
-                    relative = None
-                location = (
-                    f"research_workbench/{relative.as_posix()}"
-                    if relative is not None and ".." not in relative.parts
-                    else f"<external>:{path.name}"
-                )
-                frames.append(f"{location}:{traceback.tb_lineno}:{code.co_name}")
+                relative = files.get(code.co_filename)
+                if relative is None:
+                    external.append(f"<external>:{traceback.tb_lineno}")
+                else:
+                    function = _startup_identifier(code.co_name)
+                    internal.append(f"{relative}:{traceback.tb_lineno}:{function}")
                 traceback = traceback.tb_next
-            exc = exc.__cause__ if exc.__cause__ is not None else exc.__context__
-        lines = ["Startup diagnostic: exceptions=" + " <- ".join(names)]
-        lines.extend("Startup diagnostic: frame=" + frame for frame in frames)
-        sys.stderr.write("\n".join(lines) + "\n")
-    except Exception:
-        # Diagnostics must not replace the original exit status, even if stderr fails.
+            if traceback is not None:
+                truncated.add("traceback")
+            # First keep each leaf's innermost package frame, then deeper callers.
+            frames.extend((0 if leaf else 1, i, f) for i, f in enumerate(reversed(internal)))
+            frames.extend((2, i, f) for i, f in enumerate(reversed(external)))
+        frames.sort(key=lambda frame: frame[:2])
+        if len(frames) > 16:
+            truncated.add("frames")
+        locations = _startup_bounded_items([f[2] for f in frames[:16]], 1100, truncated)
+        # Keep leaf types first as well, so long outer metadata cannot hide them.
+        names = _startup_bounded_items(
+            [name for _, name, _ in sorted(nodes, key=lambda node: not node[2])],
+            768,
+            truncated,
+        )
+        line = (
+            f"Startup diagnostic: exceptions={names}; frames={locations}; "
+            f"truncated={','.join(sorted(truncated)) or 'none'}\n"
+        )
+        if len(line.encode("ascii")) > 2048:
+            line = "Startup diagnostic: truncated=bytes\n"
+        stream = sys.stderr
+        stream.write(line)
+        stream.flush()
+    except BaseException:
+        # Only diagnostic failures are isolated; main's control exits still propagate.
         pass
 
 
