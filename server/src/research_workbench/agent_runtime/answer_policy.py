@@ -93,6 +93,24 @@ def _input(query, kinds, history, spec):
     )
 
 
+def session_has_pending_send(ctx):
+    """Do not interpret follow-up text or replay a prior user message.
+
+    The explicit retry action obtains its input from the reauthorized turn
+    endpoint. An intervening local notice must not hide outstanding usage.
+    """
+    with ctx.runtime.service.control_store.connection() as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM wb_agent_usage_ledger l JOIN wb_agent_calls c ON c.turn_id=l.turn_id "
+                "WHERE l.owner_user_id=? AND l.session_id=? AND l.turn_id!=? "
+                "AND c.state IN ('prepared','sent_unknown') LIMIT 1",
+                (ctx.owner_user_id, ctx.session_id, ctx.turn_id),
+            ).fetchone()
+            is not None
+        )
+
+
 def check_accounting(ctx, call_id=None, expected=None):
     with ctx.runtime.service.control_store.connection() as db:
         rows = dict(

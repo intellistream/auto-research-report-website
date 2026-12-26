@@ -1490,6 +1490,8 @@ def test_only_composer_payload_is_eligible(args):
 
 # #414: synthetic Jev and DeepSeek outputs. Verify the actual request, budget,
 # persisted message and replay, not the arithmetic abilities of either model.
+KV_SIZE = "KV Cache: L=32 Hkv=8 d=128 T=2048 FP16"
+# Keep the original provider/ledger checks for requests beyond pure arithmetic.
 CALCULATION = (
     "只用给定参数计算单条序列的 KV Cache。L=32、Hkv=8、d=128、序列长度=2048、FP16。请展示算式和单位。",
     "请继续回答上一条，只根据给定参数计算并展示算式和单位",
@@ -1819,3 +1821,174 @@ def test_selected_daily_finds_warmup_in_authorized_topic(
         assert [row["publicTarget"]["dailyReportId"] for row in message["citations"][:2]] == [a, b]
     finally:
         asyncio.run(site.client.aclose())
+
+
+@pytest.mark.parametrize("history", ["legacy", "planned", "compact"])
+def test_local_kv_size_is_computed_before_any_provider(offline, monkeypatch, history):
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", history)
+    site = offline
+    session = site.world.new_session(studyId=None)
+    site.scores = AssertionError("a self-contained calculation must not be classified")
+    for question, expected in [
+        (KV_SIZE, "256 MiB"),
+        (KV_SIZE.replace("FP16", "FP8"), "128 MiB"),
+        (KV_SIZE.replace("2048", "4096 tokens"), "512 MiB"),
+    ]:
+        assert site.send(question, session=session) == "completed"
+        assert expected in site.body and "×" in site.body and "bytes" in site.body
+        assert not site.calls and not site.ledger and not called_tools(site)
+        assert not check_saved_and_replayed(site)["citations"]
+        assert site.events[-1]["payload"]["settlementState"] == "settled"
+
+
+@pytest.mark.parametrize("history", [True, False])
+def test_pending_continuations_and_explicit_retry_charge_once(offline, history):
+    from dataclasses import replace
+
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site = offline
+    session = site.world.new_session(studyId=None)
+    if not history:
+        site.client.config = site.world.runtime.answer_generator.config = replace(
+            site.client.config, history_max_turns=0
+        )
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert site.send(CALCULATION[0], session=session) == "failed"
+    tid = site.turn["turnId"]
+    url = f"/api/agent/turns/{tid}"
+    (row,) = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+    site.scores = SCORES
+    for prompt in ("继续", CALCULATION[1]):
+        assert site.send(prompt, session=session) == "completed"
+        assert site.order == ["classify"] and not site.ledger and "核对" in site.body
+        pending = site.world.request("GET", url).json()
+        assert pending["settlementState"] == "pending" and not pending.get("retryInput")
+    for _ in range(2):
+        result = site.world.ledger.reconcile_call_usage(
+            row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+        )
+        assert result["settlement_state"] == "settled"
+        assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 294
+    retry = site.world.request("GET", url).json()["retryInput"]
+    assert retry and retry["message"] == CALCULATION[0]
+    assert site.order == ["classify"]
+    site.result = general("256 MiB。")
+    assert site.send(retry.pop("message"), session=session, **retry) == "completed"
+    assert site.order == ["classify", "classify", "answer"]
+    assert site.turn["turnId"] != tid
+    assert site.events[-1]["payload"]["settlementState"] == "settled"
+    assert site.world.ledger.turn(site.turn["turnId"])["actual_cost_nusd"] == 100294
+    assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 294
+
+
+def test_settled_retry_does_not_revive_a_removed_question(offline):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site = offline
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert site.send(CALCULATION[0]) == "failed"
+    tid = site.turn["turnId"]
+    with site.world.kb.transaction(matrix.OWNER) as db:
+        db.execute("DELETE FROM agent_messages WHERE turn_id=? AND role='user'", (tid,))
+        db.execute(
+            "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+            (tid + ":user", site.world.clock()),
+        )
+    (row,) = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+    result = site.world.ledger.reconcile_call_usage(
+        row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+    )
+    assert result["settlement_state"] == "settled"
+    status = site.world.request("GET", f"/api/agent/turns/{tid}").json()
+    assert not status.get("retryable") and status.get("retryInput") is None
+    assert site.order == ["classify"]
+
+
+def test_formula_only_is_classified(offline):
+    query = KV_SIZE + " 只给出公式"
+    offline.result = "2 × L × Hkv × d × T × 元素字节数"
+    assert offline.send(query) == "completed"
+    assert offline.order == ["classify", "answer"]
+    assert query in str(offline.calls[0]) and "256 MiB" not in offline.body
+
+
+def test_kv_input_contract():
+    from research_workbench.agent_runtime.parameter_math import kv_size
+
+    assert "0.5 MiB" in kv_size("KV Cache: L=8, Hkv=2, d=64, T=128, BF16")
+    assert "1 MiB" in kv_size("KV cache：层数=8，KV头数=2，头维度=64，序列长度=128，FP32")
+    for q in [
+        KV_SIZE + " 只给出公式",
+        KV_SIZE.replace("L=32", "L=32 tokens"),
+        KV_SIZE.replace("d=128", "d=128 tokens"),
+        KV_SIZE.replace("Hkv=8", "Hkv=8 token"),
+        KV_SIZE.replace("2048", "2048 bytes"),
+        KV_SIZE.replace("FP16", "FP16FP32"),
+        KV_SIZE.replace("KV Cache", "内存"),
+        "计算 " + KV_SIZE,
+        KV_SIZE + " 对比论文结论",
+        KV_SIZE + " Hkv=2",
+        KV_SIZE.replace("32", "-5"),
+        KV_SIZE.replace("FP16", ""),
+        KV_SIZE.replace("2048", "0"),
+        KV_SIZE + " batch=2",
+        KV_SIZE + " 实测是多少",
+        KV_SIZE.replace("128", "1.28"),
+    ]:
+        assert kv_size(q) is None
+
+
+def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode):
+    from research_workbench.agent_storage.revocation_log import record_revocation
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    world, chip = private.selected(worlds)
+    site = Offline(world)
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    try:
+        assert site.send("核对选文", references=[chip]) == "failed"
+        tid = site.turn["turnId"]
+        (row,) = world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+        record_revocation(
+            world.kb.data_dir, kind="report", owner_user_id=matrix.OWNER, target_id=chip["reportId"]
+        )
+        for prompt in ("继续", "请继续核对"):
+            assert site.send(prompt) == "completed"
+            assert not site.ledger and "核对" in site.body
+        for _ in range(2):
+            world.ledger.reconcile_call_usage(
+                row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+            )
+        status = world.request("GET", f"/api/agent/turns/{tid}").json()
+        assert status["settlementState"] == "settled"
+        assert status["referencesUnavailable"] and not status.get("retryInput")
+        assert not status["retryable"] and chip["reportId"] not in str(status)
+        assert site.order == ["classify"] and world.ledger.turn(tid)["actual_cost_nusd"] == 294
+    finally:
+        asyncio.run(site.client.aclose())
+
+
+def test_optional_replay_failure_cannot_prevent_terminal_accounting(offline, monkeypatch):
+    from research_workbench.agent_runtime.engine import AgentRuntimeService
+    from research_workbench.agent_storage.revocation_log import RevocationReplayError
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    emit = AgentRuntimeService._emit_checked
+    attempts = []
+
+    def interrupt(self, state, event_type, payload, *args, **kwargs):
+        if event_type == "message.delta" and "费用待核对" in payload.get("text", ""):
+            attempts.append(event_type)
+            raise RevocationReplayError()
+        return emit(self, state, event_type, payload, *args, **kwargs)
+
+    monkeypatch.setattr(AgentRuntimeService, "_emit_checked", interrupt)
+    offline.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert offline.send(CALCULATION[0]) == "failed"
+    assert attempts == ["message.delta"] and not offline.body
+    assert offline.order == ["classify"] and offline.ledger[0][1] == "sent_unknown"
+    tid = offline.turn["turnId"]
+    status = offline.world.request("GET", f"/api/agent/turns/{tid}").json()
+    assert status["state"] == "failed" and status["settlementState"] == "pending"
+    assert not status.get("retryInput")

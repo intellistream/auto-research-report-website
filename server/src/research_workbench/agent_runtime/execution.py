@@ -78,6 +78,7 @@ async def execute_turn(service, state):
             state.required_answer_data = {}
             state.answer_source_catalog = {}
             state.answer_progress = None
+            state.local_answer = None
 
 
 async def _fail(host, state, code):
@@ -252,6 +253,20 @@ async def _retrieve(host, state, body):
         state.excluded_file_ids = state.material_scope["excluded"]
         if ordinary:
             await context.run_sync(check_selected_settings, content=False)
+            from .parameter_math import kv_size
+            from .turn_loop import UNKNOWN_MESSAGE
+
+            # A fresh turn can follow several no-charge notices. Consult the
+            # ledger, independent of the text, history settings and draft state.
+            pending = await context.run_sync(answer_policy.session_has_pending_send, content=False)
+            local = UNKNOWN_MESSAGE if pending else None
+            if not pending and not references and not state.material_scope["metadata"]:
+                local = kv_size(query)
+            if local:
+                await context.run_sync(check_accounting, content=False)
+                state.local_answer = local
+                state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
+                return SkillOutput()
             state.answer_policy = await invoke_classification(
                 state, lambda: answer_policy.classify(context, query)
             )
@@ -408,7 +423,11 @@ async def _answer(host, state, body, evidence):
     )
     context = SkillContext(host.skills, state)
     ordinary = getattr(state, "answer_policy", None) is not None
-    if host.answer_generator is None or (
+    if getattr(state, "local_answer", None):
+        from .answer_markdown import ANSWER_FORMAT
+
+        answer = dict(text=state.local_answer, paragraphIndex=0, answerFormat=ANSWER_FORMAT)
+    elif host.answer_generator is None or (
         tool == "auto_retrieval"
         and not getattr(state, "full_file_context", None)
         and (evidence.data.get("clarification") or evidence.data.get("modelAnswerBlocked"))
@@ -648,16 +667,20 @@ async def _complete(host, state, query, evidence):
     pieces, saved_citations = progress["pieces"], progress["citations"]
     from .memory_extraction import extract
 
-    candidates = await run_unified_tail(
-        state,
-        lambda: extract(
-            host,
+    candidates = (
+        ()
+        if getattr(state, "local_answer", None)
+        else await run_unified_tail(
             state,
-            query=query,
-            answer="".join(pieces),
-            evidence=evidence,
-            cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
-        ),
+            lambda: extract(
+                host,
+                state,
+                query=query,
+                answer="".join(pieces),
+                evidence=evidence,
+                cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+            ),
+        )
     )
     await check_unified_completion(state)
     async with state.lock:

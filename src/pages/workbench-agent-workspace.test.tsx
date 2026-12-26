@@ -4463,6 +4463,21 @@ describe("F2 durable per-request recovery and safe retries", () => {
     }
   });
 
+  it("uses the revalidated automatic question only after an explicit settled retry", async () => {
+    const query = "给出容量算式";
+    const retryInput = { message: query, references: [], tool: "auto_retrieval" as const, arguments: { query, automatic: true } };
+    const turn = seed({ state: "failed", settlementState: "pending", retryable: false, retryInput: null });
+    show(); await screen.findByText("结算确认中");
+    expect(screen.queryByRole("button", { name: "重试上次问题" })).toBeNull();
+    Object.assign(turn, { settlementState: "settled", retryable: true, retryInput });
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    const retry = await screen.findByRole("button", { name: "重试上次问题" });
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(retry);
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+  });
+
   it("generates a new key for a same-page terminal retry and never reruns the old turn", async () => {
     show(); const channel = await send("同页失败原问题"); const oldKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
     Object.assign(turns.t1, { retryable: true, retryInput: { message: "同页失败原问题", references: [] }, errorCode: "tool_failed" });
@@ -5192,6 +5207,8 @@ describe("answer outcome display and reload (#238)", () => {
     show(); await ready();
     expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
     expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText(/手动重试/)).toBeTruthy();
     expect(turnPosts()).toHaveLength(1);
     expect(channels).toHaveLength(1);
   });

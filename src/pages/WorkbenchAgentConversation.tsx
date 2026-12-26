@@ -86,7 +86,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
     </> : pendingAnswer ? <>
       <div className="wb-agent-pending-answer" role="status">
         <h3>回答服务暂不可用</h3>
-        <small>费用尚未确认，请先刷新状态，避免重复提交。</small>
+        <small>费用待核对。请刷新状态，确认结算后再手动重试。</small>
       </div>
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
     </> : <>
@@ -94,8 +94,8 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       {(!cancelled || turn.errorCode && turn.errorCode !== "cancelled") &&
         <span role="status">{agentTurnErrorMessage(turn.errorCode || "internal_error")}</span>}
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
-      <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知"}</small>
-      {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>重试</button>}
+      <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
+      {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>{turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}</button>}
       {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
     </>}
     {(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") &&
@@ -189,7 +189,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
             message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", answerFormat: turn.answerFormat, answerKind: turn.terminalStatus && turn.terminalStatus !== "completed" ? undefined : turn.answerKind, body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: turn.paragraphs } : {}) }} />
         </>}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p className={turn.terminalStatus === "completed" && !awaitingAnswer && !retrievalOnly ? "wb-sr-only" : undefined} role="status">{turn.terminalStatus === "completed" ? (awaitingAnswer ? "执行已结束" : retrievalOnly ? "检索材料已返回" : "回答完成") : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
-        {turn.terminalStatus && !savedTurn && turn.settlementState === "pending" && <p role="status">费用待结算，实际消费暂未知</p>}
+        {turn.terminalStatus && !savedTurn && turn.settlementState === "pending" && <p role="status">费用待结算，实际消费暂未知。请先刷新状态，系统不会自动重发。</p>}
         {!contentUnavailable && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
         {turn.failure && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.recoveryBusy} onRefresh={savedTurn ? undefined : props.onRefresh} />}
