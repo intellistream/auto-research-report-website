@@ -648,9 +648,16 @@ def test_all_real_builtin_exception_types_are_trusted():
     import builtins
 
     known = runner._startup_standard_types()
-    for kind in vars(builtins).values():
-        if any(base is BaseException for base in runner._startup_mro(kind)):
+    for name, kind in vars(builtins).items():
+        if not name.startswith("_") and any(
+            base is BaseException for base in runner._startup_mro(kind)
+        ):
             assert not runner._startup_exception_name(kind, known).startswith("<")
+    incomplete = getattr(builtins, "_IncompleteInputError", None)
+    if incomplete is not None:
+        assert runner._startup_exception_name(incomplete, known) == "_IncompleteInputError"
+    # Also check the 3.13+ allowlist entry when running on an older interpreter.
+    assert "_IncompleteInputError" in runner._STARTUP_BUILTIN_EXCEPTION_NAMES
 
 
 def test_standard_module_exception_bindings_are_covered():

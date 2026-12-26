@@ -384,6 +384,7 @@ _STARTUP_BUILTIN_EXCEPTION_NAMES = (
     "EnvironmentError",
     "IOError",
     "WindowsError",
+    "_IncompleteInputError",
 )
 # Retain the original objects; later rebinding cannot enroll a replacement class.
 _STARTUP_BUILTIN_EXCEPTION_OBJECTS = tuple(
