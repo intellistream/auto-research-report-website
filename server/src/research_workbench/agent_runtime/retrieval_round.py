@@ -166,12 +166,33 @@ class Step:
         )
 
     def scanning(self):
-        self.start = monotonic()
         if not self.can_start():
             raise ReadFailure("skipped")
+        self._arm(monotonic())
+
+    def _arm(self, started):
+        # asyncio.Timeout belongs to the event loop, never the pool thread.
+        if self.scope.expired() or self.finished:
+            return
         self.started = True
-        self.until = min(self.deadline, self.start + self.lane.remaining)
-        self.scope.reschedule(asyncio.get_running_loop().time() + self.until - self.start)
+        self.start = started
+        self.until = min(self.deadline, started + self.lane.remaining)
+        self.scope.reschedule(asyncio.get_running_loop().time() + max(0, self.until - monotonic()))
+
+    def dispatch(self, function):
+        """Charge slot/executor waiting to preparation, bounded by the round."""
+        self.queued()
+        loop = asyncio.get_running_loop()
+
+        def run(*args, **kwargs):
+            started = monotonic()
+            if started >= self.deadline or self.lane.remaining <= 0:
+                raise ReadFailure("skipped")
+            # This callback is queued before the executor posts completion.
+            loop.call_soon_threadsafe(self._arm, started)
+            return function(*args, **kwargs)
+
+        return run
 
     def end_read(self):
         # Verification and persisting the returned page still use the turn's
@@ -218,6 +239,8 @@ class Step:
         finally:
             _source_timeout.reset(token)
             self.finished = self.finished or monotonic()
+            if not self.started:
+                self.prepare_ms = (self.finished - self.began) * 1000
             if self.started:
                 elapsed = self.finished - self.start
                 self.lane.remaining -= elapsed
@@ -225,6 +248,9 @@ class Step:
                 self.prepare_ms = (self.start - self.began) * 1000
 
     def persisted(self, data):
+        if not self.finished:
+            # No reader started. Time in the admission queue still matters.
+            self.prepare_ms = (monotonic() - self.began) * 1000
         persist_seconds = monotonic() - self.finished if self.finished else 0
         if self.started:
             self.lane.prepare_seconds = max(self.lane.prepare_seconds, self.prepare_ms / 1000)
@@ -296,6 +322,7 @@ class Expansion:
         from .answer_policy import check_accounting
 
         start = monotonic()
+        requested = None
         token = planning.set(self)
         timeout = asyncio.timeout(max(0, self.deadline - start))
         reason = "unavailable"
@@ -314,6 +341,8 @@ class Expansion:
                     raise PlanningSkipped
                 if loop:
                     loop.step()
+                requested = monotonic()
+                if loop:
                     raw = await loop.invoke(lambda: planner(context=context, query=self.query))
                 else:
                     raw = await planner(context=context, query=self.query)
@@ -343,19 +372,23 @@ class Expansion:
         finally:
             self.scope = None
             planning.reset(token)
-            if loop:
-                loop.planner_call = None
-                await drain_thread(loop.check_debt)
+            # A missing receipt can terminate the turn below. Record only
+            # bounded phase metadata before that check, never the query.
+            end = monotonic()
+            began = requested if requested is not None else end
             retrieval_sample(
                 "expansion",
                 "planning",
                 "skipped" if self.skipped else reason,
-                not self.skipped,
+                requested is not None and not self.skipped,
                 len(self.terms),
-                0,
-                (monotonic() - start) * 1000,
+                (began - start) * 1000,
+                (end - began) * 1000,
                 0,
             )
+            if loop:
+                loop.planner_call = None
+                await drain_thread(loop.check_debt)
         await context.run_sync(check_accounting, content=False)
         if self.failed:
             context.state.retrieval_model_blocked = True

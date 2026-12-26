@@ -292,7 +292,11 @@ def test_early_terms_do_not_wait_for_slow_sibling(worlds, publication, mode, mon
 
     def scan(resolver, query, **kwargs):
         if query == "GPU":
-            assert wait_for_notes.wait(4)
+            # Use the real lane's cancellation signal rather than a second,
+            # shorter wall-clock deadline that races authorization on slow CI.
+            while not wait_for_notes.wait(0.025):
+                if kwargs["cancelled"].is_set():
+                    raise TimeoutError
             order.append("public original")
         return search_publications(resolver, query, **kwargs)
 
@@ -1126,3 +1130,85 @@ def test_unrelated_prepared_call_blocks_expansion_until_proven_unsent(worlds, mo
     assert unified.UNKNOWN_MESSAGE not in response.text
     assert world.ledger.turn(turn["turnId"])["actual_cost_nusd"] == 0
     assert unified.events(response)[-1]["payload"]["settlementState"] == "settled"
+
+
+@pytest.mark.parametrize("status", ["timeout", "unavailable", "skipped"])
+def test_public_provider_coverage_status_is_not_an_empty_search(worlds, mode, status):
+    world = worlds()
+    world.session = world.new_session(studyId=None)
+    seed_note(world)
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = lambda q: {
+        "results": [],
+        "coverage": {"status": status, "message": "PRIVATE_PROVIDER_DETAILS"},
+    }
+    turn, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert unified.terminal(response) == "completed"
+    result = auto_data(response)
+    _, public, notes = result["sources"]
+    assert public["status"] == status and "data" not in public
+    assert notes["status"] == "completed" and notes["matchCount"] > 0
+    saved = world.request("GET", f"/api/agent/turns/{turn['turnId']}/sources").json()
+    assert saved["summary"] == result["summary"]
+    assert "PRIVATE_PROVIDER_DETAILS" not in response.text
+
+
+@pytest.mark.parametrize("delay", [4, 11])
+def test_executor_queue_uses_round_deadline_not_source_read_budget(monkeypatch, delay):
+    now = [100.0]
+    monkeypatch.setattr(rr, "monotonic", lambda: now[0])
+    lane = rr.Lane(dict(tool=PUBLIC), 2)
+    called = []
+
+    def scan():
+        called.append(True)
+        now[0] += 1
+        return "page"
+
+    async def reader(context):
+        return await rr.read_source(skills._joined_read, scan)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        submit = loop.run_in_executor
+
+        def delayed(executor, callback, *args):
+            now[0] += delay
+            return submit(executor, callback, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", delayed)
+        ctx = SimpleNamespace(
+            runtime=SimpleNamespace(
+                public_daily_search=reader, kb_decision_search=None, note_lookup=None
+            )
+        )
+        step = rr.Step(lane, "original", 110.0, False)
+        token = rr.current_read.set(step)
+        try:
+            if delay < 10:
+                assert await step.run(reader, ctx, {}) == "page"
+                assert step.read_ms == 1000 and step.prepare_ms == delay * 1000
+                assert lane.remaining == 1
+            else:
+                with pytest.raises(rr.ReadFailure) as error:
+                    await step.run(reader, ctx, {})
+                assert error.value.status == "skipped"
+                assert not called and not step.started and lane.remaining == 2
+        finally:
+            rr.current_read.reset(token)
+
+    asyncio.run(run())
+
+
+def test_unknown_provider_coverage_cannot_authorize_synthesis(worlds, mode):
+    world = worlds()
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = lambda q: {
+        "results": [],
+        "coverage": {"status": "integrity_failed"},
+    }
+    calls = []
+    world.runtime.answer_generator = lambda **kwargs: calls.append("answer")
+    _, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert unified.terminal(response) == "failed"
+    assert not calls and not world.rows("SELECT * FROM wb_agent_calls")

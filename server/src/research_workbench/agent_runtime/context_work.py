@@ -198,7 +198,7 @@ async def context_work(
             state.stream_jobs += 1
             state.stream_idle.clear()
         if reader:
-            reader.scanning()
+            run = reader.dispatch(run)
         try:
             if reader:
                 # Preserve a late integrity error when the reader's own timer expired.
