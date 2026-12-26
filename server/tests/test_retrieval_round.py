@@ -878,16 +878,19 @@ def test_unknown_expansion_is_not_replayed_and_late_receipt_allows_new_turn(worl
     import httpx
 
     world = worlds()
-    seed_note(world)
+    # The original query must miss. Otherwise finishing the note lookup
+    # first can legitimately skip expansion and send the answer instead.
+    seed_note(world, text="KV Cache saves memory")
     sent = []
 
     def provider(request):
         planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
         sent.append("expand" if planning else "answer")
         if len(sent) == 1:
+            assert planning
             return httpx.Response(503, json={"error": "unavailable"})
         return stream_response(
-            '{"queries":["GPU"]}' if planning else unified.answer_payload(request)
+            '{"queries":["KV Cache"]}' if planning else unified.answer_payload(request)
         )
 
     client = unified.install_model(world, provider)
