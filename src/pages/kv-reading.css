@@ -51,9 +51,16 @@
 .kv-quant-guide :is(.kv-quality, .kv-error, .kv-case summary), .kv-case { scroll-margin-top: calc(var(--header-height) + 1rem); }
 .kv-problem-inset [tabindex="-1"], #kv-ascend-hbm > summary { scroll-margin-top: calc(var(--header-height) + 5rem); }
 
-/* On the public mirror the wrapping banner pushes the sticky header over
-   the compact selection trigger. Leave dialog and other topics' rails alone. */
-body:has(.site-mirror-banner):has(.kv-topic) > .public-content-selection--external .public-selection-rail[data-placement="compact"] {
+/* The mirror notice sits directly before the header. Reserve its row only
+   while it is present, for both sticky chapters and their scroll targets. */
+.site-shell-root:has(> .site-toast + .site-header) .kv-topic {
+  --kv-mirror-top: calc(var(--header-height) + max(68px, 5rem) + env(safe-area-inset-top));
+  & .kv-quant-guide { --header-height: var(--kv-mirror-top); }
+}
+
+/* An excerpt can outlive the notice. Keep its compact controls clear of
+   the chapter switcher throughout, without moving the rail inside a dialog. */
+body:has(.kv-topic) > .public-content-selection--external .public-selection-rail[data-placement="compact"] {
   --kv-selection-edge: max(1rem, env(safe-area-inset-bottom));
   --kv-selection-right: 6.5rem;
   @media (max-width: 768px) { --kv-selection-right: 1rem; }
@@ -66,14 +73,14 @@ body:has(.site-mirror-banner):has(.kv-topic) > .public-content-selection--extern
     top: auto;
     right: var(--kv-selection-right);
     bottom: calc(var(--kv-selection-edge) + 3.25rem);
-    max-height: calc(100dvh - var(--header-height) - var(--kv-selection-edge) - 8rem);
+    max-height: calc(100dvh - var(--header-height) - var(--kv-selection-edge) - 5rem);
   }
 }
 
 /* Keep the shared launcher reachable without covering measurements. The
    workbench mounts it next to the shell, the public reader inside it. */
 @media screen and (max-width: 768px) {
-  .site-shell-root:has(.kv-topic) :is(.site-header-inner, .site-mirror-banner-inner) {
+  .site-shell-root:has(.kv-topic) .site-header-inner {
     padding-right: calc(48px + max(12px, env(safe-area-inset-right)));
   }
   .site-shell-root:has(.kv-topic) > .research-assistant,

@@ -17,6 +17,45 @@ const login = {
 };
 const browser = await chromium.launch({ channel: process.env.RESEARCH_UI_BROWSER });
 const target = base + "/#/topics/kv-quantization?view=analysis&problem=serving-benefit#kv-ascend-results";
+// A normal Playwright click retries until the five-second mirror notice
+// disappears. Check the first hit instead, including an actual text selection.
+async function checkGuide(page, width) {
+  await page.goto("about:blank");
+  await page.goto(base + "/#/topics/kv-quantization#kv-methods");
+  const heading = page.locator("#kv-methods:focus");
+  await heading.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const controls = page.locator(".kv-guide-nav :is(a, select):visible");
+  const assertReachable = async locator => {
+    const hits = await locator.evaluateAll(items => items.map(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }));
+    assert.ok(hits.length && hits.every(Boolean), width + "px, " + locator);
+  };
+  await assertReachable(controls);
+  const notice = page.locator(".site-shell-root > .site-toast");
+  if (await notice.isVisible()) {
+    await heading.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+    });
+    const trigger = page.locator(".public-selection-trigger");
+    await trigger.waitFor();
+    await assertReachable(trigger);
+    await assertReachable(controls);
+    await notice.locator("button").click();
+    await assertReachable(trigger);
+    await assertReachable(controls);
+    await page.evaluate(() => window.scrollBy({ top: 5, behavior: "instant" }));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.match(await page.locator(".kv-step-links [aria-current]").getAttribute("href"), /#kv-methods$/);
+  }
+}
 try {
   for (const [width, height] of [[320, 680], [360, 800], [375, 812], [390, 844], [393, 852],
     [412, 915], [414, 896], [430, 932], [768, 1024], [1440, 900]]) {
@@ -92,6 +131,7 @@ try {
       await dialog.waitFor({ state: "detached" });
       await page.locator('[data-card-id="pr-hust-693"]:focus').waitFor();
     }
+    if (!signedIn && [320, 390, 768].includes(width)) await checkGuide(page, width);
     await page.close();
   }
 } finally {

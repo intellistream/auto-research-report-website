@@ -26,8 +26,10 @@ export default function KvGuideNav({ selection }: { selection: GuideSelection })
     let frame = 0;
     function measure() {
       frame = 0;
-      const bottom = Math.max(0, element.getBoundingClientRect().bottom);
-      const line = bottom + Math.min(80, window.innerHeight * 0.16);
+      // The mirror notice can disappear after a jump. Allow for the space
+      // it leaves above the heading, including when the reader enlarges text.
+      const { bottom, height } = element.getBoundingClientRect();
+      const line = Math.max(0, bottom) + Math.min(2 * height, window.innerHeight * 0.4);
       let index = 0;
       for (const [i, heading] of headings.entries()) {
         if (heading && heading.getBoundingClientRect().top > line) break;
