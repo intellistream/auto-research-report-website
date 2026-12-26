@@ -1,0 +1,21 @@
+{
+  "kind": "temporary synthetic inputs; Git boundary mocked",
+  "command": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "benchmarks/citation_174",
+    "-p",
+    "test_recompute.py",
+    "-v"
+  ],
+  "started_at_utc": "2026-12-23T16:20:37.386719+00:00",
+  "finished_at_utc": "2026-12-23T16:20:37.483370+00:00",
+  "exit_code": 0,
+  "test_count": 31,
+  "log": "unit_tests.log",
+  "log_sha256": "080c6cb336ddee1ea83100a27eba4c54d3bb09c8f2d73ea4d7269b5e3a4b2c12"
+}

@@ -1,0 +1,514 @@
+{
+  "schema_version": 1,
+  "status": "Codex 本轮事后逐条指定引用定位；程序不作语义自动判定",
+  "baseline": "617c4042c761599d6c7a297a069a949ae17f909f",
+  "sources": [
+    {
+      "id": "S01",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/62957",
+      "body_sha256": "638842ce0a3910830e267a7e871327dd1810bcc33fed0b1d757daafb1d3b26c5",
+      "segments": [
+        {
+          "id": "S01-E1",
+          "title": "检查点与提示",
+          "heading": "Overview / Claims",
+          "line_ranges": [
+            [
+              5,
+              5
+            ],
+            [
+              14,
+              14
+            ]
+          ]
+        },
+        {
+          "id": "S01-E2",
+          "title": "分词器新增项",
+          "heading": "Details / Tokenizer",
+          "line_ranges": [
+            [
+              74,
+              74
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/19264",
+      "body_sha256": "083e544c43e1db4bc996f6fb1273249ec74b1bedb1d1f4b1b7de6a0b1e7125e1",
+      "segments": [
+        {
+          "id": "S02-E1",
+          "title": "A5 测试配置",
+          "heading": "Real A5 hardware validation / Configuration",
+          "line_ranges": [
+            [
+              43,
+              43
+            ]
+          ]
+        },
+        {
+          "id": "S02-E2",
+          "title": "容量对照",
+          "heading": "Capacity comparison",
+          "line_ranges": [
+            [
+              47,
+              51
+            ],
+            [
+              53,
+              53
+            ]
+          ]
+        },
+        {
+          "id": "S02-E3",
+          "title": "并发证据与限制",
+          "heading": "Long-input isolation and cancellation/reuse",
+          "line_ranges": [
+            [
+              59,
+              59
+            ],
+            [
+              61,
+              61
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/60643",
+      "body_sha256": "7e0106d3298774ac41020b76b81f004cf5ba94641a5a1b757c785814e41150f8",
+      "segments": [
+        {
+          "id": "S03-E1",
+          "title": "模型、硬件与视频批次",
+          "heading": "Claims / Component Vision & Video Embedder Speedup; Validation",
+          "line_ranges": [
+            [
+              13,
+              13
+            ],
+            [
+              27,
+              27
+            ],
+            [
+              64,
+              66
+            ]
+          ]
+        },
+        {
+          "id": "S03-E2",
+          "title": "Suite 1 表头和 video_frames_bs8 行",
+          "heading": "Comprehensive End-to-End Verification / Suite 1",
+          "line_ranges": [
+            [
+              89,
+              94
+            ],
+            [
+              107,
+              107
+            ]
+          ]
+        },
+        {
+          "id": "S03-E3",
+          "title": "每请求 8 帧的脚本定义",
+          "heading": "End-to-end reproduction script / video_frames",
+          "line_ranges": [
+            [
+              800,
+              806
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/18717",
+      "body_sha256": "83797ca2dca778e714c5b0c1a37a991f035790c6adc93c4c7a90a4820ab0c1c9",
+      "segments": [
+        {
+          "id": "S04-E1",
+          "title": "硬件、模型与负载",
+          "heading": "64-concurrency GSM8K A/B",
+          "line_ranges": [
+            [
+              15,
+              15
+            ],
+            [
+              17,
+              17
+            ],
+            [
+              19,
+              20
+            ]
+          ]
+        },
+        {
+          "id": "S04-E2",
+          "title": "TPOT、输出吞吐与正确数",
+          "heading": "A/B results table",
+          "line_ranges": [
+            [
+              30,
+              31
+            ],
+            [
+              36,
+              36
+            ],
+            [
+              39,
+              39
+            ],
+            [
+              41,
+              43
+            ]
+          ]
+        },
+        {
+          "id": "S04-E3",
+          "title": "单次对照与非等量工作限制",
+          "heading": "Post-table limitations",
+          "line_ranges": [
+            [
+              48,
+              48
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S05",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/66523",
+      "body_sha256": "f77a1fb2299be4da6afab3e6f3ac50c88393455ccdd0f47bf58a381ade7f173b",
+      "segments": [
+        {
+          "id": "S05-E1",
+          "title": "模型和单卡配置",
+          "heading": "Claims / Validation",
+          "line_ranges": [
+            [
+              9,
+              9
+            ],
+            [
+              15,
+              15
+            ]
+          ]
+        },
+        {
+          "id": "S05-E2",
+          "title": "两种最大长度的启动和生成结果",
+          "heading": "Validation table",
+          "line_ranges": [
+            [
+              17,
+              20
+            ]
+          ]
+        },
+        {
+          "id": "S05-E3",
+          "title": "启动代价",
+          "heading": "Details / Cost",
+          "line_ranges": [
+            [
+              65,
+              65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S06",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/66561",
+      "body_sha256": "6a5a86240eb46424a127e1fe346c59edaba3c6d5225d1766a4c592fdfdf0fd6f",
+      "segments": [
+        {
+          "id": "S06-E1",
+          "title": "8×B200 TP8 分布式加载配置",
+          "heading": "Validation / End to end",
+          "line_ranges": [
+            [
+              18,
+              18
+            ]
+          ]
+        },
+        {
+          "id": "S06-E2",
+          "title": "加载时间、重试与输出对照",
+          "heading": "End-to-end table",
+          "line_ranges": [
+            [
+              20,
+              24
+            ]
+          ]
+        },
+        {
+          "id": "S06-E3",
+          "title": "请求大小范围",
+          "heading": "Validation / Allocation sizes",
+          "line_ranges": [
+            [
+              33,
+              33
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S07",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/66391",
+      "body_sha256": "19ff58b37a07defadbed685f8ac5babe90e514a99dedfab0d6f68b3c35f7e821",
+      "segments": [
+        {
+          "id": "S07-E1",
+          "title": "仅 CPU tier 初始化的测试配置",
+          "heading": "Results",
+          "line_ranges": [
+            [
+              14,
+              14
+            ]
+          ]
+        },
+        {
+          "id": "S07-E2",
+          "title": "容量对照与分项边界",
+          "heading": "Results table and following paragraph",
+          "line_ranges": [
+            [
+              16,
+              21
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S08",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/63727",
+      "body_sha256": "d236da45cd5ab7e64e5feb88005822a0777295b9bcc8eece4f489eec47cbe825",
+      "segments": [
+        {
+          "id": "S08-E1",
+          "title": "模型、MI300X 与镜像",
+          "heading": "Validation",
+          "line_ranges": [
+            [
+              7,
+              7
+            ],
+            [
+              13,
+              13
+            ]
+          ]
+        },
+        {
+          "id": "S08-E2",
+          "title": "总吞吐与 Median TPOT 表头、目标行",
+          "heading": "Serving",
+          "line_ranges": [
+            [
+              24,
+              28
+            ],
+            [
+              33,
+              37
+            ]
+          ]
+        },
+        {
+          "id": "S08-E3",
+          "title": "单点运行次数与负载",
+          "heading": "Serving / run protocol",
+          "line_ranges": [
+            [
+              42,
+              42
+            ],
+            [
+              45,
+              48
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S09",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/64331",
+      "body_sha256": "ebaac54f1bceee7e96894180b9239603cc3b1c553eba255ea45c502669534c85",
+      "segments": [
+        {
+          "id": "S09-E1",
+          "title": "模型、单卡、基准负载和 warm-best 口径",
+          "heading": "Validation / Throughput",
+          "line_ranges": [
+            [
+              19,
+              21
+            ]
+          ]
+        },
+        {
+          "id": "S09-E2",
+          "title": "吞吐对照与软件栈",
+          "heading": "Throughput table",
+          "line_ranges": [
+            [
+              23,
+              28
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S10",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/67235",
+      "body_sha256": "dfcaf8482951e4c79309819b83e4796efe245bad951e863fd6428f094454ae2f",
+      "segments": [
+        {
+          "id": "S10-E1",
+          "title": "模型、q/k 与残差机制",
+          "heading": "Overview",
+          "line_ranges": [
+            [
+              7,
+              10
+            ]
+          ]
+        },
+        {
+          "id": "S10-E2",
+          "title": "131K 是 Triton programs 的原句",
+          "heading": "Details / Why the q/k path was slow",
+          "line_ranges": [
+            [
+              81,
+              81
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S11",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/66855",
+      "body_sha256": "46783d5a16376fa25d70e0363fa57d4a1c8240fc726391eaac0aa13e177772dd",
+      "segments": [
+        {
+          "id": "S11-E1",
+          "title": "CPU 注意力基准配置和重复口径",
+          "heading": "Validation / Decode benchmark",
+          "line_ranges": [
+            [
+              17,
+              20
+            ]
+          ]
+        },
+        {
+          "id": "S11-E2",
+          "title": "batch 128、190、192 对照和计时范围",
+          "heading": "Validation table",
+          "line_ranges": [
+            [
+              22,
+              30
+            ]
+          ]
+        },
+        {
+          "id": "S11-E3",
+          "title": "无端到端加速主张",
+          "heading": "Validation boundary",
+          "line_ranges": [
+            [
+              47,
+              47
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S12",
+      "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/67226",
+      "body_sha256": "857dffc74bcf6e4abe0a6c67de7d83aca1ea2bd1c272ce1fb2fcc1899ff1420d",
+      "segments": [
+        {
+          "id": "S12-E1",
+          "title": "75 微秒和 0.4% 的 Claims 原句",
+          "heading": "Claims / Restores decode speed",
+          "line_ranges": [
+            [
+              8,
+              8
+            ]
+          ]
+        },
+        {
+          "id": "S12-E2",
+          "title": "溢出构建计数",
+          "heading": "Validation / Generated code",
+          "line_ranges": [
+            [
+              13,
+              18
+            ]
+          ]
+        },
+        {
+          "id": "S12-E3",
+          "title": "几何均值表头、两块板的读数",
+          "heading": "Validation / Kernel time",
+          "line_ranges": [
+            [
+              20,
+              25
+            ]
+          ]
+        },
+        {
+          "id": "S12-E4",
+          "title": "实测与 CI 范围",
+          "heading": "CI coverage",
+          "line_ranges": [
+            [
+              32,
+              32
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

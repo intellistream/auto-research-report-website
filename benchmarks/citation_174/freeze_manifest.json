@@ -1,0 +1,129 @@
+{
+  "status": "12条固定输出及公开取证版本已冻结；标签为待李昶吾复核初标；未推送",
+  "frozen_at_utc": "2026-12-23T15:03:09.987810+00:00",
+  "baseline": "617c4042c761599d6c7a297a069a949ae17f909f",
+  "selection": "按委派给定顺序；原报告指定段落去标签后的第一句；不按结果换样",
+  "audit_path": "docs/report-reviews/2026-11-15-source-audit.json",
+  "samples_sha256": "4745196fb5a1a16b9320906f66706dc15fb8855579fd533b550effe1beb5cbc4",
+  "evidence_sha256": "fd3f9d299381e375c82b65e79504288f8ac812a656667677b7fa03931ae26f9b",
+  "methods_sha256": "f67295c9d6dec96d728e2930299ecb1972fa2f5163cc4bafc3e14697de26314f",
+  "pairs": [
+    {
+      "id": "S01",
+      "workId": "github:vllm-project/vllm#62957",
+      "report": "public/word-reports/2026-10-22/369171ed0c326917e92af1d652d49a23936f8bfc4cb4b70e4c57c3e92dd67c9b/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "5e5a25294bba0430da58ee76fa1c3baf7aa4e9a5cc321606e6dac9bc059baddb",
+      "body_sha256": "638842ce0a3910830e267a7e871327dd1810bcc33fed0b1d757daafb1d3b26c5",
+      "retrieved_at_utc": "2026-12-23T14:59:40.671569+00:00"
+    },
+    {
+      "id": "S02",
+      "workId": "github:vllm-project/vllm-ascend#19264",
+      "report": "public/word-reports/2026-10-22/369171ed0c326917e92af1d652d49a23936f8bfc4cb4b70e4c57c3e92dd67c9b/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "5e5a25294bba0430da58ee76fa1c3baf7aa4e9a5cc321606e6dac9bc059baddb",
+      "body_sha256": "083e544c43e1db4bc996f6fb1273249ec74b1bedb1d1f4b1b7de6a0b1e7125e1",
+      "retrieved_at_utc": "2026-12-23T14:59:40.577499+00:00"
+    },
+    {
+      "id": "S03",
+      "workId": "github:vllm-project/vllm#60643",
+      "report": "public/word-reports/2026-10-22/369171ed0c326917e92af1d652d49a23936f8bfc4cb4b70e4c57c3e92dd67c9b/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "5e5a25294bba0430da58ee76fa1c3baf7aa4e9a5cc321606e6dac9bc059baddb",
+      "body_sha256": "7e0106d3298774ac41020b76b81f004cf5ba94641a5a1b757c785814e41150f8",
+      "retrieved_at_utc": "2026-12-23T14:59:41.148362+00:00"
+    },
+    {
+      "id": "S04",
+      "workId": "github:vllm-project/vllm-ascend#18717",
+      "report": "public/word-reports/2026-10-22/369171ed0c326917e92af1d652d49a23936f8bfc4cb4b70e4c57c3e92dd67c9b/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "5e5a25294bba0430da58ee76fa1c3baf7aa4e9a5cc321606e6dac9bc059baddb",
+      "body_sha256": "83797ca2dca778e714c5b0c1a37a991f035790c6adc93c4c7a90a4820ab0c1c9",
+      "retrieved_at_utc": "2026-12-23T14:59:40.557979+00:00"
+    },
+    {
+      "id": "S05",
+      "workId": "github:vllm-project/vllm#66523",
+      "report": "public/word-reports/2026-11-12/bcca0e017d93d0c74b24dcd3f75a96a3c7b65b2404766fc961a395f9934490d9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "799892e55b77cc37bb6da4b688fb03e371bd8842878e1396747a60a1fe54a05c",
+      "body_sha256": "f77a1fb2299be4da6afab3e6f3ac50c88393455ccdd0f47bf58a381ade7f173b",
+      "retrieved_at_utc": "2026-12-23T14:59:43.288705+00:00"
+    },
+    {
+      "id": "S06",
+      "workId": "github:vllm-project/vllm#66561",
+      "report": "public/word-reports/2026-11-12/bcca0e017d93d0c74b24dcd3f75a96a3c7b65b2404766fc961a395f9934490d9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "799892e55b77cc37bb6da4b688fb03e371bd8842878e1396747a60a1fe54a05c",
+      "body_sha256": "6a5a86240eb46424a127e1fe346c59edaba3c6d5225d1766a4c592fdfdf0fd6f",
+      "retrieved_at_utc": "2026-12-23T14:59:42.031597+00:00"
+    },
+    {
+      "id": "S07",
+      "workId": "github:vllm-project/vllm#66391",
+      "report": "public/word-reports/2026-11-12/bcca0e017d93d0c74b24dcd3f75a96a3c7b65b2404766fc961a395f9934490d9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "799892e55b77cc37bb6da4b688fb03e371bd8842878e1396747a60a1fe54a05c",
+      "body_sha256": "19ff58b37a07defadbed685f8ac5babe90e514a99dedfab0d6f68b3c35f7e821",
+      "retrieved_at_utc": "2026-12-23T14:59:41.902329+00:00"
+    },
+    {
+      "id": "S08",
+      "workId": "github:vllm-project/vllm#63727",
+      "report": "public/word-reports/2026-11-12/bcca0e017d93d0c74b24dcd3f75a96a3c7b65b2404766fc961a395f9934490d9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "799892e55b77cc37bb6da4b688fb03e371bd8842878e1396747a60a1fe54a05c",
+      "body_sha256": "d236da45cd5ab7e64e5feb88005822a0777295b9bcc8eece4f489eec47cbe825",
+      "retrieved_at_utc": "2026-12-23T14:59:42.512338+00:00"
+    },
+    {
+      "id": "S09",
+      "workId": "github:vllm-project/vllm#64331",
+      "report": "public/word-reports/2026-11-13/fb11ecfeaef36746265040e78ea9b8441bdb5ad6eac21481d8b3ef98eae813c9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "c89411a1958dd0818547530448b0c204a1327e7efa6167fd0826ed800334285b",
+      "body_sha256": "ebaac54f1bceee7e96894180b9239603cc3b1c553eba255ea45c502669534c85",
+      "retrieved_at_utc": "2026-12-23T14:59:43.321637+00:00"
+    },
+    {
+      "id": "S10",
+      "workId": "github:vllm-project/vllm#67235",
+      "report": "public/word-reports/2026-11-13/fb11ecfeaef36746265040e78ea9b8441bdb5ad6eac21481d8b3ef98eae813c9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "c89411a1958dd0818547530448b0c204a1327e7efa6167fd0826ed800334285b",
+      "body_sha256": "dfcaf8482951e4c79309819b83e4796efe245bad951e863fd6428f094454ae2f",
+      "retrieved_at_utc": "2026-12-23T14:59:43.390349+00:00"
+    },
+    {
+      "id": "S11",
+      "workId": "github:vllm-project/vllm#66855",
+      "report": "public/word-reports/2026-11-13/fb11ecfeaef36746265040e78ea9b8441bdb5ad6eac21481d8b3ef98eae813c9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "c89411a1958dd0818547530448b0c204a1327e7efa6167fd0826ed800334285b",
+      "body_sha256": "46783d5a16376fa25d70e0363fa57d4a1c8240fc726391eaac0aa13e177772dd",
+      "retrieved_at_utc": "2026-12-23T14:59:43.878488+00:00"
+    },
+    {
+      "id": "S12",
+      "workId": "github:vllm-project/vllm#67226",
+      "report": "public/word-reports/2026-11-13/fb11ecfeaef36746265040e78ea9b8441bdb5ad6eac21481d8b3ef98eae813c9/report.json",
+      "report_commit": "617c4042c761599d6c7a297a069a949ae17f909f",
+      "report_sha256": "c89411a1958dd0818547530448b0c204a1327e7efa6167fd0826ed800334285b",
+      "body_sha256": "857dffc74bcf6e4abe0a6c67de7d83aca1ea2bd1c272ce1fb2fcc1899ff1420d",
+      "retrieved_at_utc": "2026-12-23T14:59:44.647951+00:00"
+    }
+  ],
+  "metadata_revision": 2,
+  "metadata_revised_at_utc": "2026-12-23T15:11:18.605507+00:00",
+  "previous_metadata_hashes": {
+    "samples_sha256": "dc70e1377422d42bef2f71388f778934c590e5239b75c74e52cc95806fe67791",
+    "evidence_sha256": "8f66e5309c030d48896a2c7129ed585b3ad20fecc574751bf03cd2b50705eec8",
+    "methods_sha256": "960dcb36a7da8dd552ad626080d79532a233d9bf548f2b6d9deaec7e759c1f3d"
+  },
+  "metadata_revision_reason": "明确 Codex 初标与事后定位主体、尚无人独立复核；未改固定输出、来源版本或两列标签",
+  "fixed_outputs_sources_and_labels_sha256": "c789143e85066c9930c441997487a49137553600af08eff2c28972727e75833d"
+}

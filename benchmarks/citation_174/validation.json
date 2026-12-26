@@ -1,0 +1,17 @@
+{
+  "checked_at_utc": "2026-12-23T16:20:37.601029+00:00",
+  "samples": 12,
+  "git_reports": 3,
+  "source_body_versions": 12,
+  "paired_output_and_context": "12/12 byte-for-byte text equality in both exhibits",
+  "local_links_checked": 100,
+  "html_pages": [
+    "annotations.html",
+    "document.html",
+    "evidence.html",
+    "index.html",
+    "paragraph.html"
+  ],
+  "semantic_validation": "no automated semantic classification; Codex initial labels pending independent human review",
+  "status": "passed"
+}
