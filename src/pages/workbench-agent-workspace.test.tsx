@@ -5192,6 +5192,8 @@ describe("answer outcome display and reload (#238)", () => {
     show(); await ready();
     expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
     expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText(/手动重试/)).toBeTruthy();
     expect(turnPosts()).toHaveLength(1);
     expect(channels).toHaveLength(1);
   });

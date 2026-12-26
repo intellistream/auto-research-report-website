@@ -78,6 +78,7 @@ async def execute_turn(service, state):
             state.required_answer_data = {}
             state.answer_source_catalog = {}
             state.answer_progress = None
+            state.local_answer = state.recovered_query = None
 
 
 async def _fail(host, state, code):
@@ -252,6 +253,27 @@ async def _retrieve(host, state, body):
         state.excluded_file_ids = state.material_scope["excluded"]
         if ordinary:
             await context.run_sync(check_selected_settings, content=False)
+            from .conversation_history import resume_question
+            from .parameter_math import continuation, kv_size
+
+            if not references and not state.material_scope["metadata"]:
+                local = kv_size(query)
+                recovered = None
+                if continuation(query) is not None:
+                    local, recovered = await context.run_sync(
+                        lambda ctx: resume_question(ctx, query)
+                    )
+                if local:
+                    await context.run_sync(check_accounting, content=False)
+                    state.local_answer = local
+                    state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
+                    return SkillOutput()
+                if recovered:
+                    state.recovered_query = query = recovered
+                    # The previous input is budgeted in the new request. Do not replay the draft.
+                    state.material_scope["skip_history"] = True
+                    state.material_scope["quoted"] = any(c in query for c in ('"', "“", "「"))
+                    arguments = dict(arguments, query=query)
             state.answer_policy = await invoke_classification(
                 state, lambda: answer_policy.classify(context, query)
             )
@@ -399,7 +421,7 @@ async def _retrieve(host, state, body):
 
 
 async def _answer(host, state, body, evidence):
-    query, tool = body["message"], state.answer_tool
+    query, tool = getattr(state, "recovered_query", None) or body["message"], state.answer_tool
     progress = state.answer_progress
     pieces, paragraphs, saved_citations = (
         progress["pieces"],
@@ -408,7 +430,11 @@ async def _answer(host, state, body, evidence):
     )
     context = SkillContext(host.skills, state)
     ordinary = getattr(state, "answer_policy", None) is not None
-    if host.answer_generator is None or (
+    if getattr(state, "local_answer", None):
+        from .answer_markdown import ANSWER_FORMAT
+
+        answer = dict(text=state.local_answer, paragraphIndex=0, answerFormat=ANSWER_FORMAT)
+    elif host.answer_generator is None or (
         tool == "auto_retrieval"
         and not getattr(state, "full_file_context", None)
         and (evidence.data.get("clarification") or evidence.data.get("modelAnswerBlocked"))
@@ -648,16 +674,20 @@ async def _complete(host, state, query, evidence):
     pieces, saved_citations = progress["pieces"], progress["citations"]
     from .memory_extraction import extract
 
-    candidates = await run_unified_tail(
-        state,
-        lambda: extract(
-            host,
+    candidates = (
+        ()
+        if getattr(state, "local_answer", None)
+        else await run_unified_tail(
             state,
-            query=query,
-            answer="".join(pieces),
-            evidence=evidence,
-            cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
-        ),
+            lambda: extract(
+                host,
+                state,
+                query=query,
+                answer="".join(pieces),
+                evidence=evidence,
+                cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+            ),
+        )
     )
     await check_unified_completion(state)
     async with state.lock:

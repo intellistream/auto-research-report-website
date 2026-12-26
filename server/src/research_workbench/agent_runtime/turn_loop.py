@@ -128,43 +128,30 @@ async def notify_unified_failure(state, service):
         or not state.connected.is_set()
     ):
         return
-    try:
-        # At most one short store/authority handoff is allowed for a live
-        # stream. Contention skips the notice; revoked/disconnected turns above
-        # perform no optional I/O at all.
+
+    def report(worker, snapshot):
+        # Keep the debt read and authorized notification in one worker handoff.
+        # Queueing must not consume the optional SQLite writer's short budget.
         with bounded_work(monotonic() + 0.25):
-            # Prepared but provably unsent work never warrants a charge notice.
-            if not await context_work(
-                service,
-                state,
-                lambda worker, snapshot: _unresolved(worker, snapshot.turn_id, sent_only=True),
-                content=False,
-                cancellable=False,
+            if not _unresolved(worker, snapshot.turn_id, sent_only=True):
+                return False
+            for payload in split_message_delta_chunks(
+                UNKNOWN_MESSAGE,
+                turn_id=snapshot.turn_id,
+                message_id=f"{snapshot.turn_id}:assistant",
+                at=worker.clock(),
             ):
+                worker._emit_checked(snapshot, "message.delta", payload, (), None)
+            return True
+
+    try:
+        async with state.lock:
+            if state.revoked_event.is_set() or not state.allow_new_side_effects:
                 return
-            if unified:
-                loop.unknown = loop.notified = True
-                loop.reason = "usage_unknown"
-            async with state.lock:
-                if state.revoked_event.is_set() or not state.allow_new_side_effects:
-                    return
-                for payload in split_message_delta_chunks(
-                    UNKNOWN_MESSAGE,
-                    turn_id=state.turn_id,
-                    message_id=f"{state.turn_id}:assistant",
-                    at=service.clock(),
-                ):
-                    # Keep the existing control→KB authorization/source/lease
-                    # checks, but never enter emit's reconnect/backpressure loop.
-                    await context_work(
-                        service,
-                        state,
-                        lambda worker, snapshot: worker._emit_checked(
-                            snapshot, "message.delta", payload, (), None
-                        ),
-                        content=False,
-                        cancellable=False,
-                    )
+            if await context_work(service, state, report, content=False, cancellable=False):
+                if unified:
+                    loop.unknown = loop.notified = True
+                    loop.reason = "usage_unknown"
     except (AgentRuntimeError, asyncio.CancelledError, sqlite3.Error, TimeoutError):
         # Optional notification has its own transaction. Neither its write nor
         # a failed authorization read can roll back mandatory failure storage.

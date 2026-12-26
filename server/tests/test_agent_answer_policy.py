@@ -1490,8 +1490,10 @@ def test_only_composer_payload_is_eligible(args):
 
 # #414: synthetic Jev and DeepSeek outputs. Verify the actual request, budget,
 # persisted message and replay, not the arithmetic abilities of either model.
+KV_SIZE = "只用给定参数计算单条序列的 KV Cache。L=32、Hkv=8、d=128、序列长度=2048、FP16。请展示算式和单位。"
+# Keep the original provider/ledger checks for requests beyond pure arithmetic.
 CALCULATION = (
-    "只用给定参数计算单条序列的 KV Cache。L=32、Hkv=8、d=128、序列长度=2048、FP16。请展示算式和单位。",
+    KV_SIZE + "同时说明分组查询注意力的原理。",
     "请继续回答上一条，只根据给定参数计算并展示算式和单位",
     "只把序列长度改成 4096，其他不变呢？",
 )
@@ -1819,3 +1821,76 @@ def test_selected_daily_finds_warmup_in_authorized_topic(
         assert [row["publicTarget"]["dailyReportId"] for row in message["citations"][:2]] == [a, b]
     finally:
         asyncio.run(site.client.aclose())
+
+
+@pytest.mark.parametrize("history", ["legacy", "planned", "compact"])
+def test_local_kv_size_is_computed_before_any_provider(offline, monkeypatch, history):
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", history)
+    site = offline
+    session = site.world.new_session(studyId=None)
+    site.scores = AssertionError("a self-contained calculation must not be classified")
+    for question, expected in [
+        (KV_SIZE, "256 MiB"),
+        (CALCULATION[1], "256 MiB"),
+        (CALCULATION[2], "512 MiB"),
+    ]:
+        assert site.send(question, session=session) == "completed"
+        assert expected in site.body and "×" in site.body and "bytes" in site.body
+        assert not site.calls and not site.ledger and not called_tools(site)
+        assert not check_saved_and_replayed(site)["citations"]
+        assert site.events[-1]["payload"]["settlementState"] == "settled"
+
+
+def test_explicit_retry_recovers_only_settled_user_text(offline, monkeypatch, mode):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", "planned" if mode == "legacy" else "compact")
+    site = offline
+    session = site.world.new_session(studyId=None)
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert site.send(CALCULATION[0], session=session) == "failed"
+    tid = site.turn["turnId"]
+    assert site.events[-1]["payload"]["settlementState"] == "pending"
+    (row,) = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+    result = site.world.ledger.reconcile_call_usage(
+        row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+    )
+    assert result["settlement_state"] == "settled"
+    site.scores = SCORES
+    site.result = general("256 MiB。")
+    assert site.send(CALCULATION[1], session=session) == "completed"
+    assert site.order == ["classify", "classify", "answer"]
+    for _, messages in site.calls[-2:]:
+        assert "Hkv=8" in str(messages)
+        assert "费用待核对" not in str(messages)
+
+
+def test_pending_manual_continuation_does_not_spend(offline):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site = offline
+    session = site.world.new_session(studyId=None)
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert site.send(CALCULATION[0], session=session) == "failed"
+    site.scores = SCORES
+    assert site.send(CALCULATION[1], session=session) == "completed"
+    assert site.order == ["classify"]
+    assert "核对" in site.body and not site.ledger
+
+
+def test_kv_input_contract():
+    from research_workbench.agent_runtime.parameter_math import kv_size
+
+    assert "0.5 MiB" in kv_size("KV Cache: L=8, Hkv=2, d=64, T=128, BF16")
+    assert "1 MiB" in kv_size("计算 KV cache，层数=8，KV头数=2，头维度=64，序列长度=128，FP32")
+    for q in [
+        KV_SIZE + " 对比论文结论",
+        KV_SIZE + " Hkv=2",
+        KV_SIZE.replace("32", "-5"),
+        KV_SIZE.replace("FP16", ""),
+        KV_SIZE.replace("2048", "0"),
+        KV_SIZE + " batch=2",
+        KV_SIZE + " 实测是多少",
+        KV_SIZE.replace("128", "1.28"),
+    ]:
+        assert kv_size(q) is None
