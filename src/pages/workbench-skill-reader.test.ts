@@ -9,7 +9,7 @@ it("keeps literal examples, quotes and exact block numbers while rendering syste
   const file = { ...projectEvidenceFixture, kind: "local_file" as const, sourceKey: "local_file:f", displayName: "paper.pdf" };
   const names = materialNames("p1", [file.id], [file]);
   const shown = readerMarkdown(input, names).split("\n");
-  expect(shown.slice(0, 3)).toEqual(["证据覆盖范围 各来源已扫描页码 目录已截断", "已扫描 17 页 paper.pdf", "[paper.pdf p.3]"]);
+  expect(shown.slice(0, 3)).toEqual(["证据覆盖范围 各来源已扫描页码 目录已截断", "已扫描 17 页 paper.pdf", "[材料:paper.pdf p.3]"]);
   expect(shown.slice(3)).toEqual(lines.slice(3));
   expect(readerMarkdown(lines[2], names, new Map([[lines[2], true]]))).toBe(lines[2]);
   expect(readerMarkdown(input, materialNames("other", [file.id], [file]))).not.toContain(file.displayName);

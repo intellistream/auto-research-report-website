@@ -9,11 +9,15 @@ import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
+import type { Session } from "./workbench-api";
 import {
   encodeSkillRunEvent, researchArtifactsFixture, skillRunArtifactFixture, skillRunEventFixture,
   readableManifestFixture, skillRunPartialFixture,
 } from "./workbench-skill-runs-fixtures";
-import type { Session } from "./workbench-api";
+
+const projectEvidence = researchArtifactsFixture.evidence.map(item =>
+  item.kind === "local_file" ? { ...item, displayName: "实验记录.pdf" } : item,
+);
 
 describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sealed workbench gate", () => {
   let browser: Browser, close: () => Promise<void>, origin: string, csp: string;
@@ -66,7 +70,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
             track2: { configured: true, state: "ready", limits: { turns: 100, tokens: 10000, costNusd: 1000000, activeExecutions: 2, activeStreams: 2 },
               used: { turns: 0, tokens: 0, costNusd: 0, activeExecutions: 0, activeStreams: 0 }, resetsAt: "2099-01-01T00:00:00Z" },
           });
-          if (pathname.endsWith("/evidence")) return json(response, { items: researchArtifactsFixture.evidence, nextCursor: null });
+          if (pathname.endsWith("/evidence")) return json(response, { items: projectEvidence, nextCursor: null });
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
           if (pathname.endsWith("/mechanism-matrix")) return json(response, researchArtifactsFixture.matrix);
           if (pathname.endsWith("/research-materials/preview")) return json(response, {
@@ -175,7 +179,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
       await page.getByRole("tab", { name: "项目资料", exact: true }).click();
-      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: item.sourceKey, exact: false }).check();
+      for (const item of projectEvidence) await page.getByRole("checkbox", { name: item.displayName || item.sourceKey, exact: false }).check();
       await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("region", { name: "材料确认清单", exact: true }).waitFor();
@@ -276,7 +280,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
       await page.getByRole("tab", { name: "项目资料", exact: true }).click();
-      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: item.sourceKey, exact: false }).check();
+      for (const item of projectEvidence) await page.getByRole("checkbox", { name: item.displayName || item.sourceKey, exact: false }).check();
       await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("button", { name: "确认并开始分析" }).click();

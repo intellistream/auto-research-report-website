@@ -24,7 +24,7 @@ export function readerMarkdown(markdown: string, names: ReadonlyMap<string, stri
   const replace = (text: string, id?: string, page?: string) => {
     if (id) {
       if (anchors?.has(text) || (!names.has(id) && !/^[\da-f-]{24,}$/i.test(id))) return text;
-      return "[" + (names.get(id) ?? "材料") + (page || "") + "]";
+      return "[材料:" + (names.get(id) ?? "未命名") + (page || "") + "]";
     }
     if (text.startsWith("local_file:")) return names.get(text) ?? "本地文件";
     return fields.get(text) ?? names.get(text) ?? names.get("local_file:" + text) ?? text;

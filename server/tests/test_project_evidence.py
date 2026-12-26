@@ -726,7 +726,7 @@ def test_export_filename_is_scoped_to_selected_material_and_revision(evidence, e
         assert labels[pin_id] == labels[item.sourceKey] == "a.pdf"
         assert (
             readable_markdown(f"[材料:{pin_id} p.1] {file_id} {item.sourceKey}", labels)
-            == "[a.pdf p.1] a.pdf a.pdf"
+            == "[材料:a.pdf p.1] a.pdf a.pdf"
         )
         item.pinnedRevision = "other"
         assert "a.pdf" not in export_names(db, manifest, artifact).values()

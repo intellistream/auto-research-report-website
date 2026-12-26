@@ -35,7 +35,7 @@ def readable_markdown(text, names):
         if identity:
             if identity not in names and not re.fullmatch(r"[\da-fA-F-]{24,}", identity):
                 return token
-            return "[" + names.get(identity, "材料") + (page or "") + "]"
+            return "[材料:" + names.get(identity, "未命名") + (page or "") + "]"
         if token.startswith("local_file:"):
             return names.get(token, "本地文件")
         return FIELDS.get(token) or names.get(token) or names.get("local_file:" + token, token)
