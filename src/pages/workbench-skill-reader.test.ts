@@ -4,6 +4,7 @@ import { projectEvidenceFixture } from "./workbench-project-evidence-fixtures";
 import cases from "../../server/tests/fixtures/skill_reader_cases.json";
 import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
+import remarkGfm from "remark-gfm";
 import { unified } from "unified";
 
 it("keeps literal examples, quotes and exact block numbers while rendering system labels", () => {
@@ -33,11 +34,21 @@ it.each(cases)("preserves Markdown structure in %s", (raw, expected) => {
   const shown = readerMarkdown(raw, labels);
   expect(shown).toBe(expected);
   function structure(node: Nodes): string[] {
-    return [...(node.type === "heading" ? ["heading"] : node.type === "link" ? [node.url] : []),
+    return [...(node.type === "heading" ? ["heading"] : node.type === "link" ? [node.url]
+      : node.type === "inlineCode" ? [`code:${node.value}`]
+      : node.type === "tableRow" ? [`columns:${node.children.length}`] : []),
       ...("children" in node ? node.children.flatMap(structure) : [])];
   }
-  const parser = unified().use(remarkParse);
+  function cellText(node: Nodes): string {
+    return "value" in node ? node.value : "children" in node ? node.children.map(cellText).join("") : "";
+  }
+  function tableCells(node: Nodes): string[][] {
+    return node.type === "tableRow" ? [node.children.map(cellText)]
+      : "children" in node ? node.children.flatMap(tableCells) : [];
+  }
+  const parser = unified().use(remarkParse).use(remarkGfm);
   expect(structure(parser.parse(shown))).toEqual(structure(parser.parse(raw)));
+  expect(tableCells(parser.parse(shown))).toEqual(tableCells(parser.parse(expected)));
 });
 
 it.each([["---", "－－－"], ["__a_b__.pdf", "＿＿a_b＿＿.pdf"]])("escapes filename delimiters in %s", (displayName, expected) => {

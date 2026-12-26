@@ -751,13 +751,41 @@ def test_skill_reader_preserves_markdown_structure():
     assert markdown_name("__a_b__.pdf") == "＿＿a_b＿＿.pdf"
 
     def structure(raw):
-        blocks = MarkdownIt().parse(raw)
+        blocks = MarkdownIt("commonmark").enable("table").parse(raw)
+        widths = []
+        for block in blocks:
+            if block.type == "tr_open":
+                widths.append(0)
+            elif block.type in ("td_open", "th_open"):
+                widths[-1] += 1
         return (
             sum(t.type == "heading_open" for t in blocks),
             [c.attrGet("href") for t in blocks for c in t.children or () if c.type == "link_open"],
+            [c.content for t in blocks for c in t.children or () if c.type == "code_inline"],
+            widths,
         )
+
+    def table_cells(raw):
+        rows = []
+        in_row = False
+        for block in MarkdownIt("commonmark").enable("table").parse(raw):
+            if block.type == "tr_open":
+                rows.append([])
+                in_row = True
+            elif block.type == "tr_close":
+                in_row = False
+            elif in_row and block.type == "inline":
+                rows[-1].append(
+                    "".join(
+                        child.content
+                        for child in block.children or ()
+                        if child.type in ("text", "code_inline", "image", "html_inline")
+                    )
+                )
+        return rows
 
     for raw, expected in cases:
         actual = readable_markdown(raw, names)
         assert actual == expected
         assert structure(actual) == structure(raw)
+        assert table_cells(actual) == table_cells(expected)

@@ -43,7 +43,44 @@ def _record_text(state, silent):
 _PARSER = MarkdownIt("commonmark").enable("table")
 _PARSER.core.ruler.disable(["inline", "text_join"])
 _PARSER.inline.ruler.at("text", _record_text)
-_SKIP = re.compile(r"“[^”\n]*”|https?://\S+")
+_SKIP = re.compile(r"“[^”\n]*”|https?://\S+", re.IGNORECASE)
+_WWW = re.compile(r"(?<![^\W_])www\.(?P<domain>[\w.-]+)[^\s<]*", re.IGNORECASE)
+
+
+def _prose_matches(content, env):
+    if not _TOKEN.search(content):
+        return
+    prose = bytearray(len(content))
+    _PARSER.inline.parse(content, _PARSER, dict(env, source=content, prose=prose), [])
+    for skip in _SKIP.finditer(content):
+        prose[skip.start() : skip.end()] = bytes(len(skip[0]))
+    for link in _WWW.finditer(content):
+        # GFM rejects underscores in either of the last two domain labels.
+        if not any("_" in part for part in link["domain"].rstrip(".").split(".")[-2:]):
+            prose[link.start() : link.end()] = bytes(len(link[0]))
+    for match in _TOKEN.finditer(content):
+        if prose[match.start() + int(bool(match[1]))]:
+            yield match
+
+
+def _table_cells(line):
+    """Return raw GFM cell spans, keeping escapes and code delimiters intact."""
+    cells = []
+    start = 0
+    escaped = False
+    for pos, char in enumerate(line):
+        # GFM requires pipes to be escaped even inside backtick spans.
+        # Inline parsing below protects code within each resulting raw cell.
+        if char == "|" and not escaped:
+            cells.append((start, pos))
+            start = pos + 1
+        escaped = char == "\\" and not escaped
+    cells.append((start, len(line)))
+    if cells and not line[slice(*cells[0])].strip():
+        cells.pop(0)
+    if cells and not line[slice(*cells[-1])].strip():
+        cells.pop()
+    return cells
 
 
 def _visible_matches(text):
@@ -54,13 +91,29 @@ def _visible_matches(text):
         starts.append(starts[-1] + len(line))
     env = {}
     cursor = quote = 0
+    in_row = False
     for block in _PARSER.parse(text, env):
         if block.type in ("blockquote_open", "blockquote_close"):
             quote += block.nesting
-        if quote or block.type != "inline" or not block.map:
+        if quote:
             continue
-        # Tables can put several inline nodes on one line. Match in source
-        # order and skip any range whose spelling the block parser normalized.
+        if block.type == "tr_open":
+            in_row = True
+            # Never locate decoded cell content by searching across the row:
+            # table parsing removes the backslash from escaped pipes.
+            if block.map and block.map[1] == block.map[0] + 1 and block.map[0] < len(lines):
+                line_no = block.map[0]
+                line = lines[line_no].rstrip("\r\n")
+                for start, end in _table_cells(line):
+                    for match in _prose_matches(line[start:end], env):
+                        yield starts[line_no] + start + match.start(), match
+            continue
+        if block.type == "tr_close":
+            in_row = False
+            continue
+        if in_row or block.type != "inline" or not block.map:
+            continue
+        # Skip any non-table range whose spelling the block parser normalized.
         content = block.content
         positions = []
         for i, part in enumerate(content.split("\n"), block.map[0]):
@@ -71,15 +124,11 @@ def _visible_matches(text):
                 break
             cursor = pos + len(part)
             positions.extend(range(pos, cursor + 1))
-        if len(positions) <= len(content) or not _TOKEN.search(content):
+        if len(positions) <= len(content):
             continue
-        prose = bytearray(len(content))
-        _PARSER.inline.parse(content, _PARSER, dict(env, source=content, prose=prose), [])
-        for skip in _SKIP.finditer(content):
-            prose[skip.start() : skip.end()] = bytes(len(skip[0]))
-        for match in _TOKEN.finditer(content):
+        for match in _prose_matches(content, env):
             start = positions[match.start()]
-            if prose[match.start() + int(bool(match[1]))] and text.startswith(match[0], start):
+            if text.startswith(match[0], start):
                 yield start, match
 
 

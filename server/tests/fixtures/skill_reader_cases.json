@@ -38,5 +38,93 @@
   [
     "![evidenceCoverage](./local_file:a) **directoryTruncated**",
     "![evidenceCoverage](./local_file:a) **目录已截断**"
+  ],
+  [
+    "|a|b|\n|---|---|\n|[x](./evidenceCoverage)\\|a|evidenceCoverage|",
+    "|a|b|\n|---|---|\n|[x](./evidenceCoverage)\\|a|证据覆盖范围|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|`sourceKey`\\|a|sourceKey|",
+    "|a|b|\n|---|---|\n|`sourceKey`\\|a|来源|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|a\\|b evidenceCoverage|b|",
+    "|a|b|\n|---|---|\n|a\\|b 证据覆盖范围|b|"
+  ],
+  [
+    "www.example.com/evidenceCoverage",
+    "www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.example.com/evidenceCoverage?q=sourceKey#directoryTruncated",
+    "www.example.com/evidenceCoverage?q=sourceKey#directoryTruncated"
+  ],
+  [
+    "evidenceCoverage www.example.com/sourceKey directoryTruncated",
+    "证据覆盖范围 www.example.com/sourceKey 目录已截断"
+  ],
+  [
+    "http://example.com/evidenceCoverage?q=sourceKey#directoryTruncated https://example.com/sourceKey",
+    "http://example.com/evidenceCoverage?q=sourceKey#directoryTruncated https://example.com/sourceKey"
+  ],
+  [
+    "www evidenceCoverage notwww.example.com/sourceKey example.com/directoryTruncated",
+    "www 证据覆盖范围 notwww.example.com/来源 example.com/目录已截断"
+  ],
+  [
+    "|[x](./evidenceCoverage)\\|a|evidenceCoverage|\n|---|---|\n|a|b|",
+    "|[x](./evidenceCoverage)\\|a|证据覆盖范围|\n|---|---|\n|a|b|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|``sourceKey `\\|` evidenceCoverage``\\|a|sourceKey|",
+    "|a|b|\n|---|---|\n|``sourceKey `\\|` evidenceCoverage``\\|a|来源|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|a\\|b\\|c evidenceCoverage|sourceKey|",
+    "|a|b|\n|---|---|\n|a\\|b\\|c 证据覆盖范围|来源|"
+  ],
+  [
+    "a|b\n---|---\n[x](./evidenceCoverage)\\|a|evidenceCoverage",
+    "a|b\n---|---\n[x](./evidenceCoverage)\\|a|证据覆盖范围"
+  ],
+  [
+    "|a|b|\r\n|---|---|\r\n|`sourceKey`\\|a|sourceKey|\r\n",
+    "|a|b|\r\n|---|---|\r\n|`sourceKey`\\|a|来源|\r\n"
+  ],
+  [
+    "  | a | b |  \n  | --- | --- |  \n  | [x](./evidenceCoverage)\\|a | evidenceCoverage |  ",
+    "  | a | b |  \n  | --- | --- |  \n  | [x](./evidenceCoverage)\\|a | 证据覆盖范围 |  "
+  ],
+  [
+    "|a|b|\n|---|---|\n|[x](./evidenceCoverage\\|sourceKey)\\|a|evidenceCoverage|",
+    "|a|b|\n|---|---|\n|[x](./evidenceCoverage\\|sourceKey)\\|a|证据覆盖范围|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|[evidenceCoverage](./sourceKey)\\|a sourceKey|evidenceCoverage|",
+    "|a|b|\n|---|---|\n|[evidenceCoverage](./sourceKey)\\|a 来源|证据覆盖范围|"
+  ],
+  [
+    "|a|b|c|\n|---|---|---|\n|[x](./evidenceCoverage)\\|a|`sourceKey`\\|b|evidenceCoverage|",
+    "|a|b|c|\n|---|---|---|\n|[x](./evidenceCoverage)\\|a|`sourceKey`\\|b|证据覆盖范围|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|www.example.com/evidenceCoverage\\|a|sourceKey|",
+    "|a|b|\n|---|---|\n|www.example.com/evidenceCoverage\\|a|来源|"
+  ],
+  [
+    "|a|b|\n|---|---|\n|<https://example.com/evidenceCoverage>\\|a|evidenceCoverage|",
+    "|a|b|\n|---|---|\n|<https://example.com/evidenceCoverage>\\|a|证据覆盖范围|"
+  ],
+  [
+    "a.www.example.com/evidenceCoverage",
+    "a.www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.example.com/evidenceCoverage<sourceKey",
+    "www.example.com/evidenceCoverage<来源"
+  ],
+  [
+    "www.example_.com/evidenceCoverage www.foo_bar.example.com/sourceKey",
+    "www.example_.com/证据覆盖范围 www.foo_bar.example.com/sourceKey"
   ]
 ]
