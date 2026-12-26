@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 from test_auth_v3_dual_migration import production_database
 from test_local_auth_and_migration import QuietDispatcher
 
-from research_workbench import agent_skills
 from research_workbench.agent_skills import (
     AgentOutboxWorker,
     ResearchSkillBridge,
@@ -452,18 +451,6 @@ def raw_rows(path, sql, args=()):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         return [dict(row) for row in db.execute(sql, args)]
-
-
-def test_public_factories_exported_from_package_and_api():
-    for module in (agent_skills, skills_api):
-        assert module.ResearchSkillBridge is ResearchSkillBridge
-        assert module.AgentOutboxWorker is AgentOutboxWorker
-        assert module.build_agent_skills_router is build_agent_skills_router
-        assert set(module.__all__) == {
-            "ResearchSkillBridge",
-            "AgentOutboxWorker",
-            "build_agent_skills_router",
-        }
 
 
 def test_real_v3_publish_install_and_delete_do_not_create_agent_tables(worlds):
@@ -2923,7 +2910,7 @@ def test_host_readiness_controls_new_jobs_and_preserves_accepted_recovery(
                 blocked = config.data_dir if gate == "data_disk" else config.artifact_root
                 return SimpleNamespace(free=0 if path == blocked else 1)
 
-            monkeypatch.setattr(skills_api.shutil, "disk_usage", disk_usage)
+            monkeypatch.setattr("shutil.disk_usage", disk_usage)
         elif gate == "worker_unready":
             env.app.state.research_worker = SimpleNamespace(ready=lambda: False)
         elif gate == "worker_missing":

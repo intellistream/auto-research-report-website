@@ -123,7 +123,7 @@
 .wb-comments-empty { text-align: center; padding: 15vh 20px 10px; }
 .wb-comments-empty svg { display: block; margin: 0 auto 12px; color: var(--brand-primary); }
 .wb-comments-empty p { margin-top: 4px; color: var(--ink-secondary); font-size: 13px; }
-body:has(> .wb-comments) :is(.public-notes-tab, .wb-selection-assistant-trigger) { visibility: hidden; }
+body:has(> .wb-comments) .public-notes-tab { visibility: hidden; }
 
 @media (max-width: 900px) {
   /* Allow even the final line of the article to scroll above the sheet. */
@@ -143,4 +143,8 @@ body:has(> .wb-comments) :is(.public-notes-tab, .wb-selection-assistant-trigger)
   .wb-comments textarea { font-size: 16px; }
   .wb-comments-list { padding: 10px; }
   .wb-comments .topic-discussion ol { max-height: 20dvh; }
+}
+
+.wb-comments .wb-comments-more button {
+  width: 100%; min-height: 44px; color: var(--brand-primary); text-align: center;
 }

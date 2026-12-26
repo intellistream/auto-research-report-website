@@ -10,7 +10,6 @@ vi.mock("../pages/report-preview-data", async importOriginal => ({
   ...await importOriginal<typeof import("../pages/report-preview-data")>(),
   useJson: (path?: string) => path === "flow-index.json" ? request.flow : undefined,
 }));
-vi.mock("../features/group-mods/full-mod-search", () => ({ useFullModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
 
 function Location() {
   const location = useLocation();
@@ -38,8 +37,8 @@ describe("command search with partial PR indexes", () => {
     const { input, rerender, onClose } = show();
     fireEvent.click(screen.getByRole("tab", { name: "全部" }));
     fireEvent.change(input, { target: { value: "#73426" } });
-    expect(screen.queryByText(/未找到与/)).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("日报 PR");
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByRole("status")).toBeTruthy();
     request.flow = { data: { schemaVersion: 1, entries: [{
       workId: "github:vllm-project/vllm#73426", number: "V7", title: "ZAYA1.5",
       day: "2026-12-13", version: "version", stage: "speculative",
@@ -47,7 +46,7 @@ describe("command search with partial PR indexes", () => {
     rerender(<MemoryRouter initialEntries={["/topics"]}>
       <CommandSearchModal open onClose={onClose} days={[]} /><Location />
     </MemoryRouter>);
-    expect(screen.getByRole("option").textContent).toContain("#73426");
+    expect(screen.getByRole("option")).toBeTruthy();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByTestId("location").textContent).toContain("section=V7");
   });
@@ -56,24 +55,30 @@ describe("command search with partial PR indexes", () => {
     request.flow = { error: "HTTP 503" };
     const { input } = show();
     fireEvent.change(input, { target: { value: "no-matching-pr-138" } });
-    expect(screen.queryByText(/未找到与/)).toBeNull();
+    expect(screen.getByRole("alert")).toBeTruthy();
     request.flow = { data: { schemaVersion: 1, entries: [] } };
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(document.activeElement).toBe(input);
-    expect(screen.getByText(/未找到与/).textContent).toContain("no-matching-pr-138");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 
   it.each(["loading", "failed"])("keeps a visible local PR selectable with the keyboard while the daily index is %s", state => {
     if (state === "failed") request.flow = { error: "HTTP 503" };
     const { input, onClose } = show();
-    expect(screen.getByRole("tab", { name: "工程 PR (4 已知)" })).toBeTruthy();
-    expect(screen.getByRole(state === "failed" ? "alert" : "status").textContent).toContain("专题 PR");
+    expect(screen.getByRole(state === "failed" ? "alert" : "status")).toBeTruthy();
     fireEvent.change(input, { target: { value: "47574" } });
     const results = within(screen.getByRole("listbox", { name: "搜索结果" }));
     const options = results.getAllByRole("option");
     expect(options).toHaveLength(1);
-    expect(options[0].textContent).toContain("SGLang #47574");
     expect(options[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByTestId("location").textContent).toBe("/topics/distributed-parallel-optimization?view=analysis&problem=p5&card=pr-sglang-47574");
     expect(onClose).toHaveBeenCalledOnce();

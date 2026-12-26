@@ -2,15 +2,13 @@
 
 import asyncio
 import hashlib
-import json
 import os
 import re
-import stat
 import threading
 import weakref
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
@@ -18,9 +16,30 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
+from ..blocking import drain_thread
+from ..service_router import ServiceRouter
+from .catalog import composer_files
 from .errors import fail
 from .page_transport import extract_page, page_unavailable
-from .service import LocalFileService
+from .service import LocalFileService, uuid_value
+
+
+def _write_chunk(fd, digest, chunk):
+    digest.update(chunk)
+    view = memoryview(chunk)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("upload stalled")
+        view = view[written:]
+
+
+def _read_chunk(fd, size, offset, revalidate):
+    revalidate()
+    chunk = os.pread(fd, size, offset)
+    if not chunk:
+        raise fail("storage_unavailable")
+    return chunk
 
 
 class FileStreamingResponse(StreamingResponse):
@@ -75,19 +94,17 @@ def parameters(request, allowed):
     return params
 
 
-def pagination(params):
-    def number(key, default, minimum, maximum):
-        raw = params.get(key, str(default))
-        if (
-            not raw.isascii()
-            or not raw.isdigit()
-            or len(raw) > 8
-            or not minimum <= int(raw) <= maximum
-        ):
-            raise fail("invalid_request")
-        return int(raw)
+def number(raw, minimum, maximum=99_999_999):
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 8 or not minimum <= int(raw) <= maximum:
+        raise fail("invalid_request")
+    return int(raw)
 
-    return dict(limit=number("limit", 50, 1, 100), offset=number("offset", 0, 0, 100000))
+
+def pagination(params):
+    return dict(
+        limit=number(params.get("limit", "50"), 1, 100),
+        offset=number(params.get("offset", "0"), 0, 100000),
+    )
 
 
 def read_context(params):
@@ -99,12 +116,14 @@ def read_context(params):
 
 
 def build_local_files_router(
-    *, runtime_router, member_dependency, control_store, kb_store, clock, tree_cache=None
-):
-    router = APIRouter(route_class=FileRoute)
-    service = LocalFileService(control_store, kb_store, clock=clock, tree_cache=tree_cache)
-    router.service = service
-    auth = runtime_router.authenticate
+    *, access, member_dependency, tree_cache=None
+) -> ServiceRouter[LocalFileService]:
+    control_store, kb_store = access.ledger.control_store, access.ledger.kb_store
+    service = LocalFileService(
+        control_store, kb_store, clock=access.ledger.clock, tree_cache=tree_cache
+    )
+    router = ServiceRouter(service, route_class=FileRoute)
+    auth = access.authenticate
 
     def authenticate(request, member):
         return auth(request, member, write=request.method not in {"GET", "HEAD"})[0]
@@ -124,6 +143,17 @@ def build_local_files_router(
         owner = authenticate(request, member)
         parameters(request, set())
         return service.usage(owner)
+
+    @router.get("/api/agent/local-files/upload-receipt")
+    def receipt(request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "studyId"})
+        keys = request.headers.getlist("idempotency-key")
+        if len(keys) != 1 or ("sessionId" in params) == ("studyId" in params):
+            raise fail("invalid_request")
+        return service.receipt(
+            owner, keys[0], dict(scope="session" if "sessionId" in params else "study", **params)
+        )
 
     @router.get("/api/admin/local-files/limits")
     def admin_limits(request: Request, member=Depends(member_dependency)):
@@ -146,7 +176,13 @@ def build_local_files_router(
     @router.post("/api/agent/local-files", status_code=202)
     async def upload(request: Request, member=Depends(member_dependency)):
         owner = await run_in_threadpool(authenticate, request, member)
-        params = parameters(request, {"filename", "sessionId", "studyId"})
+        params = parameters(request, {"filename", "sessionId", "studyId", "referenceSessionId"})
+        reference_session = params.pop("referenceSessionId", None)
+        if (
+            reference_session is not None
+            and params.get("sessionId", reference_session) != reference_session
+        ):
+            raise fail("invalid_request")
         if ("sessionId" in params) == ("studyId" in params) or "filename" not in params:
             raise fail("invalid_request")
         keys = request.headers.getlist("idempotency-key")
@@ -174,6 +210,7 @@ def build_local_files_router(
             target,
             length,
         )
+        admission["referenceSessionId"] = reference_session
         size = 0
         digest = hashlib.sha256()
         descriptor = None
@@ -191,13 +228,10 @@ def build_local_files_router(
                     size += len(chunk)
                     if size > admission["limits"]["singleFileBytes"][admission["format"]]:
                         raise fail("file_too_large")
-                    digest.update(chunk)
                     if len(first) < 8192:
                         first.extend(chunk[: 8192 - len(first)])
-                    view = memoryview(chunk)
-                    while view:
-                        count = os.write(descriptor, view)
-                        view = view[count:]
+                    if chunk:
+                        await drain_thread(_write_chunk, descriptor, digest, chunk)
             if length is not None and size != length:
                 raise fail("invalid_content")
             if admission["format"] == "pdf" and not bytes(first).lstrip().startswith(b"%PDF-"):
@@ -211,7 +245,7 @@ def build_local_files_router(
                     and not bytes(first).startswith((b"\xff\xfe", b"\xfe\xff"))
                 ):
                     raise fail("invalid_content")
-            os.fsync(descriptor)
+            await drain_thread(os.fsync, descriptor)
             os.close(descriptor)
             descriptor = None
             await run_in_threadpool(authenticate, request, member)
@@ -227,7 +261,13 @@ def build_local_files_router(
     @router.get("/api/agent/local-files")
     def listing(request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
-        params = parameters(request, {"sessionId", "studyId", "limit", "offset"})
+        params = parameters(request, {"sessionId", "studyId", "limit", "offset", "view"})
+        if "view" in params:
+            if params["view"] != "composer" or set(params) != {"view", "sessionId"}:
+                raise fail("invalid_request")
+            session = uuid_value(params["sessionId"])
+            with kb_store.read_snapshot(owner) as db, control_store.connection() as control:
+                return dict(files=composer_files(db, control, owner, session))
         if "sessionId" in params and "studyId" in params:
             raise fail("invalid_request")
         return service.list(
@@ -289,15 +329,34 @@ def build_local_files_router(
         parameters(request, set())
         return service.delete(owner, file_id)
 
+    @router.get("/api/agent/local-files/{file_id}/text-position")
+    def text_position(file_id: str, request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "parseVersion", "start", "end"})
+        if (
+            set(params) != {"sessionId", "parseVersion", "start", "end"}
+            or not params["parseVersion"]
+        ):
+            raise fail("invalid_request")
+        start, end = number(params["start"], 0), number(params["end"], 1)
+        if end <= start or end - start > 20000:
+            raise fail("invalid_request")
+        return service.text_position(
+            owner, file_id, uuid_value(params["sessionId"]), params["parseVersion"], start, end
+        )
+
     @router.get("/api/agent/local-files/{file_id}/content")
     def content(file_id: str, request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
-        params = parameters(request, {"sessionId", "manage", "parseVersion", "limit", "offset"})
+        params = parameters(
+            request, {"sessionId", "manage", "parseVersion", "limit", "offset", "page"}
+        )
         return service.content(
             owner,
             file_id,
             **read_context(params),
             version=params.get("parseVersion"),
+            page=number(params["page"], 1) if "page" in params else None,
             **pagination(params),
         )
 
@@ -322,29 +381,6 @@ def build_local_files_router(
                 raise fail("location_unavailable")
             return file
 
-    def original_descriptor(owner, file_id, file):
-        descriptor = None
-        try:
-            with service.directory(owner) as directory:
-                try:
-                    descriptor = os.open(
-                        file_id + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-                    )
-                except FileNotFoundError:
-                    raise fail("not_found") from None
-            info = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_size != file["byte_length"]
-            ):
-                raise fail("storage_unavailable")
-            return descriptor, info
-        except BaseException:
-            if descriptor is not None:
-                os.close(descriptor)
-            raise
-
     @router.api_route("/api/agent/local-files/{file_id}/pages/{page}", methods=["GET", "HEAD"])
     async def page_original(
         file_id: str, page: str, request: Request, member=Depends(member_dependency)
@@ -353,15 +389,9 @@ def build_local_files_router(
         params = parameters(request, {"sessionId", "manage", "parseVersion"})
         context = read_context(params)
         version = params.get("parseVersion")
-        if (
-            not version
-            or not page.isascii()
-            or not page.isdigit()
-            or len(page) > 8
-            or int(page) < 1
-        ):
+        if not version:
             raise fail("invalid_request")
-        page_no = int(page)
+        page_no = number(page, 1)
         file = await run_in_threadpool(authorized_original, owner, file_id, context, version)
         if file["format"] != "pdf":
             raise page_unavailable("unsupported_format")
@@ -369,24 +399,20 @@ def build_local_files_router(
         # Published coverage is the cheap physical page-count check. Old versions
         # without that metadata are probed in the same bounded child, not parsed
         # in the API process. Do not infer total pages from indexed text alone.
-        def read_coverage():
+        def read_count():
             with kb_store.connection(owner) as db:
-                return db.execute(
-                    "SELECT coverage_json FROM local_file_versions WHERE file_id=? AND parse_version=?",
+                row = db.execute(
+                    "SELECT json_extract(coverage_json,'$.totalPages') FROM local_file_versions WHERE file_id=? AND parse_version=?",
                     (file_id, version),
                 ).fetchone()
+                return row[0] if row else None
 
-        coverage = await run_in_threadpool(read_coverage)
-        metadata = (
-            json.loads(coverage[0])
-            if coverage
-            else (json.loads(file["coverage_json"]) if file["parse_version"] == version else {})
-        )
-        total_pages = metadata.get("totalPages")
+        total_pages = await run_in_threadpool(read_count)
         known_count = type(total_pages) is int and total_pages > 0
         if known_count and page_no > total_pages:
             raise fail("not_found")
-        descriptor, info = original_descriptor(owner, file_id, file)
+        source, info = await run_in_threadpool(service.original_descriptor, owner, file)
+        descriptor = source.fileno()
         output = None
 
         def close():
@@ -398,7 +424,7 @@ def build_local_files_router(
                     artifact.close()
             finally:
                 if original_fd is not None:
-                    os.close(original_fd)
+                    source.close()
 
         async def produce(*, probe=False):
             # A cancelled HTTP task may stop awaiting its thread. Give that
@@ -447,10 +473,13 @@ def build_local_files_router(
                 try:
                     offset = 0
                     while offset < size:
-                        await run_in_threadpool(revalidate)
-                        chunk = os.pread(output.descriptor, min(65536, size - offset), offset)
-                        if not chunk:
-                            raise fail("storage_unavailable")
+                        chunk = await drain_thread(
+                            _read_chunk,
+                            output.descriptor,
+                            min(65536, size - offset),
+                            offset,
+                            revalidate,
+                        )
                         offset += len(chunk)
                         yield chunk
                 finally:
@@ -479,7 +508,8 @@ def build_local_files_router(
         file = await run_in_threadpool(
             authorized_original, owner, file_id, context, params.get("parseVersion")
         )
-        descriptor, info = original_descriptor(owner, file_id, file)
+        source, info = await run_in_threadpool(service.original_descriptor, owner, file)
+        descriptor = source.fileno()
         close_lock = threading.Lock()
 
         def close():
@@ -487,7 +517,7 @@ def build_local_files_router(
             with close_lock:
                 owned, descriptor = descriptor, None
             if owned is not None:
-                os.close(owned)
+                source.close()
 
         try:
             start, end = 0, info.st_size - 1
@@ -521,10 +551,13 @@ def build_local_files_router(
                 offset = start
                 try:
                     while offset <= end:
-                        await run_in_threadpool(revalidate)
-                        chunk = os.pread(descriptor, min(65536, end - offset + 1), offset)
-                        if not chunk:
-                            break
+                        chunk = await drain_thread(
+                            _read_chunk,
+                            descriptor,
+                            min(65536, end - offset + 1),
+                            offset,
+                            revalidate,
+                        )
                         offset += len(chunk)
                         yield chunk
                 finally:

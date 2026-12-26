@@ -1,6 +1,7 @@
 """Silent v2 through the real HTTP/lease/source/ledger completion path."""
 
 import asyncio
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -13,6 +14,33 @@ from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMStreamChunk,
 )
 from research_workbench.agent_runtime.memory_extraction import MemoryExtractionConfig
+
+
+@pytest.fixture
+def ordered_memory_io(monkeypatch):
+    """Choose a deterministic order for short memory/stream storage checkouts.
+
+    These tests require a provider attempt to exercise later invariants. Real
+    optional work may yield after a 125ms handoff on busy CI runners. Keep all
+    original stream authorization and storage checks, and never hold this gate
+    over provider I/O. Other tests retain the unconstrained production schedule.
+    """
+    from research_workbench.agent_runtime import memory_extraction, sse
+
+    gate = asyncio.Lock()
+    memory_work, stream_work = memory_extraction.context_work, sse.stream_work
+
+    async def ordered_memory(*args, **kwargs):
+        async with gate:
+            return await memory_work(*args, **kwargs)
+
+    async def ordered_stream(*args, **kwargs):
+        async with gate:
+            return await stream_work(*args, **kwargs)
+
+    monkeypatch.setattr(memory_extraction, "context_work", ordered_memory)
+    monkeypatch.setattr(sse, "stream_work", ordered_stream)
+    return gate
 
 
 class Extractor:
@@ -33,7 +61,7 @@ class Extractor:
     async def stream(self, messages, *, before_send, **kwargs):
         if self.error == "not_sent":
             raise AnswerLLMError("endpoint_blocked", delivery_state="not_sent")
-        before_send()
+        await before_send()
         self.requests.append(messages)
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -71,9 +99,12 @@ def run_turn(
         app, runtime = app_for(
             env, answer_generator=generator, memory_client=extractor, memory_config=config
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json=session_body or {})).json()[
                 "sessionId"
             ]
@@ -123,6 +154,25 @@ def test_silent_commits_and_indexes_without_faking_consent(env, session_body):
     assert runtime.ledger.turn(turn["turnId"])["charged_turn"] == 1
 
 
+def test_confirmed_memory_usage_is_finalized_outside_optional_work(env, monkeypatch):
+    from research_workbench.agent_runtime.ledger import AgentLedgerManager
+    from research_workbench.agent_storage.optional_work import deadline
+
+    original = AgentLedgerManager.complete_call
+    receipts = []
+
+    def record(self, call_id, **usage):
+        receipts.append((call_id, deadline.get()))
+        return original(self, call_id, **usage)
+
+    monkeypatch.setattr(AgentLedgerManager, "complete_call", record)
+    runtime, turn, _ = run_turn(env, Extractor())
+    turn_id = turn["turnId"]
+    assert receipts == [(turn_id + ":1", None), (turn_id + ":2", None)]
+    assert runtime.ledger.get_call(turn_id + ":2")["state"] == "completed"
+    assert runtime.ledger.turn(turn_id)["state"] == "settled"
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -133,7 +183,7 @@ def test_silent_commits_and_indexes_without_faking_consent(env, session_body):
         {"delay": 3},
     ],
 )
-def test_optional_failure_preserves_answer_and_correct_accounting(env, options):
+def test_optional_failure_preserves_answer_and_correct_accounting(env, options, ordered_memory_io):
     runtime, turn, _ = run_turn(
         env,
         Extractor(**options),
@@ -162,6 +212,62 @@ def test_optional_failure_preserves_answer_and_correct_accounting(env, options):
     assert runtime.ledger.turn(turn["turnId"])["state"] == (
         "settled" if call["state"] in {"not_started", "completed"} else "running"
     )
+
+
+def test_busy_optional_storage_is_logged_and_preserves_answer(env, monkeypatch, caplog):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from research_workbench.agent_runtime import memory_extraction
+
+    claim = memory_extraction._claim
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_writer():
+        with env.kb.transaction(OWNER):
+            entered.set()
+            assert release.wait(5)
+
+    def contended_claim(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holder = pool.submit(hold_writer)
+            try:
+                assert entered.wait(5)
+                return claim(*args, **kwargs)
+            finally:
+                release.set()
+                holder.result()
+
+    monkeypatch.setattr(memory_extraction, "_claim", contended_claim)
+    extractor = Extractor()
+    runtime, turn, _ = run_turn(env, extractor)
+    assert extractor.requests == []
+    assert "memory_extraction_skipped stage=claim reason=storage_busy" in caplog.text
+    assert runtime.ledger.get_call(turn["turnId"] + ":2") is None
+    assert runtime.ledger.turn(turn["turnId"])["state"] == "settled"
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute("SELECT body FROM agent_messages WHERE role='assistant'").fetchone()[0]
+            == "回答已完成。"
+        )
+        assert not db.execute("SELECT 1 FROM agent_memories").fetchone()
+
+
+def test_optional_failure_diagnostics_never_log_exception_or_payload(env, caplog):
+    private = "private-prompt-key-source-89137"
+
+    class BrokenPayload(Extractor):
+        def payload(self, messages):
+            raise ValueError(private + str(messages))
+
+    extractor = BrokenPayload()
+    runtime, turn, _ = run_turn(env, extractor)
+    assert extractor.requests == []
+    assert "memory_extraction_skipped stage=request reason=error" in caplog.text
+    assert private not in caplog.text
+    assert "我默认使用中文回答。" not in caplog.text
+    assert runtime.ledger.get_call(turn["turnId"] + ":2") is None
+    assert runtime.ledger.turn(turn["turnId"])["state"] == "settled"
 
 
 @pytest.mark.parametrize(
@@ -208,7 +314,7 @@ env = runtime_tests.env
 
 
 def test_supported_research_commits_only_after_assistant_history_is_materializable(env):
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
     from research_workbench.agent_storage.memory_records import meta_readable
     from research_workbench.retrieval.tree_builder import build_search_text
 
@@ -256,7 +362,7 @@ def test_supported_research_commits_only_after_assistant_history_is_materializab
 def test_cancelled_optional_tail_preserves_persisted_answer(env):
     class CancelExtractor(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
-            before_send()
+            await before_send()
             asyncio.current_task().cancel()
             await asyncio.sleep(0)
             yield AnswerLLMStreamChunk(done=True)
@@ -311,9 +417,12 @@ def test_completed_silent_commit_recovers_settlement_without_model_reexecution(e
             raise RuntimeError("simulated settlement outage")
 
         monkeypatch.setattr(runtime.ledger, "settle_turn_if_reconciled", outage)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
-        ) as client:
+        async with (
+            aclosing(runtime),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client,
+        ):
             sid = (await client.post("/api/agent/sessions", json={})).json()["sessionId"]
             turn = (
                 await client.post(

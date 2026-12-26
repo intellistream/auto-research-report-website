@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -23,7 +24,7 @@ def test_missing_database_gate_never_creates_a_file(tmp_path):
 
 def test_old_schema_rejected_before_any_mutation(tmp_path):
     database = tmp_path / "legacy.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("CREATE TABLE wb_research_meta(version INTEGER NOT NULL)")
         conn.execute("INSERT INTO wb_research_meta VALUES (2)")
     before = database.read_bytes()
@@ -35,12 +36,12 @@ def test_old_schema_rejected_before_any_mutation(tmp_path):
 
 def test_complete_schema_required_and_accepted_without_writes(tmp_path):
     database = tmp_path / "catalog.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("CREATE TABLE wb_research_meta(version INTEGER NOT NULL)")
         conn.execute("INSERT INTO wb_research_meta VALUES (?)", (ARCHIVE_SCHEMA_VERSION,))
     with pytest.raises(ArchiveMigrationRequired):
         require_archive_schema(database)
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         for name in EXPECTED_WEBSITE_TABLES - {"wb_research_meta"}:
             conn.execute(f"CREATE TABLE {name}(id TEXT)")
     before = database.read_bytes()
@@ -82,7 +83,7 @@ def test_symlink_lock_cannot_modify_its_target(tmp_path):
 
 def test_standalone_research_catalog_gate_and_complete_website_gate_are_distinct(tmp_path):
     database = tmp_path / "module.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("CREATE TABLE wb_research_meta(version INT)")
         conn.execute("INSERT INTO wb_research_meta VALUES(3)")
         for name in ("wb_research_reports", "wb_research_artifacts", "wb_artifact_operations"):

@@ -12,6 +12,8 @@ import test_local_files as local
 import test_project_evidence as pins
 import test_skill_workflow as wf
 
+from research_workbench.agent_storage.read_fence import _FencedConnection
+
 env, evidence, manifests, no_network, runs = (
     wf.env,
     wf.evidence,
@@ -98,14 +100,14 @@ def test_upload_and_start_without_rebinding(runs, files, env, monkeypatch):
             return
         counts[key] += 1
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def close(self):
             trace("close")
             return super().close()
 
     def connect(*args, **kwargs):
         trace("connect")
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         db = original(*args, **kwargs)
         db.set_trace_callback(lambda _: trace("execute"))
         return db

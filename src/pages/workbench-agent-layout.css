@@ -2,7 +2,6 @@
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { height: 100dvh; min-height: 0; overflow: hidden; }
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .site-workspace { flex: 1 1 0; min-height: 0; overflow: hidden; }
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .site-footer { display: none; }
-.site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) .site-header .wb-header-account { display: none; }
 .docx-main:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { max-width: none; height: 100%; padding: 16px 20px; }
 .workbench:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { display: flex; flex-direction: column; max-width: none; height: 100%; min-height: 0; }
 .workbench:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .wb-notice { flex: 0 0 auto; }
@@ -23,10 +22,7 @@
 .wb-agent-workspace .wb-agent-sidebar-tools { flex: 0 0 auto; padding: 0 12px 12px; }
 .wb-agent-workspace .wb-agent-new-actions { display: flex; gap: 6px; margin-bottom: 12px; }
 .wb-agent-workspace .wb-agent-new-actions > .wb-agent-primary { flex: 1; justify-content: flex-start; }
-.wb-agent-workspace .wb-agent-search { display: flex; align-items: center; gap: 7px; height: 34px; border: 1px solid var(--border-default); border-radius: 7px; background: var(--bg-surface); color: var(--ink-tertiary, var(--ink-secondary)); padding: 0 10px; }
-.wb-agent-workspace .wb-agent-search input { min-height: 32px; padding: 0; border: 0; background: transparent; font-size: 12px; }
-.wb-agent-workspace .wb-agent-search:focus-within { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
-.wb-agent-workspace .wb-agent-search input:focus-visible { outline: 0; }
+ .wb-agent-sidebar-tools .search-field { margin-bottom: .5rem; }
 .wb-agent-workspace .wb-agent-sidebar-scroll { padding: 0 9px 12px; scrollbar-gutter: auto; }
 .wb-agent-workspace .wb-agent-group-title { margin: 16px 10px 6px; font-size: 12px; font-weight: 500; color: var(--ink-secondary); }
 .wb-agent-workspace .wb-agent-group-title:first-child { margin-top: 0; }
@@ -43,15 +39,13 @@
 .wb-agent-workspace .wb-agent-session-link > svg { flex: 0 0 auto; color: var(--ink-tertiary, var(--ink-secondary)); }
 .wb-agent-workspace .wb-agent-session-link > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-agent-workspace .wb-agent-session[data-active="true"] { background: var(--brand-soft); }
-.wb-agent-workspace .wb-agent-session[data-active="true"] .wb-agent-session-link { font-weight: 500; }
+.wb-agent-workspace .wb-agent-session[data-active="true"] .wb-agent-session-link { font-weight: 500; background: transparent; }
 .wb-agent-workspace .wb-agent-menu-anchor { position: absolute; right: 0; top: 0; }
 .wb-agent-workspace .wb-agent-more { width: 30px; opacity: 0; }
 .wb-agent-workspace :is(.wb-agent-project-heading, .wb-agent-session):is(:hover, :focus-within) .wb-agent-more { opacity: 1; }
-.wb-agent-workspace .wb-agent-menu { position: absolute; top: 100%; right: 0; z-index: 35; width: 218px; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
+.wb-agent-workspace .wb-agent-menu { position: fixed; inset: auto; margin: 0; z-index: 35; width: 218px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
 .wb-agent-workspace .wb-agent-menu button { display: flex; justify-content: flex-start; width: 100%; border: 0; background: transparent; color: var(--ink-primary); text-align: left; font-size: 13px; }
 .wb-agent-workspace .wb-agent-menu .wb-agent-danger { color: var(--status-warn-ink, #a33d32); border-top: 1px solid var(--border-default); border-radius: 0 0 5px 5px; }
-.wb-agent-workspace .wb-agent-list-empty { padding: 0 10px; color: var(--ink-secondary); font-size: 12px; }
-.wb-agent-workspace .wb-agent-sidebar-footer { padding: 10px 12px; overflow: visible; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 8px; border: 0; background: transparent; color: var(--ink-secondary); font-size: 13px; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button svg:last-child { margin-left: auto; }
 .wb-agent-workspace .wb-agent-sidebar-rail { display: flex; align-items: center; gap: 12px; flex-direction: column; padding: 12px 0; height: 100%; }
@@ -65,18 +59,25 @@
 .wb-agent-workspace .wb-agent-breadcrumb > .wb-agent-meta:first-child { max-width: 40%; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-actions { flex: 0 0 auto; flex-wrap: nowrap; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-actions > button:not(.wb-agent-icon-button) { background: transparent; border-color: var(--border-default); font-size: 12px; padding: 4px 8px; }
-.wb-agent-workspace .wb-message-history { padding: 24px max(24px, calc((100% - 800px) / 2)); scrollbar-gutter: auto; }
+.wb-agent-workspace .wb-message-history { padding: 24px max(24px, calc((100% - 768px) / 2)); scrollbar-gutter: auto; }
+/* Center the first prompt on desktop. The spacer yields to long drafts and open menus. */
+@media (min-height: 690px) and (min-width: 768px) {
+  [data-workbench-view="research"] .wb-agent-main:has(.wb-agent-welcome):not(:has(details[open]))::after {
+    content: "";
+    flex: 1 1 0;
+    max-height: 28dvh;
+  }
+  [data-workbench-view="research"] .wb-message-history:has(.wb-agent-welcome) { flex-basis: auto; }
+  [data-workbench-view="research"] .wb-agent-main:has(.wb-agent-welcome) .wb-agent-mention-menu { max-height: min(24rem, 34dvh); }
+  [data-workbench-view="research"] .wb-agent-workspace .wb-agent-welcome { justify-content: flex-end; padding-bottom: 0; }
+}
 .wb-agent-workspace .wb-agent-welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; padding: 32px 0; text-align: center; }
-.wb-agent-workspace .wb-agent-welcome-icon { display: grid; place-items: center; width: 52px; height: 52px; background: var(--brand-soft); color: var(--brand-primary); border-radius: 16px; margin-bottom: 20px; }
-.wb-agent-workspace .wb-agent-welcome .wb-agent-title { font-size: 22px; line-height: 1.4; margin: 0 0 12px; font-weight: 600; }
-.wb-agent-workspace .wb-agent-welcome > p { margin: 0; max-width: 30rem; color: var(--ink-secondary); font-size: 13px; }
-.wb-agent-workspace .wb-agent-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 560px; width: 100%; margin: 28px 0 16px; }
-.wb-agent-workspace .wb-agent-examples button { display: flex; justify-content: space-between; gap: 10px; min-height: 60px; padding: 12px; text-align: left; color: var(--ink-secondary); border-color: var(--border-default); background: var(--bg-surface); border-radius: 10px; font-size: 13px; }
+.wb-agent-workspace .wb-agent-welcome .wb-agent-title { font-size: clamp(22px, 2vw, 30px); line-height: 1.4; margin: 0; font-weight: 600; }
+.wb-agent-workspace .wb-agent-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 520px; width: 100%; margin: 20px 0 0; }
+.wb-agent-workspace .wb-agent-examples button { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 42px; padding: 8px 14px; text-align: left; color: var(--ink-secondary); border-color: var(--border-default); background: var(--bg-surface); border-radius: 10px; font-size: 13px; }
 .wb-agent-workspace .wb-agent-examples svg { flex: 0 0 auto; color: var(--ink-tertiary, var(--ink-secondary)); }
-.wb-agent-workspace .wb-agent-compose-area { max-width: 848px; width: 100%; margin: 0 auto; padding: 12px 24px 16px; }
-.wb-agent-workspace .wb-agent-composer { padding: 8px 10px; border-radius: 16px; box-shadow: 0 4px 16px #00000006; }
-.wb-agent-workspace .wb-agent-composer textarea { min-height: 40px; max-height: 200px; padding: 8px; line-height: 24px; resize: none; overflow-y: auto; }
-.wb-agent-workspace .wb-agent-send { width: 34px; height: 34px; padding: 6px; border-radius: 9px; }
+.wb-agent-workspace .wb-agent-compose-area { max-width: 816px; width: 100%; margin: 0 auto; padding: 12px 24px 16px; }
+.wb-agent-workspace .wb-agent-composer textarea { min-height: 40px; max-height: min(25dvh, 200px); padding: 8px; line-height: 24px; font-size: 15px; resize: none; overflow-y: auto; }
 .wb-agent-workspace .wb-agent-send:disabled { background: var(--bg-hover); color: var(--ink-secondary); border-color: var(--border-default); opacity: 1; }
 .wb-agent-workspace .wb-agent-composer-hint { margin: 8px 0 0; text-align: center; font-size: 12px; }
 .wb-agent-workspace .wb-agent-reader-heading h2 { display: flex; align-items: center; gap: 7px; font-size: 14px; margin: 0; }
@@ -95,7 +96,7 @@
 .workbench .wb-content-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-subtle); color: var(--ink-secondary); font-size: 13px; }
 .workbench :is(.wb-content-empty, .wb-content-notice) > p { margin: 0; }
 .workbench .wb-content-notice > p { flex: 1; }
-.wb-agent-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: #14271f66; font: 14px/1.6 var(--font-sans); }
+.wb-agent-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: rgb(15 23 42 / 40%); font: 14px/1.6 var(--font-sans); }
 .wb-agent-dialog { width: min(420px, 100%); max-height: calc(100dvh - 40px); overflow-y: auto; border: 1px solid var(--border-strong); border-radius: 14px; padding: 20px; background: var(--bg-surface); color: var(--ink-primary); box-shadow: 0 24px 80px #0003; }
 .wb-agent-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .wb-agent-dialog h2 { font: 600 16px var(--font-sans); margin: 0; }
@@ -116,7 +117,7 @@
 @media (max-width: 1279px) {
   .wb-agent-workspace[data-reader-open="true"] .wb-agent-split { grid-template-columns: minmax(0, 1fr); }
   .wb-agent-workspace .wb-agent-reader { position: absolute; inset: 0 0 0 auto; z-index: 32; width: min(420px, 100%); box-shadow: -12px 0 40px #0002; }
-  .wb-agent-workspace[data-reader-open="true"] .wb-agent-reader-backdrop { display: block; position: absolute; inset: 0; width: 100%; z-index: 30; border: 0; border-radius: 0; background: #14271f66; }
+  .wb-agent-workspace[data-reader-open="true"] .wb-agent-reader-backdrop { display: block; position: absolute; inset: 0; width: 100%; z-index: 30; border: 0; border-radius: 0; background: rgb(15 23 42 / 40%); }
   .wb-agent-workspace[data-reader-open="true"] .wb-agent-reader-resizer { display: none; }
 }
 @media (min-width: 1024px) and (max-width: 1150px) {
@@ -145,7 +146,7 @@
   .wb-agent-workspace .wb-agent-welcome { padding: 20px 0; }
   .wb-agent-workspace .wb-agent-welcome .wb-agent-title { font-size: 20px; }
   .wb-agent-workspace .wb-agent-examples { gap: 8px; margin-top: 22px; }
-  .wb-agent-workspace .wb-agent-examples button { font-size: 12px; padding: 10px; min-height: 66px; }
+  .wb-agent-workspace .wb-agent-examples button { font-size: 12px; padding: 10px; min-height: 44px; }
   .wb-agent-workspace .wb-agent-compose-area { padding: 10px 12px max(12px, env(safe-area-inset-bottom)); }
   .wb-agent-workspace .wb-agent-composer textarea { font-size: 16px; }
   .wb-agent-workspace .wb-agent-composer-hint { font-size: 11px; }
@@ -165,9 +166,6 @@
 .wb-agent-workspace .wb-agent-new-actions > .wb-agent-menu-anchor { top: 0; }
 .wb-agent-workspace .wb-agent-new-actions .wb-agent-more { opacity: 1; }
 .wb-agent-workspace .wb-agent-title-edit { min-height: 28px; padding: 0 2px; border: 0; color: var(--ink-primary); background: transparent; font-weight: 600; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account { width: 100%; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account summary { width: 100%; padding: 8px; justify-content: flex-start; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-account-menu { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; width: min(20rem, 100%); max-height: 65dvh; overflow-y: auto; }
 .wb-agent-dialog .wb-agent-knowledge-settings { margin: 0; border: 0; padding: 0; }
 .wb-agent-dialog .wb-agent-switch-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border-default); }
 .wb-agent-dialog .wb-agent-switch-row small { display: block; color: var(--ink-secondary); font-size: 12px; margin-top: 3px; }
@@ -178,17 +176,21 @@
 /* A skill is a run mode, not message content: it sits in the composer footer as
    a capsule so it never competes with the draft for width or height. */
 .wb-agent-workspace .wb-agent-composer-tools { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; }
-.wb-agent-workspace .wb-agent-composer-at { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
-  background: var(--bg-subtle, #f4f8f6); color: var(--ink-primary, #20302d); font-size: 17px; font-weight: 500; line-height: 1; }
-.wb-agent-workspace .wb-agent-composer-at:hover { background: var(--bg-hover, #eef3f0); }
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources) { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
+  background: transparent; color: var(--ink-secondary); font-size: 17px; font-weight: 500; line-height: 1; }
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources):is(:hover,[aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
 .wb-agent-workspace .wb-agent-skill-pill { display: inline-flex; align-items: center; height: 2.25rem; min-width: 0; max-width: 15rem; padding: 0 .25rem 0 .8rem;
-  border: 1px solid rgba(20, 96, 77, .22); border-radius: 999px; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font-size: .8125rem; white-space: nowrap; }
+  border: 1px solid var(--border-default); border-radius: 999px; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font-size: .8125rem; white-space: nowrap; }
 .wb-agent-workspace .wb-agent-skill-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.wb-agent-workspace .wb-agent-skill-pill-divider { flex: 0 0 auto; width: 1px; height: .75rem; margin: 0 .1rem 0 .5rem; background: rgba(20, 96, 77, .28); }
+.wb-agent-workspace .wb-agent-skill-pill-divider { flex: 0 0 auto; width: 1px; height: .75rem; margin: 0 .1rem 0 .5rem; background: var(--border-default); }
 .wb-agent-workspace .wb-agent-skill-pill-remove { position: relative; flex: 0 0 auto; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; font-size: 13px; line-height: 1; }
 .wb-agent-workspace .wb-agent-skill-pill-remove::before { content: ""; position: absolute; inset: -6px; border-radius: 999px; }
 .wb-agent-workspace .wb-agent-skill-pill-remove:hover { background: var(--brand-soft, #eaf4ee); }
-.wb-agent-workspace .wb-agent-send { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border-radius: 999px; display: inline-grid; place-items: center; }
+.wb-agent-workspace .wb-agent-composer .wb-agent-send:not(:disabled) {
+  border-color: transparent; background: var(--brand-primary); color: var(--ink-inverse);
+}
+.wb-agent-workspace .wb-agent-composer .wb-agent-send:not(:disabled):hover { background: var(--brand-primary-hover); box-shadow: none; }
+.wb-agent-workspace .wb-agent-send { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: none; border-radius: 999px; display: inline-grid; place-items: center; }
 .wb-agent-workspace .wb-agent-reference-bar:not(:empty) { margin: 4px 0; }
 .wb-agent-workspace .wb-project-reports { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .wb-agent-workspace .wb-project-report-controls { padding: 12px; border-bottom: 1px solid var(--border-default); display: grid; gap: 10px; }
@@ -207,7 +209,7 @@
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-heading h2 { font-size: 14px; max-height: 42px; overflow: hidden; overflow-wrap: anywhere; }
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-heading .wb-meta { display: none; }
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-body { padding: 12px; }
-.wb-agent-workspace .wb-agent-retrieval-card summary, .wb-agent-workspace .wb-agent-thinking-card summary { cursor: pointer; font-size: 12px; color: var(--ink-secondary); }
+.wb-agent-workspace .wb-agent-retrieval-card summary { cursor: pointer; font-size: 12px; color: var(--ink-secondary); }
 .wb-agent-workspace .wb-agent-composer-notice { margin: 0 24px; font-size: 12px; color: var(--brand-primary); }
 .wb-agent-workspace .wb-report-tools { margin: 8px 0; color: var(--ink-secondary); font-size: 12px; }
 .wb-agent-workspace .wb-report-tools summary { cursor: pointer; }
@@ -217,3 +219,21 @@
 
 .wb-agent-workspace .wb-agent-session[draggable="true"] { cursor: grab; }
 .wb-agent-workspace [data-drop-target="true"] { outline: 2px solid var(--brand-primary); outline-offset: -2px; border-radius: var(--radius-sm); background: var(--brand-soft); }
+
+.wb-agent-workspace .wb-agent-sidebar-tools { --field-size: max(34px, 2.125rem); }
+.wb-agent-workspace :is(.wb-agent-icon-button,.wb-agent-more,[role=menuitem]):focus-visible {
+  outline: 2px solid var(--brand-primary); outline-offset: -2px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .wb-agent-workspace .wb-agent-sidebar-tools { --field-size: max(44px, 2.75rem); }
+  .wb-agent-workspace :is(.wb-agent-icon-button, .wb-agent-more, .wb-agent-project-toggle, .wb-agent-send),
+  .wb-agent-dialog .wb-agent-icon-button { min-width: 44px; min-height: 44px; }
+  .wb-agent-workspace :is([role=menuitem], .wb-agent-new-actions > button, .wb-agent-sources-chip) { min-height: 44px; }
+  .wb-agent-workspace .wb-agent-new-actions { padding-right: 48px; }
+  .wb-agent-workspace .wb-agent-menu-anchor { width: 44px; }
+}
+@media (max-width: 760px) {
+  .wb-agent-workspace .wb-agent-heading .wb-agent-drawer-toggle,
+  .wb-agent-workspace .wb-agent-heading [aria-controls$="reader"] { display: none; }
+  .wb-agent-workspace .wb-agent-mobile-tabs { border-bottom: 1px solid var(--border-default); }
+}

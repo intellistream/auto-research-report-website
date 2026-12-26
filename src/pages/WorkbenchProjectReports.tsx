@@ -1,10 +1,12 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
+import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import { FileText, Search } from "lucide-react";
 import type { Job, WorkbenchApi } from "./workbench-api";
-import WorkbenchArchives from "./WorkbenchArchives";
 import { archivedReportNotice } from "./workbench-retention";
 import { reportJobTitle } from "./workbench-report-presentation";
+
+const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
 
 export default function WorkbenchProjectReports({ api, projectId, jobs, status, onRetry, available, onOpen, onDeleted }: {
   status?: "loading" | "error" | "ready"; onRetry?: () => void;
@@ -22,7 +24,14 @@ export default function WorkbenchProjectReports({ api, projectId, jobs, status, 
     {tab === "online" && status === "error" && <div role="alert">项目报告列表同步失败。 {onRetry && <button disabled={!available} onClick={onRetry}>重试同步</button>}</div>}
     {tab === "online" && status === "loading" && <LoadingSkeleton layout="inline" label="正在同步项目报告…" />}
     <div className="wb-project-report-list">
-      {tab === "archived" ? <><p className="wb-agent-meta">{archivedReportNotice}</p><WorkbenchArchives key={projectId || "all"} api={api} available={available} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} /></>
+      {tab === "archived" ? <>
+        <p className="wb-agent-meta">{archivedReportNotice}</p>
+        <AsyncLoadBoundary fallback={<PageLoadError siteUnavailable />}>
+          <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载归档报告…" />}>
+            <WorkbenchArchives key={projectId || "all"} api={api} available={available} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} />
+          </Suspense>
+        </AsyncLoadBoundary>
+      </>
         : reports.length ? <ul>{reports.map(job => {
           const title = reportJobTitle(job);
           return <li key={job.id}><button aria-label={`报告 #${job.number} · ${title}`} title={job.query} onClick={() => onOpen(job.id)}>

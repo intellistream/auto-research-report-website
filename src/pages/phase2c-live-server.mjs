@@ -1,11 +1,10 @@
 // Node-only test harness. Keep process/filesystem APIs outside the browser TS build.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const agentStyles = readFileSync(resolve("src/pages/workbench-agent.css"), "utf8");
 const environment = () => ({ ...process.env, PYTHONPATH: resolve("server/src"), PYTHONUNBUFFERED: "1" });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -59,13 +58,14 @@ async function stopProcess(entry) {
   }
 }
 
-export async function startPhase2cLiveServer(nativeFetch, { pythonExecutable, version = 4, tempRoot = tmpdir(), startupTimeoutMs = 25000 } = {}) {
+export async function startPhase2cLiveServer(nativeFetch, { pythonExecutable, version = 4, tempRoot = tmpdir(), startupTimeoutMs = 25000, webDir } = {}) {
   let tempDir, entry;
   try {
     pythonExecutable ??= resolvePythonExecutable();
     tempDir = await mkdtemp(join(tempRoot, "phase2c-http-e2e-"));
     const root = join(tempDir, `v${version}`);
-    entry = spawnPython(pythonExecutable, ["-W", "error::ResourceWarning", "server/tests/phase2c_http_fixture.py", "--root", root, "--version", String(version)]);
+    entry = spawnPython(pythonExecutable, ["-W", "error::ResourceWarning", "server/tests/phase2c_http_fixture.py", "--root", root, "--version", String(version),
+      ...(webDir ? ["--web-dir", resolve(webDir)] : [])]);
     const deadline = Date.now() + startupTimeoutMs;
     const checkProcess = () => {
       if (entry.error) throw entry.error;

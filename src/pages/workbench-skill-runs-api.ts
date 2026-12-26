@@ -1,8 +1,9 @@
+import { abortable, abortError } from "../abort";
 import { researchValidator as validator } from "./workbench-research-validator";
 import {
-  AgentHttpClient, agentAbortable, agentAbortError, agentPathId, parseAgentApiError,
+  AgentHttpClient, agentPathId, parseAgentApiError,
   readAgentAuthErrorBody, resolveAgentAuth, type AgentClientOptions,
-} from "./workbench-agent-api";
+} from "./workbench-agent-http";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider } from "./workbench-agent-contracts";
 import { noReadableMaterial, isManifestRebuildError } from "./workbench-material-manifest-api";
 import type { NatureSkillKey } from "./workbench-agent-skills";
@@ -139,9 +140,9 @@ export class WorkbenchSkillRunsApi {
     this.controllers.add(controller);
     const check = () => {
       if (controller.signal.aborted || generation !== this.generation || options.epoch?.isCurrent() === false
-        || authEpoch !== this.auth.currentAuthEpoch?.() || csrf !== this.auth.getCsrfToken()) { abort(); throw agentAbortError(); }
+        || authEpoch !== this.auth.currentAuthEpoch?.() || csrf !== this.auth.getCsrfToken()) { abort(); throw abortError(); }
     };
-    try { check(); const result = await agentAbortable(work(controller.signal, check, csrf), controller.signal); check(); return result; }
+    try { check(); const result = await abortable(work(controller.signal, check, csrf), controller.signal); check(); return result; }
     finally { controller.abort(); for (const signal of signals) signal.removeEventListener("abort", abort); this.controllers.delete(controller); }
   }
   private invalidate(response: Response, options: SkillRunRequestOptions, check: () => void, runId?: string) {
@@ -171,7 +172,11 @@ export class WorkbenchSkillRunsApi {
       catch (error) {
         check();
         if (error instanceof AgentApiError && [403, 409, 410].includes(error.status)) {
-          if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost" || code === "manifest_revoked"))
+          // A retired confirmation is scoped to one manifest. Let its caller
+          // rebuild or resolve the original key without revoking the whole project.
+          const confirmation = path.endsWith("/confirm-and-start") || path.endsWith("/resolve-start");
+          if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost"
+            || (code === "manifest_revoked" && !confirmation)))
             options.onInvalidated?.({ reason: "source_revoked", runId });
           else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
         }
@@ -206,6 +211,16 @@ export class WorkbenchSkillRunsApi {
   }, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/confirm-and-start`,
       "POST", payload, 202, options, value => runView(value, { sessionId, projectId: options.projectId, manifestId }));
+  }
+  resolveSkillStart(sessionId: string, manifestId: string, payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2],
+    options: SkillRunRequestOptions = {}): Promise<SkillRunView | null> {
+    return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/resolve-start`,
+      "POST", payload, 200, options, value => {
+        if (!value || typeof value !== "object" || !("state" in value) || !("run" in value)) throw invalidResponse();
+        if (value.state === "not_started" && value.run === null) return null;
+        if (value.state !== "started") throw invalidResponse();
+        return runView(value.run, { sessionId, projectId: options.projectId, manifestId });
+      });
   }
   createSkillRun(sessionId: string, payload: CreateSkillRun, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     if (!validCreate(payload)) return Promise.reject(new AgentApiError("Invalid create payload.", "invalid_request", 422, { dispatched: false }));
@@ -267,7 +282,7 @@ export class WorkbenchSkillRunsApi {
       }
       const headers: Record<string, string> = { Accept: "text/event-stream", "X-CSRF-Token": csrf };
       if (lastEventId !== null) headers["Last-Event-ID"] = lastEventId;
-      const response = await agentAbortable(this.fetchImpl(path, {
+      const response = await abortable(this.fetchImpl(path, {
         method: "GET", headers,
         credentials: "include", cache: "no-store", redirect: "error", signal,
       }), signal);
@@ -323,7 +338,7 @@ export class WorkbenchSkillRunsApi {
       };
       try {
         while (true) {
-          const { done, value } = await agentAbortable(reader.read(), signal); check();
+          const { done, value } = await abortable(reader.read(), signal); check();
           if (done) return { lastEventId, reason: terminal ? "terminal" : "closed" };
           buffer += decoder.decode(value, { stream: true });
           // Bound incomplete lines and frames, rather than the size of a network chunk.

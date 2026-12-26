@@ -938,6 +938,80 @@ describe("SSE active cancellation", () => {
 });
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
+  it.each([true, false])("consumes a first page only under its confirmed login (same login %s)", async same => {
+    const confirmed = "a".repeat(64);
+    const binding = same ? confirmed : "b".repeat(64);
+    const page = { projects: [], sessions: [session], nextCursor: null };
+    const pending = json(page, 200, { "X-Workspace-Binding": binding });
+    const decode = vi.spyOn(pending, "json");
+    const fresh = fetchMock().mockResolvedValue(json({ ...page, sessions: [] }));
+    vi.stubGlobal("window", { readerWorkspace: () => Promise.resolve(pending) });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
+      const first = await api.workspace();
+      expect(first.sessions).toHaveLength(same ? 1 : 0);
+      expect(fresh).toHaveBeenCalledTimes(same ? 0 : 1);
+      if (!same) expect(new Headers(fresh.mock.calls[0][1]?.headers).get("X-Workspace-Binding")).toBe(confirmed);
+      expect(decode).toHaveBeenCalledTimes(same ? 1 : 0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["same", "other-account", "other-thread", "earlier-page"])("guards first thread reads against scope changes (%s)", async scope => {
+    const confirmed = "a".repeat(64);
+    const path = "/api/agent/sessions/" + session.sessionId;
+    const preload = json({ ...session, title: "in-flight", messages: [] }, 200, {
+      "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : confirmed,
+    });
+    const decode = vi.spyOn(preload, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(preload), { path: scope === "other-thread" ? path + "-other" : path });
+    const fresh = fetchMock().mockResolvedValue(json({ ...session, title: "confirmed", messages: [] }));
+    vi.stubGlobal("window", { readerConversation: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => confirmed });
+      const detail = await api.getSession(session.sessionId, undefined, scope === "earlier-page" ? { turnsCursor: "older" } : undefined);
+      expect(detail.title).toBe(scope === "same" ? "in-flight" : "confirmed");
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["same", "other-account", "other-thread", "search"])("uses only the matching read-only workspace preview (%s)", async scope => {
+    const binding = "a".repeat(64);
+    const initial = { projectId: "project", sessionId: "thread" };
+    const data = { projects: [], sessions: [], nextCursor: null };
+    const response = json(data, 200, { "X-Workspace-Binding": scope === "other-account" ? "b".repeat(64) : binding });
+    const decode = vi.spyOn(response, "json");
+    const take = Object.assign(vi.fn().mockResolvedValue(response), { body: JSON.stringify(initial) });
+    const fresh = fetchMock().mockResolvedValue(json(data));
+    vi.stubGlobal("window", { readerWorkspace: take });
+    vi.stubGlobal("fetch", fresh);
+    try {
+      const api = new WorkbenchAgentApi({ ...authFixture().auth, getReadBinding: () => binding });
+      await api.workspace(scope === "search" ? { search: "term" } :
+        scope === "other-thread" ? { ...initial, sessionId: "unrelated" } : initial);
+      expect(take).toHaveBeenCalledTimes(Number(scope === "same" || scope === "other-account"));
+      expect(decode).toHaveBeenCalledTimes(Number(scope === "same"));
+      expect(fresh).toHaveBeenCalledTimes(Number(scope !== "same"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps search text out of the URL, sends CSRF and invalidates reads on logout", async () => {
+    const pending = deferred<Response>(), { auth, state } = authFixture();
+    const fetcher = fetchMock().mockReturnValue(pending.promise);
+    const api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });
+    const result = api.workspace({ search: "private search" });
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe("/api/agent/workspace");
+    expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe(CSRF);
+    expect(init?.cache).toBe("no-store");
+    state.epoch++;
+    pending.resolve(json({ projects: [], sessions: [session], nextCursor: null }));
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("encodes turn cursors and caps every requested page at 100 turns", async () => {
     const fetcher = fetchMock().mockImplementation(async () => json({ ...session, messages: [] }));
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
@@ -1361,6 +1435,86 @@ describe("AgentApiError classification and shared in-memory HTTP transport", () 
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
     await expect(api.getUsage(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("cancels one reader independently and aborts when the last reader leaves", async () => {
+    const response = deferred<Response>(), pending = deferred<Response>();
+    const fetcher = fetchMock().mockReturnValueOnce(response.promise).mockReturnValueOnce(pending.promise);
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const a = new AbortController(), b = new AbortController();
+    const left = expect(api.getUsage(a.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const kept = api.getUsage(b.signal);
+    a.abort();
+    await left;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    response.resolve(json(usage));
+    await expect(kept).resolves.toEqual(usage);
+    const last = expect(api.getUsage(b.signal)).rejects.toMatchObject({ name: "AbortError" });
+    b.abort();
+    await last;
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(true);
+  });
+  it("isolates mutable results and does not retain data after a shared read", async () => {
+    const fetcher = fetchMock().mockResolvedValueOnce(json(usage)).mockResolvedValueOnce(json(usage));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const [a, b] = await Promise.all([api.getUsage(), api.getUsage()]);
+    a.track2.used.tokens++;
+    expect(b).toEqual(usage);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await api.getUsage();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("never joins an old request after switching away and back to the same credentials", async () => {
+    const root = new WorkbenchApi(), response = deferred<Response>();
+    const adopt = (user_id: string) => root.adoptSession({
+      authenticated: true, csrf_token: CSRF, expires_at: "2099-01-01T00:00:00Z",
+      member: parseMember({ ...githubMember, user_id }),
+    });
+    adopt("first");
+    const fetcher = fetchMock().mockReturnValueOnce(response.promise).mockResolvedValueOnce(json(usage));
+    const api = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const old = expect(api.getUsage()).rejects.toMatchObject({ name: "AbortError" });
+    adopt("second");
+    adopt("first");
+    await expect(api.getUsage()).resolves.toEqual(usage);
+    response.resolve(json(usage));
+    await old;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes across another client's mutation even if an earlier list is still pending", async () => {
+    const root = new WorkbenchApi(), old = deferred<Response>();
+    root.adoptSession({ authenticated: true, member: parseMember(githubMember), csrf_token: CSRF, expires_at: "2099-01-01T00:00:00Z" });
+    const fetcher = fetchMock().mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(json(session, 201)).mockResolvedValueOnce(json({ sessions: [session] }));
+    const reader = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const writer = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const earlier = reader.listSessions();
+    await writer.createSession({});
+    await expect(reader.listSessions()).resolves.toEqual({ sessions: [session] });
+    old.resolve(json({ sessions: [] }));
+    await earlier;
+  });
+  it("bounds explicit GET backoff and never replays a write", async () => {
+    const refused = () => errorResponse(503, "not_ready", {}, { "Retry-After": "1" });
+    const fetcher = fetchMock().mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused());
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const done = expect(api.listSessions()).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await expect(api.createSession({})).rejects.toMatchObject({ status: 503 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it("times out a stalled write as unconfirmed without sending a second request", async () => {
+    const fetcher = fetchMock().mockReturnValueOnce(deferred<Response>().promise);
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const done = expect(api.createSession({})).rejects.toMatchObject({
+      code: "network_error", failureCategory: "status_unknown",
+    });
+    await vi.advanceTimersByTimeAsync(30_001);
+    await done;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).signal?.aborted).toBe(true);
   });
   it("ignores a late HTTP response from a previous auth epoch", async () => {
     const response = deferred<Response>(), { auth, state, onAuthLost } = authFixture();

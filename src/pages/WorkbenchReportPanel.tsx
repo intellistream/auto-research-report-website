@@ -8,7 +8,8 @@ import { AgentApiError, isAgentAbortError, isAgentAuthLoss, type NotesClientLike
   type PrivateNoteUpsertEvent, type ReportPanelTab, type ReportNoteTarget, type ResearchDays, type StructuredReferenceChip,
   type WorkbenchReportPanelAgentProps } from "./workbench-agent-contracts";
 import { parseStructuredReportJsonText, type StructuredReportDocument } from "./workbench-report-model";
-import { ancestorJsonPointers, buildReportTargetPayload, decodeReportSelectionAnchor, encodeReportSelectionAnchor, type CapturedReportSelection, type HighlightColor } from "./WorkbenchReportSelection";
+import { decodeReportSelectionAnchor, encodeReportSelectionAnchor, type HighlightColor } from "./workbench-text-anchors";
+import { ancestorJsonPointers, buildReportTargetPayload, type CapturedReportSelection } from "./WorkbenchReportSelection";
 import { useAgentSelection } from "./AgentSelectionContext";
 import { type ReportSectionActionTarget } from "./WorkbenchStructuredReport";
 import WorkbenchReportOutline, { type ReportOutlineFilters } from "./WorkbenchReportOutline";
@@ -382,7 +383,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     setFocusedSectionId(blockPointer ?? sectionPointer); selectStructured();
   }
   const onAskSection = agent.onAskAgentAboutSection ? (target: ReportSectionActionTarget) => {
-    if (blocked() || archivedNow()) return;
+    if (agent.askDisabled || blocked() || archivedNow()) return;
     agent.onAskAgentAboutSection?.({
       reference: reference(target.sectionId, target.title), promptDraft: `请解释「${target.title}」并核对其证据。`, quote: target.excerpt,
     });
@@ -476,8 +477,8 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
           onSelectHighlight: noteId => { setActiveNoteId(noteId); setFilterSectionId(null); selectTab("notes"); }, onCreateHighlight: createHighlight,
           onSelectionDismiss: () => { quickHighlightRetryRef.current = null; },
           onSelectionIntentReset: () => { quickHighlightRetryRef.current = null; },
-          onAskSection, onDeriveResearch, onOpenSectionNotes,
-          onAskSelection: (selectionAssistant || agent.onAskAgentAboutSection) && structuredReport?.version ? selection => {
+          askDisabled: agent.askDisabled, onAskSection, onDeriveResearch, onOpenSectionNotes,
+          onAskSelection: (selectionAssistant || (!agent.askDisabled && agent.onAskAgentAboutSection)) && structuredReport?.version ? selection => {
             if (blocked() || archivedNow() || agent.memberRole === "viewer") return;
             const selected: StructuredReferenceChip = { ...reference(selection.blockPointer, selection.sectionTitle),
               id: identity("selected"), anchor: encodeReportSelectionAnchor(selection.blockPointer, selection.selectors) };
@@ -488,7 +489,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
         : item.id === "outline" ? structuredReport && !effectiveArchived && !effectiveDeleted ? <WorkbenchReportOutline report={structuredReport}
           initialFilters={outlineFilters.current} onFiltersChange={filters => { outlineFilters.current = filters; }}
           activeSectionPointer={focusedSectionId} noteCountBySection={noteCountBySection} onJumpToSection={jump}
-          onAskSection={onAskSection} onDeriveResearch={onDeriveResearch} onOpenSectionNotes={onOpenSectionNotes} /> : unavailable
+          askDisabled={agent.askDisabled} onAskSection={onAskSection} onDeriveResearch={onDeriveResearch} onOpenSectionNotes={onOpenSectionNotes} /> : unavailable
         : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <LoadingSkeleton layout="inline" label="正在加载笔记…" /> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
           reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole}
           reportArchived={effectiveArchived} reportDeleted={effectiveDeleted} structuredReport={structuredReport} notes={visibleNotes} onNotesSync={syncNotes}

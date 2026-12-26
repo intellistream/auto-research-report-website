@@ -4,9 +4,11 @@ import asyncio
 import re
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
+from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from ..project_evidence.api import EvidenceRoute, parameters
@@ -19,6 +21,8 @@ from ..research_contracts import (
     SkillArtifact,
     SkillRunView,
 )
+from ..scheduling import native_capacity
+from ..service_router import ServiceRouter
 from . import paper_dossier, slide_export
 from . import research_turns as turns
 from .artifact_store import ArtifactStore
@@ -26,34 +30,44 @@ from .material_manifest_api import ConfirmManifest
 from .workflow_runner import WorkflowRunner
 
 
+@native_capacity()
+def _slides(source):
+    return slide_export.generate(source)
+
+
 class ConfirmAndStart(ConfirmManifest):
     skillKey: Literal["paper_reading", "problem_definition", "method_design", "review_diagnosis"]
     workflowVersion: Literal["v1", "research-v2"]
 
 
+class SkillStartResolution(BaseModel):
+    state: Literal["started", "not_started"]
+    run: SkillRunView | None
+
+
+class SkillRunRouter(ServiceRouter[ArtifactStore]):
+    def __init__(self, store: ArtifactStore, runner: WorkflowRunner):
+        super().__init__(store, prefix="/api/agent", route_class=EvidenceRoute)
+        self.runner = runner
+
+
 def build_skill_run_router(
     *,
-    runtime_router,
+    access: AgentAccess,
+    resolver: EvidenceResolver,
     member_dependency,
-    research_store,
-    public_resolver=None,
-    clock,
     executor=None,
     timeouts=None,
     poll_seconds=0.25,
     defer_execution=False,
-):
-    resolver = EvidenceResolver(
-        runtime_router.service.kb_store,
-        research_store,
-        public_resolver=public_resolver,
-        clock=clock,
-    )
-    store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
+) -> SkillRunRouter:
+    store = ArtifactStore(access, resolver)
     store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
+    store.paper_request_bytes = getattr(
+        getattr(executor, "config", None), "max_request_bytes", 128 * 1024
+    )
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
-    router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
-    router.service, router.runner = store, runner
+    router = SkillRunRouter(store, runner)
 
     async def identity(request, member, *, write=False, stream=False):
         return await asyncio.to_thread(store.identity, request, member, write=write, stream=stream)
@@ -96,6 +110,29 @@ def build_skill_run_router(
             requestKey=confirmation.requestKey,
         )
         return await start(actor, sessionId, payload, background, confirmation)
+
+    @router.post(
+        "/sessions/{sessionId}/material-manifests/{manifestId}/resolve-start",
+        response_model=SkillStartResolution,
+    )
+    async def resolve_start(
+        sessionId: str,
+        manifestId: str,
+        request: Request,
+        member=Depends(member_dependency),
+    ):
+        actor = await identity(request, member, write=True)
+        confirmation = await body(request, ConfirmAndStart)
+        payload = CreateSkillRun(
+            skillKey=confirmation.skillKey,
+            workflowVersion=confirmation.workflowVersion,
+            manifestId=manifestId,
+            requestKey=confirmation.requestKey,
+        )
+        run = await asyncio.to_thread(
+            store.resolve_start, actor, sessionId, payload, confirmation=confirmation
+        )
+        return SkillStartResolution(state="started" if run else "not_started", run=run)
 
     async def start(actor, sessionId, payload, background, confirmation=None):
         if runner.executor is None and not defer_execution:
@@ -161,15 +198,13 @@ def build_skill_run_router(
                 _, text = turns.document(db, row, aid, revision, store.clock())
                 if format == "pptx" and row["state"] != "completed":
                     raise fail(409, "pptx_requires_completed")
+                if format == "pptx":
+                    paper_dossier.require_final(db, rid, aid, revision)
                 return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
 
         source = await asyncio.to_thread(check)
         try:
-            data = (
-                source.encode()
-                if format == "md"
-                else await asyncio.to_thread(slide_export.generate, source)
-            )
+            data = source.encode() if format == "md" else await asyncio.to_thread(_slides, source)
         except RuntimeError as exc:
             code = str(exc)
             raise fail(

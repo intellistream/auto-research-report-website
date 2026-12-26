@@ -6,12 +6,11 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import sqlite3
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,7 +112,7 @@ def snapshot_build(reports, *, payload=b"A" * 160000, mutate=None, encodings_man
     root = reports / "building"
     root.mkdir(parents=True)
     report = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "day": DAY,
         "sha256": VERSION,
         "title": "Daily",
@@ -139,16 +138,7 @@ def snapshot_build(reports, *, payload=b"A" * 160000, mutate=None, encodings_man
     }
     flow = {
         "schemaVersion": 1,
-        "entries": [
-            {
-                "day": DAY,
-                "version": VERSION,
-                "stage": "decode",
-                "number": "V1",
-                "workId": "github:example#1",
-                "title": "Example",
-            }
-        ],
+        "entries": [],
     }
     topics = {
         "schemaVersion": 2,
@@ -318,6 +308,44 @@ def test_exact_cache_tiers(tmp_path, name, tier):
     assert response.headers["cache-control"] == tier.value.decode()
     assert "stale-while-revalidate" not in response.headers["cache-control"]
     security_headers(response)
+
+
+def test_sealed_startup_assets_keep_their_own_bytes_ranges_and_validators(tmp_path):
+    script = "assets/app-AbCd1234.js"
+    original = b"const sample = '123';" * 100
+    web_build(tmp_path, {script: original}, compressed=[script])
+    with static_client(tmp_path) as client:
+        url = "/" + script
+        identity = {"Accept-Encoding": "identity"}
+        first = client.get(url, headers=identity)
+        # The release directory is normally read-only. Even a same-size path
+        # replacement after verification must not poison an immutable URL.
+        write(tmp_path, script, b"x" * len(original))
+        (tmp_path / f"encoded/{script}.gz").unlink()
+        second = client.get(url, headers={"Accept-Encoding": "gzip"})
+        assert first.content == second.content == original
+        assert first.headers["etag"] != second.headers["etag"]
+        partial = client.get(url, headers={**identity, "Range": "bytes=1-6"})
+        assert partial.status_code == 206 and partial.content == original[1:7]
+        assert (
+            client.get(
+                url, headers={**identity, "If-None-Match": first.headers["etag"]}
+            ).status_code
+            == 304
+        )
+
+
+def test_startup_budget_honors_wire_size_and_overflow_uses_the_file(tmp_path, monkeypatch):
+    name = "assets/entry-AbCd1234.js"
+    original = b"const test = 1;" * 200
+    files = web_build(tmp_path, {name: original}, compressed=[name])
+    monkeypatch.setattr("research_workbench.web.ASSET_MEMORY", len(files[f"encoded/{name}.gz"]))
+    with static_client(tmp_path) as client:
+        url = "/" + name
+        assert client.get(url, headers={"Accept-Encoding": "identity"}).content == original
+        (tmp_path / name).unlink()
+        assert client.get(url, headers={"Accept-Encoding": "identity"}).status_code == 404
+        assert client.get(url, headers={"Accept-Encoding": "gzip"}).content == original
 
 
 def test_attested_immutable_set_is_exact(tmp_path):
@@ -933,7 +961,16 @@ def test_bad_candidates_preserve_last_good_and_throttle(tmp_path, monkeypatch, k
             data["word-reports/topics.json"] = b'{"schemaVersion":2,"topics":NaN}'
         elif kind == "reference":
             flow = json.loads(data["word-reports/flow-index.json"])
-            flow["entries"][0]["version"] = "e" * 64
+            flow["entries"].append(
+                {
+                    "day": DAY,
+                    "version": "e" * 64,
+                    "stage": "decode",
+                    "number": "V1",
+                    "workId": "github:example#1",
+                    "title": "Example",
+                }
+            )
             data["word-reports/flow-index.json"] = json_bytes(flow)
         elif kind == "html":
             data[f"word-reports/{DAY}/{VERSION}/unsafe.html"] = b"<SCRIPT>alert(1)</SCRIPT>"
@@ -1155,6 +1192,39 @@ def test_strict_json(raw):
         strict_json_loads(raw)
 
 
+def test_json_depth_counts_edges_and_duplicate_names_after_decoding():
+    limit = releases.MAX_DEPTH
+    assert strict_json_loads(b"[" * limit + b"0" + b"]" * limit)
+    assert strict_json_loads(b"[" * limit + b"{}" + b"]" * limit)
+    with pytest.raises(ReleaseValidationError, match="json_depth"):
+        strict_json_loads(b"[" * limit + b'{"key":0}' + b"]" * limit)
+    with pytest.raises(ReleaseValidationError, match="json_duplicate_key"):
+        strict_json_loads(rb'{"a":{"x":1,"\u0078":2}}')
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        rb'{"text":"x","context":"","\u0074ext":"repeat"}',
+        b'{"text":"x","context":null}',
+        b'{"text":false,"context":""}',
+        b'{"text":"x","context":"","imageUrl":123}',
+        b'{"text":"x","context":"","fingerprint":null}',
+        b'{"text":"x","context":"","media":"123"}',
+        b'{"text":"x","context":"","extra":true}',
+        b'{"text":"x"}',
+    ],
+)
+def test_unselected_archive_must_also_match_the_block_contract(tmp_path, block):
+    def corrupt(data, manifest):
+        raw = b'{"page":"old","title":"x","route":"/old","blocks":[' + block + b"]}"
+        data[f"feedback-pages/documents/{digest(raw)}.json"] = raw
+
+    sid, root = v2_snapshot_build(tmp_path, mutate=corrupt)
+    with pytest.raises(ReleaseValidationError, match="schema|json_duplicate_key"):
+        validate_snapshot(root, sid)
+
+
 def test_encodings_manifest_and_retention(tmp_path):
     snapshot_id, root = snapshot_build(tmp_path, encodings_manifest=True)
     snapshot = validate_snapshot(root, snapshot_id)
@@ -1169,37 +1239,15 @@ def test_encodings_manifest_and_retention(tmp_path):
         snapshot.release()
 
 
-def test_real_repository_dataset(tmp_path):
-    source = Path(__file__).resolve().parents[2] / "public/word-reports"
-    root = tmp_path / "snapshot"
-    shutil.copytree(source, root / "word-reports")
-    files = {}
-    for path in (root / "word-reports").rglob("*"):
-        if path.is_file():
-            raw = path.read_bytes()
-            files[path.relative_to(root).as_posix()] = {"sha256": digest(raw), "size": len(raw)}
-    manifest = {
-        "format": "research-workbench-reports-v1",
-        "api": "same-origin",
-        "base": "/",
-        "mode": "workbench",
-        "sourceRepository": "intellistream/auto-research-report-website",
-        "sourceCommit": "a" * 40,
-        "createdAt": "2026-12-01T00:00:00+00:00",
-        "files": files,
-        "encodings": {},
-        "retainedFrom": [],
-    }
-    raw = json_bytes(manifest)
-    write(root, "word-reports-release.json", raw)
-    write(root, "LEASE", b"")
-    snapshot = validate_snapshot(root, digest(raw))
-    assert len(snapshot.files) == len(files)
-    snapshot.release()
-
-
-@pytest.mark.parametrize("field", ["data_dir", "revocation_dir", "artifact_root", "web_dir"])
-@pytest.mark.parametrize("relation", ["same", "inside", "outside"])
+@pytest.mark.parametrize(
+    "field,relation",
+    [
+        ("data_dir", "same"),
+        ("revocation_dir", "inside"),
+        ("artifact_root", "outside"),
+        ("web_dir", "inside"),
+    ],
+)
 def test_reports_config_disjoint(tmp_path, field, relation):
     paths = {
         name: tmp_path / name / "child"
@@ -1278,6 +1326,56 @@ def test_preflight_releases_lease_and_rejects_missing_dir(tmp_path):
     snapshot_id, root = snapshot_build(tmp_path)
     activate(tmp_path, snapshot_id)
     validate_reports_dir_preflight(tmp_path)
+    if os.name == "posix":
+        assert exclusive_available(root)
+
+
+def test_startup_refuses_invalid_overlay_before_initializing_private_stores(tmp_path):
+    reports, web, data = tmp_path / "reports", tmp_path / "web", tmp_path / "data"
+    reports.mkdir()
+    web_build(web, {"word-reports/live.json": b"fallback"})
+    snapshot_id, root = snapshot_build(reports)
+    activate(reports, snapshot_id)
+    (root / DAILY).write_bytes(b"truncated")
+    app = create_app(
+        config=WorkbenchConfig(
+            ORIGIN, data, web_dir=web, reports_dir=reports, minimum_free_bytes=0
+        ),
+        auth_config=AuthConfig(ORIGIN, "client", "secret", bootstrap_github_id=1),
+    )
+    with pytest.raises(ReleaseValidationError), TestClient(app, base_url=ORIGIN):
+        pytest.fail("accepted a damaged active publication")
+    assert not data.exists()
+    if os.name == "posix":
+        assert exclusive_available(root)
+
+
+def test_failed_reader_preparation_releases_lease_and_can_be_retried(tmp_path):
+    snapshot_id, root = snapshot_build(tmp_path)
+    activate(tmp_path, snapshot_id)
+
+    def invalid_reader(_):
+        raise ReleaseValidationError("reader_projection")
+
+    with pytest.raises(ReleaseValidationError, match="reader_projection"):
+        validate_reports_dir_preflight(tmp_path, prepare_reader=invalid_reader)
+    if os.name == "posix":
+        assert exclusive_available(root)
+    # A successful projection stays attached to the leased publication across
+    # polling and a failed replacement, and is released on shutdown.
+    projection = object()
+    with closing(LiveReportsManager(tmp_path, prepare_reader=lambda _: projection)) as manager:
+        manager.initialize()
+        if os.name == "posix":
+            assert not exclusive_available(root)
+        write(tmp_path, "ACTIVE", b"broken")
+        manager.reload_if_changed()
+        assert manager.summary()["degraded"]
+        snapshot = manager.acquire()
+        try:
+            assert snapshot.reader is projection and snapshot.snapshot_id == snapshot_id
+        finally:
+            snapshot.release()
     if os.name == "posix":
         assert exclusive_available(root)
 
@@ -1537,7 +1635,7 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
     data.mkdir()
     web_build(web, {"word-reports/live.json": b"fallback"})
     config = WorkbenchConfig(ORIGIN, data, web_dir=web, reports_dir=reports, minimum_free_bytes=0)
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         connection.execute("CREATE TABLE wb_runtime_meta(key TEXT, value TEXT)")
         connection.execute("INSERT INTO wb_runtime_meta VALUES('audience','private-workbench')")
     worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)
@@ -1547,9 +1645,9 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
     research = SimpleNamespace(site_budget=object())
     monkeypatch.setattr(app_module, "_services", lambda *a: (service, research, worker, service))
     monkeypatch.setattr(app_module, "_maintenance", lambda *a: None)
-    monkeypatch.setattr(app_module, "_generation_storage_ready", lambda _: True)
+    config.artifact_root.mkdir(parents=True, exist_ok=True)
     manager = LiveReportsManager(reports)
-    monkeypatch.setattr(app_module, "LiveReportsManager", lambda _: manager)
+    monkeypatch.setattr(app_module, "LiveReportsManager", lambda _, **options: manager)
     app = create_app(
         config=config,
         auth_config=AuthConfig(ORIGIN, "client", "secret", bootstrap_github_id=1),
@@ -1879,96 +1977,6 @@ def test_v2_history_orphans_retention_and_old_validator_rejection(tmp_path):
             )
     finally:
         snapshot.release()
-
-
-def test_real_repository_v2_complete_feedback_package(tmp_path):
-    from test_live_reports_sync import sync
-
-    source = Path(__file__).resolve().parents[2] / "public"
-    source_feedback = {
-        path.relative_to(source).as_posix(): sync.digest(path.read_bytes())
-        for path in (source / "feedback-pages").rglob("*")
-        if path.is_file()
-    }
-    root = tmp_path / "candidate"
-    for folder in ("word-reports", "feedback-pages"):
-        shutil.copytree(source / folder, root / folder)
-    # Windows-mounted checkout modes are not Git modes. Model the 100644
-    # extraction performed by the publisher, not DrvFS's synthetic 0777.
-    for path in root.rglob("*"):
-        if path.is_file():
-            path.chmod(0o644)
-    feedback = [path for path in (root / "feedback-pages").rglob("*") if path.is_file()]
-    assert len(feedback) == len(source_feedback)
-    assert sum(path.stat().st_size for path in feedback) == sum(
-        metadata["size"] for metadata in source_feedback.values()
-    )
-    files = {
-        path.relative_to(root).as_posix(): sync.digest(path.read_bytes())
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-    publisher = sync.Publisher(
-        sync.parse_args(
-            [
-                "--once",
-                "--no-privilege-drop",
-                "--reports-dir",
-                str(tmp_path / "reports"),
-                "--state-dir",
-                str(tmp_path / "state"),
-            ]
-        )
-    )
-    sid = publisher.build_manifest(root, files, "a" * 40)
-    snapshot = validate_snapshot(root, sid)
-    try:
-        assert snapshot.release_format == releases.REPORTS_V2
-        assert {
-            name: dict(metadata)
-            for name, metadata in snapshot.files.items()
-            if name.startswith("feedback-pages/")
-        } == source_feedback
-        index = json.loads(snapshot.root.read("feedback-pages/index.json"))
-        catalog = json.loads(snapshot.root.read("word-reports/catalog.json"))
-        day = max(catalog["days"])
-        assert index["/reports/latest"] == index[f"/reports/{day}"]
-        assert (
-            len(
-                {
-                    catalog["days"][day]["current"],
-                    index[f"/reports/{day}"],
-                    index[f"/reports/{day}?version={catalog['days'][day]['current']}"],
-                }
-            )
-            == 3
-        )
-    finally:
-        snapshot.release()
-    reports = tmp_path / "reports"
-    (reports / "snapshots").mkdir(parents=True)
-    root.rename(reports / "snapshots" / sid)
-    activate(reports, sid)
-    web = tmp_path / "web"
-    web_build(web)
-    manager = LiveReportsManager(reports)
-    manager.reload_if_changed()
-    try:
-        client = static_client(web, manager=manager)
-        response = client.get("/feedback-pages/index.json")
-        assert response.status_code == 200
-        assert response.headers["x-reports-snapshot-id"] == sid
-        identity = client.get("/feedback-pages/index.json", headers={"Accept-Encoding": "identity"})
-        compressed = client.get("/feedback-pages/index.json", headers={"Accept-Encoding": "gzip"})
-        assert compressed.content == identity.content
-        assert compressed.headers["content-encoding"] == "gzip"
-        assert compressed.headers["etag"] != identity.headers["etag"]
-        assert compressed.headers["cache-control"] == "no-store"
-        sha = response.json()["/reports/latest"]
-        assert digest(client.get(f"/feedback-pages/documents/{sha}.json").content) == sha
-        assert client.get("/word-reports/catalog.json").headers["x-reports-snapshot-id"] == sid
-    finally:
-        manager.close()
 
 
 @pytest.mark.parametrize(

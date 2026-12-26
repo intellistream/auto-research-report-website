@@ -1,5 +1,6 @@
 """Deterministic bilingual lexical selection; no model or external service."""
 
+import os
 import re
 from collections import defaultdict, deque
 
@@ -94,6 +95,79 @@ def ranked_segments(files, query, state):
     return result, "relevance" if lexical else "representative"
 
 
+def indexed_ranked_segments(files, query, state, hits=()):
+    """Literal index hits, authorized page/heading groups and adjacent original text.
+
+    No intent, page number or table number is inferred from the question. The
+    standalone legacy preview above remains independent of ordinary answers.
+    """
+    from ..agent_storage.user_kb_store import build_search_text
+
+    tokens = set(build_search_text(query[:4096]).casefold().split())
+    # Single CJK characters have little discriminating value; retain indexed
+    # ASCII literals (including numbers) and CJK pairs without semantic rules.
+    tokens = {t for t in tokens if t.isascii() or len(t) > 1}
+    indexed = {h.get("resourceId"): len(hits) - i for i, h in enumerate(hits)}
+    result = []
+    matched = False
+    for fi, file in enumerate(files):
+        segments = file["segments"]
+        groups = defaultdict(list)
+        scores = {}
+        for si, segment in enumerate(segments):
+            check_cancelled(state)
+            loc = segment.get("location", {})
+            group = (loc.get("kind"), loc.get("page", loc.get("heading", "")))
+            groups[group].append(si)
+            words = set(build_search_text(segment["text"]).casefold().split())
+            scores[si] = (indexed.get(segment["resourceId"], 0), len(tokens & words))
+        order, seen = [], set()
+
+        def add(si):
+            if 0 <= si < len(segments) and si not in seen:
+                seen.add(si)
+                order.append((fi, si))
+
+        grouped = list(groups.values())
+        group_index = {si: gi for gi, members in enumerate(grouped) for si in members}
+        seeds = sorted(
+            (si for si in scores if any(scores[si])),
+            key=lambda si: (tuple(-v for v in scores[si]), si),
+        )
+        matched |= bool(seeds)
+        # Seed neighborhoods first, then complete their physical groups. A
+        # boundary includes the next/previous group's edge (e.g. a split table).
+        for si in seeds:
+            for neighbor in range(si - 2, si + 3):
+                add(neighbor)
+        for si in seeds:
+            for neighbor in grouped[group_index[si]]:
+                add(neighbor)
+        # With no lexical hit, each group receives original text before deeper
+        # coverage. Bisect within groups so a short prefix cannot hide the tail.
+        queues = []
+        for members in grouped:
+            indices = [0]
+            pending = deque([(1, len(members))])
+            while pending:
+                lo, hi = pending.popleft()
+                if lo < hi:
+                    mid = (lo + hi) // 2
+                    indices.append(mid)
+                    pending.extend(((lo, mid), (mid + 1, hi)))
+            queues.append(deque(members[i] for i in indices))
+        while any(queues):
+            for queue in queues:
+                if queue:
+                    add(queue.popleft())
+        result.append(order)
+    from itertools import zip_longest
+
+    return [
+        entry for batch in zip_longest(*result) for entry in batch if entry is not None
+    ], "relevance" if matched else "representative"
+
+
 def excerpt_files(files, entries, mode):
     selected = defaultdict(set)
     for fi, si in entries:
@@ -121,3 +195,103 @@ def excerpt_files(files, entries, mode):
             )
         )
     return result
+
+
+def range_tools_enabled():
+    """Opt in explicitly; legacy selection has no dependency on this switch."""
+    return os.environ.get("WORKBENCH_RANGE_TOOLS_MODE", "off").strip().lower() in {
+        "on",
+        "enabled",
+    }
+
+
+class EvidenceRangeError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def evidence_segment_indices(segments, *, page=None, segment_range=None, line_range=None):
+    """Select whole existing segments, never slice text or synthesize positions.
+
+    Segment/line bounds are inclusive and one-based. A line interval expands to
+    every overlapping segment (including a complete JSON/code/table segment).
+    Physical pages and line numbers come only from the persisted location map.
+    """
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    if sum(value is not None for value in (page, segment_range, line_range)) > 1:
+        raise EvidenceRangeError("invalid_request")
+    if page is not None:
+        if type(page) is not int or page < 1:
+            raise EvidenceRangeError("invalid_request")
+        indices = [i for i, s in enumerate(segments) if s.get("location", {}).get("page") == page]
+    elif segment_range is not None or line_range is not None:
+        bounds = segment_range if segment_range is not None else line_range
+        if (
+            not isinstance(bounds, (list, tuple))
+            or len(bounds) != 2
+            or any(type(n) is not int or n < 1 for n in bounds)
+            or bounds[1] < bounds[0]
+        ):
+            raise EvidenceRangeError("invalid_request")
+        first, last = bounds
+        if segment_range is not None:
+            if last > len(segments):
+                raise EvidenceRangeError("range_out_of_bounds")
+            indices = list(range(first - 1, last))
+        else:
+            locations = [s.get("location", {}) for s in segments]
+            ends = [p["lineEnd"] for p in locations if type(p.get("lineEnd")) is int]
+            if not ends:
+                raise EvidenceRangeError("unsupported_range")
+            if last > max(ends):
+                raise EvidenceRangeError("range_out_of_bounds")
+            indices = [
+                i
+                for i, loc in enumerate(locations)
+                if type(loc.get("lineStart")) is int
+                and type(loc.get("lineEnd")) is int
+                and loc["lineStart"] <= last
+                and loc["lineEnd"] >= first
+            ]
+    else:
+        return list(range(len(segments)))
+    if not indices:
+        raise EvidenceRangeError("range_out_of_bounds")
+    return indices
+
+
+def evidence_range_index(segments, included=()):
+    """Describe the exact complement using model-readable segment ranges."""
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    included = set(included)
+    omitted, start = [], None
+    for index in range(len(segments) + 1):
+        missing = index < len(segments) and index not in included
+        if missing and start is None:
+            start = index
+        elif not missing and start is not None:
+            omitted.append({"segment_range": [start + 1, index]})
+            start = None
+    pages = [s.get("location", {}).get("page") for s in segments]
+    return dict(
+        omitted_ranges=omitted,
+        total_segments=len(segments),
+        total_pages=max((p for p in pages if type(p) is int and p > 0), default=0),
+        total_chars=sum(len(s["text"]) for s in segments),
+    )
+
+
+def evidence_preview_indices(segments, query, state, *, limit=12):
+    """Keep head/tail and existing lexical/representative seeds, deterministically."""
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    if type(limit) is not int or not 1 <= limit <= 50 or not isinstance(query, str):
+        raise EvidenceRangeError("invalid_request")
+    if not segments:
+        return []
+    ranked, _ = ranked_segments([{"segments": segments}], query, state)
+    chosen = list(dict.fromkeys([0, len(segments) - 1] + [i for _, i in ranked]))
+    return sorted(chosen[:limit])

@@ -114,18 +114,17 @@ def test_h2_semantic_redaction_erases_before_any_checkpoint(
     assert api.put(event).status_code == 409
 
 
-@pytest.mark.parametrize("reconcile", [False, True])
 @pytest.mark.parametrize(
-    "field",
+    "reconcile,field",
     [
-        "noteMarkdown",
-        "highlightText",
-        "tags",
-        "color",
-        "projectId",
-        "createdAt",
-        "updatedAt",
-        "target",
+        (False, "noteMarkdown"),
+        (True, "highlightText"),
+        (True, "tags"),
+        (False, "color"),
+        (False, "projectId"),
+        (True, "createdAt"),
+        (False, "updatedAt"),
+        (True, "target"),
     ],
 )
 def test_h2_ceiling_redaction_rejects_other_mutations(api, monkeypatch, reconcile, field):

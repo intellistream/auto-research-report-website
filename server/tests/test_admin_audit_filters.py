@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -16,7 +17,7 @@ pytest_plugins = ["test_auth_read_scope"]
 def test_old_member_creation_is_found_before_paging_even_below_new_read_events(tmp_path):
     database = tmp_path / "audit.sqlite3"
     fixture(database)
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute(
             "INSERT INTO wb_auth_audit VALUES(?,?,?,?,?,?)",
             ("created", "admin", "member.admit", "A", 0.5, "success"),
@@ -155,7 +156,7 @@ def test_audit_filter_route_preserves_authorization_date_validation_and_totals(c
 def test_github_login_system_is_distinct_from_the_system_actor(tmp_path):
     database = tmp_path / "audit.sqlite3"
     fixture(database)
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("INSERT INTO wb_auth_members VALUES('sysuser','system')")
         conn.execute(
             "INSERT INTO wb_auth_audit VALUES(?,?,?,?,?,?)",

@@ -113,7 +113,7 @@ it("passes the original parsed segment to the research composer", async () => {
   const f = fixture("md"), select = vi.fn();
   render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
     canWrite onChanged={vi.fn()} onSelectSegment={select} />);
-  fireEvent.click((await screen.findAllByRole("button", { name: "选此段精读" }))[3]);
+  fireEvent.click((await screen.findAllByRole("button", { name: "引用此段" }))[3]);
   expect(select).toHaveBeenCalledWith(segments[3], file.filename);
 });
 
@@ -121,10 +121,30 @@ it("selects the published PDF paragraph with its real page and location", async 
   const f = fixture("pdf"), select = vi.fn();
   const paragraph: LocalFileSegment = { ...segments[8], location: { kind: "pdf", page: 2 } };
   f.location.mockResolvedValue(paragraph);
-  f.content.mockResolvedValue({ fileId: "f1", parseVersion: "v1", coverage: file.coverage, total: 1, segments: [paragraph] });
+  f.content.mockResolvedValue({ fileId: "f1", parseVersion: "v1", page: 2, limit: 100, offset: 0, total: 1, segments: [paragraph] });
   render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
     anchor={paragraph} canWrite onChanged={vi.fn()} onSelectSegment={select} />);
   fireEvent.click(await screen.findByText("查看解析内容"));
-  fireEvent.click(await screen.findByRole("button", { name: "选此段精读" }));
+  fireEvent.click(await screen.findByRole("button", { name: "引用此段" }));
   expect(select).toHaveBeenCalledWith(paragraph, file.filename);
+});
+
+it("never reuses paragraphs across documents or scopes with the same revision name", async () => {
+  const f = fixture("md");
+  const reader = vi.mocked(f.api.reader);
+  const props = { api: f.api, notesApi: notes, fileId: "f1", context: { sessionId: "s1" }, canWrite: true, onChanged: vi.fn() };
+  const view = render(<WorkbenchLocalFileReader {...props} />);
+  await screen.findByText("CONTENT 1");
+  const metadata = { fileId: "f2", filename: "second.md", format: "md" as const, byteLength: 10, parseVersion: "v1", totalPages: 0 };
+  reader.mockResolvedValue(metadata);
+  const paragraph = { ...segments[0], fileId: "f2", text: "SECOND" };
+  f.content.mockResolvedValue({ fileId: "f2", parseVersion: "v1", total: 1, segments: [paragraph] });
+  view.rerender(<WorkbenchLocalFileReader {...props} fileId="f2" />);
+  expect(screen.queryByText("CONTENT 1")).toBeNull();
+  await screen.findByText("SECOND");
+  reader.mockRejectedValueOnce(new Error("scope no longer granted"));
+  view.rerender(<WorkbenchLocalFileReader {...props} fileId="f2" context={{ sessionId: "s2" }} />);
+  expect(screen.queryByText("SECOND")).toBeNull();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("SECOND")).toBeNull();
 });

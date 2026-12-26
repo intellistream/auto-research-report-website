@@ -1,15 +1,18 @@
 type Quality = { reviewOutcome?: string; synthesisOutcome?: string; reviewStatus?: string; synthesisStatus?: string };
 const reviewLabels: Record<string, string> = { approved: "审查通过", needs_revision: "需修订", needs_review: "审查结果未明确", unavailable: "审查不可用", insufficient_evidence: "证据不足" };
-export const reviewLabel = (status?: string) => reviewLabels[status ?? ""] ?? (status ? "未知状态" : "未提供");
+export const reviewLabel = (status?: string) =>
+  !status ? "未提供" : Object.hasOwn(reviewLabels, status) ? reviewLabels[status] : "未知状态";
 const synthesisLabels: Record<string, string> = { generated: "已生成综合分析", unavailable: "综合未生成", insufficient_evidence: "证据不足" };
-export const synthesisLabel = (status?: string) => synthesisLabels[status ?? ""] ?? (status ? "未知状态" : "未提供");
-export function qualityLabels(job: Quality) {
+export const synthesisLabel = (status?: string) =>
+  !status ? "未提供" : Object.hasOwn(synthesisLabels, status) ? synthesisLabels[status] : "未知状态";
+export function qualityLabels(job: Quality & { quality?: Quality }) {
   // Keep the producer's needs_revision distinct from legacy needs_review normalization.
-  const review = job.reviewOutcome ?? job.reviewStatus, synthesis = job.synthesisOutcome ?? job.synthesisStatus;
+  const review = job.quality?.reviewOutcome ?? job.reviewOutcome ?? job.reviewStatus;
+  const synthesis = job.quality?.synthesisOutcome ?? job.synthesisOutcome ?? job.synthesisStatus;
   if (!review && !synthesis) return ["质量状态未提供"];
   const labels: string[] = [];
-  if (review !== "approved") labels.push(!review ? "审查状态未提供" : reviewLabel(review) === "未知状态" ? "审查状态未知" : reviewLabel(review));
-  if (synthesis !== "generated") labels.push(!synthesis ? "综合状态未提供" : synthesisLabel(synthesis) === "未知状态" ? "综合状态未知" : synthesisLabel(synthesis));
+  if (review !== "approved") labels.push(!review ? "审查状态未提供" : Object.hasOwn(reviewLabels, review) ? reviewLabels[review] : "审查状态未知");
+  if (synthesis !== "generated") labels.push(!synthesis ? "综合状态未提供" : Object.hasOwn(synthesisLabels, synthesis) ? synthesisLabels[synthesis] : "综合状态未知");
   return [...new Set(labels)];
 }
 export type ReportInfo = { range?: { start: string; end: string }; reviewOutcome?: string; synthesisOutcome?: string;

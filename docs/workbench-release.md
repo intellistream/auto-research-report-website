@@ -62,8 +62,8 @@ instructions are historical migration provenance.
 
 ## Navigation acceptance for a release candidate
 
-The private entry is `/#/research`; administration is a separate
-`/#/research/admin` route reached through the administrator's account menu
+The private entry is `/research`. Administration has a separate
+`/research/admin` route reached through the administrator's account menu
 in the global header. The enabled build shares one same-origin session
 provider across these pages. The public build must not request that session.
 
@@ -71,7 +71,7 @@ Before approving an artifact, run the standalone website backend and a separate
 authenticated controlled engine, with new isolated state directories and the
 exact receipt-bearing artifact. Never use a controlled provider for a real entry.
 Keep any existing preview and its state until review is complete. Record the
-the shared website source commit, all three build receipts, fixed daily-program revision,
+shared website source commit, all three build receipts, fixed daily-program revision,
 artifact paths, origin, process
 IDs and controlled-identity limitation separately from production configuration.
 
@@ -189,3 +189,130 @@ Keep original login, four compact management tables, current-member/CSRF checks,
 multi-study/multi-report behavior and actual quality labels. Build fresh complete
 frontend/backend artifacts after module integration. Never send an intermediate
 schema candidate to the real entry under the earlier login-only update approval.
+
+## Preparing v4 read indexes
+
+On an existing v4 deployment, prepare the indexes in the maintenance window
+before publishing the reader and opening traffic. Rehearse on a private
+restored copy first. Use the candidate interpreter as the service user, with
+the same absolute data path inside the service filesystem. Stop the site and
+any other writers, then verify the backup and the rollback release.
+
+```sh
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA"
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA" --apply
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA"
+```
+
+The first call reports counts across the control plane, private stores and
+the optional feedback database. Inspect the plan and disk headroom for
+index construction and SQLite journals. The final call must show zero pending
+databases. Keep all three receipts. The command holds the normal offline
+locks, checks ownership, requires the feedback journal mode and verifies
+integrity and foreign keys. It creates only release-defined indexes and
+removes only exact retired definitions. It does not run schema upgrades,
+replay deletions or copy application records. Keep the v4 restore and
+deletion checks in the [recovery runbook](../deploy/phase2d/RUNBOOK.md).
+
+Each database commits independently. If interrupted, keep traffic stopped,
+correct the cause, inspect the plan again and resume. Rollback keeps the
+latest data and revocation history. The preceding release works with the
+same rows and can repopulate older indexes. New owners and restored
+databases use the same definitions on first open. A conflicting definition
+with the same name needs review before activation.
+
+## Reader publication and rollback
+
+To keep a tab opened before cutover usable, add up to two
+`--retain /absolute/path/to/previous/web receipt-sha256` arguments to
+`build-workbench.mjs`, newest first. Pin the SHA-256 of each
+`workbench-release.json` from the verified release inventory. Use the real
+directory inside the corresponding release. The build imports only its own
+hashed application assets and legacy workload inputs, verifies the individual
+digests and re-seals them with the new build. Conflicting immutable bytes,
+links and import budgets over 256 MiB abort the build. Assets inherited from
+earlier releases expire automatically. Never copy HTML, live articles, API
+responses, service configuration or runtime state across releases this way.
+Before switching, load a lazy route from an old tab with its module cache
+disabled. Check both its bytes and the active client's startup.
+
+The main build embeds the public catalog projection, a content-hashed startup
+script and a sealed renderer. Static Pages uses the same compiler with separate,
+on-demand data shards. Both builds need Python 3.11+ (standard library only).
+Regenerate the feedback receipt with the Linux snapshot workflow after changing
+public reader inputs.
+
+For a release with web assets under `<release>/web`, install a trusted Node 22
+runtime supporting `--permission` as `<release>/renderer/node`, read-only for
+the service. Include its runtime libraries in the service root. Keep it with
+that version for rollback. The service runs the verified program once per new
+publication with an empty environment and a separate descriptor for untrusted
+public JSON. User data, model calls and server code never enter rendered HTML.
+Absence of the binary permits client rendering for development. A failing
+installed renderer blocks a new publication and keeps the previous snapshot.
+
+The renderer also knows a finite list of public links. An exact MOD profile,
+its comparison tab and the two dedicated topic analysis views can start with
+their own markup. The dependency table stays in the sealed release. Only the
+selected variant goes into its HTML. Unknown, filtered or revision-pinned
+search strings use the generic shell. Keep the CDN cache key query-sensitive
+and continue to exclude requests with a query from the shared edge rule.
+
+Before activation, serve the sealed artifact through the actual backend.
+Check that `/`, `/reports`, `/reports/latest` and `/topics` contain readable
+main content with scripts disabled, that the same nodes survive hydration
+and that `/research` and private responses use no-store. CI exercises these
+checks in `scripts/tests/reader-delivery.node.mjs`. Compare the current report
+date and version to the active reports release after sync. A changed snapshot
+invalidates old lookup keys with HTTP 409. Restore the entire previous release
+if activation fails, retaining report data and recovery material.
+
+## Opening a saved conversation
+
+The sealed document starts the session check, the first private conversation
+page and its renderer together on an unambiguous direct link. The workspace
+summary for a selected project or session is a read-only POST with CSRF
+protection. Search strings and pagination tokens never enter the bootstrap.
+Only the matching method, path, request body and confirmed login can consume
+a pending response. A changed login must discard those bytes before decoding.
+Keep both private endpoints outside shared caches.
+
+The initial history window contains up to 12 turns, including an active turn
+even if it would sort outside that window. A continuation defaults to 50.
+Clients follow the returned cursor until it is absent. Refreshing a previously
+expanded window revalidates the visible turns against the current authority.
+Check the latest answer is visible after rendering, scrolling up and typing
+do not snap the reader back down, and prepending history preserves position.
+
+## Optional HTTP worker scheduling
+
+Leave `WORKBENCH_HTTP_SCHEDULING` unset for system scheduling. On a dedicated,
+single-process Linux runner with multiple allowed CPUs, compare the default
+and `compact` settings using a disposable loopback fixture first.
+
+```sh
+for mode in default compact
+do
+    PYTHONPATH=server/src python benchmarks/phase2d/http_load.py \
+        --scheduling "$mode" --users 1 4 8 16 32 --seconds 60 \
+        --size 21 --pause-ms 80 --activity --turns-per-session 8
+done
+```
+
+The client has its own process. The fixture contains synthetic users and a
+local answer generator. Check completed requests, refusals, failures, list
+p95/p99, stream first event vs completion, event loop lag, writer waits, idle
+handles and threads after loop shutdown. Use longer windows and the expected
+workload on the target hardware before enabling the option.
+
+`compact` groups the two pools used for short Python and SQLite operations on
+one CPU chosen from the current grant. It leaves the ASGI loop unrestricted
+and restores worker capacity for page rendering, parsing, PDF and slide
+subprocesses. Policies that deny per-thread placement fall back to system
+scheduling. Re-evaluate after moving hosts, changing the CPU grant or changing
+interpreters. This option is for a runner that owns its event loop.
+
+If it helps, set `"WORKBENCH_HTTP_SCHEDULING": "compact"` in the reviewed
+private runner configuration, run the normal preflight and restart. Keep a
+copy of the previous configuration with the rollback receipt. To revert,
+remove this key before launching an older binary and run preflight again.

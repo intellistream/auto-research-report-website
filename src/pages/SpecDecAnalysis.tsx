@@ -1,3 +1,6 @@
+import SpecDecLayout from "./SpecDecLayout";
+import { ChapterSteps, EvidenceTypes, EvidenceCount } from "./AnalysisControls";
+import { SearchField } from "../shell/Controls";
 import { normalizeTerms } from "../navigation-terms";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -221,14 +224,14 @@ export default function SpecDecAnalysis() {
   const paperCount = cards.filter(card => card.kind === "paper").length;
   const prCount = cards.filter(card => card.kind === "pr").length;
   const latestReview = cards.flatMap(card => [card.sourceReview?.date, card.checkedAt]).filter(Boolean).sort().at(-1);
-  const visible = rows.reduce((sum, row) => sum + row.evidence.length, 0);
+  const resources = rows.flatMap(row => row.evidence.map(cardId));
   const sequence = scope === "problem" && active ? allEntries.filter(entry => entry.problem.id === active.problem.id) : allEntries;
   const position = active ? sequence.findIndex(entry => entry.problem.id === active.problem.id && cardId(entry.card) === cardId(active.card)) : -1;
 
   function revealProblem(id: string) {
     const section = document.getElementById("sd-problem-" + id);
     if (!section) return false;
-    section.scrollIntoView({ block: "start" });
+    section.scrollIntoView?.({ block: "start", behavior: "instant" });
     document.getElementById("sd-heading-" + id)?.focus({ preventScroll: true });
     return true;
   }
@@ -246,7 +249,7 @@ export default function SpecDecAnalysis() {
       pendingJump.current = problemId;
       setKind("all");
       setQuery("");
-    } else pendingJump.current = null;
+    }
   }, [problemId, active]);
 
   useEffect(() => {
@@ -278,12 +281,13 @@ export default function SpecDecAnalysis() {
   }, [kind, query, problemId]);
   function jump(problem: SpecDecProblem) {
     setExpanded(false);
-    if (!active && problemId === problem.id && kind === "all" && !query) {
-      revealProblem(problem.id);
+    if (!active && problemId === problem.id) {
+      if (!revealProblem(problem.id)) {
+        pendingJump.current = problem.id;
+        setKind("all"); setQuery("");
+      }
       return;
     }
-    pendingJump.current = problem.id;
-    setKind("all"); setQuery("");
     const next = new URLSearchParams(params);
     next.set("view", "analysis"); next.set("problem", problem.id); next.delete("card");
     setParams(next, { replace: true });
@@ -315,12 +319,10 @@ export default function SpecDecAnalysis() {
       <nav className="sd-analysis-jump" data-open={expanded} aria-label="技术问题导航">{rows.map(({ problem }) =>
       <button key={problem.id} type="button" aria-current={reading === problem.id ? "location" : undefined} onClick={() => jump(problem)}>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")} · {problem.title}</button>)}</nav></div>
     <div className="sd-analysis-filter">
-      <div role="group" aria-label="证据类型">{(["all", "paper", "pr"] as const).map(value =>
-        <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{value === "all" ? "全部" : value === "paper" ? "论文" : "工程 PR"}</button>)}</div>
-      <input type="search" aria-label="搜索研究问题与证据" value={query} onChange={event => setQuery(event.target.value)} placeholder="方法、作者、#PR 编号"/>
-      {query && <button type="button" onClick={() => setQuery("")}>清空</button>}
+      <EvidenceTypes label="证据类型" value={kind} onValue={setKind} />
+      <SearchField label="搜索研究问题与证据" value={query} onValue={setQuery} placeholder="搜索问题、方法、作者、PR 编号"/>
     </div>
-    <p role="status" className="sd-filter-count">显示 {rows.length} 个问题 · {visible} 次资源关联</p>
+    <EvidenceCount problems={rows.length} resources={resources} />
     {rows.length === 0 && <button type="button" onClick={() => { setKind("all"); setQuery(""); }}>没有匹配结果，重置筛选</button>}
     {rows.map(({ problem, evidence }) => <section key={problem.id} id={"sd-problem-" + problem.id} className="sd-analysis-problem" aria-labelledby={"sd-heading-" + problem.id}>
       <h2 id={"sd-heading-" + problem.id} tabIndex={-1}><span>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")}</span> <span data-report-pointer={analysisPointer(specDecProblems.indexOf(problem))}>{problem.title}</span></h2>
@@ -342,14 +344,19 @@ export default function SpecDecAnalysis() {
               <EvidenceMeta card={card}/><span className="acl-summary-title">{displayTitle(card)}</span>
               {card.kind === "pr" && card.fullTitle && <span className="acl-summary-orig" lang="en">{card.fullTitle}</span>}
               {card.authors?.length ? <span className="acl-summary-authors">{card.authors.slice(0, 3).join("、")}{card.authors.length > 3 ? " 等" : ""}</span> : null}
-              <span className="acl-summary-hook">{card.kind === "pr" ? card.summary : specDecRelevance[problem.id]?.[cardId(card)] ?? card.summary}</span><span className="acl-summary-open">查看完整分析 ↗</span>
+              <span className="acl-summary-hook">{card.kind === "pr" ? card.summary : specDecRelevance[problem.id]?.[cardId(card)] ?? card.summary}</span><span className="acl-summary-open">查看完整分析</span>
             </button>
             <a href={card.href} target="_blank" rel="noreferrer" className="sd-card-source">原始来源 ↗</a>
           </article>)}</div>
         </div>;
       })}
+      <ChapterSteps items={rows.map(row => row.problem)} current={problem} onJump={jump} />
     </section>)}
     <footer className="sd-analysis-archive"><Link to={{search:"view=evidence"}}>PR 与趋势 →</Link></footer>
     {active && <EvidenceDialog entry={active} scope={scope} setScope={setScope} position={position} total={sequence.length} previous={sequence[position - 1]} next={sequence[position + 1]} onSelect={selectEntry} onClose={closeEntry}/>}
   </article></AnalysisSelection>;
+}
+
+export function SpecDecAnalysisPage() {
+  return <SpecDecLayout><SpecDecAnalysis /></SpecDecLayout>;
 }

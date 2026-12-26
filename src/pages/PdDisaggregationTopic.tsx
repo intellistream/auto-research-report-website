@@ -4,6 +4,7 @@ import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import PdDisaggregationGuide from "./PdDisaggregationGuide";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/pd-disaggregation";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
 import { pdProblems } from "./pd-disaggregation-data";
@@ -63,7 +64,7 @@ export default function PdDisaggregationTopic({ topic }: { topic: Topic }) {
     if (needsNormalize) setQuery(normalizedParams, { replace: true });
   }, [needsNormalize, normalizedParams, setQuery]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     title={topic.title}
     className="pd-topic"
     subtitle="从一次在线请求理解阶段隔离、KV 交接与服务性能"

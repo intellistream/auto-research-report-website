@@ -145,14 +145,18 @@ def test_unavailable_sessions_are_not_moved(env, lifecycle, status):
         assert move(client, session_id, env.studies[OWNER]).status_code == status
 
 
-def test_failed_index_update_rolls_back_project_assignment(env, monkeypatch):
+def test_failed_index_update_rolls_back_project_assignment(env):
     session_id = env.kb.create_session(OWNER)
     app, _ = app_for(env)
 
-    def failed_bump(_db):
-        raise RuntimeError("index update failed")
-
-    monkeypatch.setattr(env.kb, "_bump", failed_bump)
+    # Reject the commit on the actual writer connection, independently of
+    # which request worker leased it. The project change must roll back too.
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            """CREATE TRIGGER reject_index BEFORE UPDATE OF change_seq ON agent_kb_meta
+               WHEN EXISTS(SELECT 1 FROM agent_sessions WHERE study_id IS NOT NULL)
+               BEGIN SELECT RAISE(ABORT, 'index update failed'); END"""
+        )
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
         result = move(client, session_id, env.studies[OWNER])
         assert result.status_code == 500

@@ -126,6 +126,34 @@ def test_corrupt_complete_frames_and_crash_tails_fail_closed(tmp_path, damage):
     assert "private-line" not in str(error.value)
 
 
+def test_validated_frames_cannot_be_reordered_or_used_for_a_different_role(tmp_path):
+    options = dict(
+        kind="role_epoch", owner_user_id=OWNER, target_id=OWNER, role="viewer", status="disabled"
+    )
+    for epoch in (2, 3):
+        record_revocation(tmp_path, min_epoch=epoch, **options)
+    assert not record_revocation(tmp_path, min_epoch=3, **options)["appended"]
+    with pytest.raises(RevocationConflictError):
+        record_revocation(tmp_path, min_epoch=2, **dict(options, status="active"))
+    path = tmp_path / "revocations" / "control" / "revocations.jsonl"
+    path.write_bytes(b"".join(reversed(path.read_bytes().splitlines(keepends=True))))
+    with pytest.raises(RevocationIntegrityError):
+        record_revocation(tmp_path, min_epoch=3, **options)
+
+
+@pytest.mark.parametrize("count, width", [(800, 48), (64, 4000)])
+def test_long_stream_rejects_conflicting_early_and_late_decisions(count, width):
+    from research_workbench.agent_storage.replay_scan import ReplayIdentities
+
+    decisions = [(str(uuid4()), os.urandom(width)) for _ in range(count)]
+    with closing(ReplayIdentities()) as seen:
+        for key, value in decisions:
+            assert seen.accepts(key, value)
+        for key, value in reversed(decisions):
+            assert seen.accepts(key, value)
+            assert not seen.accepts(key, value[:-1])
+
+
 def test_wrong_deployment_binding_is_rejected(tmp_path):
     initialize_revocation_root(tmp_path / "revocations")
     write_recovery_layout(tmp_path)

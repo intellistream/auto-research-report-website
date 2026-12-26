@@ -85,6 +85,7 @@ export function readerPath(selected: AgentWorkspaceState, search: string, patch:
     if (route.legacyConversationId && !selected.activeSessionId) query.set("conversation", route.legacyConversationId);
     else if (route.legacyStudyId && !selected.activeSessionId) query.set("study", route.legacyStudyId);
     else { if (selected.activeProjectId) query.set("project", selected.activeProjectId); if (selected.activeSessionId) query.set("session", selected.activeSessionId); }
+    if (!selected.activeSessionId && selected.composerPage === "new") query.set("draft", "new");
     if (route.overview || !query.size) query.set("view", "reports");
     const jobId = close ? undefined : patch.jobId ?? selected.reader.jobId;
     if (jobId) {

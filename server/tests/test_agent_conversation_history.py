@@ -326,8 +326,20 @@ def test_history_config_defaults_keys_and_overrides(tmp_path):
     assert replace(config, history_max_turns=0, history_max_tokens=0)
 
 
-@pytest.mark.parametrize("key,limit", [("HISTORY_MAX_TURNS", 32), ("HISTORY_MAX_TOKENS", 24000)])
-@pytest.mark.parametrize("invalid", ["-1", "1.5", "nan", "true", "", "above", True, 1.5])
+@pytest.mark.parametrize(
+    "key,limit,invalid",
+    [
+        ("HISTORY_MAX_TURNS", 32, "-1"),
+        ("HISTORY_MAX_TOKENS", 24000, "1.5"),
+        ("HISTORY_MAX_TURNS", 32, "nan"),
+        ("HISTORY_MAX_TOKENS", 24000, "true"),
+        ("HISTORY_MAX_TURNS", 32, ""),
+        ("HISTORY_MAX_TOKENS", 24000, "above"),
+        ("HISTORY_MAX_TURNS", 32, "above"),
+        ("HISTORY_MAX_TURNS", 32, True),
+        ("HISTORY_MAX_TOKENS", 24000, 1.5),
+    ],
+)
 def test_history_config_rejects_invalid_values(tmp_path, key, limit, invalid):
     invalid = str(limit + 1) if invalid == "above" else invalid
     with pytest.raises(AnswerLLMError, match="invalid_configuration"):

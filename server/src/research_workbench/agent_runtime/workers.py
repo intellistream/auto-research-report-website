@@ -2,7 +2,6 @@
 
 import asyncio
 import heapq
-import importlib
 import inspect
 import logging
 import math
@@ -16,20 +15,153 @@ from typing import Protocol
 from ..agent_storage.cold_retention import archive_inactive_sessions
 from ..agent_storage.user_kb_store import validate_strict_user_id
 from ..archive_backup import RECOVERY_GENERATION_BLOCK
+from ..blocking import drain_thread
 
 LOG = logging.getLogger(__name__)
 
 
-async def drain_thread(function):
-    task = asyncio.create_task(asyncio.to_thread(function))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        try:
-            await task
-        except Exception:
-            LOG.error("agent_worker_failed")
-        raise
+class ExecutionRecoveryWorker:
+    """Explicit opt-in host hook; existing workers/lifespan are not changed.
+
+    Bind the actual executor handle when launching it, revoke ownership when the
+    supervisor loses it, then scan only registered candidates. No death booleans
+    or private bodies are accepted. Default recovery.mode is observe.
+    """
+
+    def __init__(self, recovery, *, interval_seconds=15, batch_size=32):
+        from ..retrieval.transport_security import positive_seconds
+
+        if type(batch_size) is not int or not 1 <= batch_size <= 50:
+            raise ValueError("invalid execution recovery batch size")
+        self.recovery = recovery
+        self.interval_seconds = positive_seconds(interval_seconds)
+        self.batch_size, self._task = batch_size, None
+        self._lock, self._tick_lock = threading.Lock(), threading.Lock()
+        self._jobs, self._owners = {}, {}
+        self._cursor = 0
+        self._last_error, self._processed = None, 0
+
+    def watch(self, owner, run_id, identity, job):
+        from .execution_recovery import (
+            ExecutionIdentity,
+            ExecutionRecoveryError,
+            _uuid,
+            job_supported,
+        )
+
+        _uuid(owner)
+        _uuid(run_id)
+        if not isinstance(identity, ExecutionIdentity):
+            raise ExecutionRecoveryError("invalid_identity")
+        if not job_supported(job):
+            raise ExecutionRecoveryError("invalid_proof")
+        with self._lock:
+            prior = self._owners.get((owner, run_id))
+            if prior is not None and prior.fence_epoch > identity.fence_epoch:
+                raise ExecutionRecoveryError("lease_conflict")
+            key = (owner, run_id, identity)
+            if key in self._jobs and self._jobs[key] is not job:
+                raise ExecutionRecoveryError("invalid_proof")
+            self._jobs[key] = job
+            self._owners[(owner, run_id)] = identity
+
+    def revoke(self, owner, run_id, identity):
+        with self._lock:
+            if self._owners.get((owner, run_id)) == identity:
+                del self._owners[(owner, run_id)]
+                return True
+            return False
+
+    def proof(self, owner, run_id, identity):
+        from .execution_recovery import ExecutionProof
+
+        with self._lock:
+            job = self._jobs.get((owner, run_id, identity))
+        if job is None:
+            return None
+
+        def current():
+            with self._lock:
+                return self._owners.get((owner, run_id)) == identity
+
+        return ExecutionProof(identity, job, current, owner, run_id)
+
+    async def heartbeat(self, owner, run_id, *, identity, expected_revision, lease_until):
+        from .execution_recovery import ExecutionRecoveryError
+
+        def renew():
+            with self._lock:
+                if self._owners.get((owner, run_id)) != identity:
+                    raise ExecutionRecoveryError("lease_conflict")
+            return self.recovery.heartbeat(
+                owner,
+                run_id,
+                identity=identity,
+                expected_revision=expected_revision,
+                lease_until=lease_until,
+            )
+
+        return await asyncio.to_thread(renew)
+
+    def run_once(self, *, startup=False, epoch_guard=None):
+        from .execution_recovery import _off_loop
+
+        _off_loop()
+        with self._tick_lock:
+            self._last_error = None
+            with self._lock:
+                entries = list(self._jobs)
+                start = self._cursor % len(entries) if entries else 0
+                selected = (entries[start:] + entries[:start])[: self.batch_size]
+                self._cursor = start + len(selected)
+            plans = []
+            for owner, run_id, identity in selected:
+                try:
+                    plan = self.recovery.recover(
+                        owner,
+                        run_id,
+                        proof=self.proof(owner, run_id, identity),
+                        startup=startup,
+                        epoch_guard=epoch_guard,
+                    )
+                    plans.append(plan)
+                    if (
+                        plan.action == "none"
+                        or self.recovery.mode == "enforce"
+                        and plan.state in {"completed", "failed", "cancelled"}
+                    ):
+                        with self._lock:
+                            self._jobs.pop((owner, run_id, identity), None)
+                            if self._owners.get((owner, run_id)) == identity:
+                                self._owners.pop((owner, run_id), None)
+                except Exception:
+                    self._last_error = "storage_unavailable"
+            self._processed += len(plans)
+            return plans
+
+    def start(self):
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    async def _run(self):
+        while True:
+            await drain_thread(self.run_once)
+            await asyncio.sleep(self.interval_seconds)
+
+    async def stop(self):
+        if self._task is not None:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+
+    def health(self):
+        return dict(
+            enabled=self.recovery.mode == "enforce",
+            running=self._task is not None and not self._task.done(),
+            processed_total=self._processed,
+            last_error_code=self._last_error,
+        )
 
 
 class UnstartedTurnReconciler:
@@ -81,6 +213,8 @@ class UnstartedTurnReconciler:
                         )
                     except Exception:
                         failed = True
+                if not marker.exists():
+                    self.ledger.reconcile_expired_executions(limit=self.batch_size)
             except Exception:
                 failed = True
             with self._lock:
@@ -355,7 +489,7 @@ async def lifecycle_call(runner, method, *, threaded=False):
     function = getattr(runner, method)
     if inspect.iscoroutinefunction(function):
         return await function()
-    result = await asyncio.to_thread(function) if threaded else function()
+    result = await drain_thread(function) if threaded else function()
     if inspect.isawaitable(result):
         return await result
     return result
@@ -416,112 +550,29 @@ class NotesPullSupervisor:
         return data
 
 
-def optional_module(module_name):
-    try:
-        return importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        if not exc.name or not (exc.name == module_name or module_name.startswith(exc.name + ".")):
-            raise
-        return None
-
-
-def _required_attribute(module, name):
-    value = getattr(module, name)
-    if not callable(value):
-        raise ImportError("optional module contract is incomplete")
-    return value
-
-
-def optional_attribute(module_name, name, *, legacy_modules=()):
-    module = optional_module(module_name)
-    if module is not None:
-        return _required_attribute(module, name)
-    # Old package exports are considered only after the canonical submodule is absent.
-    for legacy in legacy_modules:
-        module = optional_module(legacy)
-        if module is not None and name in vars(module):
-            return _required_attribute(module, name)
-    return None
-
-
-def default_quota_seeder():
-    # control_schema predates this hook. Only an absent Track 1 revocation module
-    # permits its pre-merge schema to omit the new seeder.
-    native = optional_module("research_workbench.agent_storage.revocation_log")
-    schema = importlib.import_module("research_workbench.agent_storage.control_schema")
-    if native is not None:
-        return _required_attribute(schema, "seed_default_agent_quotas")
-    for module in (schema, importlib.import_module("research_workbench.agent_storage")):
-        if "seed_default_agent_quotas" in vars(module):
-            return _required_attribute(module, "seed_default_agent_quotas")
-    return None
-
-
-def seed_default_quotas(control_store, *, defaults=None, clock=time):
-    from ..agent_storage.control_schema import DEFAULT_AGENT_QUOTAS
-
-    defaults = defaults or DEFAULT_AGENT_QUOTAS
-    values = tuple(getattr(defaults, key) for key in defaults.__dataclass_fields__)
-    with control_store.transaction() as db:
-        db.execute(
-            "INSERT INTO wb_agent_meta(owner_user_id,daily_turn_limit,daily_token_limit,daily_cost_nusd_limit,execution_limit,stream_limit,burst_60s_limit,state,updated_at) SELECT user_id,?,?,?,?,?,?,'ready',? FROM wb_auth_members WHERE status='active' ON CONFLICT(owner_user_id) DO NOTHING",
-            (*values, clock()),
-        )
-
-
 def build_notes_secret_resolver(config):
-    from ..config import parse_notes_secrets, read_notes_secrets
+    from ..agent_notes.secret_resolver import EnvOrFileIntegrationSecretResolver
 
-    factory = optional_attribute(
-        "research_workbench.agent_notes.secret_resolver",
-        "EnvOrFileIntegrationSecretResolver",
-        legacy_modules=("research_workbench.agent_notes",),
-    )
-    if factory is not None:
-        env = {"WORKBENCH_NOTES_SECRETS_JSON": config.hmac_secrets.value}
-        if config.secret_file:
-            env["WORKBENCH_NOTES_SECRETS_FILE"] = str(config.secret_file)
-        return factory.from_env(env, secrets_file=config.secret_file)
-
-    class PrivateResolver:
-        def __call__(self, integration_id, key_id):
-            # Reopen securely on each call to support atomic key rotation.
-            data = read_notes_secrets(config.secret_file) if config.secret_file else {}
-            if config.hmac_secrets:
-                for integration, keys in parse_notes_secrets(config.hmac_secrets.value).items():
-                    data.setdefault(integration, {}).update(keys)
-            return data.get(integration_id, {}).get(key_id)
-
-        def __repr__(self):
-            return "PrivateIntegrationSecretResolver(<redacted>)"
-
-    return PrivateResolver()
+    env = {"WORKBENCH_NOTES_SECRETS_JSON": config.hmac_secrets.value}
+    if config.secret_file:
+        env["WORKBENCH_NOTES_SECRETS_FILE"] = str(config.secret_file)
+    return EnvOrFileIntegrationSecretResolver.from_env(env, secrets_file=config.secret_file)
 
 
 def build_notes_pull_runner(
     config, control_store, kb_store, resolver, *, notes_service=None, clock=time
 ):
-    def attribute(name):
-        return optional_attribute(
-            "research_workbench.agent_notes.pull_sync",
-            name,
-            legacy_modules=("research_workbench.agent_notes",),
-        )
+    from ..agent_notes.pull_sync import (
+        NotesPullSyncRunner,
+        PullSyncProviderConfig,
+        parse_pull_sync_providers,
+    )
 
-    factory = attribute("NotesPullSyncRunner")
-    if factory is None:
-        return None
     if config.pull_providers_json:
-        parse = attribute("parse_pull_sync_providers")
-        if parse is None:
-            return None
-        providers = parse(config.pull_providers_json)
+        providers = parse_pull_sync_providers(config.pull_providers_json)
     else:
-        provider_config = attribute("PullSyncProviderConfig")
-        if provider_config is None:
-            return None
         providers = (
-            provider_config(
+            PullSyncProviderConfig(
                 integration_id=config.pull_source_app,
                 base_url=config.pull_base_url,
                 key_id=config.pull_key_id,
@@ -529,7 +580,7 @@ def build_notes_pull_runner(
                 timeout_seconds=config.pull_timeout_seconds,
             ),
         )
-    return factory(
+    return NotesPullSyncRunner(
         control_store=control_store,
         kb_store=kb_store,
         notes_service=notes_service,
@@ -542,15 +593,10 @@ def build_notes_pull_runner(
 
 
 def writer_metrics_snapshot():
-    function = optional_attribute(
-        "research_workbench.agent_storage.writer_metrics",
-        "get_writer_metrics_snapshot",
-        legacy_modules=("research_workbench.agent_storage",),
-    )
-    if function is None:
-        return {"available": False}
+    from ..agent_storage.writer_metrics import get_writer_metrics_snapshot
+
     try:
-        result = function()
+        result = get_writer_metrics_snapshot()
         # Fixed schema, never forward arbitrary provider diagnostics or labels.
         keys = {
             "count",

@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WorkbenchLocalFileUploadPanel from "./WorkbenchLocalFileUploadPanel";
 import WorkbenchLocalFilesPanel from "./WorkbenchLocalFilesPanel";
-import { useWorkbenchLocalFiles, type FileTransfer } from "./useWorkbenchLocalFiles";
+import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
+import type { FileTransfer } from "./workbench-local-files-types";
 import { AgentApiError, selectionPageCount } from "./workbench-agent-contracts";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileQuota, LocalFileRecord } from "./workbench-local-files-types";
@@ -27,7 +28,7 @@ describe("upload view", () => {
     await screen.findByText(/TXT 2.0 MiB/);
     expect(screen.getByText(/整篇纯扫描 PDF 暂不支持/)).toBeTruthy();
     expect(screen.getByText(/OCR 可用时/)).toBeTruthy(); expect(screen.getByText(/AI 图像能力已配置且允许使用时/)).toBeTruthy();
-    expect(screen.getByText("显示“已入库”后即可用于问答和引用。")).toBeTruthy();
+    expect(screen.getByText("收起窗口后继续上传。刷新或关闭网页会中断尚未传完的文件。")).toBeTruthy();
     expect(api.list).not.toHaveBeenCalled(); expect(api.detail).not.toHaveBeenCalled();
     expect(screen.queryByText(file.filename)).toBeNull();
     expect(screen.queryByText(/已存原件|无关联或处理失败|全部原件/)).toBeNull();
@@ -38,12 +39,12 @@ describe("upload view", () => {
   it("locks the upload target while refreshing limits before the first transfer", async () => {
     const api = apiFixture(), props = common();
     let limits!: (value: LocalFileQuota) => void;
-    api.quota.mockResolvedValueOnce(quota).mockReturnValueOnce(new Promise(resolve => { limits = resolve; }));
+    props.onUpload.mockReturnValueOnce(new Promise<void>(resolve => { limits = () => resolve(); }));
     render(<WorkbenchLocalFileUploadPanel {...props} api={asApi(api)} transfers={[]} targetOptions={[{ scope: "session", label: "对话 A" }, { scope: "study", label: "项目 P" }]} />);
     await screen.findByText(/TXT 2.0 MiB/);
     fireEvent.change(screen.getByLabelText("选择本地文献文件"), { target: { files: [new File(["x"], "x.txt")] } });
     expect((screen.getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).disabled).toBe(true);
-    expect(props.onUpload).not.toHaveBeenCalled();
+    expect(props.onUpload).toHaveBeenCalledOnce();
     await act(async () => limits(quota));
     await waitFor(() => expect(props.onUpload).toHaveBeenCalledOnce());
   });
@@ -57,9 +58,9 @@ describe("upload view", () => {
     });
     api.detail.mockReturnValue(new Promise(resolve => { ready = resolve; }));
     function Harness() {
-      const files = useWorkbenchLocalFiles(asApi(api), "s1", true);
+      const files = useScopedLocalFiles(asApi(api), null, "s1", "a", true, () => true, () => true, []);
       return <WorkbenchLocalFileUploadPanel {...props} api={asApi(api)} transfers={files.transfers.filter(item => item.batchId === "this")}
-        onUpload={selected => files.upload(selected, { sessionId: "s1" }, "this")} onRetry={item => void files.retryTransfer(item)} onDismiss={files.dismissTransfer} />;
+        onUpload={selected => files.upload(selected, { sessionId: "s1" }, "this", () => true)} onRetry={item => void files.retryTransfer(item)} onDismiss={files.dismissTransfer} />;
     }
     render(<Harness />); await screen.findByText(/TXT 2.0 MiB/);
     const selected = new File(["test"], "本次.txt");
@@ -88,10 +89,10 @@ describe("upload view", () => {
     api.detail.mockReturnValue(new Promise(resolve => { complete = resolve; }));
     render(<WorkbenchLocalFileUploadPanel {...common()} api={asApi(api)} referenceContext={{ sessionId: "s1", studyId: null }} onReference={onReference}
       transfers={[{ id: "t", file: new File(["x"], file.filename), key: "key", state: "uploaded", record: processing, loaded: 1, total: 1, target: { sessionId: "s1" } }]} />);
-    expect(screen.queryByRole("button", { name: "引用到本轮" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "加入已选资料" })).toBeNull();
     const published = { ...processing, state: "ready" as const, phase: "complete" as const, parseVersion: "parse-7" };
     await act(async () => complete(published));
-    fireEvent.click(await screen.findByRole("button", { name: "引用到本轮" }));
+    fireEvent.click(await screen.findByRole("button", { name: "加入已选资料" }));
     expect(onReference).toHaveBeenCalledWith(published, expect.any(AbortSignal));
   });
 
@@ -116,7 +117,7 @@ describe("upload view", () => {
       referenceContext={hasConversation ? { sessionId: "s1", studyId: "p1" } : undefined} onReference={vi.fn()}
       transfers={[{ id: "t", file: new File(["x"], file.filename), key: "key", state: "uploaded", record, loaded: 1, total: 1, target: { studyId: "p1" } }]} />);
     await screen.findByText(/TXT 2.0 MiB/);
-    expect(!!screen.queryByRole("button", { name: "引用到本轮" })).toBe(visible);
+    expect(!!screen.queryByRole("button", { name: "加入已选资料" })).toBe(visible);
   });
 
   it("prevents repeated clicks while checking, reports loss of scope and aborts when closed", async () => {
@@ -126,11 +127,11 @@ describe("upload view", () => {
     const record: LocalFileRecord = { ...file, bindings: [{ bindingId: "b1", scope: "session", sessionId: "s1" }] };
     const { unmount } = render(<WorkbenchLocalFileUploadPanel {...common()} api={asApi(api)} referenceContext={{ sessionId: "s1", studyId: null }} onReference={onReference}
       transfers={[{ id: "t", file: new File(["x"], file.filename), key: "key", state: "uploaded", record, loaded: 1, total: 1, target: { sessionId: "s1" } }]} />);
-    const button = screen.getByRole("button", { name: "引用到本轮" }); fireEvent.click(button); fireEvent.click(button);
+    const button = screen.getByRole("button", { name: "加入已选资料" }); fireEvent.click(button); fireEvent.click(button);
     expect(onReference).toHaveBeenCalledTimes(1); expect((button as HTMLButtonElement).disabled).toBe(true);
     await act(async () => reject(new AgentApiError("范围已撤销", "file_scope_unavailable", 403)));
     expect(await screen.findByText(/当前范围已不可用/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "引用到本轮" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "加入已选资料" })).toBeNull();
     const signal = onReference.mock.calls[0][1] as AbortSignal; unmount(); expect(signal.aborted).toBe(true);
   });
 

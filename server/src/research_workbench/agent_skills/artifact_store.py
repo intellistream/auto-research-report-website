@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from ..agent_storage.queries import EXECUTING_FOR_OWNER
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research_contracts import (
@@ -27,8 +28,9 @@ from .material_manifest import MaterialManifestStore, revoke_manifest_records
 from .output_verification import CAPACITY, LIMIT
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
+from .stage_bridge import backend_name
 from .workflow_runner import StageExecutionError
-from .workflow_specs import workflow
+from .workflow_specs import WORKFLOWS, workflow
 
 
 def iso(value):
@@ -60,6 +62,37 @@ class ArtifactStore(MaterialManifestStore):
             raise fail(404, "not_found")
         return row
 
+    def _checked_run(self, db, control, identity, row):
+        """Validate and reconcile an authorized receipt under the caller's writers."""
+        manifest = None
+        try:
+            manifest_row = self._row(db, row["manifest_id"])
+            manifest = self._valid(manifest_row, db, control, identity.owner, identity.epoch)
+            if manifest_row["state"] != "confirmed":
+                raise fail(409, "confirmation_required")
+            self._verify_dependencies(db, row, manifest)
+            if row["workflow_version"] == "research-v2":
+                try:
+                    paper_dossier.validate(self, db, control, identity, row, manifest)
+                except HTTPException:
+                    raise fail(409, "source_unavailable") from None
+            if stage_record.reconcile(self, db, control, row, identity.owner):
+                manifest = self._valid(
+                    self._row(db, row["manifest_id"]),
+                    db,
+                    control,
+                    identity.owner,
+                    identity.epoch,
+                )
+        except HTTPException as caught:
+            if caught.status_code != 409:
+                raise
+            revoke_manifest_records(
+                db, [row["manifest_id"]], reason="source_unavailable", now=self.clock()
+            )
+        current = self.run_row(db, row["run_id"])
+        return current, None if current["state"] == "revoked" else manifest
+
     @contextmanager
     def access(self, identity, run_id, *, write=False):
         # Reads may have to persist an immediate privacy purge. Hold both writers
@@ -85,34 +118,7 @@ class ArtifactStore(MaterialManifestStore):
                 error = caught
             manifest = None
             if error is None and row["state"] != "revoked":
-                try:
-                    manifest_row = self._row(db, row["manifest_id"])
-                    manifest = self._valid(
-                        manifest_row, db, control, identity.owner, identity.epoch
-                    )
-                    if manifest_row["state"] != "confirmed":
-                        raise fail(409, "confirmation_required")
-                    self._verify_dependencies(db, row, manifest)
-                    if row["workflow_version"] == "research-v2":
-                        try:
-                            paper_dossier.validate(self, db, control, identity, row, manifest)
-                        except HTTPException:
-                            raise fail(409, "source_unavailable") from None
-                    if stage_record.reconcile(self, db, control, row, identity.owner):
-                        manifest = self._valid(
-                            self._row(db, row["manifest_id"]),
-                            db,
-                            control,
-                            identity.owner,
-                            identity.epoch,
-                        )
-                except HTTPException as caught:
-                    if caught.status_code != 409:
-                        raise
-                    revoke_manifest_records(
-                        db, [row["manifest_id"]], reason="source_unavailable", now=self.clock()
-                    )
-                row = self.run_row(db, run_id)
+                row, manifest = self._checked_run(db, control, identity, row)
             if error is None:
                 try:
                     yield db, control, row, manifest
@@ -164,7 +170,21 @@ class ArtifactStore(MaterialManifestStore):
             for receipt in manifest.receipts:
                 stats = checkpoint.get("coverage", {}).get(receipt.evidenceId)
                 if stats:
-                    receipt.reason = packets.summary(stats)
+                    receipt.reason = (
+                        "定点重读 · " if "turn" in checkpoint else ""
+                    ) + packets.summary(stats)
+                    if "inheritedFacts" in stats:
+                        count = stats["inheritedFacts"]
+                        receipt.reason += (
+                            f" · 已沿用 {count} 条历史已核事实"
+                            if count
+                            else " · 暂无沿用的历史已核事实"
+                        )
+                    if (
+                        checkpoint.get("packetGap") == "oversize_group"
+                        and stats["sentBlocks"] < stats["readableBlocks"]
+                    ):
+                        receipt.reason += " · 剩余证据组无法在单包预算内继续拆分"
         return SkillRunView(
             id=row["run_id"],
             projectId=row["study_id"],
@@ -277,8 +297,7 @@ class ArtifactStore(MaterialManifestStore):
         ledger_turns = {
             row[0]
             for row in control.execute(
-                "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') "
-                "AND turn_id!=? AND NOT EXISTS(SELECT 1 FROM wb_runtime_meta WHERE key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
+                "SELECT turn_id " + EXECUTING_FOR_OWNER + " AND turn_id!=?",
                 (owner, metered_turn or ""),
             )
         }
@@ -408,6 +427,124 @@ class ArtifactStore(MaterialManifestStore):
             self._dependencies(db, view.manifest, "run", run_id, 1)
             return self._run_view(db, self.run_row(db, run_id), view.manifest), True
 
+    def resolve_start(self, identity, session, body, *, confirmation):
+        """Resolve a lost start receipt without ever enqueueing or charging.
+
+        If no run exists, retire the exact old manifest under the same writer
+        lock as create_run. A delayed start cannot consume that manifest even
+        if the original source becomes readable again.
+        """
+        with self.writer_transaction(
+            owner=identity.owner,
+            authz_version=identity.epoch,
+            auth_session_hash=identity.session_hash,
+        ) as writer:
+            db, control = writer.db, writer.control
+            row = self._row(db, body.manifestId)
+            self._authorize(
+                control,
+                identity.owner,
+                identity.epoch,
+                identity.session_hash,
+                row["study_id"],
+                write=True,
+            )
+            self._session_project(db, session, row["study_id"])
+            if row["session_id"] != session:
+                raise fail(404, "not_found")
+            if row["authz_version"] != identity.epoch:
+                raise fail(403, "source_revoked")
+            if (confirmation.expectedDigest, confirmation.expectedRevision) != (
+                row["digest"],
+                row["revision"],
+            ):
+                raise fail(409, "request_key_conflict")
+            self._check_confirmation_key(
+                db,
+                body.requestKey,
+                body.manifestId,
+                confirmation=confirmation,
+                epoch=identity.epoch,
+            )
+            # Check the reverse binding too: an unused key must not retire a
+            # manifest already confirmed by a different operation.
+            stored = json.loads(row["body_json"])
+            binding = stored.get("_confirmation")
+            if binding is not None and binding != dict(
+                requestKey=body.requestKey,
+                digest=confirmation.expectedDigest,
+                revision=confirmation.expectedRevision,
+                authzVersion=identity.epoch,
+            ):
+                raise fail(409, "request_key_conflict")
+            if row["state"] != "revoked" and stored.get("mode") != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
+            prior = db.execute(
+                "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["session_id"] != session
+                    or prior["study_id"] != row["study_id"]
+                    or prior["manifest_id"] != body.manifestId
+                    or prior["skill_key"] != body.skillKey
+                    or prior["workflow_version"] != body.workflowVersion
+                ):
+                    raise fail(409, "request_key_conflict")
+                # Revocation intentionally erases the checkpoint digest. The
+                # immutable run identity above and the confirmation binding
+                # still identify the original run without disclosing its text.
+                if prior["state"] == "revoked":
+                    return self._run_view(db, prior, None)
+                normalized = canonical(
+                    body.model_dump(exclude={"requestKey"}) | {"sessionId": session}
+                )
+                digest = hashlib.sha256(normalized.encode()).hexdigest()
+                if json.loads(prior["checkpoint_json"]).get("requestDigest") != digest:
+                    raise fail(409, "request_key_conflict")
+            elif (
+                self._request_key_used(db, body.requestKey)
+                or db.execute(
+                    "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
+                ).fetchone()
+            ):
+                # Even an invalid manifest must not be retired on behalf of
+                # a different run; verify ownership before any mutation.
+                raise fail(409, "request_key_conflict")
+
+            if row["state"] == "revoked":
+                if prior is not None:
+                    revoke_manifest_records(
+                        db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                    )
+                    return self._run_view(db, self.run_row(db, prior["run_id"]), None)
+                return None
+
+            if prior is not None:
+                current, manifest = self._checked_run(db, control, identity, prior)
+                if manifest is not None:
+                    self._expire_artifacts(db, current)
+                    current = self.run_row(db, prior["run_id"])
+                return self._run_view(
+                    db, current, None if current["state"] == "revoked" else manifest
+                )
+
+            try:
+                manifest = self._valid(row, db, control, identity.owner, identity.epoch)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                revoke_manifest_records(
+                    db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                )
+                return None
+            if manifest.mode != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
+            revoke_manifest_records(
+                db, [body.manifestId], reason="start_not_committed", now=self.clock()
+            )
+            return None
+
     @staticmethod
     def _dependencies(db, manifest, kind, identity, revision):
         db.executemany(
@@ -447,6 +584,8 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "revision_conflict")
             if self._unknown(db, run_id):
                 raise fail(409, "billing_reconciliation_required")
+            if "turn" in checkpoint:
+                paper_dossier.require_turn_base(db, checkpoint)
             if checkpoint.get("errorCode") == "store_failed":
                 raise fail(409, "run_not_resumable")
             if row["state"] not in {"queued", "partial", "failed", "running"} or not checkpoint.get(
@@ -559,6 +698,30 @@ class ArtifactStore(MaterialManifestStore):
             )
             return True
 
+    def freeze_heavy_backend(self, identity, lease, configured):
+        """Lease-fenced, durable selection; legacy attempted runs stay on Python."""
+        with self.fenced(identity, lease) as values:
+            if values is None:
+                return None
+            db, _, row, _ = values
+            checkpoint = json.loads(row["checkpoint_json"])
+            if "heavy_backend" in checkpoint:
+                return backend_name(checkpoint["heavy_backend"])
+            attempted = db.execute(
+                "SELECT 1 FROM agent_skill_stage_attempts WHERE run_id=? LIMIT 1",
+                (lease.run_id,),
+            ).fetchone()
+            backend = backend_name(
+                "python" if attempted else configured() if callable(configured) else configured
+            )
+            checkpoint["heavy_backend"] = backend
+            # Private metadata only: no new public field/event/revision semantics.
+            db.execute(
+                "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+                (canonical(checkpoint), lease.run_id),
+            )
+            return backend
+
     def start_stage(self, identity, lease, spec, *, billable=False):
         with self.fenced(identity, lease) as values:
             if values is None:
@@ -569,6 +732,18 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "stage_order_conflict")
             if self._unknown(db, lease.run_id):
                 raise fail(409, "billing_reconciliation_required")
+            if "turn" in checkpoint:
+                paper_dossier.require_turn_base(db, checkpoint)
+            if "_read_" in spec.stageKey and "requestBytes" in checkpoint.get("paper", {}):
+                # No attempt, reservation or dispatch for replay-only packets.
+                if not packets.build(self, db, manifest, row, spec)[0]:
+                    checkpoint.update(
+                        errorCode="packet_budget_exhausted",
+                        nextStage=None,
+                        packetGap="oversize_group",
+                    )
+                    self._terminal(db, lease, "partial", checkpoint)
+                    return None
             attempt = db.execute(
                 "SELECT COALESCE(MAX(attempt),0)+1 FROM agent_skill_stage_attempts WHERE run_id=? AND workflow_version=? AND stage=?",
                 (lease.run_id, row["workflow_version"], spec.stageKey),
@@ -644,7 +819,9 @@ class ArtifactStore(MaterialManifestStore):
                         stages[-1], turn=cp["turn"]["intent"], requiredOutputKind=cp["turn"]["kind"]
                     )
                 ]
-            return packets.schedule(stages, cp["paper"]["extra"])
+            return packets.schedule(
+                stages, cp["paper"]["extra"], legacy="requestBytes" not in cp["paper"]
+            )
 
     def defer_stage(self, identity, lease):
         with self.fenced(identity, lease) as values:
@@ -879,7 +1056,7 @@ class ArtifactStore(MaterialManifestStore):
                 markdown=result.markdown[:CAPACITY],
                 evidenceIds=[m.evidenceId for m in manifest.materials],
                 judgmentIds=[],
-                state="ready" if next_stage is None else "partial",
+                state="ready" if next_stage is None and not research else "partial",
                 readLimitations=["视觉未核查"] if row["skill_key"] == "paper_reading" else [],
                 retentionClass="source_excerpt",
                 readableUntil=iso(min(cutoffs)) if cutoffs else None,
@@ -925,6 +1102,51 @@ class ArtifactStore(MaterialManifestStore):
                     min(cutoffs),
                 )
                 checkpoint["coverage"] = stats
+                complete = not any(s["sentBlocks"] < s["readableBlocks"] for s in stats.values())
+                if (
+                    complete
+                    and "_read_" in (next_stage or "")
+                    and "requestBytes" in checkpoint["paper"]
+                ):
+                    next_stage = WORKFLOWS[row["skill_key"]][1].stageKey
+                if (
+                    not complete
+                    and next_stage in ("causal_chain_reading", "ppt_outline_synthesis")
+                    and "requestBytes" in checkpoint["paper"]
+                ):
+                    # No input pass remains. Do not charge for an incomplete synthesis.
+                    next_stage = None
+                if next_stage is None and complete:
+                    artifact.state = "ready"
+                    db.execute(
+                        "UPDATE agent_skill_artifacts SET state='ready',body_json=? WHERE artifact_id=?",
+                        (artifact.model_dump_json(), artifact.id),
+                    )
+                    if (
+                        result.kind == "ppt_outline"
+                        and "turn" not in checkpoint
+                        and "requestBytes" in checkpoint["paper"]
+                    ):
+                        note = db.execute(
+                            "SELECT a.artifact_id,a.revision FROM agent_skill_artifacts a "
+                            "JOIN research_stage_record r ON r.artifact_id=a.artifact_id AND r.run_id=a.run_id "
+                            "WHERE a.run_id=? AND a.kind='reading_note' AND a.state='partial' "
+                            "AND r.stage='causal_chain_reading' AND r.part=-2",
+                            (lease.run_id,),
+                        ).fetchone()
+                        if not note or checkpoint["completedStages"][-1] != "causal_chain_reading":
+                            raise fail(409, "invalid_packet_plan")
+                        db.execute(
+                            "UPDATE agent_skill_artifacts SET state='ready',body_json=json_set(body_json,'$.state','ready') WHERE artifact_id=?",
+                            (note[0],),
+                        )
+                        append_event(
+                            db,
+                            lease.run_id,
+                            "artifact.updated",
+                            dict(artifactId=note[0], artifactRevision=note[1], state="ready"),
+                            self.clock(),
+                        )
             if len(result.markdown) >= CAPACITY:
                 checkpoint.setdefault("artifactChars", {})[artifact.id] = len(result.markdown)
             checkpoint["completedStages"].append(spec.stageKey)
@@ -957,9 +1179,10 @@ class ArtifactStore(MaterialManifestStore):
                 self._terminal(db, lease, "partial", checkpoint)
                 return False
             if next_stage is None:
-                if research and any(s["sentBlocks"] < s["readableBlocks"] for s in stats.values()):
+                if research and not complete:
                     checkpoint["errorCode"] = "packet_budget_exhausted"
                     self._terminal(db, lease, "partial", checkpoint)
+                    return False
                 else:
                     self._terminal(db, lease, "completed", checkpoint)
             return True
@@ -1004,9 +1227,11 @@ class ArtifactStore(MaterialManifestStore):
                 self._attempt(db, row, lease, spec, attempt)
                 db.execute(
                     "UPDATE agent_skill_stage_attempts SET state=?,billing_state=CASE "
+                    "WHEN billing_state='settled' THEN 'settled' "
                     "WHEN ? IS NOT NULL THEN CASE WHEN billing_state='none' AND ?=0 THEN 'none' ELSE 'settled' END "
                     "WHEN ? THEN 'unknown_pending' WHEN billing_state='reserved' THEN 'none' ELSE billing_state END,"
-                    "cost_units=COALESCE(?,cost_units),finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
+                    "cost_units=CASE WHEN billing_state='settled' THEN cost_units ELSE COALESCE(?,cost_units) END,"
+                    "finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                     (
                         "timed_out" if state == "partial" else "failed",
                         known_cost_units,
@@ -1023,6 +1248,8 @@ class ArtifactStore(MaterialManifestStore):
                 )
             checkpoint = json.loads(row["checkpoint_json"])
             checkpoint["errorCode"] = error_code
+            if error_code == "draft_not_accepted":
+                checkpoint["nextStage"] = None
             self._terminal(db, lease, state, checkpoint)
             return True
 

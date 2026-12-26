@@ -184,3 +184,60 @@ def test_reserved_turn_and_archived_session_cannot_move(env):
 def test_move_requires_strict_target_and_expected_context(env, body):
     sid = env.kb.create_session(OWNER)
     assert client(env).patch(f"/api/agent/sessions/{sid}/project", json=body).status_code == 400
+
+
+@pytest.mark.parametrize("operation", ["rename", "move", "unchanged", "reuse"])
+def test_new_file_revocation_during_session_write_does_not_wait_for_itself(
+    env, monkeypatch, operation
+):
+    """An unrelated deletion can publish a registry head while this transaction runs."""
+    import sqlite3
+    from contextlib import contextmanager
+
+    from research_workbench.agent_storage.revocation_log import record_revocation
+
+    api = client(env)
+    path = "/api/agent/sessions"
+    draft = {"draftId": str(uuid4())}
+    sid = api.post(path, json=draft).json()["sessionId"]
+    published = []
+    transaction = env.control.transaction
+    connect = sqlite3.connect
+
+    def impatient(*args, **kwargs):
+        return connect(*args, **{**kwargs, "timeout": 0.1})
+
+    @contextmanager
+    def publish():
+        with transaction() as control:
+            if not published:
+                published.append(
+                    record_revocation(
+                        env.kb.data_dir,
+                        kind="local_file",
+                        owner_user_id=OTHER,
+                        target_id=str(uuid4()),
+                    )
+                )
+            yield control
+
+    monkeypatch.setattr(sqlite3, "connect", impatient)
+    monkeypatch.setattr(env.control, "transaction", publish)
+    if operation == "reuse":
+        response = api.post(path, json=draft)
+    elif operation == "rename":
+        response = api.patch(f"{path}/{sid}", json={"title": "Changed"})
+    else:
+        response = api.patch(
+            f"{path}/{sid}/project",
+            json={
+                "studyId": env.studies[OWNER] if operation == "move" else None,
+                "expectedStudyId": None,
+            },
+        )
+    assert published
+    assert response.status_code == 200, response.text
+    assert response.json()["sessionId"] == sid
+    current = api.get(f"{path}/{sid}").json()
+    assert current["title"] == response.json()["title"]
+    assert current["studyId"] == response.json()["studyId"]

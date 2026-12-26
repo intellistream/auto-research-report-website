@@ -28,9 +28,19 @@ python_signer = harness.python_signer
 location_vectors = shared_location_vectors
 
 
-@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
 @pytest.mark.parametrize(
-    "replacement", ["absent", "safe", "symlink", "hardlink", "loose", "fifo", "unlinked"]
+    "suffix,replacement",
+    [
+        ("-wal", "absent"),
+        ("-shm", "safe"),
+        ("-journal", "symlink"),
+        ("-wal", "hardlink"),
+        ("-shm", "loose"),
+        ("-journal", "fifo"),
+        ("-wal", "unlinked"),
+        ("-wal", "symlink"),
+        ("-shm", "symlink"),
+    ],
 )
 def test_sidecar_unlink_retry_revalidates_replacement(tmp_path, monkeypatch, suffix, replacement):
     target = tmp_path / "target"

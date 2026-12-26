@@ -2,7 +2,7 @@
 
 本仓库用于 WMASTER123 的公开内容反馈开发，起点为 KazzeMaru 网站代码。查看[反馈开发计划与进展](docs/contracts/content-feedback/PLAN.md)和[接口与联调说明](docs/contracts/content-feedback/README.md)。
 
-主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
+主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究助手请使用此入口。
 
 [GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。
 
@@ -41,13 +41,13 @@ npm run dev
 
 ### 负载分析
 
-点击全站顶栏「技术专题」右侧的「负载分析」，即可打开同站的 `workloads/index.html`。原站的诊断概览、关系图、类内分析和分布视图源码在 `workloads/`，与研报门户一起执行 `npm run build`，产物位于同一个 `dist/`。本地用 `npm run dev` 即可浏览，两页共用站点端口。
+点击全站顶栏「负载分析」进入 `#/workloads`。左侧目录按探索和实验分组，手机可展开目录。切换主站栏目再返回时保留上次浏览的负载页面和目录筛选。旧的 `workloads/index.html` 链接会跳转到对应的站内地址。
 
-展示数据来自 [负载与 MOD 证据仓](https://github.com/intellistream/llm-workload-mod-evidence/tree/aba5b7de8c2056dd9b42c275cb22cbc3f2d8f095)。`public/workload-data/catalog.json` 记录已导入的批次、版本与结果摘要。需要更新数据时，运行 `python scripts/import-workload-bundles.py <原仓检出目录>`；常规构建直接使用仓内数据。原站源端接入、任务派发和私有日志读取依赖采集端，本页只提供已导入观测的浏览与下载。
+公开数据取自负载研究仓的离线图谱。更新方式与验证范围见 [工作台集成说明](workloads/README.md)。工作台在浏览器中解析报告，网站不转发推理请求。原有四批观测记录保留为历史证据。
 
-### 研究查询
+### 研究助手
 
-公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
+公开站的“研究助手”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
 GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
 多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
 始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
@@ -69,7 +69,7 @@ Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任�
 `VITE_PUBLIC_SELECTION_PREVIEW=true` 可在 `VITE_WORKBENCH_MODE=public` 下独立开启选文界面，无需部署后端。
 支持已接入的日报正文和固定版本专题报告：选取同一段内的文字、展示选文、复制固定版本定位链接、重新打开链接回放选区。
 保留右侧面板、窄屏入口和淡入淡出效果；核验按钮禁用并提示预览状态，不开启登录会话、后台核验或私域保存。
-研究查询的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
+研究助手的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
 
 GitHub Pages：开发 fork `KazzeMaru/auto-research-report-website` 默认开启选文预览，合并到 `main` 后自动构建部署。
 组员直接访问 `https://kazzemaru.github.io/auto-research-report-website/#/reports/latest`，无需下载代码、安装依赖或运行本地服务。
@@ -173,9 +173,16 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-[Website](.github/workflows/pages.yml) 负责 GitHub Pages 公开档案镜像，发布链为 `backend → build → sync → deploy`：
-独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
-在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+[Website](.github/workflows/pages.yml) 并行检查网站和独立后端。PR 只做检查，合并到 `main` 后通过检查才发布 GitHub Pages 公开档案镜像。
+
+- `npm test` 运行脚本测试和前端单元测试。开发时用 `npm run test:unit -- src/pages/comment-reactions.test.tsx` 等命令单独检查相关文件。
+- CI 另外运行 `npm run test:workbench-fullstack`，使用安装了 `server[dev]` 的 Linux Python 环境。手动执行时通过 `RESEARCH_WORKBENCH_PYTHON` 指定解释器，必要时用 `FEEDBACK_CHROMIUM` 指定 Chromium。浏览器检查复用一份密封构建，覆盖公开阅读、登录会话切换、中文输入法、科研任务与原文引用。设置 `WORKBENCH_OUT` 可直接验证已有构建，同级需安装 `renderer/node`。
+- 常规 PR 和主分支推送并行运行三组检查，分别负责单元测试、浏览器验收、前后端联调与打包。发布仍须全部通过。手动导入日报时在同一个工作目录依次完成，确保验收和发布使用同一份数据。
+- 只改 `src/` 下的 TypeScript、TSX 或 CSS 时，跳过独立后端回归分组。仅涉及工作台专属模块和前端测试时，也跳过历史归档重新发布演练。
+- 只改日报、公开反馈快照或同时修改上述前端文件时，后端检查集中在检索、原文、笔记、缓存和同步。各路径都保留后端安装检查。
+- 修改后端测试直接读取的 `WorkbenchResearchMarkdown.tsx`、其他未列入范围的文件、手动触发或无法确认差异时，执行全部后端检查。四组并行运行，随后核对完整收集清单。
+
+常规构建还在仓库外校验私人工作台产物与回执，
 不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
 `deploy` 仍可执行。网站与本仓库引擎的集成测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
 不会成为公开网站或日报发布的依赖。
@@ -296,7 +303,7 @@ ACL Graph 的问题路线、证据判断与研究反馈由 [`topics/aclgraph/sur
 
 ## 已知范围
 
-本版支持统计首页、阅读与归档、下载、显式导入日报和研究查询。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
+本版支持统计首页、阅读与归档、下载、显式导入日报和研究助手。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
 
 ## 组内 MOD 与社区进展对照
 

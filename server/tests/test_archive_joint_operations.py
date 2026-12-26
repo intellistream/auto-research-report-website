@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def old_site(root):
     sql = (FIXTURES / "archive_v2.sql").read_text()
     assert hashlib.sha256(sql.encode()).hexdigest() == info["sqlSha256"]
     database = root / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript(sql)
         conn.execute("CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT)")
         conn.executemany(
@@ -58,7 +59,7 @@ def old_site(root):
     # Reproduce committed pre-local auth schema independently of today's initializer.
     legacy = (FIXTURES / "auth/legacy-auth-v1.sql").read_text()
     tokens = {}
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         for statement in re.findall(r"CREATE TABLE wb_auth_.*?;", legacy, re.DOTALL):
             conn.execute(statement)
         conn.execute("INSERT INTO wb_auth_schema VALUES(1)")
@@ -110,7 +111,7 @@ def migrate(root):
     assert (
         len(inspect(target)["tables"]) == 23
     )  # Includes the additive four-table conversation workspace.
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         assert (
             conn.execute(
                 "SELECT count(*) FROM wb_research_jobs WHERE report_json IS NOT NULL OR html IS NOT NULL OR pdf IS NOT NULL"
@@ -253,7 +254,7 @@ def test_real_backup_purge_and_old_backup_recovery_preserve_latest_facts(tmp_pat
     missing = next((target / "report-artifacts/objects" / online).glob("*/report.html"))
     original_hash = file_sha256(missing)
     missing.unlink()
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         before = table_fingerprints(conn)
         assert conn.execute("SELECT count(*) FROM wb_auth_sessions").fetchone()[0] == len(tokens)
     restored = tmp_path / "recovered"
@@ -272,7 +273,7 @@ def test_real_backup_purge_and_old_backup_recovery_preserve_latest_facts(tmp_pat
         file_sha256(next((restored / "report-artifacts/objects" / online).glob("*/report.html")))
         == original_hash
     )
-    with sqlite3.connect(restored / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(restored / "workbench.sqlite3")) as conn, conn:
         after = table_fingerprints(conn)
         for name in (
             "wb_auth_members",

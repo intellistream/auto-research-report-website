@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
@@ -40,7 +41,7 @@ class Environment:
     keys: object
 
     def member(self, owner, **changes):
-        with sqlite3.connect(self.store.path) as c:
+        with closing(sqlite3.connect(self.store.path)) as c, c:
             for field, value in changes.items():
                 assert field in {"status", "daily_generation_limit", "active_job_limit"}
                 c.execute(f"UPDATE wb_test_members SET {field}=? WHERE user_id=?", (value, owner))
@@ -83,7 +84,7 @@ def env(tmp_path):
     clock = [1795892400.0]
     engine = EngineRig(tmp_path / "engine.sqlite3", lambda: clock[0]).start()
     path = tmp_path / "website.sqlite3"
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         c.execute(
             "CREATE TABLE wb_test_members(user_id TEXT PRIMARY KEY,status TEXT,daily_generation_limit INTEGER,active_job_limit INTEGER)"
         )
@@ -183,7 +184,7 @@ def test_existing_request_keeps_original_deadline_digest_and_charge_after_restar
     original_digest = request_digest(
         query=SECRET, days=30, generation_config=CONFIG, expires_at=original_expires
     )
-    with sqlite3.connect(env.store.path) as conn:
+    with closing(sqlite3.connect(env.store.path)) as conn, conn:
         conn.execute(
             "UPDATE wb_research_deliveries SET expires_at=?,request_digest=? WHERE job_id=?",
             (original_expires, original_digest, job["id"]),
@@ -209,7 +210,7 @@ def test_existing_request_keeps_original_deadline_digest_and_charge_after_restar
 
 def test_same_transaction_saves_owner_job_charge_and_outbox_or_nothing(env):
     study = env.study()
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         c.execute(
             "CREATE TRIGGER fail_delivery BEFORE INSERT ON wb_research_deliveries BEGIN SELECT RAISE(ABORT,'controlled'); END"
         )
@@ -217,7 +218,7 @@ def test_same_transaction_saves_owner_job_charge_and_outbox_or_nothing(env):
         env.job(study)
     assert env.store.usage("A")["accepted"] == 0
     assert env.store.list_jobs("A", study["id"])["total"] == 0
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert (
             c.execute(
                 "SELECT next_number FROM wb_research_studies WHERE id=?", (study["id"],)
@@ -228,7 +229,7 @@ def test_same_transaction_saves_owner_job_charge_and_outbox_or_nothing(env):
     job = env.job(study)
     assert env.store.usage("A")["charged"] == 1
     assert env.engine.count() == 0  # acceptance never performs network I/O
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert (
             c.execute(
                 "SELECT execution_id FROM wb_research_deliveries WHERE job_id=?", (job["id"],)
@@ -324,9 +325,17 @@ def test_multiple_studies_reports_retry_quality_and_formats_preserved(env):
     assert env.store.usage("A")["accepted"] == 4
 
 
-@pytest.mark.parametrize("fmt", ["html", "json", "pdf"])
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
-@pytest.mark.parametrize("download", ["0", "1"])
+@pytest.mark.parametrize(
+    "fmt,method,download",
+    [
+        ("html", "GET", "0"),
+        ("html", "HEAD", "1"),
+        ("json", "GET", "1"),
+        ("json", "HEAD", "0"),
+        ("pdf", "GET", "0"),
+        ("pdf", "HEAD", "1"),
+    ],
+)
 def test_every_direct_format_checks_login_owner_parent_and_admin(env, fmt, method, download):
     study, wrong = env.study(), env.study()
     job = env.job(study)
@@ -365,7 +374,7 @@ def test_atomic_personal_limits_across_studies_and_idempotent_races(env, daily, 
         results = list(pool.map(attempt, enumerate(studies)))
     assert sum(x is not None for x in results) == expected
     assert env.store.usage("A")["charged"] == expected
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert c.execute("SELECT COUNT(*) FROM wb_research_deliveries").fetchone()[0] == expected
 
 
@@ -499,7 +508,7 @@ def test_corrupted_artifact_does_not_publish_or_ack_then_corrected_result_is_onc
     for _ in range(3):
         env.tick()
     assert env.store.usage("A")["charged"] == 1
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert (
             c.execute(
                 "SELECT COUNT(*) FROM wb_research_audit WHERE action='job.complete'"
@@ -512,7 +521,12 @@ def test_delete_expire_and_older_backup_replay_never_revive_late_result(env, tmp
     study = env.study()
     job = env.job(study)
     backup = tmp_path / "queued-backup.sqlite3"
-    with sqlite3.connect(env.store.path) as src, sqlite3.connect(backup) as dst:
+    with (
+        closing(sqlite3.connect(env.store.path)) as src,
+        src,
+        closing(sqlite3.connect(backup)) as dst,
+        dst,
+    ):
         src.backup(dst)
     env.finish(job)
     env.store.delete_job("A", study["id"], job["id"])
@@ -536,7 +550,7 @@ def test_delete_expire_and_older_backup_replay_never_revive_late_result(env, tmp
     for _ in range(3):
         env.tick()
     assert env.store.list_studies("A")["total"] == 0
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert (
             c.execute("SELECT COUNT(*) FROM wb_research_usage WHERE owner_user_id='A'").fetchone()[
                 0
@@ -570,7 +584,7 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
     path = tmp_path / "website.sqlite3"
     journal = tmp_path / "deletions.jsonl"
     journal.write_bytes((FIXTURES / "research_v1.deletions.jsonl").read_bytes())
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         c.executescript(sql)
         c.execute("PRAGMA user_version=37")
 
@@ -621,7 +635,7 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
         "A", manifest["studyA"], "Legacy first", idempotency_key="Legacy-first", ready=False
     )
     assert reused and replay["id"] == manifest["Legacy first"]
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         assert c.execute("PRAGMA user_version").fetchone()[0] == 37
         assert c.execute("SELECT COUNT(*) FROM wb_research_deliveries").fetchone()[0] == 0
         for table, digest in manifest["tableHashes"].items():
@@ -641,7 +655,7 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
     finalize_legacy_catalog(
         path, tmp_path / "report-artifacts", deletion_journal=journal, now=manifest["clock"]
     )
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         assert (
             c.execute(
                 "SELECT count(*) FROM wb_research_jobs WHERE report_json IS NOT NULL OR html IS NOT NULL OR pdf IS NOT NULL"
@@ -649,7 +663,7 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
             == 0
         )
     # A legacy active attempt is never guessed to be an unexecuted remote request.
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         c.execute(
             "UPDATE wb_research_jobs SET status='running' WHERE id=?", (manifest["Legacy first"],)
         )
@@ -665,7 +679,7 @@ def test_admin_views_and_audit_are_safe_and_unauthenticated_default_is_closed(en
     assert SECRET not in str(env.store.admin_queue("M"))
     assert SECRET not in str(env.store.admin_usage("M"))
     error("admin_required", lambda: env.store.admin_queue("A"))
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         for table in (
             "wb_research_audit",
             "wb_research_keys",
@@ -683,7 +697,12 @@ def test_admin_views_and_audit_are_safe_and_unauthenticated_default_is_closed(en
 def test_restore_before_acceptance_preserves_deleted_confirmation_and_charge(env, tmp_path):
     study = env.study()
     backup = tmp_path / "before-acceptance.sqlite3"
-    with sqlite3.connect(env.store.path) as src, sqlite3.connect(backup) as dst:
+    with (
+        closing(sqlite3.connect(env.store.path)) as src,
+        src,
+        closing(sqlite3.connect(backup)) as dst,
+        dst,
+    ):
         src.backup(dst)
     job, _ = env.store.enqueue("A", study["id"], SECRET, idempotency_key="lost-after-backup")
     env.finish(job)
@@ -788,7 +807,7 @@ def test_authenticated_expired_request_rejection_refunds_only_once(env):
     state = env.store.get_job("A", study["id"], job["id"])
     assert state["errorCode"] == "execution_expired"
     assert env.store.usage("A")["active"] == 0
-    with sqlite3.connect(env.store.path) as c:
+    with closing(sqlite3.connect(env.store.path)) as c, c:
         assert c.execute(
             "SELECT charged,refunded FROM wb_research_usage WHERE job_id=?", (job["id"],)
         ).fetchone() == (0, 1)
@@ -921,3 +940,27 @@ def test_repeated_same_engine_revision_does_not_fabricate_new_progress_time(env)
     for _ in range(3):
         env.tick()
     assert env.store.get_job("A", study["id"], job["id"])["updatedAt"] == before
+
+
+def test_study_page_uses_one_wal_snapshot(env, monkeypatch):
+    initial = {env.study()["id"] for _ in range(20)}
+    resolve = env.store._member
+    inserted = False
+
+    def insert_after_identity(db, user):
+        nonlocal inserted
+        member = resolve(db, user)
+        # The first authenticated read pins the WAL snapshot. Commit a
+        # concurrent project before both the visible count and the page.
+        if not inserted:
+            inserted = True
+            env.clock[0] += 1
+            env.study()
+        return member
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.store, "_member", insert_after_identity)
+        page = env.store.list_studies("A")
+    assert inserted and page["total"] == 20
+    assert {item["id"] for item in page["studies"]} == initial
+    assert env.store.list_studies("A")["total"] == 21

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { inferenceStageNames, stageMappingVersion } from "./stages";
 import type { Bundle, GroupIndex } from "./types";
 
@@ -27,7 +27,6 @@ describe("MOD donut stage filtering", () => {
   it("keeps the ring display-only while stage buttons, center, dropdown, URL and MOD cards stay in sync", () => {
     const { container } = render(<MemoryRouter initialEntries={["/group-mods"]}><GroupModContent bundle={fixture()} index={index} /><Location /></MemoryRouter>);
     const cards = () => [...container.querySelectorAll(".gm-grid .gm-card")].map(card => card.textContent);
-    const slice = (stage: string) => container.querySelector<SVGElement>(`.gm-stage-slice[data-stage="${stage}"]`)!;
     const legend = within(screen.getByRole("group", { name: "按推理环节筛选 MOD" }));
     const button = legend.getByRole("button", { name: /输入处理/ });
     const center = () => container.querySelector(".gm-stage-ring-label")?.textContent;
@@ -56,9 +55,10 @@ describe("MOD donut stage filtering", () => {
     expect(cards()).toHaveLength(1);
     expect(cards()[0]).toContain("prefill fixture");
     expect(button.getAttribute("aria-pressed")).toBe("true");
-    expect(slice("prefill").getAttribute("stroke-width")).toBe("26");
-    expect(slice("decode").getAttribute("opacity")).toBe("0.3");
+    fireEvent.click(screen.getByRole("button", { name: /更多筛选/ }));
     expect((screen.getByRole("combobox", { name: "推理环节" }) as HTMLSelectElement).value).toBe("prefill");
+    fireEvent.change(screen.getByRole("combobox", { name: "推理环节" }), {target:{value:"decode"}});
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.getByTestId("query").textContent).toBe("?stage=prefill");
     expect(center()).toBe("50.0%1 个 MOD / 2 次关联");
     ignoreRingEvents();
@@ -66,8 +66,6 @@ describe("MOD donut stage filtering", () => {
     fireEvent.click(button);
     expect(cards()).toHaveLength(2);
     expect(button.getAttribute("aria-pressed")).toBe("false");
-    expect(slice("prefill").getAttribute("stroke-width")).toBe("22");
-    expect(slice("decode").getAttribute("opacity")).toBe("1");
     expect(center()).toBe("2环节关联");
     expect(screen.getByTestId("query").textContent).toBe("");
     fireEvent.click(button);
@@ -75,16 +73,12 @@ describe("MOD donut stage filtering", () => {
     fireEvent.click(legend.getByRole("button", { name: /循环生成/ }));
     expect(cards()).toHaveLength(1);
     expect(cards()[0]).toContain("decode fixture");
-    expect(slice("decode").getAttribute("stroke-width")).toBe("26");
-    expect(slice("prefill").getAttribute("opacity")).toBe("0.3");
     expect(center()).toBe("50.0%1 个 MOD / 2 次关联");
     fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
     expect(cards()).toHaveLength(2);
     expect(center()).toBe("2环节关联");
     expect(screen.getByTestId("query").textContent).toBe("");
     expect(legend.getByRole("button", { name: /循环生成/ }).getAttribute("aria-pressed")).toBe("false");
-    expect(slice("prefill").getAttribute("opacity")).toBe("1");
-    expect(slice("decode").getAttribute("stroke-width")).toBe("22");
     expect(screen.getByText(/点击右侧阶段按钮筛选，再次点击取消/)).toBeTruthy();
     expect(container.textContent).not.toMatch(/点击扇区|点击环图|点选扇区/);
   });

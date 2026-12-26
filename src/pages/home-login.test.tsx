@@ -27,7 +27,7 @@ it("keeps an unsent home question across sign-in and GitHub navigation", async (
   </Routes></MemoryRouter>);
   const question = "KV Cache 审核问题";
   fireEvent.change(screen.getByLabelText("研究问题"), { target: { value: question } });
-  fireEvent.click(screen.getByLabelText("进入研究查询"));
+  fireEvent.click(screen.getByLabelText("带到研究助手"));
   expect(await screen.findByText(question)).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "登录后继续" }));
   const github = await screen.findByText("使用 GitHub 账号登录");

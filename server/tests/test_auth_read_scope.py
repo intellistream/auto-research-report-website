@@ -106,6 +106,29 @@ def contract(tmp_path):
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_shared_browser_private_reads_are_bound_to_the_confirmed_login(contract, method):
+    admin = contract["admin"]
+    alice = contract["alice"].get("/api/session").json()
+    current = admin.get("/api/session").json()
+    assert alice["read_binding"] != current["read_binding"]
+    header = "X-Workspace-Binding"
+    assert (
+        admin.request(
+            method, contract["probe"], headers={header: current["read_binding"]}
+        ).status_code
+        == 200
+    )
+    for values in [[alice["read_binding"]], [current["csrf_token"]], [current["read_binding"]] * 2]:
+        response = admin.request(
+            method, contract["probe"], headers=[(header, value) for value in values]
+        )
+        assert response.status_code == 401
+        assert contract["admin_identity"]["user_id"] not in response.text
+    # A stale tab cannot revoke the other tab's new session.
+    assert admin.get("/api/session").json()["read_binding"] == current["read_binding"]
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("actor", ["alice", "bob", "anonymous"])
 def test_explicit_management_dependency_rejects_members_and_anonymous(contract, method, actor):
     client = contract[actor] if actor != "anonymous" else contract["device"]()

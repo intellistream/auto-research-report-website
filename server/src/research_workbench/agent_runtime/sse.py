@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import threading
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, time
@@ -23,6 +24,11 @@ from fastapi import HTTPException
 from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
+from ..agent_storage.queries import registered_sources
+from ..agent_storage.writer_metrics import writer_transaction
+from ..blocking import drain_future, drain_thread
+from .context_work import WorkerStores, stream_work
+from .source_graph import source_snapshot
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -43,7 +49,7 @@ SAFE_ERROR_MESSAGES = {
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
     "answer_timeout": "The answer generation timed out.",
-    "answer_stream_interrupted": "The answer stream was interrupted.",
+    "answer_stream_interrupted": "本轮连接或执行已中断，请重新提问；已发送请求的费用若未核清，将继续保留待核对，不会自动重发。",
     "answer_invalid_response": "The answer service returned an invalid response.",
     "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
@@ -118,9 +124,7 @@ MAX_PAYLOAD_BYTES = 60_000
 MAX_FRAME_BYTES = 65_536
 REPLAY_SECONDS = 600.0
 REPLAY_EVENTS = 1000
-DEFAULT_SETTINGS = dict(
-    use_reports=True, use_notes=True, use_global_memory=True, use_public_daily=True
-)
+
 
 LIFECYCLE_LOG = logging.getLogger(__name__ + ".lifecycle")
 LIFECYCLE_EVENTS = frozenset(
@@ -452,12 +456,9 @@ class EventJournal:
         # Storage consumers (including memory confirmation/listing) use FK source
         # provenance. The entire verified closure is attached to each derivative;
         # these rows represent identities, not ungraded copies of retained excerpts.
-        for key in refs:
-            if (
-                not key.startswith("history:")
-                or db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
-            ):
-                continue
+        missing = {key for key in refs if key.startswith("history:")}
+        missing -= registered_sources(db, missing)
+        for key in missing:
             self.history_message(db, key)
             # Identity revocation must not add a study restriction to global
             # memories. Their evidence parents retain the existing source scopes.
@@ -470,93 +471,17 @@ class EventJournal:
             )
 
     def source_closure(self, db, source_ids, *, excerpt=False):
-        """Include identity-only provenance even before it has a kb_sources row."""
-        pending, found = list(source_ids), set()
-        while pending:
-            key = pending.pop()
-            if not isinstance(key, str) or not key:
-                raise fail("stream_resume_unavailable")
-            if key in found:
-                continue
-            found.add(key)
-            source = db.execute(
-                "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (key,)
-            ).fetchone()
-            if source is not None and source[0] in {"memory", "note"}:
-                pending.append(f"{source[0]}:{source[1]}")
-            pending.extend(
-                r[0]
-                for r in db.execute(
-                    "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
-                    (key,),
-                )
-            )
-            kind, _, identity = key.partition(":")
-            if kind == "history":
-                message = self.history_message(db, key)
-                parents = set(json.loads(message["source_refs_json"]))
-                if excerpt:
-                    parents.difference_update(
-                        self.metadata(db, message["turn_id"])
-                        .get("retainedMessages", {})
-                        .get(message["message_id"], [])
-                    )
-                pending.extend(parents)
-            elif source is not None and source["source_type"] == "session":
-                version = db.execute(
-                    "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
-                ).fetchone()[0]
-                if version.startswith("history-"):
-                    manifest = db.execute(
-                        "SELECT output_json FROM agent_tool_calls WHERE call_id=?",
-                        (f"{source['source_id']}:history-index",),
-                    ).fetchone()
-                    if manifest is None:
-                        raise fail("stream_resume_unavailable")
-                    manifest = json.loads(manifest[0])
-                    if (
-                        not isinstance(manifest, dict)
-                        or manifest.get("version") != version
-                        or not isinstance(manifest.get("sources"), list)
-                    ):
-                        raise fail("stream_resume_unavailable")
-                    pending.extend(manifest["sources"])
-            elif kind == "memory":
-                row = db.execute(
-                    "SELECT * FROM agent_memories WHERE memory_id=?", (identity,)
-                ).fetchone()
-                if row is None or row["state"] != "committed" or row["deleted_at"] is not None:
-                    raise fail("stream_resume_unavailable")
-                refs = json.loads(row["source_refs_json"])
-                if type(refs) is not list:
-                    raise fail("stream_resume_unavailable")
-                pending.extend(refs)
-            elif kind == "note":
-                row = db.execute(
-                    "SELECT * FROM highlight_notes WHERE note_id=?", (identity,)
-                ).fetchone()
-                if row is None or row["deleted_at"] is not None:
-                    raise fail("stream_resume_unavailable")
-                pending.append(row["source_id"])
-                if row["report_id"]:
-                    parent = db.execute(
-                        "SELECT source_key FROM kb_sources WHERE source_type='report' AND source_id=?",
-                        (row["report_id"],),
-                    ).fetchone()
-                    if parent is None:
-                        raise fail("stream_resume_unavailable")
-                    pending.append(parent[0])
-            if kind in {"memory", "note"}:
-                pending.extend(
-                    r[0]
-                    for r in db.execute(
-                        "SELECT source_id FROM agent_source_refs WHERE target_type=? AND target_id=?",
-                        (kind, identity),
-                    )
-                )
-        return found
+        try:
+            with source_snapshot(db, self) as graph:
+                return graph.closure(source_ids, excerpt=excerpt)
+        except (ValueError, TypeError, KeyError):
+            raise fail("stream_resume_unavailable") from None
 
-    def verify_sources(
+    def verify_sources(self, owner, source_ids, **options):
+        checked = self.checked_sources(owner, source_ids, **options)
+        return checked.refs, checked.archived
+
+    def checked_sources(
         self,
         owner,
         source_ids,
@@ -566,166 +491,58 @@ class EventJournal:
         session_id=None,
         db=None,
         control=None,
+        graph=None,
     ):
         source_ids = tuple(source_ids)
-        if db is None:
-            with self.kb_store.connection(owner) as connection:
-                return self.verify_sources(
+        try:
+            with ExitStack() as stack:
+                if db is None:
+                    db = stack.enter_context(self.kb_store.connection(owner))
+                if control is None and self.control_store is not None:
+                    control = stack.enter_context(self.control_store.connection())
+                if graph is not None and graph.db is not db:
+                    raise ValueError("history snapshot mismatch")
+                if graph is None:
+                    graph = stack.enter_context(source_snapshot(db, self))
+                if graph.journal is not self:
+                    raise ValueError("history owner mismatch")
+                return graph.check(
                     owner,
                     source_ids,
                     excerpt=excerpt,
                     retained_source_ids=retained_source_ids,
                     session_id=session_id,
-                    db=connection,
                     control=control,
                 )
-        try:
-            if control is None and self.control_store is not None:
-                # One fresh replay gate per synchronous validation, not per reference.
-                # Keep SQL checks live on this connection; never cache ACL decisions.
-                with self.control_store.connection() as connection:
-                    return self.verify_sources(
-                        owner,
-                        source_ids,
-                        excerpt=excerpt,
-                        retained_source_ids=retained_source_ids,
-                        session_id=session_id,
-                        db=db,
-                        control=connection,
-                    )
-            refs = self.source_closure(db, source_ids)
-            excerpts = (
-                self.source_closure(db, set(source_ids) - set(retained_source_ids), excerpt=True)
-                if excerpt
-                else set()
-            )
-            session = None
-            settings = DEFAULT_SETTINGS.copy()
-            if session_id is not None:
-                session = self.kb_store._session(db, session_id, writable=False)
-                if control is not None and session["study_id"]:
-                    saved = control.execute(
-                        "SELECT * FROM wb_project_settings WHERE owner_user_id=? AND study_id=?",
-                        (owner, session["study_id"]),
-                    ).fetchone()
-                    if saved:
-                        settings.update({k: bool(saved[k]) for k in settings})
-            archived_any = False
-            for key in refs:
-                source = self.kb_store._live_source(db, key)
-                kind, _, identity = key.partition(":")
-                if kind not in {"memory", "note", "history"}:
-                    if source is None:
-                        raise ValueError("missing source")
-                    kind, identity = source["source_type"], source["source_id"]
-                if kind == "feedback" or key.startswith("feedback-query:"):
-                    if (
-                        kind != "feedback"
-                        or source is None
-                        or self.feedback_source_validator is None
-                        or not self.feedback_source_validator(owner, source)
-                    ):
-                        raise ValueError("unavailable feedback")
-                if key.startswith("sealed-public:"):
-                    if (
-                        kind != "public_daily"
-                        or self.public_source_validator is None
-                        or not self.public_source_validator(source)
-                    ):
-                        raise ValueError("unavailable sealed publication")
-                if db.execute(
-                    "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type=? AND source_id=?))",
-                    (key, kind, identity),
-                ).fetchone():
-                    raise ValueError("revoked identity")
-                if kind in {"memory", "note"}:
-                    # A noncanonical source key still has to prove the live identity.
-                    self.source_closure(db, (f"{kind}:{identity}",))
-                if session is not None:
-                    switch = {
-                        "report": "use_reports",
-                        "note": "use_notes",
-                        "notes": "use_notes",
-                        "public_daily": "use_public_daily",
-                    }.get(kind)
-                    if switch and not settings[switch]:
-                        raise ValueError("disabled source")
-                    if kind == "memory" and not settings["use_global_memory"]:
-                        raise ValueError("disabled memory")
-                    if kind == "memory":
-                        from ..agent_storage.memory_records import meta_readable
-
-                        if not meta_readable(db, identity, session["study_id"]):
-                            raise ValueError("unavailable memory scope")
-                    if (
-                        source is not None
-                        and kind != "memory"
-                        and source["study_id"] not in {None, session["study_id"]}
-                    ):
-                        raise ValueError("foreign study")
-                if kind == "local_file":
-                    from ..local_files.policy import allowed
-
-                    if session_id is None or not allowed(
-                        db, identity, session_id, control=control, owner=owner
-                    ):
-                        raise ValueError("local file outside current scope")
-                archived = False
-                if source is not None:
-                    cutoff = source["readable_until"]
-                    archived = source["state"] == "summary_only" or (
-                        (kind == "report" or cutoff is not None)
-                        and (
-                            type(cutoff) not in (int, float)
-                            or not math.isfinite(cutoff)
-                            or cutoff <= max(0, self.clock())
-                        )
-                    )
-                if kind == "report" and control is not None:
-                    if control.execute(
-                        "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
-                        (identity, source["study_id"]),
-                    ).fetchone():
-                        raise ValueError("revoked report")
-                    report = control.execute(
-                        "SELECT * FROM wb_research_reports WHERE report_id=?", (identity,)
-                    ).fetchone()
-                    if report is not None:
-                        if (
-                            report["owner_user_id"] != owner
-                            or report["delete_requested_at"] is not None
-                            or report["content_state"] != "ready"
-                        ):
-                            raise ValueError("deleted report")
-                        cutoff = report["user_readable_until"]
-                        archived |= (
-                            report["archive_state"] != "online"
-                            or type(cutoff) not in (int, float)
-                            or not math.isfinite(cutoff)
-                            or cutoff <= max(0, self.clock())
-                        )
-                if archived and key in excerpts:
-                    raise ValueError("expired excerpt")
-                archived_any |= archived
-            return refs, archived_any
         except (ValueError, TypeError, KeyError):
             raise fail("stream_resume_unavailable") from None
 
     def persist_refs(
-        self, owner, db, source_ids, target_type, target_id, *, session_id, retained_source_ids=()
+        self,
+        owner,
+        db,
+        source_ids,
+        target_type,
+        target_id,
+        *,
+        session_id,
+        retained_source_ids=(),
+        control=None,
     ):
         refs, archived = self.verify_sources(
-            owner, source_ids, db=db, session_id=session_id, retained_source_ids=retained_source_ids
+            owner,
+            source_ids,
+            db=db,
+            session_id=session_id,
+            retained_source_ids=retained_source_ids,
+            control=control,
         )
-        real = {
-            key
-            for key in refs
-            if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
-        }
+        real = registered_sources(db, refs)
         # Only real keys enter the FK table. Identity refs remain in source_refs_json.
         # _refs(excerpt=False) still checks active deletion for retained summaries.
-        self.kb_store._refs(db, real, target_type, target_id, self.clock(), excerpt=False)
-        self.kb_store._refs(db, real, "session", session_id, self.clock(), excerpt=False)
+        self.kb_store._refs(
+            db, real, target_type, target_id, self.clock(), excerpt=False, session_id=session_id
+        )
         return refs, archived
 
     def event_provenance(self, db, turn_id, event):
@@ -763,99 +580,168 @@ class EventJournal:
     ):
         validate_event(event_type, payload)
         with self.kb_store.transaction(owner) as db:
-            row = db.execute(
-                "SELECT t.state,t.session_id FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND ((k.source_type='session' AND k.source_id=s.session_id) OR (k.source_type='turn' AND k.source_id=t.turn_id)))",
-                (turn_id,),
-            ).fetchone()
-            if row is None:
-                raise fail("not_found")
-            meta = self.metadata(db, turn_id)
-            if row[0] in TERMINAL_STATES and not (
-                event_type == "turn.completed"
-                and meta.get("completionPending") is True
-                and row[0] == payload["status"]
-                or _memory_completion
-                and row[0] == "completed"
-                and event_type == "memory.updated"
-                and meta.get("answerPersisted") is True
-            ):
-                raise fail("idempotency_conflict")
-            if db.execute(
-                "SELECT 1 FROM agent_turn_events WHERE turn_id=? AND event_type='turn.completed'",
-                (turn_id,),
-            ).fetchone():
-                raise fail("idempotency_conflict")
-            max_seq = db.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=?", (turn_id,)
-            ).fetchone()[0]
-            high = max(meta.get("lastSeq", max_seq), max_seq)
-            if high != max_seq and event_type not in {"error", "turn.completed"}:
-                raise fail("stream_resume_unavailable")
-            now, seq = self.clock(), high + 1
-            encode_sse_frame(turn_id, seq, event_type, payload, at=now)
-            self.kb_store._session(db, row["session_id"])
-            source_ids, _ = self.persist_refs(
-                owner,
+            return self._append_event(
                 db,
-                source_ids,
-                "event",
-                f"{turn_id}:{seq}",
-                session_id=row["session_id"],
-                retained_source_ids=retained_source_ids,
-            )
-            db.execute(
-                "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
-                (
-                    turn_id,
-                    seq,
-                    event_type,
-                    json_line(payload),
-                    json_line(sorted(set(source_ids))),
-                    now,
-                ),
-            )
-            if event_type == "turn.completed":
-                db.execute(
-                    "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
-                    (payload["status"], now, turn_id),
-                )
-            db.execute(
-                "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
-                (now, row["session_id"]),
-            )
-            self.kb_store._bump(db)
-            actual = seq
-            expired = db.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=? AND created_at<?",
-                (turn_id, now - REPLAY_SECONDS),
-            ).fetchone()[0]
-            floor = max(meta.get("firstSeq", 1), seq - REPLAY_EVENTS + 1, expired + 1)
-            self.update_metadata(
                 owner,
                 turn_id,
-                lastSeq=actual,
-                firstSeq=floor,
-                retainedEvents={
-                    k: v
-                    for k, v in (
-                        meta.get("retainedEvents", {})
-                        | (
-                            {str(seq): sorted(set(retained_source_ids))}
-                            if retained_source_ids
-                            else {}
-                        )
-                    ).items()
-                    if int(k) >= floor
-                },
-                **({"completionPending": False} if event_type == "turn.completed" else {}),
+                event_type,
+                payload,
+                source_ids=source_ids,
+                retained_source_ids=retained_source_ids,
+                _memory_completion=_memory_completion,
             )
+
+    @contextmanager
+    def writer_transaction(self, owner, *, durable=False):
+        """A durable ACK requires an outer COMMIT on a file-backed, FULL-sync DB.
+
+        Ordinary append keeps its original transaction behavior. Reliable writers
+        must call this off-loop; no savepoint release may masquerade as an ACK.
+        All writes still pass through the store's PR #371 fenced connection.
+        """
+        with self.kb_store.connection(owner) as db:
+            previous = None
+            if durable:
+                if db.in_transaction or not db.execute("PRAGMA database_list").fetchone()[2]:
+                    raise fail("state_conflict")
+                previous = db.execute("PRAGMA synchronous").fetchone()[0]
+                if previous < 2:
+                    db.execute("PRAGMA synchronous=FULL")
+                if db.execute("PRAGMA synchronous").fetchone()[0] < 2:
+                    raise fail("state_conflict")
+            try:
+                with self.kb_store.transaction(owner) as transaction:
+                    yield transaction
+            finally:
+                if previous is not None and previous < 2:
+                    db.execute(f"PRAGMA synchronous={previous}")
+
+    def append_many(self, owner, turn_id, events):
+        """Atomically append a bounded batch, retaining every per-event check.
+
+        Items have event_type/payload and optional seq/source_ids/retained_source_ids.
+        Explicit seq is a compare-and-append guard, never an INSERT OR REPLACE.
+        This method returns after its transaction; an outer caller owns its ACK.
+        """
+        events = tuple(events)
+        if not events or len(events) > REPLAY_EVENTS:
+            raise fail("invalid_request")
+        with self.kb_store.transaction(owner) as db:
+            return tuple(self._append_event(db, owner, turn_id, **event) for event in events)
+
+    def _append_event(
+        self,
+        db,
+        owner,
+        turn_id,
+        event_type,
+        payload,
+        *,
+        seq=None,
+        source_ids=(),
+        retained_source_ids=(),
+        _memory_completion=False,
+    ):
+        validate_event(event_type, payload)
+        expected_seq = seq
+        row = db.execute(
+            "SELECT t.state,t.session_id FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND ((k.source_type='session' AND k.source_id=s.session_id) OR (k.source_type='turn' AND k.source_id=t.turn_id)))",
+            (turn_id,),
+        ).fetchone()
+        if row is None:
+            raise fail("not_found")
+        meta = self.metadata(db, turn_id)
+        if row[0] in TERMINAL_STATES and not (
+            event_type == "turn.completed"
+            and meta.get("completionPending") is True
+            and row[0] == payload["status"]
+            or _memory_completion
+            and row[0] == "completed"
+            and event_type == "memory.updated"
+            and meta.get("answerPersisted") is True
+        ):
+            raise fail("idempotency_conflict")
+        if (
+            meta.get("terminalSeq") is not None
+            or db.execute(
+                "SELECT 1 FROM agent_turn_events WHERE turn_id=? AND event_type='turn.completed'",
+                (turn_id,),
+            ).fetchone()
+        ):
+            raise fail("idempotency_conflict")
+        max_seq = db.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=?", (turn_id,)
+        ).fetchone()[0]
+        high = max(meta.get("lastSeq", max_seq), max_seq)
+        if high != max_seq and event_type not in {"error", "turn.completed"}:
+            raise fail("stream_resume_unavailable")
+        now, seq = self.clock(), high + 1
+        if expected_seq is not None and (type(expected_seq) is not int or expected_seq != seq):
+            raise fail("idempotency_conflict")
+        encode_sse_frame(turn_id, seq, event_type, payload, at=now)
+        self.kb_store._session(db, row["session_id"])
+        source_ids, _ = self.persist_refs(
+            owner,
+            db,
+            source_ids,
+            "event",
+            f"{turn_id}:{seq}",
+            session_id=row["session_id"],
+            retained_source_ids=retained_source_ids,
+        )
+        db.execute(
+            "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
+            (
+                turn_id,
+                seq,
+                event_type,
+                json_line(payload),
+                json_line(sorted(set(source_ids))),
+                now,
+            ),
+        )
+        if event_type == "turn.completed":
             db.execute(
-                # Citation cards are durable history, not just the short SSE replay
-                # window. Existing source erasure and archive handlers still scrub them.
-                "DELETE FROM agent_turn_events WHERE turn_id=? AND event_type!='citation.attached' AND (created_at<? OR seq<=?)",
-                (turn_id, now - REPLAY_SECONDS, seq - REPLAY_EVENTS),
+                "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
+                (payload["status"], now, turn_id),
             )
-            return actual
+        db.execute(
+            "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
+            (now, row["session_id"]),
+        )
+        self.kb_store._bump(db)
+        actual = seq
+        expired = db.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=? AND created_at<?",
+            (turn_id, now - REPLAY_SECONDS),
+        ).fetchone()[0]
+        floor = max(meta.get("firstSeq", 1), seq - REPLAY_EVENTS + 1, expired + 1)
+        self.update_metadata(
+            owner,
+            turn_id,
+            lastSeq=actual,
+            firstSeq=floor,
+            retainedEvents={
+                k: v
+                for k, v in (
+                    meta.get("retainedEvents", {})
+                    | ({str(seq): sorted(set(retained_source_ids))} if retained_source_ids else {})
+                ).items()
+                if int(k) >= floor
+            },
+            **(
+                {"completionPending": False, "terminalSeq": seq}
+                if event_type == "turn.completed"
+                else {}
+            ),
+        )
+        db.execute(
+            # Citation cards are durable history, not just the short SSE replay
+            # window. Existing source erasure and archive handlers still scrub them.
+            "DELETE FROM agent_turn_events WHERE turn_id=? AND event_type!='citation.attached' AND (created_at<? OR seq<=?)",
+            (turn_id, now - REPLAY_SECONDS, seq - REPLAY_EVENTS),
+        )
+        return actual
 
     def page(self, owner, turn_id, after):
         with self.kb_store.connection(owner) as db:
@@ -867,7 +753,15 @@ class EventJournal:
                 ).fetchall()
             ]
 
-    def validate_replay(self, owner, turn_id, last_event_id=None, *, verify_window=True):
+    def validate_replay(
+        self, owner, turn_id, last_event_id=None, *, verify_window=True, after_seq=None
+    ):
+        # The wire Last-Event-ID grammar stays unchanged (in particular :0 is
+        # invalid). Internal adapters may explicitly request after_seq=0.
+        if after_seq is not None and (
+            type(after_seq) is not int or after_seq < 0 or last_event_id is not None
+        ):
+            raise fail("stream_resume_unavailable")
         cutoff = self.clock() - REPLAY_SECONDS
         with self.kb_store.connection(owner) as db:
             maximum = db.execute(
@@ -876,20 +770,21 @@ class EventJournal:
             meta = self.metadata(db, turn_id)
             if maximum != meta.get("lastSeq", maximum):
                 raise fail("stream_resume_unavailable")
-            if last_event_id is not None:
-                if not isinstance(last_event_id, str) or not re.fullmatch(
-                    re.escape(turn_id) + r":[1-9][0-9]{0,18}", last_event_id
+            if last_event_id is not None or after_seq is not None:
+                if after_seq is None and (
+                    not isinstance(last_event_id, str)
+                    or not re.fullmatch(re.escape(turn_id) + r":[1-9][0-9]{0,18}", last_event_id)
                 ):
                     raise fail("stream_resume_unavailable")
-                after = int(last_event_id.rsplit(":", 1)[1])
+                after = after_seq if after_seq is not None else int(last_event_id.rsplit(":", 1)[1])
                 if after > maximum or maximum - after > REPLAY_EVENTS:
                     raise fail("stream_resume_unavailable")
                 cursor = db.execute(
                     "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?", (turn_id, after)
                 ).fetchone()
-                if cursor is None or cursor["created_at"] < cutoff:
+                if after and (cursor is None or cursor["created_at"] < cutoff):
                     raise fail("stream_resume_unavailable")
-                if verify_window:
+                if after and verify_window:
                     self.frame(owner, turn_id, dict(cursor))
             else:
                 first = db.execute(
@@ -938,28 +833,15 @@ class EventJournal:
             ):
                 raise fail("stream_resume_unavailable")
             try:
-                if (
-                    not json.loads(current["payload_json"])
-                    or type(json.loads(current["source_refs_json"])) is not list
-                ):
+                payload = json.loads(current["payload_json"])
+                if not payload or type(json.loads(current["source_refs_json"])) is not list:
                     raise ValueError("scrubbed event")
                 self.event_provenance(db, turn_id, current)
-                encode_sse_frame(
-                    turn_id,
-                    event["seq"],
-                    event["event_type"],
-                    json.loads(event["payload_json"]),
-                    at=event["created_at"],
+                return encode_sse_frame(
+                    turn_id, event["seq"], event["event_type"], payload, at=event["created_at"]
                 )
             except (AgentRuntimeError, ValueError, TypeError, KeyError, OverflowError):
                 raise fail("stream_resume_unavailable") from None
-            return encode_sse_frame(
-                turn_id,
-                event["seq"],
-                event["event_type"],
-                json.loads(event["payload_json"]),
-                at=event["created_at"],
-            )
 
 
 @dataclass
@@ -995,6 +877,34 @@ class TurnRuntimeState:
     public_sources: dict[str, dict] = field(default_factory=dict)
     execution_began: float | None = None
     first_token_observed: bool = False
+    prepared: bool = True
+    settling: bool = False
+    stream_jobs: int = 0
+    stream_idle: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def before_optional_io(self):
+        """Join this turn's in-flight journal checks before nonblocking SQL.
+
+        Only the event loop touches this counter. Never hold a DB handle while
+        waiting, block a lease check, or wait past the optional deadline.
+        """
+        if self.stream_jobs:
+            async with asyncio.timeout_at(self.memory_deadline):
+                while self.stream_jobs:
+                    await self.stream_idle.wait()
+
+    def interrupt_execution(self):
+        # The producer may already be waiting for this same state lock to
+        # settle a revocation. Do not inject a second cancellation into cleanup.
+        task = self.task
+        if (
+            task is not None
+            and task is not asyncio.current_task()
+            and not task.done()
+            and not task.cancelling()
+            and not self.settling
+        ):
+            task.cancel()
 
 
 class StreamHandle(NamedTuple):
@@ -1029,53 +939,71 @@ class CancellableSSEResponse(Response):
         service = coordinator.service
         abort, disconnected = asyncio.Event(), asyncio.Event()
         pending_frame = None
+        last_checked = monotonic()
         response_started = False
 
         def checked(worker, snapshot, frame):
-            worker.authorize_state(snapshot, auth_session_hash=handle.auth_session_hash, write=True)
             if snapshot.revoked_event.is_set() or not worker.streams._lease_current(
-                snapshot, handle.connection_id, handle.fence, renew=True
+                snapshot,
+                handle.connection_id,
+                handle.fence,
+                renew=True,
+                auth_session_hash=handle.auth_session_hash,
             ):
-                return False
-            if frame and frame.startswith(b"id: "):
-                seq = int(frame.split(b"\n", 1)[0].rsplit(b":", 1)[1])
-                with worker.kb_store.connection(snapshot.owner_user_id) as db:
-                    row = db.execute(
-                        "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?",
-                        (snapshot.turn_id, seq),
-                    ).fetchone()
-                if (
-                    row is None
-                    or worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, dict(row))
-                    != frame
-                ):
-                    return False
-            return True
+                return False, None, None
+            if not frame or not frame.startswith(b"id: "):
+                return True, None, None
+            validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+            revision = validation.snapshot()
+            seq = int(frame.split(b"\n", 1)[0].rsplit(b":", 1)[1])
+            with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                row = db.execute(
+                    "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?",
+                    (snapshot.turn_id, seq),
+                ).fetchone()
+                allowed = (
+                    row is not None
+                    and worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, dict(row))
+                    == frame
+                )
+            return allowed, validation, revision
 
         async def authorized():
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
-                result = await context_work(
-                    service, state, checked, pending_frame, content=False, cancellable=False
+            nonlocal last_checked
+            while not state.revoked_event.is_set() and not handle.superseded.is_set():
+                began = monotonic()
+                result, validation, revision = await stream_work(
+                    service, state, checked, pending_frame
                 )
-            else:
-                result = checked(service, state, pending_frame)
-            return result and not state.revoked_event.is_set() and not handle.superseded.is_set()
+                if not result:
+                    return False
+                if validation is None or validation.unchanged(revision):
+                    last_checked = max(last_checked, began)
+                    return not state.revoked_event.is_set() and not handle.superseded.is_set()
+            return False
 
         async def watch_authority():
             while not abort.is_set():
+                # Each foreground send already checks the current row and lease.
+                # Poll independently when a producer or transport stalls.
+                await asyncio.sleep(coordinator.tick)
+                if monotonic() - last_checked < coordinator.tick:
+                    continue
                 try:
                     if not await authorized():
                         abort.set()
                         return
                 except AgentRuntimeError as exc:
                     abort.set()
+                    state.revoked_event.set()
+                    state.connected.set()
                     if exc.code in {"unauthenticated", "authz_stale", "forbidden"}:
-                        state.revoked_event.set()
                         await service.cancel_turn(state.turn_id)
                     return
-                await asyncio.sleep(coordinator.tick)
+                except Exception:
+                    # A failed validation must also stop an already blocked send.
+                    abort.set()
+                    return
 
         async def watch_disconnect():
             while True:
@@ -1208,6 +1136,8 @@ class CancellableSSEResponse(Response):
                 pending_frame = None
         except AgentRuntimeError:
             abort.set()
+            state.revoked_event.set()
+            state.connected.set()
         finally:
             for task in [*watchers, aborted, producer]:
                 if task is not None and not task.done():
@@ -1226,12 +1156,23 @@ class CancellableSSEResponse(Response):
                 upstream = state.task
                 if not upstream.cancelling():
                     upstream.cancel()
-            await asyncio.gather(
-                *(task for task in [*watchers, aborted, producer, upstream] if task is not None),
-                return_exceptions=True,
-            )
-            await handle.aclose()
-            await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            async def close():
+                await asyncio.gather(
+                    *(
+                        task
+                        for task in [*watchers, aborted, producer, upstream]
+                        if task is not None
+                    ),
+                    return_exceptions=True,
+                )
+                try:
+                    await handle.aclose()
+                finally:
+                    # A cancelled start or prefetch may never enter the iterator.
+                    await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            await drain_future(asyncio.create_task(close()))
             if response_started and not disconnected.is_set():
                 # Empty termination is safe even after revocation; it must never stall cleanup.
                 try:
@@ -1251,17 +1192,24 @@ class StreamCoordinator:
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError("positive finite timing required")
         self.service = service
+        self.readers = WorkerStores()
         self.heartbeat_seconds = heartbeat_seconds
         self.disconnect_grace_seconds = disconnect_grace_seconds
         self.tick = min(0.05, heartbeat_seconds)
         self.lease_seconds = max(2, math.ceil(heartbeat_seconds * 3))
 
-    def refresh_execution_connection(self, state):
+    def read_execution_lease(self, state):
         with self.service.control_store.connection() as db:
-            lease = db.execute(
-                "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
-            ).fetchone()
-        return self._apply_execution_connection(state, lease)
+            return self.execution_lease(db, state)
+
+    @staticmethod
+    def execution_lease(db, state):
+        return db.execute(
+            "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
+        ).fetchone()
+
+    def refresh_execution_connection(self, state):
+        return self._apply_execution_connection(state, self.read_execution_lease(state))
 
     def _apply_execution_connection(self, state, lease):
         if lease is not None and lease["lease_until"] > self.service.clock():
@@ -1285,51 +1233,44 @@ class StreamCoordinator:
         return state
 
     async def _reconcile_locked(self, state):
-        if getattr(state, "local_context_turn", False):
-            from .context_work import context_work
-
-            def reconcile(worker, snapshot):
-                result = worker.streams._reconcile_storage(snapshot)
-                values = {
-                    name: getattr(snapshot, name)
-                    for name in (
-                        "terminal",
-                        "cancelled",
-                        "allow_new_side_effects",
-                        "disconnect_deadline",
-                        "disconnect_monotonic_deadline",
-                    )
-                }
-                return (
-                    result,
-                    values,
-                    snapshot.connected.is_set(),
-                    snapshot.superseded_event.is_set(),
+        def reconcile(worker, snapshot):
+            result = worker.streams._reconcile_storage(snapshot)
+            values = {
+                name: getattr(snapshot, name)
+                for name in (
+                    "terminal",
+                    "cancelled",
+                    "allow_new_side_effects",
+                    "disconnect_deadline",
+                    "disconnect_monotonic_deadline",
                 )
-
-            (cancel, grace_expired), values, connected, superseded = await context_work(
-                self.service, state, reconcile, content=False, cancellable=False
+            }
+            return (
+                result,
+                values,
+                snapshot.connected.is_set(),
+                snapshot.superseded_event.is_set(),
             )
-            state.terminal |= values.pop("terminal")
-            state.cancelled |= values.pop("cancelled")
-            for name, value in values.items():
-                setattr(state, name, value)
-            (state.connected.set if connected else state.connected.clear)()
-            if superseded:
-                state.superseded_event.set()
-        else:
-            cancel, grace_expired = self._reconcile_storage(state)
+
+        (cancel, grace_expired), values, connected, superseded = await stream_work(
+            self.service, state, reconcile
+        )
+        state.terminal |= values.pop("terminal")
+        state.cancelled |= values.pop("cancelled")
+        for name, value in values.items():
+            setattr(state, name, value)
+        (state.connected.set if connected else state.connected.clear)()
+        if superseded:
+            state.superseded_event.set()
         if state.terminal:
             state.allow_new_side_effects = False
             state.cancel_event.set()
             state.thread_cancel_event.set()
-            state.connected.set()
-            if (
-                state.task is not None
-                and state.task is not asyncio.current_task()
-                and not state.task.done()
-            ):
-                state.task.cancel()
+            if state.connection_id is not None:
+                state.connected.set()
+            else:
+                state.connected.clear()
+            state.interrupt_execution()
         if grace_expired:
             observe_lifecycle(
                 "grace_expired",
@@ -1341,6 +1282,33 @@ class StreamCoordinator:
         if cancel:
             await self.service.cancel_locked(state)
 
+    def monitor_needs_reconciliation(self, state):
+        """The common connected tick is read-only. Act only under the writer locks."""
+        service = self.service
+        with service.control_store.connection() as control:
+            service.authorize_state(state, write=True, db=control)
+            lease = self.execution_lease(control, state)
+        if (
+            state.disconnect_deadline is not None
+            or not state.allow_new_side_effects
+            or state.cancelled
+            or not lease
+            or lease["fence"] != state.fence
+            or lease["lease_until"] <= service.clock()
+        ):
+            return True
+        with service.kb_store.connection(state.owner_user_id) as db:
+            private = db.execute(
+                "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+            ).fetchone()
+            meta = service.journal.metadata(db, state.turn_id)
+            return (
+                private is None
+                or private[0] in TERMINAL_STATES
+                or bool(meta.get("cancelRequested"))
+                or meta.get("disconnectDeadline") is not None
+            )
+
     def _reconcile_storage(self, state):
         service = self.service
         cancel = False
@@ -1351,7 +1319,13 @@ class StreamCoordinator:
             lease = control.execute(
                 "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
             ).fetchone()
-            with service.kb_store.transaction(state.owner_user_id) as db:
+            # Reserve the same private writer lock, but don't invalidate frames
+            # for a read-only monitor tick. Actual metadata writes still use the
+            # store's fenced transaction; the native handle also fences SQL writes.
+            with (
+                service.kb_store.connection(state.owner_user_id) as db,
+                writer_transaction(db),
+            ):
                 private = db.execute(
                     "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
                 ).fetchone()
@@ -1433,23 +1407,19 @@ class StreamCoordinator:
                     timings["reconcile_ms"] = (monotonic() - began) * 1000
             connection_id = str(uuid4())
             began = monotonic()
-            try:
-                if getattr(state, "local_context_turn", False):
-                    from .context_work import context_work
 
-                    after, lease = await context_work(
-                        service,
-                        state,
-                        lambda worker, snapshot: worker.streams._prepare_connection(
-                            snapshot, auth_session_hash, last_event_id, connection_id
-                        ),
-                        content=False,
-                        cancellable=False,
-                    )
-                else:
-                    after, lease = self._prepare_connection(
-                        state, auth_session_hash, last_event_id, connection_id
-                    )
+            def prepare(worker, snapshot):
+                return worker.streams._prepare_connection(
+                    snapshot, auth_session_hash, last_event_id, connection_id
+                )
+
+            try:
+                after, lease, prepared = await stream_work(service, state, prepare)
+            except asyncio.CancelledError:
+                # A disconnected HTTP request can be cancelled after the lease
+                # commits. stream_work has joined the worker at this point.
+                await drain_thread(self._abandon_connection, state.turn_id, connection_id)
+                raise
             except BaseException as exc:
                 if isinstance(exc, AgentRuntimeError) and exc.code == "not_found":
                     state.terminal = state.cancelled = True
@@ -1477,6 +1447,7 @@ class StreamCoordinator:
             state.superseded_event = asyncio.Event()
             superseded = state.superseded_event
             state.fence, state.connection_id = fence, connection_id
+            state.prepared = prepared
             state.auth_session_hash = auth_session_hash
             state.disconnect_deadline = None
             state.disconnect_monotonic_deadline = None
@@ -1517,10 +1488,19 @@ class StreamCoordinator:
         )
         try:
             # Serialize final private validation with erasure after lease admission.
-            with service.kb_store.transaction(state.owner_user_id):
+            with service.kb_store.transaction(state.owner_user_id) as db:
                 session = service.live_session(state.owner_user_id, state.session_id)
                 if session["archived_at"] is not None:
                     raise fail("stream_resume_unavailable")
+                # A remote tailer must not attempt to execute a running turn.
+                # The actual claim still verifies both stores atomically.
+                prepared = (
+                    db.execute(
+                        "SELECT 1 FROM agent_turns WHERE turn_id=? AND state='prepared'",
+                        (state.turn_id,),
+                    ).fetchone()
+                    is not None
+                )
                 service.journal.update_metadata(
                     state.owner_user_id,
                     state.turn_id,
@@ -1540,35 +1520,44 @@ class StreamCoordinator:
                     (state.turn_id, connection_id, lease["fence"]),
                 )
             raise
-        return after, lease
+        return after, lease, prepared
 
-    def _lease_current(self, state, connection_id, fence, *, renew=False):
+    def _abandon_connection(self, turn_id, connection_id):
+        with self.service.control_store.transaction() as control:
+            control.execute(
+                "UPDATE wb_agent_stream_leases SET lease_until=0 WHERE turn_id=? AND connection_id=?",
+                (turn_id, connection_id),
+            )
+
+    def _lease_current(self, state, connection_id, fence, *, renew=False, auth_session_hash=None):
         service = self.service
-        with (
-            service.control_store.transaction()
-            if renew
-            else service.control_store.connection() as db
-        ):
-            if renew:
-                return (
-                    db.execute(
-                        "UPDATE wb_agent_stream_leases SET lease_until=? WHERE turn_id=? AND connection_id=? AND fence=? AND lease_until>?",
-                        (
-                            service.clock() + self.lease_seconds,
-                            state.turn_id,
-                            connection_id,
-                            fence,
-                            service.clock(),
-                        ),
-                    ).rowcount
-                    == 1
-                )
+        # Every check verifies the durable connection/fence, including sends
+        # under backpressure. Only a lease in its second half needs a writer.
+        key = (state.turn_id, connection_id, fence)
+        with service.control_store.connection() as db:
+            service.authorize_state(state, auth_session_hash=auth_session_hash, write=True, db=db)
+            row = db.execute(
+                "SELECT lease_until FROM wb_agent_stream_leases "
+                "WHERE turn_id=? AND connection_id=? AND fence=?",
+                key,
+            ).fetchone()
+        now = service.clock()
+        if not row or row[0] <= now:
+            return False
+        if not renew or row[0] - now > self.lease_seconds / 2:
+            return True
+
+        # A concurrent watcher can win renewal or another process can take
+        # ownership while waiting for BEGIN IMMEDIATE. Never revive a dead lease.
+        with service.control_store.transaction() as db:
+            now = service.clock()
             return (
                 db.execute(
-                    "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND connection_id=? AND fence=? AND lease_until>?",
-                    (state.turn_id, connection_id, fence, service.clock()),
-                ).fetchone()
-                is not None
+                    "UPDATE wb_agent_stream_leases SET lease_until=MAX(lease_until,?) "
+                    "WHERE turn_id=? AND connection_id=? AND fence=? AND lease_until>?",
+                    (now + self.lease_seconds, *key, now),
+                ).rowcount
+                == 1
             )
 
     @staticmethod
@@ -1583,31 +1572,66 @@ class StreamCoordinator:
         last_ping = monotonic()
 
         async def read(function):
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
-                return await context_work(
-                    service, state, function, content=False, cancellable=False
-                )
-            return function(service, state)
+            # Polling and frame authorization touch the same stores as progress
+            # writes. Ordinary text streams must not stall every other request.
+            return await stream_work(service, state, function)
 
         def authorized(worker, snapshot, *, renew=False):
-            worker.authorize_state(snapshot, write=True)
             return not snapshot.revoked_event.is_set() and worker.streams._lease_current(
                 snapshot, connection_id, fence, renew=renew
             )
 
+        def private_read(worker, snapshot):
+            with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
+                ).fetchone()
+                return private[0] if private else None, worker.streams.metadata_high(
+                    db, snapshot.turn_id
+                )
+
+        def eof_read(worker, snapshot):
+            if snapshot.task is None:
+                # A different executor (or a crashed one) can own this turn.
+                # Its private terminal commit precedes settlement and the
+                # terminal frame. Use the same idempotent recovery as a fresh
+                # connection, then read the high-water mark. Never replay work.
+                with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                    pending = worker.journal.metadata(db, snapshot.turn_id).get("completionPending")
+                if pending and authorized(worker, snapshot):
+                    worker.finalize_completed_turn(snapshot.owner_user_id, snapshot.turn_id)
+            validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+            revision = validation.snapshot()
+            private, high = private_read(worker, snapshot)
+            return validation, revision, private, high
+
+        self.readers.enter()
         try:
             while not superseded.is_set():
+                # Settlement may commit the private state before appending its
+                # terminal event. Sample the producer before this poll's reads.
+                settling = state.task and not state.task.done()
 
                 def page_read(worker, snapshot):
                     if not authorized(worker, snapshot, renew=True):
                         return None
-                    return worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                        # A cursor at/past a terminal must never expose later
+                        # rows, even if an older/corrupt writer left such rows.
+                        if db.execute(
+                            "SELECT 1 FROM agent_turn_events WHERE turn_id=? "
+                            "AND event_type='turn.completed' AND seq<=? LIMIT 1",
+                            (snapshot.turn_id, after),
+                        ).fetchone():
+                            return None
+                        page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                        private, high = private_read(worker, snapshot)
+                    return page, private, high
 
-                page = await read(page_read)
-                if page is None or state.revoked_event.is_set() or superseded.is_set():
+                poll = await read(page_read)
+                if poll is None or state.revoked_event.is_set() or superseded.is_set():
                     return
+                page, private, high = poll
                 # The full window was authorized before headers. Recheck bounds
                 # and gaps here; frame() reauthorizes the actual content at yield.
                 for event in page:
@@ -1617,41 +1641,43 @@ class StreamCoordinator:
                         return
 
                     def frame_read(worker, snapshot):
-                        if not authorized(worker, snapshot):
-                            return None
-                        return worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event)
+                        validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+                        revision = validation.snapshot()
+                        if not authorized(worker, snapshot, renew=True):
+                            return validation, revision, None
+                        return (
+                            validation,
+                            revision,
+                            worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event),
+                        )
 
-                    frame = await read(frame_read)
-                    if frame is None or superseded.is_set() or state.revoked_event.is_set():
-                        return
+                    while True:
+                        validation, revision, frame = await read(frame_read)
+                        if frame is None or superseded.is_set() or state.revoked_event.is_set():
+                            return
+                        # A writer may commit after the worker's source check
+                        # but before this task resumes. Revalidate off-loop;
+                        # never deliver that stale authorization result.
+                        if validation.unchanged(revision):
+                            break
                     after = event["seq"]
+                    # A data frame is itself a keepalive. Do not inject a ping
+                    # (and restart the page) between every pair of slow sends.
+                    last_ping = monotonic()
                     yield frame
                     if event["event_type"] == "turn.completed":
                         return
-                    if monotonic() - last_ping >= self.heartbeat_seconds:
-                        break
                 if superseded.is_set() or state.revoked_event.is_set():
                     return
-                if not await read(authorized):
-                    return
                 if monotonic() - last_ping >= self.heartbeat_seconds:
+                    if not await read(authorized):
+                        return
                     last_ping = monotonic()
                     yield b": ping\n\n"
 
-                def private_read(worker, snapshot):
-                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
-                        private = db.execute(
-                            "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
-                        ).fetchone()
-                        return private[0] if private else None, worker.streams.metadata_high(
-                            db, snapshot.turn_id
-                        )
-
-                # Settlement commits terminal state before it appends turn.completed.
-                # Sample the producer *before* the read so a concurrent append
-                # cannot be mistaken for an exhausted replay.
-                settling = hasattr(service, "interactive") and state.task and not state.task.done()
-                private, high = await read(private_read)
+                # Page and terminal metadata share one thread-owned private
+                # pool. This metadata only decides EOF; each frame still gets
+                # its own live authorization/provenance check above.
                 if settling and private in TERMINAL_STATES and high <= after:
                     await asyncio.wait((state.task,), timeout=self.tick)
                     continue
@@ -1660,8 +1686,16 @@ class StreamCoordinator:
                 if state.terminal and not page:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
-                    if high <= after:
-                        return
+                    if private in TERMINAL_STATES and high <= after:
+                        settling = state.task and not state.task.done()
+                        validation, revision, private, high = await read(eof_read)
+                        if (
+                            private in TERMINAL_STATES
+                            and high <= after
+                            and not settling
+                            and validation.unchanged(revision)
+                        ):
+                            return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for
                 # the heartbeat. Short ticks also support an externally moved clock.
@@ -1679,26 +1713,35 @@ class StreamCoordinator:
                     await asyncio.gather(*waits, return_exceptions=True)
                 state.changed.clear()
         except AgentRuntimeError as exc:
+            # A rejected source/auth check permanently retires this turn's
+            # delivery. Wake the producer so it cannot mistake revocation for
+            # an ordinary disconnect with a reconnect grace period.
+            state.revoked_event.set()
+            state.connected.set()
             if exc.code in {"unauthenticated", "authz_stale", "forbidden"}:
                 await service.cancel_turn(state.turn_id)
             # Revocation never gets an explanatory content frame.
         finally:
             # A prefetching adapter still owns pending writes after iterator EOF.
-            if not hasattr(service, "interactive"):
-                await self.disconnect(state, connection_id, fence)
+            try:
+                if not hasattr(service, "interactive"):
+                    await self.disconnect(state, connection_id, fence)
+            finally:
+                stores = self.readers.leave()
+                if stores:
+                    await drain_thread(self.readers.close, stores)
 
     async def disconnect(self, state, connection_id, fence):
+        # The authority watcher can observe the released lease and cancel
+        # this response before the loop has cleared its local connection or
+        # persisted disconnect grace. Join both halves even on cancellation.
+        await drain_future(asyncio.create_task(self._disconnect(state, connection_id, fence)))
+
+    async def _disconnect(self, state, connection_id, fence):
         service = self.service
-        local = getattr(state, "local_context_turn", False)
 
         async def work(function):
-            if local:
-                from .context_work import context_work
-
-                return await context_work(
-                    service, state, function, content=False, cancellable=False
-                )
-            return function(service, state)
+            return await stream_work(service, state, function)
 
         def release(worker, snapshot):
             with worker.control_store.transaction() as db:
@@ -1722,10 +1765,12 @@ class StreamCoordinator:
                 return dict(row) if row else None
 
         async with state.lock:
-            removed = await work(release)
             if state.connection_id != connection_id or state.fence != fence:
                 return
+            removed = await work(release)
             state.connection_id = None
+            state.allow_new_side_effects = False
+            state.connected.clear()
             if not removed:
                 # Stream ownership moved. Execution continues under the live lease.
                 self._apply_execution_connection(state, await work(lease))
@@ -1734,8 +1779,6 @@ class StreamCoordinator:
             observe_lifecycle("disconnect", at=service.clock(), turn_id=state.turn_id)
             private = await work(private_status)
             state.terminal |= private is None or private in TERMINAL_STATES
-            state.allow_new_side_effects = False
-            state.connected.clear()
             if state.terminal:
                 service.prune_states()
             if not state.terminal and removed:

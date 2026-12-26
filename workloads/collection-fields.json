@@ -1,0 +1,47 @@
+{
+  "请求与响应": [
+    ["arrival_ms","请求到达","ms","time"],["status","完成状态","","status"],
+    ["first_ms","首个有效内容耗时","ms","time"],["end_ms","请求总耗时","ms","time"],
+    ["stream","流式返回","","flag"],["logical","同一请求的多次尝试","","group"],
+    ["attempt","重试序号","次","count"],["deadline_ms","响应时限","ms","time"]
+  ],
+  "输入与输出": [
+    ["input_tokens","输入总长度","token","count"],["output_tokens","实际输出长度","token","count"],
+    ["max_tokens","输出上限","token","count"],["system_tokens","系统提示长度","token","count"],
+    ["history_tokens","历史消息长度","token","count"],["user_tokens","用户输入长度","token","count"],
+    ["reasoning_tokens","推理内容长度","token","count"],["truncated","输入被截断","","flag"],
+    ["finish","停止原因","","finish"]
+  ],
+  "业务与调用方式": [
+    ["business","业务分组","","group"],["endpoint","接口类型","","group"],
+    ["model","模型与版本","","group"],["template","提示模板","","group"],
+    ["tokenizer","分词口径","","group"],["priority","业务优先级","","group"],
+    ["sampling","生成策略","","group"],["admission","网关接纳结果","","admission"],
+    ["admitted_ms","接纳耗时","ms","time"],["forward_ms","转发耗时","ms","time"]
+  ],
+  "会话与多轮对话": [
+    ["session","同一会话","","group"],["turn","对话轮次","轮","count"],
+    ["messages","消息条数","条","count"],["context_delta","上下文长度变化","token","signed"],
+    ["prefix","共享前缀分组","","group"],["prefix_tokens","共享前缀长度","token","count"]
+  ],
+  "Agent 与工具": [
+    ["task","同一任务","","group"],["call","调用编号","","group"],["parent","上级调用","","group"],
+    ["branch","并行分支","","group"],["tool_type","工具类型","","group"],["tool_count","工具调用次数","次","count"],
+    ["tool_ms","工具总耗时","ms","time"],["tool_tokens","工具结果长度","token","count"],["tool_failed","工具失败","","flag"]
+  ],
+  "检索与文档": [
+    ["search_count","检索次数","次","count"],["search_ms","检索耗时","ms","time"],
+    ["documents","召回文档数","篇","count"],["doc_group","文档组合","","group"],
+    ["doc_order","文档排列分组","","group"],["doc_tokens","引用文档长度","token","count"]
+  ],
+  "图片、音频与视频": [
+    ["image_count","图片数","张","count"],["width","图片宽度","px","count"],["height","图片高度","px","count"],
+    ["media_group","重复媒体分组","","group"],["media_tokens","媒体输入长度","token","count"],
+    ["audio_ms","音频时长","ms","time"],["sample_hz","音频采样率","Hz","count"],
+    ["video_ms","视频时长","ms","time"],["frames","视频取帧数","帧","count"]
+  ],
+  "业务效果": [
+    ["resolved","任务完成","","flag"],["accepted","答案被采纳","","flag"],
+    ["score","业务评分","分","score"],["human","转人工","","flag"]
+  ]
+}

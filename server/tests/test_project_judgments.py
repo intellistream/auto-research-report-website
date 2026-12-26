@@ -5,7 +5,6 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from types import SimpleNamespace
 
 import pytest
 import test_project_evidence as pins
@@ -14,7 +13,6 @@ from fastapi import Request
 from research_workbench.agent_storage import apply_report_cold_archive, purge_deleted_report
 from research_workbench.auth.security import cookie, fingerprint
 from research_workbench.project_judgments import build_project_judgments_router
-from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.research_contracts import CONDITION_FIELDS, RouteFields
 
 env, evidence, no_network = pins.env, pins.evidence, pins.no_network
@@ -33,18 +31,10 @@ def judgments(evidence, env):
             ).fetchone()
         return env.members[row[0]] if row else None
 
-    runtime = SimpleNamespace(
-        authenticate=evidence.store.authenticate,
-        service=SimpleNamespace(
-            kb_store=env.kb, ledger=evidence.store.ledger, control_store=env.control
-        ),
-    )
     router = build_project_judgments_router(
-        runtime_router=runtime,
+        access=evidence.store.session_access,
+        resolver=evidence.store.resolver,
         member_dependency=member,
-        research_store=env.research,
-        public_resolver=PublicSourceResolver(evidence.static),
-        clock=env.clock,
     )
     evidence.client.app.include_router(router)
     return evidence
@@ -723,3 +713,173 @@ def test_privacy_deletion_during_read_never_returns_cached_card_body(judgments, 
     response = call(judgments)
     assert response.status_code == 200 and response.json()["items"] == []
     assert "explicit private detail" not in response.text
+
+
+def test_project_writes_keep_sql_authorization_off_the_event_loop(judgments, env, monkeypatch):
+    import asyncio
+
+    authorize = env.ledger.authorize
+    checked = []
+
+    def authorize_off_loop(*args, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        checked.append(True)
+        return authorize(*args, **kwargs)
+
+    monkeypatch.setattr(env.ledger, "authorize", authorize_off_loop)
+    card, item = create(judgments)
+    assert revise(judgments, card, item).status_code == 200
+    assert checked
+
+
+def test_history_and_matrix_cursors_stay_on_the_requested_card(judgments, env):
+    card, item = create(judgments)
+    unrelated, _ = create(judgments)
+    for index in range(2):
+        response = revise(judgments, card, item, claim=f"revision {index + 2}")
+        assert response.status_code == 200
+        card = response.json()
+    params = {"judgmentId": card["id"], "limit": 1, "includeHistory": "true"}
+    matrix = endpoint(env).replace("judgments", "mechanism-matrix")
+    first = call(judgments, params=params).json()
+    assert [row["revision"] for row in first["items"]] == [1]
+    resume = params | {"cursor": first["nextCursor"]}
+    assert call(judgments, path=matrix, params=resume).status_code == 422
+    for extra in ({"judgmentId": unrelated["id"]}, {"includeHistory": "false"}):
+        assert call(judgments, params=resume | extra).status_code == 422
+    current = call(judgments, params={"judgmentId": card["id"]}).json()
+    assert current["items"] == [card]
+    for path in (endpoint(env), matrix):
+        values, cursor = [], {}
+        for _ in range(3):
+            result = call(judgments, path=path, params=params | cursor).json()
+            values.extend(result["items"])
+            cursor = {"cursor": result["nextCursor"]}
+            if not cursor["cursor"]:
+                break
+            if path == matrix:
+                assert (
+                    call(
+                        judgments, path=path, params=params | cursor | {"hardware": "other"}
+                    ).status_code
+                    == 422
+                )
+        assert cursor["cursor"] is None
+        assert [row.get("revision", row.get("judgmentRevision")) for row in values] == [1, 2, 3]
+        assert all(row.get("id", row.get("judgmentId")) == card["id"] for row in values)
+
+
+def test_later_page_and_matrix_cannot_skip_a_revoked_ancestor(judgments, env):
+    source, file = pins.sealed_daily(judgments)
+    first, _ = create(judgments, pins.pin(judgments, **source))
+    other = pins.pin(judgments, locator=pins.LOCATOR | {"page": 2})
+    assert revise(judgments, first, other, mechanismKey="new").status_code == 200
+    params = {"judgmentId": first["id"], "includeHistory": "true", "limit": 1}
+    routes = (endpoint(env), endpoint(env).replace("judgments", "mechanism-matrix"))
+    cursors = {url: call(judgments, path=url, params=params).json()["nextCursor"] for url in routes}
+    assert all(cursors.values())
+    file.write_text("{}")
+    for url in routes:
+        for extra in ({"cursor": cursors[url]}, {"mechanismKey": "new"}):
+            result = call(judgments, path=url, params=params | extra)
+            assert result.status_code == 200 and result.json()["items"] == []
+
+
+@pytest.mark.parametrize("matrix", [False, True])
+def test_deletion_during_final_pass_discards_all_previously_projected_rows(
+    judgments, env, monkeypatch, matrix
+):
+    from research_workbench.project_judgments.revocation import erase_judgment
+    from research_workbench.project_judgments.store import ProjectJudgmentsStore
+
+    first, item = create(judgments)
+    assert revise(judgments, first, item).status_code == 200
+    original = ProjectJudgmentsStore._check_visible
+    checked = 0
+
+    def erase_late(self, owner, project, db, control, card):
+        nonlocal checked
+        result = original(self, owner, project, db, control, card)
+        if card.revision == 2:
+            checked += 1
+            if checked == 2:
+                erase_judgment(self.kb, db, owner, card.id, self.clock())
+        return result
+
+    monkeypatch.setattr(ProjectJudgmentsStore, "_check_visible", erase_late)
+    path = endpoint(env)
+    if matrix:
+        path = path.replace("judgments", "mechanism-matrix")
+    response = call(judgments, path=path, params={"includeHistory": "true"})
+    assert checked >= 2
+    assert response.status_code == 200 and response.json()["items"] == []
+    assert "explicit private detail" not in response.text
+
+
+def test_current_cursor_does_not_repeat_a_card_updated_between_pages(judgments):
+    create(judgments)
+    _, item = create(judgments)
+    page = call(judgments, params={"limit": 1}).json()
+    displayed = page["items"][0]
+    assert revise(judgments, displayed, item).status_code == 200
+    following = call(judgments, params={"cursor": page["nextCursor"]}).json()
+    assert len(following["items"]) == 1
+    assert following["items"][0]["id"] != displayed["id"]
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_project_page_finishes_during_unrelated_writes_but_hides_deleted_rows(
+    judgments, env, monkeypatch, revoke
+):
+    from research_workbench.project_judgments.store import ProjectJudgmentsStore
+
+    card, _ = create(judgments)
+    original = ProjectJudgmentsStore._check_visible
+    with env.kb.connection(OWNER) as db:
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+    attempts = 0
+
+    def change_during_check(self, owner, project, db, control, item):
+        nonlocal attempts
+        result = original(self, owner, project, db, control, item)
+        # Another task keeps committing to this owner's WAL during every
+        # optimistic read. Never allow a changed source to slip through.
+        if not db.in_transaction:
+            attempts += 1
+            with closing(sqlite3.connect(path, timeout=1)) as writer, writer:
+                writer.execute("UPDATE agent_kb_meta SET change_seq=change_seq+1")
+                if revoke and attempts == 2:
+                    writer.execute(
+                        "DELETE FROM agent_mechanism_entries WHERE judgment_id=?", (card["id"],)
+                    )
+                    writer.execute(
+                        "DELETE FROM agent_research_judgments WHERE judgment_id=?", (card["id"],)
+                    )
+        return result
+
+    monkeypatch.setattr(ProjectJudgmentsStore, "_check_visible", change_during_check)
+    response = call(judgments)
+    assert attempts >= 2
+    assert response.status_code == 200 and response.json()["items"] == ([] if revoke else [card])
+    with env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE agent_kb_meta SET change_seq=change_seq+1")
+
+
+def test_changed_public_bytes_in_a_page_never_reuse_a_verified_projection(judgments, monkeypatch):
+    from research_workbench.project_judgments.store import ProjectJudgmentsStore
+
+    source, file = pins.sealed_daily(judgments)
+    card, item = create(judgments, pins.pin(judgments, **source))
+    assert revise(judgments, card, item).status_code == 200
+    original = ProjectJudgmentsStore._check_visible
+
+    def change_file_after_first(self, owner, project, db, control, current):
+        result = original(self, owner, project, db, control, current)
+        if current.revision == 1:
+            file.write_bytes(file.read_bytes().replace(b"source", b"edited"))
+        return result
+
+    monkeypatch.setattr(ProjectJudgmentsStore, "_check_visible", change_file_after_first)
+    response = call(judgments, params={"includeHistory": "true"})
+    assert response.status_code == 200 and response.json()["items"] == []

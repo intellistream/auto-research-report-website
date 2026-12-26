@@ -12,16 +12,17 @@ import inspect
 import json
 import logging
 import socket
-import sqlite3
 import ssl
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 
+from ..logging import BILLING_SOURCES, OPENCODE_KEYS, PROVIDER_ID, USAGE_KEYS
 from ..retrieval.systemone_client import _install_log_guard
 from ..retrieval.transport_security import (
     SecretValue,
@@ -33,6 +34,7 @@ from ..retrieval.transport_security import (
     validate_proxy,
 )
 from .answer_send import authorize_answer_send
+from .context_work import context_work
 from .conversation_history import conversation_history as conversation_history
 from .sse import AgentRuntimeError
 
@@ -57,6 +59,7 @@ ERROR_CODES = frozenset(
         "missing_api_key",
         "usage_unreconciled",
         "non_go_billing_source",
+        "missing_go_billing_metadata",
         "empty_answer",
         "truncated_empty_answer",
     }
@@ -263,17 +266,92 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         return await super().handle_async_request(request)
 
 
+GO_SOURCES = ("go", "go-plus", "go-teams")
+
+
+@dataclass
+class _GoUsage:
+    # Usage frames are snapshots. Never splice a source or price onto newer counts.
+    snapshot: dict = field(default_factory=dict, repr=False)
+    count: int = 0
+    rejection: str | None = None
+    request_id: str | None = None
+
+    def observe(self, value):
+        self.count += 1
+        if not isinstance(value, dict):
+            self.snapshot = {}
+            raise AnswerLLMError("invalid_response")
+        if self.rejection or not value:
+            return
+        self.snapshot = value
+        info = value.get("opencode")
+        # Only an absent key may be filled in later. An explicit invalid
+        # source vetoes the entire stream, including any later Go snapshot.
+        if isinstance(info, dict) and "billing_source" in info:
+            self.rejection = _source_error(info["billing_source"])
+
+    def finalize(self):
+        if self.rejection:
+            raise AnswerLLMError(self.rejection)
+        return _usage(self.snapshot, require_go=True)
+
+    def diagnostics(self):
+        info = self.snapshot.get("opencode")
+        info = info if isinstance(info, dict) else {}
+        source = info.get("billing_source")
+        result = dict(
+            usage_chunk_count=self.count,
+            usage_keys=sorted(USAGE_KEYS.intersection(self.snapshot)),
+            opencode_keys=sorted(OPENCODE_KEYS.intersection(info)),
+            request_id=self.request_id,
+        )
+        if source not in (None, ""):
+            result["billing_source"] = (
+                source if isinstance(source, str) and source in BILLING_SOURCES else "other"
+            )
+        return result
+
+
+def _source_error(source):
+    if not isinstance(source, str) or not source.strip():
+        return "missing_go_billing_metadata"
+    return None if source in GO_SOURCES else "non_go_billing_source"
+
+
+def _cost_nusd(value):
+    try:
+        number = Decimal(str(value))
+    except (ValueError, DecimalException):
+        raise AnswerLLMError("invalid_response") from None
+    if not number.is_finite() or number < 0:
+        raise AnswerLLMError("invalid_response")
+    if number.is_zero():
+        return 0
+
+    # Shift the decimal point by nine places without context rounding.
+    # A nonzero signed-64-bit nUSD amount has 1..19 integer digits and
+    # only zeros after the shifted point. Never expand an unbounded exponent.
+    _, digits, exponent = number.as_tuple()
+    width = len(digits) + exponent + 9
+    if not 1 <= width <= 19 or any(digits[width:]):
+        raise AnswerLLMError("invalid_response")
+    cost = int("".join(map(str, digits[:width])).ljust(width, "0"))
+    if cost >= 2**63:
+        raise AnswerLLMError("invalid_response")
+    return cost
+
+
 def _usage(value, *, require_go=False):
     if value is None:
         return {}
     if not isinstance(value, dict):
         raise AnswerLLMError("invalid_response")
     opencode = value.get("opencode")
-    if require_go and (
-        not isinstance(opencode, dict)
-        or opencode.get("billing_source") not in ("go", "go-plus", "go-teams")
-    ):
-        raise AnswerLLMError("non_go_billing_source")
+    if require_go:
+        source = opencode.get("billing_source") if isinstance(opencode, dict) else None
+        if error := _source_error(source):
+            raise AnswerLLMError(error)
     inp, out = value.get("prompt_tokens"), value.get("completion_tokens")
     if any(type(n) is not int or not 0 <= n < 2**31 for n in (inp, out)):
         raise AnswerLLMError("invalid_response")
@@ -284,18 +362,7 @@ def _usage(value, *, require_go=False):
     cost = None
     # list_cost, not discounted cost or allowance, is the provider's authoritative billable usage.
     if isinstance(opencode, dict) and opencode.get("list_cost") is not None:
-        try:
-            number = Decimal(str(opencode["list_cost"])) * 1_000_000_000
-            if (
-                not number.is_finite()
-                or number < 0
-                or number != number.to_integral_value()
-                or number >= 2**63
-            ):
-                raise ValueError
-            cost = int(number)
-        except (ValueError, InvalidOperation):
-            raise AnswerLLMError("invalid_response") from None
+        cost = _cost_nusd(opencode["list_cost"])
     receipt = dict(input_tokens=inp, output_tokens=out, cached_tokens=cached, cost_nusd=cost)
     details = value.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
@@ -414,6 +481,11 @@ class OpenAICompatibleAnswerLLMClient:
             raise asyncio.CancelledError
         queue = asyncio.Queue(maxsize=4)
         receipt = {}
+        go = (
+            _GoUsage()
+            if urlsplit(self.config.base_url).hostname.rstrip(".") == "opencode.ai"
+            else None
+        )
         start = time.monotonic()
 
         tcp = "idle"
@@ -433,7 +505,7 @@ class OpenAICompatibleAnswerLLMClient:
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
                     await self._produce(
-                        payload, queue, receipt, before_send=before_send, trace=trace
+                        payload, queue, receipt, go, before_send=before_send, trace=trace
                     )
             except AnswerLLMError as exc:
                 # A fresh exception drops parser/HTTP exception context and its
@@ -465,6 +537,14 @@ class OpenAICompatibleAnswerLLMClient:
                     else "stream_error",
                 )
             finally:
+                if go is not None:
+                    # Preserve a definitive receipt on transport failure without
+                    # replacing the original failure with a secondary usage error.
+                    try:
+                        receipt.update(go.finalize())
+                    except AnswerLLMError as exc:
+                        if failure is None:
+                            failure = AnswerLLMError(exc.code)
                 receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
                 metadata = dict(
                     receipt,
@@ -475,10 +555,14 @@ class OpenAICompatibleAnswerLLMClient:
                 )
                 if failure is not None:
                     metadata.update(error_code=failure.code, error_kind=failure.error_kind)
+                if go is not None:
+                    metadata.update(go.diagnostics())
                 LOG.info("answer_llm_request", extra=metadata)
             if failure is not None:
                 failure.usage = AnswerLLMStreamChunk(**receipt)
                 await queue.put(failure)
+            else:
+                await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
 
         producer = asyncio.create_task(produce())
         cancellation = (
@@ -507,7 +591,7 @@ class OpenAICompatibleAnswerLLMClient:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _produce(self, payload, queue, receipt, *, before_send=None, trace=None):
+    async def _produce(self, payload, queue, receipt, go, *, before_send=None, trace=None):
         start = time.monotonic()
 
         def check_deadline():
@@ -520,8 +604,7 @@ class OpenAICompatibleAnswerLLMClient:
             "Accept-Encoding": "identity",
             "User-Agent": "research-workbench/4.0",
         }
-        is_opencode = urlsplit(self.config.base_url).hostname.rstrip(".") == "opencode.ai"
-        if is_opencode:
+        if go is not None:
             # A fresh opaque identifier never exposes a private runtime session ID.
             headers["x-opencode-session"] = uuid4().hex
         if before_send is not None:
@@ -540,6 +623,12 @@ class OpenAICompatibleAnswerLLMClient:
             extensions={"trace": trace},
         ) as response:
             check_deadline()
+            if go is not None:
+                for name in ("x-request-id", "request-id", "opencode-request-id"):
+                    candidate = response.headers.get(name, "")
+                    if PROVIDER_ID.fullmatch(candidate):
+                        go.request_id = candidate
+                        break
             status = response.status_code
             receipt["http_status"] = status
             if status != 200:
@@ -567,7 +656,7 @@ class OpenAICompatibleAnswerLLMClient:
             async def consume(data):
                 nonlocal finished
                 try:
-                    value = json.loads(data)
+                    value = json.loads(data, parse_float=Decimal)
                     if not isinstance(value, dict) or "error" in value:
                         raise ValueError
                     if value.get("model") not in {
@@ -577,7 +666,10 @@ class OpenAICompatibleAnswerLLMClient:
                     }:
                         raise ValueError
                     if value.get("usage") is not None:
-                        receipt.update(_usage(value["usage"], require_go=is_opencode))
+                        if go is None:
+                            receipt.update(_usage(value["usage"]))
+                        else:
+                            go.observe(value["usage"])
                     choices = value.get("choices", [])
                     if not isinstance(choices, list) or len(choices) > 1:
                         raise ValueError
@@ -588,9 +680,9 @@ class OpenAICompatibleAnswerLLMClient:
                             raise ValueError
                         text.encode("utf-8")
                         finish_reason = choice.get("finish_reason")
-                        if finish_reason is not None:
-                            if not isinstance(finish_reason, str):
-                                raise ValueError
+                        if finish_reason is not None and not isinstance(finish_reason, str):
+                            raise ValueError
+                        if finish_reason and finish_reason.strip():
                             if self.config.accept_json_completion and (
                                 receipt.get("finish_reason") == "length"
                                 or finish_reason.lower()
@@ -612,7 +704,14 @@ class OpenAICompatibleAnswerLLMClient:
                             await queue.put(AnswerLLMStreamChunk(text=text))
                 except AnswerLLMError:
                     raise
-                except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+                except (
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    UnicodeError,
+                    RecursionError,
+                    DecimalException,
+                ):
                     raise AnswerLLMError("invalid_response") from None
 
             async for chunk in iterator:
@@ -641,10 +740,6 @@ class OpenAICompatibleAnswerLLMClient:
                     if data == b"[DONE]":
                         if not finished:
                             raise AnswerLLMError("invalid_response")
-                        # A definitive receipt is shared with optional consumers.
-                        # The answer generator validates body text after settlement.
-                        receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
-                        await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
                         return
                     await consume(data)
                 if len(buf) > self.config.max_line_bytes:
@@ -654,8 +749,14 @@ class OpenAICompatibleAnswerLLMClient:
                 await consume(buf)
                 if not finished:
                     raise AnswerLLMError("invalid_response")
-                receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
-                await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
+                return
+            # Without [DONE], only a recognized terminal reason and a clean
+            # line boundary can distinguish completion from a truncated stream.
+            if (
+                go is not None
+                and receipt.get("finish_reason") in FINISH_REASONS
+                and not buf.strip()
+            ):
                 return
             raise AnswerLLMError("provider_unavailable", retryable=True, error_kind="stream_error")
 
@@ -719,7 +820,9 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
         if tool in {"research_query", "research_query_draft"}
         else "No matching evidence was found in the enabled sources."
     )
-    if evidence.data.get("status") == "project_required":
+    if evidence.data.get("status") in {"timeout", "skipped", "disabled", "unavailable"}:
+        text = evidence.data["summary"]
+    elif evidence.data.get("status") == "project_required":
         text = evidence.data["message"]
     elif tool == "public_daily_search":
         has_material = any(item["text"].strip() for item in evidence.data.get("results", []))
@@ -735,7 +838,7 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
 
         has_material = False
         lines = [evidence.data["summary"]]
-        lines.extend(evidence.data.get("warnings", []))
+        lines.extend(w for w in evidence.data.get("warnings", []) if w.rstrip("。") not in lines[0])
         for source in evidence.data.get("sources", []):
             if source["status"] == "completed":
                 if source["data"].get("truncated") and source["data"].get("returnedForAnswer") == 0:
@@ -743,6 +846,8 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
                         source["label"]
                         + "：回答预算未纳入匹配内容，请查看结果卡或使用单项检索；不能据此判断没有匹配。"
                     )
+                    continue
+                if source.get("matchCount") == 0 and source["tool"] != "feedback_lookup":
                     continue
                 child = SimpleNamespace(data=source["data"], citations=())
                 material = deterministic_answer(child, source["tool"])
@@ -838,27 +943,51 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
     return result
 
 
+def build_configured_answer_client(config, gennova_9470=None, *, client_factory=None):
+    """Keep legacy clients/factory injection exact when the new route is off."""
+    client = (client_factory or OpenAICompatibleAnswerLLMClient)(config)
+    if gennova_9470 is None or gennova_9470.mode == "off":
+        return client
+    from .flash_failover import FlashRouteClient
+    from .model_provider_policy import choose_route
+
+    if choose_route(
+        gennova_9470,
+        base_url=config.base_url,
+        model=config.model,
+        max_output_tokens=config.max_tokens,
+    ).use_primary:
+        return FlashRouteClient(client, gennova_9470)
+    return client
+
+
+def validate_answer_model(config):
+    from .sse import fail
+
+    if config.model not in ZDR_MODELS or config.base_url not in ZDR_BASE_URLS:
+        raise fail("provider_unavailable")
+
+
 def build_answer_generator(client, *, allow_fallback=True):
     if client is None or not client.config.configured:
         return None
 
     async def generate(*, context, query, evidence, _planning=False):
+        from .answer_policy import GENERAL, GROUNDED, HYBRID, evidence_gap
+        from .retrieval_round import PlanningSkipped, planning, retrieval_guard
         from .sse import fail
+
+        policy = getattr(context.state, "answer_policy", None)
 
         service, state = context.runtime.service, context.state
         await context.checkpoint()
         async with state.lock:
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
 
-                def check(worker, snapshot):
-                    worker.check_side_effects(snapshot)
-                    worker.verify_sources(snapshot, snapshot.source_ids)
+            def check(worker, snapshot):
+                worker.check_side_effects(snapshot)
+                worker.verify_sources(snapshot, snapshot.source_ids)
 
-                await context_work(service, state, check, content=False)
-            else:
-                service.check_side_effects(state)
-                service.verify_sources(state, state.source_ids)
+            await context_work(service, state, check, content=False)
             messages = []
             if _planning:
                 messages = [
@@ -895,12 +1024,57 @@ def build_answer_generator(client, *, allow_fallback=True):
                 ).encode()
             # Budget the complete request, including history. Reviewed text-only
             # models use the same conservative $10 / million ceiling as other calls.
-            if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
-                raise fail("provider_unavailable")
+            validate_answer_model(client.config)
 
-            def prepare_call(worker, snapshot):
+            from .flash_failover import primary_route
+            from .model_provider_policy import (
+                GENNOVA_CANONICAL_ID,
+                GENNOVA_MODEL,
+                GENNOVA_PRICE_VERSION,
+                GENNOVA_PROVIDER,
+            )
+            from .provider_metering import AttemptSpec
+
+            physical = (
+                AttemptSpec(
+                    uuid4().hex,
+                    1,
+                    GENNOVA_PROVIDER,
+                    GENNOVA_MODEL,
+                    GENNOVA_CANONICAL_ID,
+                    GENNOVA_PRICE_VERSION,
+                    time.monotonic() + client.config.timeout_s,
+                )
+                if primary_route(client, messages)
+                else None
+            )
+
+            def prepare_call(worker, snapshot, attempt=physical):
+                if _planning and (expansion := planning.get()) is not None:
+                    expansion.preparing = True
+                retrieval_guard(snapshot)
+                if (
+                    attempt is not None
+                    and attempt.sequence > 1
+                    and getattr(snapshot, "answer_tool", None) == "auto_retrieval"
+                ):
+                    from .answer_policy import check_accounting
+                    from .skill_contract import SkillContext
+
+                    check_accounting(SkillContext(worker.skills, snapshot))
                 site_tokens = len(encoded) + 1024 + client.config.max_tokens
                 site_cost = max(client.config.max_cost_nusd, site_tokens * 10_000)
+                if attempt is not None:
+                    snapshot.call_index += 1
+                    prepared = worker.ledger.prepare_provider_attempt(
+                        snapshot.turn_id,
+                        snapshot.call_index,
+                        attempt,
+                        site_tokens=site_tokens,
+                        site_cost_nusd=site_cost,
+                    )
+                    snapshot.inflight_calls.add(prepared["call_id"])
+                    return prepared
                 with worker.control_store.connection() as db:
                     if db.execute(
                         "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
@@ -923,14 +1097,17 @@ def build_answer_generator(client, *, allow_fallback=True):
                 )
                 if not prepared["created"]:
                     raise fail("provider_unavailable")
-                if not getattr(snapshot, "local_context_turn", False):
-                    worker.ledger.mark_call_sent_unknown(prepared["call_id"])
                 snapshot.inflight_calls.add(prepared["call_id"])
                 return prepared
 
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
+            # Preserve the existing zero-generation path when a grounded turn
+            # has no usable evidence. This change adds no model calls.
+            no_support = not _planning and policy and policy.kind == GROUNDED and not catalog
+            if no_support:
+                await context.run_sync(
+                    lambda ctx: ctx.runtime.service.check_side_effects(ctx.state), content=False
+                )
+            else:
                 call = await context_work(
                     service,
                     state,
@@ -938,41 +1115,48 @@ def build_answer_generator(client, *, allow_fallback=True):
                     publish=("call_index", "inflight_calls"),
                     content=False,
                 )
-            else:
-                call = prepare_call(service, state)
+        if no_support:
+            await context.checkpoint()
+            await verify_live_sources(service, state)
+            from .answer_markdown import ANSWER_FORMAT
+
+            yield dict(
+                text=evidence_gap(evidence.data),
+                paragraphIndex=0,
+                answerKind="retrieval_only",
+                answerFormat=ANSWER_FORMAT,
+            )
+            return
         emitted = False
         pieces = []
         last = AnswerLLMStreamChunk()
         reconciled = False
         send_error = None
         send_admitted = False
+        physical_calls = {call["call_id"]} if physical is not None else set()
 
         async def record_diagnostics(receipt, error=None):
             metadata = dict(
                 receipt.diagnostics(),
                 stage="answer",
-                model=client.config.model,
+                model=call["model_id"] if physical is not None else client.config.model,
                 turn_id=state.turn_id,
                 call_id=call["call_id"],
             )
             if error is not None:
                 metadata.update(error_code=error.code, error_kind=error.error_kind)
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+            if physical is not None:
+                metadata["provider"] = call["provider"]
 
-                await context_work(
-                    service,
-                    state,
-                    lambda worker, snapshot: worker.journal.update_metadata(
-                        snapshot.owner_user_id, snapshot.turn_id, answerDiagnostics=metadata
-                    ),
-                    content=False,
-                    cancellable=False,
-                )
-            else:
-                service.journal.update_metadata(
-                    state.owner_user_id, state.turn_id, answerDiagnostics=metadata
-                )
+            await context_work(
+                service,
+                state,
+                lambda worker, snapshot: worker.journal.update_metadata(
+                    snapshot.owner_user_id, snapshot.turn_id, answerDiagnostics=metadata
+                ),
+                content=False,
+                cancellable=False,
+            )
             return metadata
 
         async def record_usage(receipt):
@@ -989,14 +1173,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     cost_nusd=receipt.cost_nusd,
                 )
 
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
-
-                completed = await context_work(
-                    service, state, settle, content=False, cancellable=False
-                )
-            else:
-                completed = settle(service, state)
+            completed = await context_work(service, state, settle, content=False, cancellable=False)
             reconciled = True
             # A paid optional tail still requires a fully completed main response.
             if receipt.done and not _planning:
@@ -1018,80 +1195,109 @@ def build_answer_generator(client, *, allow_fallback=True):
                     ),
                 )
 
-        def before_send_sync():
-            nonlocal send_error, send_admitted
-            try:
-                authorize_answer_send(service, state, call["call_id"])
-                send_admitted = True
-                if not _planning:
-                    service.journal.update_metadata(
-                        state.owner_user_id,
-                        state.turn_id,
-                        answerContextSent=True,
-                        answerInputCallId=call["call_id"],
-                    )
-            except AgentRuntimeError as exc:
-                send_error = exc
-                raise
+        async def record_unsent():
+            await context_work(
+                service,
+                state,
+                lambda worker, snapshot: worker.ledger.mark_call_provably_unsent(call["call_id"]),
+                content=False,
+                cancellable=False,
+            )
 
         async def before_send():
             nonlocal send_error, send_admitted
             try:
-                from .context_work import context_work
 
                 def admit(worker, snapshot, call_id):
                     from .context_work import check_cancelled
 
-                    if getattr(snapshot, "local_context_turn", False):
-                        check_cancelled(snapshot)
-                        worker.ledger.mark_call_sent_unknown(call_id)
-                    # SSE lease writers can briefly race this thread. Retry only
-                    # local, provably unsent admission after all fences/DBs close;
-                    # every attempt replays revocations and reads a fresh ACL.
-                    for attempt in range(20):
-                        check_cancelled(snapshot)
-                        try:
-                            authorize_answer_send(worker, snapshot, call_id)
-                            if not _planning:
-                                worker.journal.update_metadata(
-                                    snapshot.owner_user_id,
-                                    snapshot.turn_id,
-                                    answerContextSent=True,
-                                    answerInputCallId=call_id,
-                                )
-                            return
-                        except sqlite3.OperationalError as exc:
-                            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in {
-                                5,
-                                6,
-                            } or attempt == 19:
-                                raise
-                            snapshot.thread_cancel_event.wait(0.005)
+                    check_cancelled(snapshot)
+                    worker.ledger.mark_call_sent_unknown(call_id)
+                    authorize_answer_send(worker, snapshot, call_id, answer_input=not _planning)
 
-                await context_work(service, state, admit, call["call_id"], content=False)
+                # Expansion runs beside the three local readers. Serialize only
+                # its grant with this turn's journal writes so they cannot race
+                # the nonblocking SQLite fence. Release before provider I/O.
+                async with state.lock if _planning else nullcontext():
+                    await context_work(service, state, admit, call["call_id"], content=False)
+                retrieval_guard(state)
                 send_admitted = True
-            except AgentRuntimeError as exc:
+            except (AgentRuntimeError, PlanningSkipped) as exc:
                 send_error = exc
+                raise
+            except Exception:
+                # The transport normalizes callback exceptions to not_sent.
+                # A failed host fence must never become optional model failure.
+                send_error = fail("provider_unavailable")
                 raise
 
         stream = client.stream(
             messages,
             cancel_event=context.cancel_event,
             session_id=context.session_id,
-            before_send=before_send
-            if getattr(state, "local_context_turn", False)
-            else before_send_sync,
+            before_send=before_send,
             turn_id=state.turn_id,
             call_id=call["call_id"],
         )
+        if physical is not None:
+            from .provider_metering import LedgerMeteringHooks
+
+            async def run_ledger(operation, *args, **kwargs):
+                return await context_work(
+                    service,
+                    state,
+                    lambda worker, snapshot: getattr(worker.ledger, operation.__name__)(
+                        *args, **kwargs
+                    ),
+                    content=False,
+                    cancellable=False,
+                )
+
+            async def prepare_attempt(attempt):
+                nonlocal call
+                if attempt.sequence == 1:
+                    return call
+                async with state.lock:
+                    call = await context_work(
+                        service,
+                        state,
+                        lambda worker, snapshot: prepare_call(worker, snapshot, attempt),
+                        publish=("call_index", "inflight_calls"),
+                        content=False,
+                    )
+                    physical_calls.add(call["call_id"])
+                return call
+
+            async def barrier(attempt, handle):
+                await before_send()
+
+            hooks = LedgerMeteringHooks(service.ledger, prepare_attempt, barrier, run_ledger)
+            stream = client.metered_stream(
+                messages,
+                hooks=hooks,
+                logical_id=physical.logical_id,
+                deadline=physical.deadline,
+                cancel_event=context.cancel_event,
+            )
         # Keep the first token responsive, then coalesce tiny supplier deltas.
         # Each yield is durably journaled; per-token fsync on mounted storage can
         # otherwise backpressure the paid stream until its absolute deadline.
         buffered = ""
         last_flush = time.monotonic()
+        from .answer_markdown import NO_SOURCE_NOTICE, MarkdownDecoder
         from .answer_paragraphs import ParagraphDecoder
 
-        decoder = None if _planning else ParagraphDecoder(catalog)
+        if _planning:
+            decoder = None
+        elif policy:
+            decoder = MarkdownDecoder(
+                catalog,
+                gap=evidence_gap(evidence.data, has_sources=bool(catalog)),
+                require_sources=policy.kind != GENERAL,
+                missing_notice=NO_SOURCE_NOTICE if policy.kind == HYBRID else None,
+            )
+        else:
+            decoder = ParagraphDecoder(catalog)
         visible = []
 
         try:
@@ -1109,10 +1315,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     or chunk.done
                     or time.monotonic() - last_flush >= 0.5
                 ):
-                    if (
-                        not getattr(state, "local_context_turn", False)
-                        or not state.allow_new_side_effects
-                    ):
+                    if not state.allow_new_side_effects:
                         await context.checkpoint()
                     await verify_live_sources(service, state)
                     emitted = True
@@ -1126,10 +1329,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                     # Exclude the consumer's disk-write time from the flush timer.
                     last_flush = time.monotonic()
             if buffered:
-                if (
-                    not getattr(state, "local_context_turn", False)
-                    or not state.allow_new_side_effects
-                ):
+                if not state.allow_new_side_effects:
                     await context.checkpoint()
                 await verify_live_sources(service, state)
                 emitted = True
@@ -1139,6 +1339,18 @@ def build_answer_generator(client, *, allow_fallback=True):
                     for value in decoder.feed(buffered):
                         visible.append(value.get("text", ""))
                         yield value
+            if policy and (not reconciled or not last.done):
+                raise fail("provider_unavailable")
+            if policy and not _planning:
+                await verify_live_sources(service, state)
+                if last.finish_reason == "length":
+                    # Preserve the checked final draft block, while retaining
+                    # the existing failed/truncated (never completed) outcome.
+                    if isinstance(decoder, MarkdownDecoder):
+                        for value in decoder.feed("", final=True, draft=True):
+                            visible.append(value.get("text", ""))
+                            yield value
+                    raise fail("answer_invalid_response")
             if decoder is not None:
                 for value in decoder.feed("", final=True):
                     visible.append(value.get("text", ""))
@@ -1158,11 +1370,13 @@ def build_answer_generator(client, *, allow_fallback=True):
 
         except asyncio.CancelledError:
             if not send_admitted:
-                service.ledger.mark_call_provably_unsent(call["call_id"])
+                await record_unsent()
             raise
         except AnswerLLMError as exc:
-            if exc.delivery_state == "not_sent":
-                service.ledger.mark_call_provably_unsent(call["call_id"])
+            if (physical is not None and not send_admitted) or (
+                physical is None and exc.delivery_state == "not_sent"
+            ):
+                await record_unsent()
             if send_error is not None:
                 raise send_error from None
             receipt = exc.usage or AnswerLLMStreamChunk()
@@ -1171,7 +1385,14 @@ def build_answer_generator(client, *, allow_fallback=True):
             await record_usage(receipt)
             metadata = await record_diagnostics(receipt, exc)
             LOG.info("answer_llm_failure", extra=metadata)
-            if allow_fallback and not _planning and exc.retryable and not emitted:
+            if isinstance(decoder, MarkdownDecoder):
+                # Commit the known fee receipt (or retain sent_unknown) before
+                # any further draft yield, then recheck current authorization.
+                await verify_live_sources(service, state)
+                for value in decoder.feed("", final=True, draft=True):
+                    visible.append(value.get("text", ""))
+                    yield value
+            if allow_fallback and not policy and not _planning and exc.retryable and not emitted:
                 LOG.info("answer_llm_fallback", extra=metadata)
                 await context.checkpoint()
                 yield {"text": "暂时无法生成回答。", "paragraphIndex": 0}
@@ -1190,12 +1411,21 @@ def build_answer_generator(client, *, allow_fallback=True):
                     exc.error_kind,
                     "rate_limited" if exc.code == "rate_limited" else "provider_unavailable",
                 )
+                if (
+                    _planning
+                    and code == "provider_unavailable"
+                    and exc.code == "provider_unavailable"
+                    and exc.delivery_state in {"not_sent", "completed"}
+                ):
+                    raise fail("answer_stream_interrupted") from None
                 raise fail(code) from None
         finally:
             try:
                 await stream.aclose()
             finally:
                 state.inflight_calls.discard(call["call_id"])
+                if physical is not None:
+                    state.inflight_calls.difference_update(physical_calls)
 
     async def plan_query(*, context, query):
         from types import SimpleNamespace
@@ -1221,11 +1451,7 @@ def build_answer_generator(client, *, allow_fallback=True):
 
     async def assemble_context(context, query, evidence, *, preflight=False):
         from .answer_context import request_messages
-        from .context_work import context_work
-        from .engine import SkillContext
-
-        if not getattr(context.state, "local_context_turn", False):
-            return request_messages(client, context, query, evidence, preflight=preflight)
+        from .skill_contract import SkillContext
 
         def assemble(service, state):
             return request_messages(
@@ -1241,19 +1467,13 @@ def build_answer_generator(client, *, allow_fallback=True):
                 "answer_source_catalog",
                 "public_sources",
                 "preflight_assembly_ms",
+                "selected_context_overflow",
             ),
         )
 
     async def verify_live_sources(service, state):
-        from .context_work import context_work
-
-        if not getattr(state, "local_context_turn", False):
-            service.verify_sources(state, state.source_ids)
-            return
-
         def verify(worker, snapshot):
-            if getattr(snapshot, "local_context_turn", False):
-                worker.check_side_effects(snapshot)
+            worker.check_side_effects(snapshot)
             worker.verify_sources(snapshot, snapshot.source_ids)
 
         await context_work(

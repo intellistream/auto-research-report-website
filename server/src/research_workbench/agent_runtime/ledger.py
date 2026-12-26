@@ -26,6 +26,8 @@ from ..agent_storage.control_schema import (
     TurnAdmissionLimit,
 )
 from ..agent_storage.optional_work import lock_scope
+from ..agent_storage.queries import UNSETTLED, active_execution_count
+from .session_creation import SessionScope
 from .sse import (
     ERROR_STATUS,
     AgentRuntimeError,
@@ -33,10 +35,18 @@ from .sse import (
     fail,
     json_line,
     observe_lifecycle,
+    safe_error_payload,
     utc_iso,
 )
 
 _LEDGER_LOCK = threading.RLock()
+
+
+def _writable_session(store, db, session_id):
+    try:
+        return store._session(db, session_id)
+    except ValueError:
+        raise fail("not_found") from None
 
 
 def integer(value):
@@ -120,41 +130,45 @@ class AgentLedgerManager:
                     auth_session_hash=auth_session_hash,
                     db=connection,
                 )
-        member = db.execute("SELECT * FROM wb_auth_members WHERE user_id=?", (owner,)).fetchone()
-        if member is None or member["status"] != "active":
+        # One statement pins the member, login and write policy to the same
+        # SQLite snapshot, including when called outside a transaction.
+        row = db.execute(
+            """SELECT m.user_id, m.role, m.status, m.authz_version, m.is_admin,
+                      s.expires_at, s.revoked_at, s.authz_version AS session_epoch,
+                      a.state AS agent_state
+               FROM wb_auth_members m
+               LEFT JOIN wb_auth_sessions s ON s.token_hash=? AND s.user_id=m.user_id
+               LEFT JOIN wb_agent_meta a ON ? AND a.owner_user_id=m.user_id
+               WHERE m.user_id=?""",
+            (auth_session_hash, write, owner),
+        ).fetchone()
+        if row is None or row["status"] != "active":
             raise fail("forbidden")
-        if authz_version is not None and (
-            type(authz_version) is not int
-            or authz_version <= 0
-            or authz_version != member["authz_version"]
+        # A running execution carries the authorization version under which
+        # it was started. Global revocation fences that entire generation,
+        # even when the associated login was revoked in the same commit.
+        epoch = row["authz_version"]
+        if (
+            type(epoch) is not int
+            or epoch <= 0
+            or (
+                authz_version is not None
+                and (type(authz_version) is not int or authz_version != epoch)
+            )
         ):
             raise fail("authz_stale")
-        if member["authz_version"] <= 0:
+        if auth_session_hash is not None and (
+            row["revoked_at"] is not None
+            or type(row["expires_at"]) not in (int, float)
+            or not math.isfinite(row["expires_at"])
+            or row["expires_at"] <= self.clock()
+        ):
+            raise fail("unauthenticated")
+        if auth_session_hash is not None and row["session_epoch"] != epoch:
             raise fail("authz_stale")
-        if write and member["role"] == "viewer":
+        if write and (row["role"] == "viewer" or row["agent_state"] != "ready"):
             raise fail("forbidden")
-        if auth_session_hash is not None:
-            session = db.execute(
-                "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (auth_session_hash,)
-            ).fetchone()
-            if (
-                session is None
-                or session["user_id"] != owner
-                or session["revoked_at"] is not None
-                or type(session["expires_at"]) not in (int, float)
-                or not math.isfinite(session["expires_at"])
-                or session["expires_at"] <= self.clock()
-            ):
-                raise fail("unauthenticated")
-            if session["authz_version"] <= 0 or session["authz_version"] != member["authz_version"]:
-                raise fail("authz_stale")
-        if write:
-            meta = db.execute(
-                "SELECT state FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
-            ).fetchone()
-            if meta is None or meta[0] != "ready":
-                raise fail("forbidden")
-        return dict(member)
+        return {key: row[key] for key in ("user_id", "role", "status", "authz_version", "is_admin")}
 
     def turn(self, turn_id, *, owner_user_id=None, _db=None):
         with self.control_store.connection() if _db is None else nullcontext(_db) as db:
@@ -179,6 +193,7 @@ class AgentLedgerManager:
         currency="USD",
         body=None,
         report_argument_versions=None,
+        first: SessionScope | None = None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -190,17 +205,19 @@ class AgentLedgerManager:
         integer(reserved_cost_nusd)
         if type(authz_version) is not int or authz_version <= 0:
             raise fail("authz_stale")
-        digests = request_digests(session_id, normalized_body, idempotency_key)
+        if (session_id is None) != (first is not None):
+            raise fail("invalid_request")
+        request = dict(studyId=first.study_id, input=normalized_body) if first else normalized_body
+        digests = request_digests(session_id, request, idempotency_key)
         candidate = str(uuid4())
         with lock_scope(_LEDGER_LOCK):
-            self.authorize(owner_user_id, authz_version, write=True)
-            with self.kb_store.connection(owner_user_id) as db:
-                session = db.execute(
-                    "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                    (session_id,),
-                ).fetchone()
-                if session is None:
-                    raise fail("not_found")
+            if first:
+                with self.control_store.connection() as control:
+                    first.authorize(self, control, owner_user_id, authz_version)
+            else:
+                self.authorize(owner_user_id, authz_version, write=True)
+                with self.kb_store.connection(owner_user_id) as db:
+                    _writable_session(self.kb_store, db, session_id)
 
             def reserve():
                 return self.control_call(
@@ -226,6 +243,7 @@ class AgentLedgerManager:
                 self.reconcile_unstarted_turns(
                     owner_user_id, min_age_seconds=self.unstarted_grace_seconds, orphaned_only=True
                 )
+                self.reconcile_expired_executions(owner_user_id)
                 row = reserve()
             # Phase 2 is one private transaction and can be repeated after Phase 1.
             # Replaying a missing private write cannot prove the original report versions.
@@ -236,9 +254,12 @@ class AgentLedgerManager:
                         row,
                         normalized_body,
                         report_argument_versions if row["turn_id"] == candidate else None,
+                        first,
                     )
                 except AgentRuntimeError as exc:
-                    if exc.code == "not_found":
+                    if exc.code == "not_found" or (
+                        first and row["turn_id"] == candidate and exc.status_code in (401, 403)
+                    ):
                         # This caller has abandoned its own materialization;
                         # no grace is needed for this explicit cancellation.
                         self.release_if_unstarted(row["turn_id"], min_age_seconds=0)
@@ -249,17 +270,37 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body, report_argument_versions=None):
+    def _materialize(self, row, body, report_argument_versions=None, first=None):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
         # checkout under the private checkout.
         with self.control_store.transaction() as control, self.kb_store.transaction(owner) as db:
-            if not db.execute(
-                "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                (session,),
-            ).fetchone():
-                raise fail("not_found")
+            if first:
+                first.authorize(self, control, owner, row["authz_version"])
+                if not db.execute(
+                    "SELECT 1 FROM agent_sessions WHERE session_id=?", (session,)
+                ).fetchone():
+                    # Only an unfinished control/private handoff can construct
+                    # the new session. Never recreate a deleted conversation.
+                    if (
+                        row["started"]
+                        or row["state"] != "reserved"
+                        or db.execute(
+                            "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
+                            ("@session-v1:delete:" + session,),
+                        ).fetchone()
+                    ):
+                        raise fail("not_found")
+                    try:
+                        self.kb_store.create_session(
+                            owner, session, study_id=first.study_id, now=row["created_at"]
+                        )
+                    except ValueError:
+                        raise fail("not_found") from None
+            active = _writable_session(self.kb_store, db, session)
+            if first and active["study_id"] != first.study_id:
+                raise fail("state_conflict")
             if db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
                 return
             current = control.execute(
@@ -274,8 +315,7 @@ class AgentLedgerManager:
                 ).fetchone()
             ):
                 raise fail("idempotency_conflict")
-            if not db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
-                self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
+            self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
             message_id = f"{turn}:user"
             if not db.execute(
                 "SELECT 1 FROM agent_messages WHERE message_id=?", (message_id,)
@@ -434,6 +474,113 @@ class AgentLedgerManager:
             ).fetchone()[0]
         return [row[0] for row in rows], count
 
+    def reconcile_expired_executions(self, owner_user_id=None, *, limit=32):
+        """Fence abandoned executions, without reconciling or refunding provider usage.
+
+        Age alone is never proof. A durable stream lease must have expired past
+        its reconnect grace; lease renewal and this terminal write share the
+        control writer lock. A late provider receipt can still settle normally.
+        """
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("batch limit must be between 1 and 50")
+        from ..archive_backup import RECOVERY_GENERATION_BLOCK
+
+        pause = self.control_store.database_path.parent / RECOVERY_GENERATION_BLOCK
+        if pause.exists():
+            return []
+        with self.control_store.connection() as db:
+            candidates = db.execute(
+                "SELECT l.turn_id,l.owner_user_id FROM wb_agent_usage_ledger l "
+                "JOIN wb_agent_stream_leases s ON s.turn_id=l.turn_id "
+                "WHERE l.state='running' AND s.lease_until<=? "
+                "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x "
+                "WHERE x.key='agent_execution_finished:'||l.turn_id) "
+                + ("AND l.owner_user_id=? " if owner_user_id is not None else "")
+                + "ORDER BY l.created_at,l.turn_id LIMIT ?",
+                (self.clock(), *([owner_user_id] if owner_user_id is not None else []), limit),
+            ).fetchall()
+        finished = []
+        for turn_id, owner in candidates:
+            if pause.exists():
+                break
+            with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as control:
+                row = control.execute(
+                    "SELECT l.state,s.lease_until,s.fence FROM wb_agent_usage_ledger l "
+                    "JOIN wb_agent_stream_leases s ON s.turn_id=l.turn_id WHERE l.turn_id=?",
+                    (turn_id,),
+                ).fetchone()
+                if row is None or row["state"] != "running" or row["lease_until"] > self.clock():
+                    continue
+                if control.execute(
+                    "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                    ("agent_execution_finished:" + turn_id,),
+                ).fetchone():
+                    continue
+                journal = EventJournal(self.kb_store, clock=self.clock)
+                with self.kb_store.transaction(owner) as db:
+                    private = db.execute(
+                        "SELECT t.state FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id "
+                        "WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS "
+                        "(SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND "
+                        "((k.source_type='session' AND k.source_id=s.session_id) OR "
+                        "(k.source_type='turn' AND k.source_id=t.turn_id)))",
+                        (turn_id,),
+                    ).fetchone()
+                    if private is None:
+                        continue  # Erasure has its own settlement protocol.
+                    if private[0] not in {"completed", "failed", "cancelled"}:
+                        meta = journal.metadata(db, turn_id)
+                        deadline = meta.get("disconnectDeadline")
+                        if meta.get("disconnectFence") != row["fence"]:
+                            deadline = None
+                        if row["lease_until"] == 0 and deadline is None:
+                            # A crash can interrupt explicit disconnect after
+                            # fencing the lease but before saving its grace.
+                            # Start a full grace now; never guess when it began.
+                            journal.update_metadata(
+                                owner,
+                                turn_id,
+                                disconnectDeadline=self.clock()
+                                + meta.get("disconnectGraceSeconds", 15.0),
+                                disconnectFence=row["fence"],
+                            )
+                            continue
+                        if row["lease_until"] > 0:
+                            # Persisted per-service grace also covers long reconnect windows.
+                            deadline = max(
+                                deadline or 0,
+                                row["lease_until"] + meta.get("disconnectGraceSeconds", 15.0),
+                            )
+                        if (
+                            type(deadline) not in (int, float)
+                            or not math.isfinite(deadline)
+                            or deadline > self.clock()
+                        ):
+                            continue
+                        journal.append(
+                            owner, turn_id, "error", safe_error_payload("answer_stream_interrupted")
+                        )
+                        journal.update_metadata(
+                            owner,
+                            turn_id,
+                            cancelRequested=True,
+                            errorCode="internal_error",
+                            publicErrorCode="answer_stream_interrupted",
+                            completionPending=True,
+                            disconnectDeadline=None,
+                        )
+                        journal.append(
+                            owner,
+                            turn_id,
+                            "turn.completed",
+                            dict(status="failed", settlementState="pending"),
+                        )
+                # Commit the private terminal proof before releasing concurrency.
+                # A crash between the commits is retried by this same bounded scan.
+                self.mark_execution_finished(turn_id, _db=control)
+                finished.append(turn_id)
+        return finished
+
     def settle_deleted_session(self, owner, session_id):
         """Reconcile cancelled executions without recreating private event metadata."""
         with self.kb_store.connection(owner) as db:
@@ -460,7 +607,7 @@ class AgentLedgerManager:
             turns = [
                 row[0]
                 for row in db.execute(
-                    "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",
+                    f"SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND {UNSETTLED}",
                     (owner,),
                 )
                 if row[0] in cancelled
@@ -581,7 +728,16 @@ class AgentLedgerManager:
             return row | {"created": True}
 
     def prepare_optional_call(
-        self, turn_id, *, site_tokens, site_cost_nusd, model_id, canonical_id
+        self,
+        turn_id,
+        *,
+        site_tokens,
+        site_cost_nusd,
+        model_id,
+        canonical_id,
+        provider="opencode",
+        price_version=None,
+        attempt=None,
     ):
         """One optional intent per turn, two wallets, one lock and transaction."""
         integer(site_tokens)
@@ -589,13 +745,51 @@ class AgentLedgerManager:
         key = "memory_call:v2:" + turn_id
         with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
             prior = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
-            if prior:
+            if prior and (attempt is None or attempt.sequence == 1):
                 call_id = json.loads(prior[0])["call_id"]
                 return dict(
                     db.execute(
                         "SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)
                     ).fetchone()
                 ) | {"created": False}
+            if attempt is not None:
+                group = json.loads(prior[0]) if prior else None
+                if attempt.sequence == 2 and (
+                    group is None
+                    or group.get("logical_id") != attempt.logical_id
+                    or len(group.get("attempts", [])) != 1
+                ):
+                    raise fail("idempotency_conflict")
+                indexes = [
+                    int(r[0].rsplit(":", 1)[1])
+                    for r in db.execute(
+                        "SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (turn_id,)
+                    )
+                ]
+                call = self.prepare_provider_attempt(
+                    turn_id,
+                    max(indexes, default=0) + 1,
+                    attempt,
+                    site_tokens=site_tokens,
+                    site_cost_nusd=site_cost_nusd,
+                    _db=db,
+                )
+                entry = dict(
+                    call_id=call["call_id"], tokens=site_tokens, cost=site_cost_nusd, released=False
+                )
+                if group is None:
+                    group = entry | dict(
+                        purpose="memory_extraction",
+                        logical_id=attempt.logical_id,
+                        attempts=[entry.copy()],
+                    )
+                else:
+                    group["attempts"].append(entry)
+                db.execute(
+                    "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                    (key, json.dumps(group)),
+                )
+                return call
             indexes = [
                 int(r[0].rsplit(":", 1)[1])
                 for r in db.execute(
@@ -615,6 +809,8 @@ class AgentLedgerManager:
                 index,
                 model_id=model_id,
                 canonical_id=canonical_id,
+                provider=provider,
+                price_version=price_version,
                 site_tokens=site_tokens,
                 site_cost_nusd=site_cost_nusd,
                 _db=db,
@@ -646,14 +842,182 @@ class AgentLedgerManager:
         if row is None:
             return
         data = json.loads(row[0])
-        if data["call_id"] != call_id or data["released"]:
+        entries = data.get("attempts", [data])
+        entry = next((item for item in entries if item["call_id"] == call_id), None)
+        if entry is None or entry["released"]:
             return
         db.execute(
             "UPDATE wb_agent_usage_ledger SET reserved_tokens=reserved_tokens-?,reserved_cost_nusd=reserved_cost_nusd-? WHERE turn_id=?",
-            (data["tokens"], data["cost"], turn[0]),
+            (entry["tokens"], entry["cost"], turn[0]),
         )
-        data["released"] = True
+        entry["released"] = True
         db.execute("UPDATE wb_runtime_meta SET value=? WHERE key=?", (json.dumps(data), key))
+
+    def prepare_provider_attempt(
+        self,
+        turn_id,
+        call_index,
+        attempt,
+        *,
+        site_tokens,
+        site_cost_nusd,
+        reserve_member=True,
+        _db=None,
+    ):
+        """Atomic per-physical budgets, identity and one-use immediate fallback grant."""
+        from .provider_metering import AttemptSpec
+
+        if not isinstance(attempt, AttemptSpec):
+            raise fail("invalid_request")
+        key = "gennova9470:logical:" + turn_id + ":" + attempt.logical_id
+        with (
+            lock_scope(_LEDGER_LOCK),
+            self.control_store.transaction() if _db is None else nullcontext(_db) as db,
+        ):
+            old = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
+            group = json.loads(old[0]) if old else dict(calls=[])
+            if len(group["calls"]) != attempt.sequence - 1:
+                raise fail("idempotency_conflict")
+            except_id = None
+            if attempt.sequence == 2:
+                first = db.execute(
+                    "SELECT * FROM wb_agent_calls WHERE call_id=?", (group["calls"][0],)
+                ).fetchone()
+                if not self._gennova_call(first):
+                    raise fail("idempotency_conflict")
+                if first["state"] == "sent_unknown":
+                    proof = db.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key=?",
+                        ("gennova9470:proof:" + first["call_id"],),
+                    ).fetchone()
+                    if proof is None or json.loads(proof[0]) != dict(
+                        kind="cloudflare_gateway_html",
+                        logical_id=attempt.logical_id,
+                    ):
+                        raise fail("provider_unavailable")
+                    except_id = first["call_id"]
+                elif first["state"] != "not_started":
+                    raise fail("provider_unavailable")
+            pending = db.execute(
+                "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                (turn_id,),
+            ).fetchall()
+            if any(row[0] != except_id for row in pending):
+                raise fail("provider_unavailable")
+            if reserve_member:
+                self.control_call(
+                    self.control_store.extend_turn_reservation,
+                    turn_id,
+                    additional_tokens=site_tokens,
+                    additional_cost_nusd=site_cost_nusd,
+                    db=db,
+                )
+            call = self.prepare_call(
+                turn_id,
+                call_index,
+                provider=attempt.provider,
+                model_id=attempt.model,
+                canonical_id=attempt.canonical_id,
+                price_version=attempt.price_version,
+                site_tokens=site_tokens,
+                site_cost_nusd=site_cost_nusd,
+                _db=db,
+            )
+            if not call["created"]:
+                raise fail("idempotency_conflict")
+            group["calls"].append(call["call_id"])
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                (key, json.dumps(group)),
+            )
+            return call
+
+    def record_provider_unknown(self, call_id, attempt, proof):
+        from .provider_metering import DeliveryEvidence
+
+        if not isinstance(proof, DeliveryEvidence):
+            raise fail("invalid_request")
+        if proof.kind != "cloudflare_gateway_html" or not proof.permits_fallback:
+            return
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            row = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
+            if not self._gennova_call(row) or row["state"] != "sent_unknown":
+                raise fail("idempotency_conflict")
+            key = "gennova9470:logical:" + row["turn_id"] + ":" + attempt.logical_id
+            group = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
+            if group is None or json.loads(group[0])["calls"] != [call_id]:
+                raise fail("idempotency_conflict")
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                (
+                    "gennova9470:proof:" + call_id,
+                    json.dumps(dict(kind=proof.kind, logical_id=attempt.logical_id)),
+                ),
+            )
+
+    def record_confirmed_rejection(self, call_id, proof):
+        """Generation did not start; unlike not_sent, the HTTP request WAS sent."""
+        from .provider_metering import DeliveryEvidence
+
+        if (
+            not isinstance(proof, DeliveryEvidence)
+            or proof.kind != "confirmed_rejection"
+            or not proof.permits_fallback
+        ):
+            raise fail("invalid_request")
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            row = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
+            if not self._gennova_call(row) or row["state"] not in {"sent_unknown", "not_started"}:
+                raise fail("idempotency_conflict")
+            self._reject_written_off_call(db, call_id)
+            value = json.dumps(
+                dict(
+                    request_sent=True,
+                    generation_started=False,
+                    reason=proof.reason,
+                    http_status=proof.http_status,
+                )
+            )
+            prior = db.execute(
+                "SELECT value FROM wb_runtime_meta WHERE key=?",
+                ("gennova9470:rejection:" + call_id,),
+            ).fetchone()
+            if row["state"] == "not_started" and (prior is None or prior[0] != value):
+                raise fail("idempotency_conflict")
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                ("gennova9470:rejection:" + call_id, value),
+            )
+            db.execute(
+                "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
+                (self.clock(), call_id),
+            )
+            self._settle_site(call_id, 0, 0, not_sent=True, db=db)
+            self._release_optional(db, call_id)
+            if call_id.startswith("nature-skill:"):
+                db.execute(
+                    "INSERT OR IGNORE INTO wb_runtime_meta(key,value) VALUES(?,'true')",
+                    ("nature_unsent:" + call_id,),
+                )
+
+    @staticmethod
+    def _gennova_call(row):
+        from .model_provider_policy import (
+            GENNOVA_CANONICAL_ID,
+            GENNOVA_MODEL,
+            GENNOVA_PRICE_VERSION,
+            GENNOVA_PROVIDER,
+        )
+
+        return row is not None and tuple(
+            row[key]
+            for key in (
+                "provider",
+                "model_id",
+                "canonical_id",
+                "price_version",
+            )
+        ) == (GENNOVA_PROVIDER, GENNOVA_MODEL, GENNOVA_CANONICAL_ID, GENNOVA_PRICE_VERSION)
 
     def _transition(self, call_id, state, **usage):
         with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
@@ -863,26 +1227,30 @@ class AgentLedgerManager:
             ).fetchone()
             if marker is None:
                 return
-            identity = json.loads(marker[0])["call_id"]
-            if db.execute(
-                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
-                (AGENT_CALL_WRITE_OFF_PREFIX + identity,),
-            ).fetchone():
-                return
-            call = db.execute(
-                "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
-                (identity, turn_id),
-            ).fetchone()
-            if call is None or not (
-                call[0] == "prepared" or call[0] == "sent_unknown" and identity in provably_unsent
-            ):
-                return
-            db.execute(
-                "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
-                (self.clock(), identity),
-            )
-            self._settle_site(identity, 0, 0, not_sent=True, db=db)
-            self._release_optional(db, identity)
+            data = json.loads(marker[0])
+            for entry in data.get("attempts", [data]):
+                identity = entry["call_id"]
+                if db.execute(
+                    "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                    (AGENT_CALL_WRITE_OFF_PREFIX + identity,),
+                ).fetchone():
+                    continue
+                call = db.execute(
+                    "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
+                    (identity, turn_id),
+                ).fetchone()
+                if call is None or not (
+                    call[0] == "prepared"
+                    or call[0] == "sent_unknown"
+                    and identity in provably_unsent
+                ):
+                    continue
+                db.execute(
+                    "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
+                    (self.clock(), identity),
+                )
+                self._settle_site(identity, 0, 0, not_sent=True, db=db)
+                self._release_optional(db, identity)
 
     def mark_execution_finished(self, turn_id, *, _db=None):
         """Release only concurrency, after durable terminal/deletion proof.
@@ -1227,10 +1595,7 @@ class AgentLedgerManager:
             meta = db.execute(
                 "SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
             ).fetchone()
-            active_executions = db.execute(
-                "SELECT COUNT(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-                (owner,),
-            ).fetchone()[0]
+            active_executions = active_execution_count(db, owner)
             streams = db.execute(
                 "SELECT COUNT(*) FROM wb_agent_stream_leases WHERE owner_user_id=? AND lease_until>?",
                 (owner, now),

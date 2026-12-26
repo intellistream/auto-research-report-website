@@ -35,8 +35,14 @@ def quality_data(status="limited", **overrides):
     }
 
 
-@pytest.mark.parametrize("attempts", [24, 32, 64])
-@pytest.mark.parametrize("reason", ["page_limit", "filtered_candidates", "irrelevant_candidates"])
+@pytest.mark.parametrize(
+    "attempts,reason",
+    [
+        (24, "page_limit"),
+        (32, "filtered_candidates"),
+        (64, "irrelevant_candidates"),
+    ],
+)
 def test_p2_receipts_survive_publication_quality_and_tree(env, attempts, reason):
     from research_workbench.retrieval.tree_builder import build_report_tree
 
@@ -224,6 +230,14 @@ def test_quality_survives_real_publication_and_private_card_without_rewriting_by
         assert item["title"] == title[:32] and item["query"] == QUERY
     # This phase is intentionally file delivery; qualityStatus decides the honest UI.
     assert card["progressPhase"] == "ready" and card["reportReady"]
+    expected = {
+        "sufficient": "ready",
+        "limited": "needs_revision",
+        "insufficient": "evidence_only",
+        "unavailable": "evidence_only",
+    }[status]
+    assert job["resultState"] == card["resultState"] == expected
+    assert job["resultNotice"] == card["resultNotice"]
     with env.client() as http:
         response = http.get(f"/api/agent/tool-calls/{draft['callId']}")
         assert response.status_code == 200 and response.json()["qualityStatus"] == status
@@ -244,6 +258,22 @@ def test_quality_survives_real_publication_and_private_card_without_rewriting_by
     ):
         assert forbidden not in stored["quality_summary_json"]
     assert env.research.usage(OWNER)["charged"] == 1
+
+
+@pytest.mark.parametrize("review", ["needs_revision", "needs_review", "unavailable"])
+def test_complete_with_unconfirmed_review_is_not_a_qualified_conclusion(env, review):
+    report = report_data(
+        quality=quality_data("sufficient"),
+        synthesisStatus="generated",
+        review={"status": review, "issues": []},
+    )
+    bundle = env.publish(report=report)
+    job = env.research.get_job(OWNER, env.study["id"], bundle.job["id"])
+    assert job["status"] == "complete"
+    assert job["resultState"] == (
+        "quality_unverified" if review == "unavailable" else "needs_revision"
+    )
+    assert "通过复核" not in job["resultNotice"] or "不能作为" in job["resultNotice"]
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,375 @@
+{
+  "revision": "efb39103c6a8a32df21d1abb7c8e8659e5347700",
+  "experts": [
+    {
+      "id": "kv-reuse",
+      "name": "KV 复用专家",
+      "when": "输入有公共前缀却没有节省计算，或缓存命中与首 token 延迟的变化不一致。",
+      "entries": [
+        {
+          "question": "两条请求开头相同，为什么缓存查询没命中？",
+          "path": "/topics/kv-reuse?view=analysis&problem=q1",
+          "observe": [
+            "同域可复用前缀长度和块大小",
+            "查找时驻留块数、匹配块数",
+            "跳过的 token 数与重算原因"
+          ],
+          "check": "如果符合条件的完整块均已命中且被跳过，停止修改缓存查找。"
+        },
+        {
+          "question": "注意力缓存已命中，混合模型为何还要重算？",
+          "path": "/topics/kv-reuse?view=analysis&problem=q2",
+          "observe": [
+            "注意力可用前缀 token 数",
+            "同一请求可用的循环层恢复位置",
+            "实际跳过和额外重算的 token 数"
+          ],
+          "check": "若恢复位置覆盖所需前缀且额外重算为零，排除恢复点不足这一解释。"
+        },
+        {
+          "question": "缓存曾经存在，为何轮到请求时已经失效？",
+          "path": "/topics/kv-reuse?view=analysis&problem=q3",
+          "observe": [
+            "缓存写入、释放和再次查询顺序",
+            "释放时的空闲块与压力",
+            "接纳顺序及延后请求的等待"
+          ],
+          "check": "若块在复访时仍有效，转查缓存身份或状态恢复。"
+        }
+      ]
+    },
+    {
+      "id": "slo-inference-execution",
+      "name": "SLO 调度专家",
+      "when": "首 token 变慢、生成出现长停顿，或不同请求组的延迟变化方向相反。",
+      "entries": [
+        {
+          "question": "首 token 变慢主要发生在首次调度之前还是之后？",
+          "path": "/topics/slo-inference-execution?view=analysis&problem=long-prefill",
+          "observe": [
+            "到达至首 token 的时间",
+            "到达至首次获配的时间",
+            "实际需处理的输入量和执行起止"
+          ],
+          "check": "若新增耗时集中在获配之后且排队基本不变，降低准入等待的优先级。"
+        },
+        {
+          "question": "生成停顿是否集中在与大块预填充同批的执行轮次？",
+          "path": "/topics/slo-inference-execution?view=analysis&problem=mixed-iterations",
+          "observe": [
+            "请求、轮次与实际执行身份",
+            "同批其他请求的 prefill token 数",
+            "同条件纯 decode 与混合执行时长"
+          ],
+          "check": "若慢轮次没有执行其他请求的预填充，或匹配后差异消失，放弃同批干扰解释。"
+        },
+        {
+          "question": "设备内核都很短，下一步为何仍在等待？",
+          "path": "/topics/slo-inference-execution?view=analysis&problem=host-dispatch",
+          "observe": [
+            "主机准备和提交时间",
+            "实际设备执行和完成事件",
+            "临界路径上的同步与图回退"
+          ],
+          "check": "若主机准备完全被前一轮设备工作覆盖，则缩短它未必改善端到端时延。"
+        }
+      ]
+    },
+    {
+      "id": "speculative-decoding",
+      "name": "推测解码专家",
+      "when": "已执行 MTP 或其他推测路径，接受率和端到端性能不一致，或拒绝后状态异常。",
+      "entries": [
+        {
+          "question": "逻辑草稿变短，物理验证量真的减少了吗？",
+          "path": "/topics/speculative-decoding?view=analysis&problem=physical-budget",
+          "observe": [
+            "草稿数、实际验证行和补齐行",
+            "提交 token 数",
+            "验证路径与计算时长"
+          ],
+          "check": "若物理工作量没有变化，就不能把性能差异归因于验证工作减少。"
+        },
+        {
+          "question": "拒绝一段草稿后，哪些状态实际提交或恢复了？",
+          "path": "/topics/speculative-decoding?view=analysis&problem=state-commit",
+          "observe": [
+            "每个请求的接受位置和提交计数",
+            "缓存边界和恢复事件",
+            "相同采样约束下的输出与正确性"
+          ],
+          "check": "若提交顺序、读取边界及语义检查均无异常，优先审查其他开销。"
+        },
+        {
+          "question": "接受率更高，为什么没有加速？",
+          "path": "/topics/speculative-decoding?view=analysis&problem=profitability",
+          "observe": [
+            "相同窗口提交的输出量",
+            "草稿、验证、恢复和同步的关键路径",
+            "同条件对照和批宽分布"
+          ],
+          "check": "若成本上升仅由负载结构变化解释，撤销降低推测宽度的建议。"
+        }
+      ]
+    },
+    {
+      "id": "aclgraph",
+      "name": "ACL Graph 专家",
+      "when": "运行在 Ascend，出现重放回退、过量补齐、图池挤压或捕获成本偏高。",
+      "entries": [
+        {
+          "question": "增加捕获形状值得占用更多图池内存吗？",
+          "path": "/topics/aclgraph?view=analysis&problem=p1",
+          "observe": [
+            "真实形状分布和回退原因",
+            "重放、真实行、补齐行",
+            "图池占用、可用 KV 块和捕获成本"
+          ],
+          "check": "若慢轮次均已精确重放，或回退由无关约束引起，停止扩图建议。"
+        },
+        {
+          "question": "图已选中，为什么仍然等待或出现错误结果？",
+          "path": "/topics/aclgraph?view=analysis&problem=p2",
+          "observe": [
+            "图选择与完成事件",
+            "元数据更新、有效行和边界",
+            "各 rank 的形状及同步顺序"
+          ],
+          "check": "若边界和时序正确，等待又出现在重放结束后，转查下游同步。"
+        },
+        {
+          "question": "时间损失在冷启动还是稳态？",
+          "path": "/topics/aclgraph?view=analysis&problem=p5",
+          "observe": [
+            "加载、编译、捕获和预热分段",
+            "有效服务时长和重启频率",
+            "缓存身份及恢复条件"
+          ],
+          "check": "若只在首次加载多耗时，不能用它解释稳定阶段每轮的停顿。"
+        }
+      ]
+    },
+    {
+      "id": "pd-disaggregation",
+      "name": "PD 交接专家",
+      "when": "分离部署下，首轮生成前存在交接延迟。",
+      "entries": [
+        {
+          "question": "等待发生在配对之前吗？",
+          "path": "/topics/pd-disaggregation?view=analysis&problem=routing",
+          "observe": [
+            "路由时间",
+            "接收端队列",
+            "可用块"
+          ],
+          "check": "若配对及时且资源已预留，转查传输。"
+        },
+        {
+          "question": "传输完成后 KV 是否可读？",
+          "path": "/topics/pd-disaggregation?view=analysis&problem=handoff",
+          "observe": [
+            "块映射",
+            "完成事件",
+            "首次读取"
+          ],
+          "check": "若提交与首次读取无间隔，排除交接等待。"
+        },
+        {
+          "question": "尾部延迟来自链路吗？",
+          "path": "/topics/pd-disaggregation?view=analysis&problem=network-tail",
+          "observe": [
+            "传输字节",
+            "队列深度",
+            "在途时间"
+          ],
+          "check": "若在途稳定而排队增长，优先查准入。"
+        }
+      ]
+    },
+    {
+      "id": "distributed-parallel-optimization",
+      "name": "集合通信专家",
+      "when": "多卡步骤变慢或各 rank 到达时间分散。",
+      "entries": [
+        {
+          "question": "布局是否引入跨链路传输？",
+          "path": "/topics/distributed-parallel-optimization?view=analysis&problem=p1",
+          "observe": [
+            "拓扑",
+            "通信组",
+            "消息大小"
+          ],
+          "check": "若通信路径未变，检查工作量偏斜。"
+        },
+        {
+          "question": "集合通信是否阻塞下一步？",
+          "path": "/topics/distributed-parallel-optimization?view=analysis&problem=p2",
+          "observe": [
+            "各 rank 到达",
+            "完成标记",
+            "依赖事件"
+          ],
+          "check": "若下一步不依赖该通信，降低优先级。"
+        },
+        {
+          "question": "慢 rank 是否承担更多专家计算？",
+          "path": "/topics/distributed-parallel-optimization?view=analysis&problem=p5",
+          "observe": [
+            "每卡路由量",
+            "GEMM 完成",
+            "集合启动"
+          ],
+          "check": "均衡负载后到达差不变，转查同步。"
+        }
+      ]
+    },
+    {
+      "id": "model-execution",
+      "name": "模型执行专家",
+      "when": "模型前向准备、采样或跨层状态更新增加等待。",
+      "entries": [
+        {
+          "question": "模型输入准备是否拖慢提交？",
+          "path": "/topics/slo-inference-execution?view=analysis&problem=host-dispatch",
+          "observe": [
+            "元数据构建",
+            "提交时间",
+            "设备空档"
+          ],
+          "check": "设备始终有待执行任务时，先查设备路径。"
+        },
+        {
+          "question": "跨层缓冲区是否重复搬运？",
+          "path": "/topics/pipeline-reordering?view=analysis&problem=operator-state",
+          "observe": [
+            "缓冲身份",
+            "读写顺序",
+            "复制字节"
+          ],
+          "check": "仍有异步读取时拒绝原地覆盖。"
+        },
+        {
+          "question": "采样是否拖住下一轮？",
+          "path": "/topics/inference-diagnosis?view=analysis&problem=q3",
+          "observe": [
+            "logits 就绪",
+            "采样结束",
+            "下一轮提交"
+          ],
+          "check": "若采样完全重叠，检查调度准备。"
+        }
+      ]
+    },
+    {
+      "id": "kernel-attention",
+      "name": "注意力算子专家",
+      "when": "注意力、GDN 或 KV 读取出现在慢路径。",
+      "entries": [
+        {
+          "question": "实际形状是否切换后端？",
+          "path": "/topics/operator-optimization?view=analysis&problem=shape-dispatch",
+          "observe": [
+            "真实形状",
+            "数据类型",
+            "分派记录"
+          ],
+          "check": "实现未变时检查访存。"
+        },
+        {
+          "question": "共享 KV 后是否重复读取？",
+          "path": "/topics/operator-optimization?view=analysis&problem=shared-prefix-hbm-reads",
+          "observe": [
+            "共享块",
+            "读取量",
+            "有效查询数"
+          ],
+          "check": "共享比例增加但读取已同步下降，查其他阶段。"
+        },
+        {
+          "question": "循环状态更新存在串行等待吗？",
+          "path": "/topics/pipeline-reordering?view=analysis&problem=operator-state",
+          "observe": [
+            "状态槽位",
+            "更新完成",
+            "下次读取"
+          ],
+          "check": "若复制被覆盖，避免仅为省复制改变状态顺序。"
+        }
+      ]
+    },
+    {
+      "id": "kernel-moe",
+      "name": "MoE 与 GEMM 专家",
+      "when": "路由失衡、分组矩阵乘或投影形状出现耗时突增。",
+      "entries": [
+        {
+          "question": "路由是否造成专家负载偏斜？",
+          "path": "/topics/distributed-parallel-optimization?view=analysis&problem=p5",
+          "observe": [
+            "每专家 token 数",
+            "分片时延",
+            "路由开销"
+          ],
+          "check": "若路由均匀，检查分组形状。"
+        },
+        {
+          "question": "改变矩阵形状能否降低总时延？",
+          "path": "/topics/operator-optimization?view=analysis&problem=shape-dispatch",
+          "observe": [
+            "M K N",
+            "布局与精度",
+            "填充和裁剪成本"
+          ],
+          "check": "若额外搬运抵消加速，保留原实现。"
+        },
+        {
+          "question": "投影和激活之间能否减少写回？",
+          "path": "/topics/operator-optimization?view=analysis&problem=linear-swiglu",
+          "observe": [
+            "中间张量",
+            "激活类型",
+            "量化参数"
+          ],
+          "check": "若下游仍需中间值，重新估算可省流量。"
+        }
+      ]
+    },
+    {
+      "id": "kernel-norm",
+      "name": "归一化与融合专家",
+      "when": "归一化、残差或逐元素操作产生额外访存。",
+      "entries": [
+        {
+          "question": "残差与归一化融合能节省多少写回？",
+          "path": "/topics/operator-optimization?view=analysis&problem=fusion-intermediate-traffic",
+          "observe": [
+            "残差消费者",
+            "读写字节",
+            "精度"
+          ],
+          "check": "若中间输出仍需落盘，修正节省估计。"
+        },
+        {
+          "question": "输出清零是否冗余？",
+          "path": "/topics/operator-optimization?view=analysis&problem=output-initialization",
+          "observe": [
+            "有效行",
+            "写入覆盖",
+            "掩码"
+          ],
+          "check": "存在部分写或旧数据读取风险时保留清零。"
+        },
+        {
+          "question": "激活融合是否引入额外转换？",
+          "path": "/topics/operator-optimization?view=analysis&problem=linear-swiglu",
+          "observe": [
+            "布局转换",
+            "激活精度",
+            "临时空间"
+          ],
+          "check": "若转换成本超过算子节省或数值失败，放弃融合。"
+        }
+      ]
+    }
+  ]
+}

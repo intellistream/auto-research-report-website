@@ -1,5 +1,5 @@
-import type { AgentFailureRecord } from "./workbench-agent-state";
-import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
+import type { ComposerDraftStore } from "./workbench-composer-drafts";
+export type { PendingTurnOperation } from "./workbench-composer-drafts";
 import type { ReactNode } from "react";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { Job, Session, WorkbenchApi, WorkbenchError } from "./workbench-api";
@@ -20,23 +20,16 @@ export interface WorkbenchAgentReportSlotProps {
 export interface WorkbenchAgentWorkspaceProps {
   initialQuestion?: string;
   floating?: boolean; initialSelection?: AgentSelectionDraft;
-  /** Existing authenticated draft may stay editable during a silent session check. */
-  draftEditable?: boolean;
   /** Only a previously verified, unexpired login may buffer unapproved stream events. */
   routineRevalidating?: boolean; sessionValidation?: SessionValidationSnapshot;
   selectionPreviewContainer?: HTMLElement | null;
   api: WorkbenchApi; session: Session; available: boolean; researchSearch: string; onNavigate: (path: string) => void;
   onArchives: () => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;
+  composerDraftStore?: ComposerDraftStore;
   onClearMemory?: (listener: () => void) => () => void; notifyAuthRejected?: (error: WorkbenchError) => void;
   localFilesApi?: WorkbenchLocalFilesApi; agentApi?: WorkbenchAgentApi; streamClient?: WorkbenchAgentStreamClient; notesApi?: NotesClientLike; memoryApi?: MemoryClientLike;
   renderReportPanel?: (props: WorkbenchAgentReportSlotProps) => ReactNode;
   renderResearchMarkdown?: (markdown: string) => ReactNode;
   renderMemoryPanel?: (props: WorkbenchMemoryPanelProps) => ReactNode;
   renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode;
-}
-
-export interface PendingTurnOperation {
-  idempotencyKey: string; sessionId: string; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
-  input: CreateAgentTurnInput; checkedTerminalTurnIds: Set<string>;
-  failure: AgentFailureRecord;
 }

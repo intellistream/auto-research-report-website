@@ -24,20 +24,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Require explicit upstream read access
-        env:
-          PRODUCER_SOURCE_TOKEN: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
-        run: |
-          if [[ -z "$PRODUCER_SOURCE_TOKEN" ]]; then
-            echo "::error::Cross-service CI needs the existing DAILY_REPORT_ARTIFACT_TOKEN with Contents read access to the fixed unmodified daily program. No integration test ran."
-            exit 1
-          fi
       - name: Check out the fixed unmodified daily research program
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          # Public upstream: retain the exact reviewed SHA and persist-credentials: false.
           repository: intellistream/auto-research-report
-          ref: 7463944f8cb4f845ef70efeb6ce7c78c9485128b
-          token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
+          ref: 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
+          token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN || github.token }}
           path: .test-producer
           persist-credentials: false
       - name: Install the website and website-owned execution package independently
@@ -50,6 +43,11 @@ jobs:
           .engine-venv/bin/python -m pip install './.test-producer[api]' './engine[dev]'
           .engine-venv/bin/python -m pip check
           .engine-venv/bin/python -I -c "from research_execution.producer import verify_producer; print(verify_producer()); import importlib.util; assert importlib.util.find_spec('research_workbench') is None"
+      - name: Install CJK TrueType font for report acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+          test -f /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
       - name: Verify migrated execution service and original program compatibility
         run: |
           .engine-venv/bin/python -m pytest -c engine/pyproject.toml engine/tests

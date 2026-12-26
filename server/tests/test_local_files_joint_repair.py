@@ -1,8 +1,10 @@
 """Regression cases from the #174 real joint acceptance failures."""
 
+import json
 from uuid import uuid4
 
 import pytest
+import test_fulltext_paragraph_answers as full
 import test_local_files as harness
 
 OWNER, ready, upload = harness.OWNER, harness.ready, harness.upload
@@ -51,7 +53,6 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
     client, _, _, runtime, session = files
     file = ready(files)
     query = "哪种方案的延迟是 9 ms？"
-    expected = "暂时无法生成回答。"
     if with_model:
         expected = "方案乙的延迟为 9 ms。"
 
@@ -80,7 +81,11 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
     turn = created.json()
     assert client.get(turn["eventsUrl"]).status_code == 200
     message = assistant(files, turn)
-    assert message["body"] == expected
+    if with_model:
+        assert message["body"] == expected
+    else:
+        assert message["body"].strip()
+        assert all(line not in message["body"] for line in harness.SAMPLE.splitlines() if line)
     assert bool(message["citations"]) is with_model
     assert all(
         c.get("fileId") == file["fileId"] and c.get("locationId") and c.get("parseVersion")
@@ -91,17 +96,20 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
 def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     file = ready(files)
 
-    async def generate(**kwargs):
-        hits = [
-            segment
-            for file in kwargs["evidence"].data["selectedFiles"]
-            for segment in file["segments"]
-        ]
+    # Mock the transport so the real request records the delivered file positions.
+    def provider(request):
+        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        (document,) = data["evidence"]["selectedFiles"]
+        hits = document["segments"]
         assert len(hits) > 1
-        return dict(text=hits[0]["text"], citations=[dict(resourceId=hits[0]["resourceId"])])
+        source, _, text = hits[0]
+        return full.response(json.dumps(dict(paragraphs=[dict(text=text, sources=[source])])))
 
-    files[3].answer_generator = generate
-    turn, events, status = ask(files, file, "概述全文")
+    client = full.model(files, provider)
+    try:
+        turn, events, status = ask(files, file, "概述全文")
+    finally:
+        files[0].portal.call(client.aclose)
     assert status["state"] == "completed", events.text
     first = assistant(files, turn)
     assert len(first["citations"]) == 1
@@ -114,6 +122,25 @@ def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     with files[1].kb.transaction(OWNER) as db:
         db.execute("DELETE FROM agent_turn_events WHERE turn_id=?", (turn["turnId"],))
     assert assistant(files, turn)["citations"] == first["citations"]
+
+
+def test_a_readable_locator_from_another_answer_does_not_become_a_source(files):
+    first, _, _ = ask(files, ready(files))
+    original = assistant(files, first)
+    other_file = ready(files, filename="another.txt", text="Other trial. " + harness.SAMPLE)
+    second, _, _ = ask(files, other_file)
+    supplied = next(
+        c for c in assistant(files, second)["citations"] if c["fileId"] == other_file["fileId"]
+    )
+    files[3].journal.update_metadata(
+        OWNER,
+        first["turnId"],
+        answerCitations=[*original["citations"], dict(supplied, messageId=original["messageId"])],
+    )
+    restored = assistant(files, first)
+    assert restored["body"] == original["body"]
+    assert restored["citations"] == original["citations"]
+    assert restored["citationNotice"]
 
 
 def test_legacy_same_message_citations_and_unavailable_position(files):
@@ -206,13 +233,15 @@ def test_oversize_rejection_leaves_no_reservation_and_allows_next_upload(files, 
 
 
 def test_retrieval_without_an_answer_citation_adds_neither_citations_nor_legacy_warning(files):
-    async def generate(**kwargs):
-        return dict(text="No claim is made from the retrieved material.", citations=[])
-
-    files[3].answer_generator = generate
-    turn, events, status = ask(files, ready(files))
+    reply = "No claim is made from the retrieved material."
+    client = full.model(files, lambda request: full.response(reply))
+    try:
+        turn, events, status = ask(files, ready(files))
+    finally:
+        files[0].portal.call(client.aclose)
     assert status["state"] == "completed", events.text
     message = assistant(files, turn)
+    assert message["body"] == reply
     assert message["citations"] == [] and message["citationNotice"] is None
     sources = files[0].get("/api/agent/turns/" + turn["turnId"] + "/sources").json()
     assert sources["hits"]

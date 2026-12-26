@@ -1,4 +1,7 @@
-import type { ResearchJob } from "./research-api";
+import type { WorkspaceProject } from "./workbench-workspace-client";
+import { abortable, abortError } from "../abort";
+import { fetchRead, RequestGroup } from "./workbench-requests";
+import { isResearchStage, type ResearchStage } from "./workbench-job-stages";
 import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
 
 export type MemberRole = "viewer" | "researcher" | "maintainer" | "admin";
@@ -12,14 +15,16 @@ export type Member = {
   daily_generation_limit: number; active_job_limit: number; created_at?: number; last_login_at?: number | null;
 };
 export type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number; local_file_bytes_limit?: number; local_file_count_limit?: number };
-export type Session = { authenticated: true; member: Member; csrf_token: string; expires_at: string };
-export type Study = {
-  id: string; name: string; description: string; createdAt: string; updatedAt: string;
-  expiresAt?: string; reportCount: number; activeJobCount: number; evidenceCount?: number;
-};
+export type Session = { authenticated: true; member: Member; csrf_token: string; read_binding?: string; expires_at: string };
+export type Study = WorkspaceProject & { evidenceCount?: number };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
-export type Job = ResearchJob & Partial<ResearchQuality> & {
+export type Job = Partial<ResearchQuality> & {
+  id: string; status: "queued" | "running" | "complete" | "failed";
+  query?: string; days?: number; error?: string;
+  stage?: ResearchStage; stageHistory?: ResearchStage[];
+  synthesisStatus?: "generated" | "unavailable" | "insufficient_evidence";
+  reviewStatus?: "approved" | "needs_review" | "unavailable" | "insufficient_evidence";
   title?: string;
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
@@ -82,16 +87,6 @@ export class TimeoutError extends WorkbenchError {
 export const isTimeout = (error: unknown): error is TimeoutError => error instanceof TimeoutError || (error instanceof WorkbenchError && error.code === "timeout");
 export const isAbort = (error: unknown) => !isTimeout(error) && error instanceof DOMException && error.name === "AbortError";
 
-/** Some body readers (and fetch adapters) do not reject when their signal aborts. */
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", abort);
-    const abort = () => { cleanup(); reject(new DOMException("Aborted", "AbortError")); };
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-  });
-}
 function submissionParseError(error: unknown, creating = false) {
   return new WorkbenchError(creating
     ? "无法解析创建研究的提交响应，保存状态尚未确认。请检查本次创建结果或刷新研究列表，不要重新创建。"
@@ -168,7 +163,7 @@ export function parseStudy(value: unknown): Study {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
   return { id: identifier(data.id), name: data.name, description: str(data.description), createdAt: data.createdAt,
-    updatedAt: data.updatedAt, expiresAt: str(data.expiresAt) || undefined,
+    updatedAt: data.updatedAt, expiresAt: data.expiresAt === null ? null : str(data.expiresAt) || undefined,
     reportCount: data.reportCount, activeJobCount: data.activeJobCount,
     ...(Number.isInteger(data.evidenceCount) && data.evidenceCount >= 0 ? { evidenceCount: data.evidenceCount as number } : {}) };
 }
@@ -181,7 +176,6 @@ export function parseJob(value: unknown, studyId: string): Job {
     || !Number.isInteger(data.number) || !str(data.createdAt) || !str(data.query)
     || ![7, 30, 90, 180, 365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
   const id = identifier(data.id);
-  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering", "processing", "planning", "analyzing", "supplementing", "summarizing", "verifying", "archiving"];
   const catalogQuality = parseCatalogQuality(data.quality);
   const reportVersion = str(data.reportVersion);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
@@ -196,8 +190,8 @@ export function parseJob(value: unknown, studyId: string): Job {
   if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
   if (job.userReadableUntil && job.completedAt && Date.parse(job.userReadableUntil) !== Date.parse(job.completedAt) + 30 * 86400000) throw new WorkbenchError("报告期限信息不一致，请刷新核对。", "invalid_report_deadline");
   if (job.reportArchived || (job.userReadableUntil && Date.now() >= Date.parse(job.userReadableUntil))) job.reportExpired = true;
-  if (stages.includes(data.stage)) job.stage = data.stage;
-  if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter((v: unknown) => stages.includes(String(v))).slice(-32);
+  if (isResearchStage(data.stage)) job.stage = data.stage;
+  if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter(isResearchStage).slice(-32);
   if (typeof data.error === "string") job.error = data.error;
   // Preserve the exact producer outcome above and normalize needs_revision for the existing reader.
   const reviewStatus = data.reviewStatus === "needs_revision" ? "needs_review" : data.reviewStatus;
@@ -314,20 +308,35 @@ function researchFilterQuery(filters: ResearchFilters, cursor?: string) {
 
 /** Only same-origin, authenticated endpoints. No dynamic endpoint discovery or anonymous fallback. */
 export class WorkbenchApi {
+  constructor(readonly pendingSessionCheck?: () => Promise<boolean> | undefined) {}
   private csrf = "";
+  private readBinding = "";
   private sessionOwner = "";
   private epoch = 0;
   private authEpoch = 0;
   private authController?: AbortController;
-  private controllers = new Set<AbortController>();
-  cancelPending() { this.epoch++; this.controllers.forEach((c) => c.abort()); this.controllers.clear(); }
+  private readonly requests = new RequestGroup();
+  readonly requestVersion = this.requests.version;
+  private identityRevision = 0;
+  sessionRevision(): number { return this.identityRevision; }
+  cancelPending() { this.epoch++; this.requests.cancel(); }
   cancelAuth(): void { this.authEpoch++; this.authController?.abort(); this.authController = undefined; }
-  adoptSession(next: Session): void { this.sessionOwner = next.member.user_id; this.csrf = next.csrf_token; }
+  adoptSession(next: Session): void {
+    if (this.sessionOwner !== next.member.user_id || this.csrf !== next.csrf_token) {
+      this.identityRevision++;
+      this.requestVersion.revision++;
+      if (this.sessionOwner !== next.member.user_id) this.cancelPending();
+    }
+    this.sessionOwner = next.member.user_id;
+    this.csrf = next.csrf_token;
+    this.readBinding = next.read_binding ?? "";
+  }
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
+  getReadBinding(): string { return this.readBinding; }
   feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
-    if (!/^(access|receipt|topic-comments|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
+    if (!/^(access|receipt|topic-comments(?:\/[a-f0-9-]{36}\/reaction)?|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
       throw new Error("反馈接口路径无效。");
     }
     const params = query?.toString();
@@ -337,80 +346,105 @@ export class WorkbenchApi {
   notifySessionRejected(error: WorkbenchError): void { this.onSessionRejected?.(error); }
   currentAuthEpoch(): number { return this.authEpoch; }
   onSessionRejected?: (error: WorkbenchError) => void;
-  clear() { this.cancelPending(); this.csrf = ""; this.sessionOwner = ""; }
+  clear() {
+    if (this.csrf || this.sessionOwner) this.identityRevision++;
+    this.cancelPending();
+    this.csrf = "";
+    this.readBinding = "";
+    this.sessionOwner = "";
+  }
   private async request(path: string, method = "GET", body?: unknown, key?: string, signal?: AbortSignal, file = false, localAuth = false): Promise<any> {
     const write = !["GET", "HEAD"].includes(method);
     if (write && !localAuth && !this.csrf) throw new WorkbenchError("请重新登录后再操作。", "authentication_required", 401);
-    const epoch = this.epoch;
-    const controller = new AbortController();
-    // Local authentication must survive an anonymous session check clearing the previous session.
-    if (!localAuth) this.controllers.add(controller);
-    const abort = () => controller.abort();
-    if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, write ? 30_000 : 15_000);
-    const checkCancelled = () => {
-      if (signal?.aborted || (!localAuth && epoch !== this.epoch)) throw new DOMException("Aborted", "AbortError");
-      if (timedOut) throw new TimeoutError(localAuth ? "登录请求超时，请检查登录状态后重试。" : write
-        ? "请求超时，提交结果尚未确认。请检查本次提交结果，不要新建另一次生成。"
-        : file ? "读取报告文件超时，请检查网络后重试。" : "请求超时，请稍后重试。", write && !localAuth);
-    };
-    const headers: Record<string, string> = {};
-    if (write) { if (!localAuth) headers["X-CSRF-Token"] = this.csrf; headers["Content-Type"] = "application/json"; }
-    if (key) headers["Idempotency-Key"] = key;
-    try {
-      let response: Response;
+    const epoch = this.epoch, authEpoch = this.authEpoch, identity = this.identityRevision;
+    // A same-owner token refresh can keep an already dispatched write's
+    // receipt, but never let an old read or denial replace the new login.
+    const current = () => localAuth || (epoch === this.epoch && authEpoch === this.authEpoch &&
+      (write || identity === this.identityRevision));
+    const pending = !localAuth && !path.startsWith("/api/session") && this.pendingSessionCheck?.();
+    const share = method === "GET" && !pending && !file && !key && body === undefined &&
+      !path.startsWith("/api/session") && !path.startsWith("/auth/");
+    return this.requests.run({
+      signal, write, independent: localAuth, current,
+      readKey: share ? path : undefined,
+      timeoutMs: write ? 30_000 : 15_000,
+    }, async request => {
+      const checkCancelled = () => {
+        if (!current() || (request.signal.aborted && !request.timedOut)) throw abortError();
+        if (request.timedOut) throw new TimeoutError(localAuth ? "登录请求超时，请检查登录状态后重试。" : write
+          ? "请求超时，提交结果尚未确认。请检查本次提交结果，不要新建另一次生成。"
+          : file ? "读取报告文件超时，请检查网络后重试。" : "请求超时，请稍后重试。", write && !localAuth);
+      };
+      const headers: Record<string, string> = {};
+      if (write) { if (!localAuth) headers["X-CSRF-Token"] = this.csrf; headers["Content-Type"] = "application/json"; }
+      if (!write && this.readBinding && path !== "/api/session" && path !== "/auth/me")
+        headers["X-Workspace-Binding"] = this.readBinding;
+      if (key) headers["Idempotency-Key"] = key;
       try {
-        checkCancelled();
-        response = await abortable(fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-          credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal }), controller.signal);
-      } catch {
-        checkCancelled();
-        throw new WorkbenchError(localAuth ? authErrorMessage("network_error") : write ? uncertain : unavailable, "network_error", 0, write && !localAuth);
-      }
-      checkCancelled();
-      if (response.status === 204) return undefined;
-      if (file && response.ok) {
-        const expected = path.endsWith(".pdf") ? "application/pdf" : path.endsWith(".json") ? "application/json" : "text/html";
-        if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== expected) throw new WorkbenchError("报告格式暂不可用，请重新读取记录。", "invalid_report_format");
-        const blob = await abortable(response.blob(), controller.signal);
-        checkCancelled();
-        return blob;
-      }
-      let data: Record<string, any>;
-      try { data = obj(await abortable(response.json(), controller.signal)); }
-      catch {
-        checkCancelled();
-        if (localAuth) throw new WorkbenchError(authErrorMessage("invalid_response", response.status), "invalid_response", response.status);
-        if (path !== "/api/session" && (response.status === 401 || response.status === 403)) {
-          const error = new WorkbenchError("请重新登录后再操作。", "authentication_required", response.status);
-          this.onSessionRejected?.(error); throw error;
+        if (pending && !await abortable(pending, request.signal)) {
+          throw new WorkbenchError("登录状态已变化，请确认后重试。", "session_changed");
         }
-        throw new WorkbenchError(write ? uncertain : unavailable, "invalid_response", response.status, write && (response.ok || response.status >= 500));
-      }
-      checkCancelled();
-      if (!response.ok) {
-        const detail = typeof data.detail === "object" && data.detail ? data.detail : {};
-        if (localAuth) {
-          const code = str(detail.code) || "request_failed";
-          throw new WorkbenchError(authErrorMessage(code, response.status, response.headers.get("Retry-After")), code, response.status);
+        let response: Response;
+        try {
+          checkCancelled();
+          const early = path === "/api/session" && method === "GET" && !epoch && !this.authEpoch
+            && typeof window !== "undefined" && window.readerSession;
+          const send = () => {
+            checkCancelled();
+            return early ? early(request.signal) : fetch(path, {
+              method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+              credentials: "same-origin", cache: "no-store", redirect: "error", signal: request.signal,
+            });
+          };
+          response = share ? await fetchRead(send, request.signal) : await abortable(send(), request.signal);
+        } catch {
+          checkCancelled();
+          throw new WorkbenchError(localAuth ? authErrorMessage("network_error") : write ? uncertain : unavailable, "network_error", 0, write && !localAuth);
         }
-        // The website readiness middleware rejects this exact generation error
-        // before acceptance. Other 5xx / missing receipts remain uncertain.
-        const rejectedBeforeAcceptance = response.status === 503 && detail.code === "not_ready" && method === "POST"
-          && (path.startsWith("/api/research/studies/") || path.startsWith("/api/research/conversations/")) && (path.endsWith("/jobs") || path.endsWith("/retry"));
-        const error = new WorkbenchError(str(detail.message).slice(0, 500) || unavailable, str(detail.code) || "request_failed", response.status,
-          write && response.status >= 500 && !rejectedBeforeAcceptance, str(detail.github_login) || undefined,
-          path === "/api/session" && response.status === 503 && detail.code === "github_unavailable"
-            && typeof detail.diagnosticId === "string" && /^[A-Za-z0-9_-]{4,32}$/.test(detail.diagnosticId) ? detail.diagnosticId : undefined);
-        if (path !== "/api/session" && (response.status === 401 || (response.status === 403 && (path.startsWith("/api/admin/") || /disabled|inactive|not_approved|not_admitted|not_allowed|membership/.test(error.code))))) {
-          this.onSessionRejected?.(error);
+        checkCancelled();
+        if (response.status === 204) return undefined;
+        if (file && response.ok) {
+          const expected = path.endsWith(".pdf") ? "application/pdf" : path.endsWith(".json") ? "application/json" : "text/html";
+          if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== expected) throw new WorkbenchError("报告格式暂不可用，请重新读取记录。", "invalid_report_format");
+          const blob = await abortable(response.blob(), request.signal);
+          checkCancelled();
+          return blob;
         }
-        throw error;
-      }
-      return data;
-    } catch (error) { checkCancelled(); throw error; }
-    finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.controllers.delete(controller); }
+        let data: Record<string, any>;
+        try { data = obj(await abortable(response.json(), request.signal)); }
+        catch {
+          checkCancelled();
+          if (localAuth) throw new WorkbenchError(authErrorMessage("invalid_response", response.status), "invalid_response", response.status);
+          if (path !== "/api/session" && (response.status === 401 || response.status === 403)) {
+            const error = new WorkbenchError("请重新登录后再操作。", "authentication_required", response.status);
+            if (identity === this.identityRevision) this.onSessionRejected?.(error);
+            throw error;
+          }
+          throw new WorkbenchError(write ? uncertain : unavailable, "invalid_response", response.status, write && (response.ok || response.status >= 500));
+        }
+        checkCancelled();
+        if (!response.ok) {
+          const detail = typeof data.detail === "object" && data.detail ? data.detail : {};
+          if (localAuth) {
+            const code = str(detail.code) || "request_failed";
+            throw new WorkbenchError(authErrorMessage(code, response.status, response.headers.get("Retry-After")), code, response.status);
+          }
+          // The website readiness middleware rejects this exact generation error
+          // before acceptance. Other 5xx / missing receipts remain uncertain.
+          const rejectedBeforeAcceptance = response.status === 503 && detail.code === "not_ready" && method === "POST"
+            && (path.startsWith("/api/research/studies/") || path.startsWith("/api/research/conversations/")) && (path.endsWith("/jobs") || path.endsWith("/retry"));
+          const error = new WorkbenchError(str(detail.message).slice(0, 500) || unavailable, str(detail.code) || "request_failed", response.status,
+            write && response.status >= 500 && !rejectedBeforeAcceptance, str(detail.github_login) || undefined,
+            path === "/api/session" && response.status === 503 && detail.code === "github_unavailable"
+              && typeof detail.diagnosticId === "string" && /^[A-Za-z0-9_-]{4,32}$/.test(detail.diagnosticId) ? detail.diagnosticId : undefined);
+          if (path !== "/api/session" && (response.status === 401 || (response.status === 403 && (path.startsWith("/api/admin/") || /disabled|inactive|not_approved|not_admitted|not_allowed|membership/.test(error.code))))) {
+            if (identity === this.identityRevision) this.onSessionRejected?.(error);
+          }
+          throw error;
+        }
+        return data;
+      } catch (error) { checkCancelled(); throw error; }
+    });
   }
   async archives(cursor?: string, studyId?: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ limit: "20" }); if (cursor) query.set("cursor", cursorValue(cursor)!); if (studyId) query.set("study_id", identifier(studyId));
@@ -493,9 +527,12 @@ export class WorkbenchApi {
     }
     if (Date.parse(data.expires_at) <= Date.now()) throw new WorkbenchError("登录会话已过期，请重新登录。", "session_expired", 401);
     if (member.status !== "active") throw new WorkbenchError("当前账号无法使用研究工作台。", member.status === "disabled" ? "member_disabled" : "not_admitted", 403, false, member.github_login || undefined);
-    if (this.sessionOwner !== member.user_id) this.cancelPending();
-    this.sessionOwner = member.user_id; this.csrf = data.csrf_token;
-    return { authenticated: true, member, csrf_token: data.csrf_token, expires_at: data.expires_at };
+    if (data.read_binding !== undefined && (typeof data.read_binding !== "string" || !/^[a-f0-9]{64}$/.test(data.read_binding)))
+      throw new WorkbenchError(unavailable, "invalid_response");
+    const session: Session = { authenticated: true, member, csrf_token: data.csrf_token, expires_at: data.expires_at,
+      ...(data.read_binding && { read_binding: data.read_binding }) };
+    this.adoptSession(session);
+    return session;
   }
   logout(all = false) { return this.request(`/api/session/${all ? "logout-all" : "logout"}`, "POST", {}); }
   async conversations(offset = 0, search = "", signal?: AbortSignal) {

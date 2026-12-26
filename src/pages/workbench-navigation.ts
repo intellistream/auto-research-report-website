@@ -16,11 +16,15 @@ export function validSectionParam(value: string): boolean {
 export function researchPath(search = "") {
   const params = new URLSearchParams(search), studies = params.getAll("study"), conversations = params.getAll("conversation"), jobs = params.getAll("job");
   const projects = params.getAll("project"), sessions = params.getAll("session"), tabs = params.getAll("tab"), sections = params.getAll("section");
+  // Only the fixed new-conversation marker is a coordinate. Other draft values
+  // are untrusted/private input, stripped just like unknown query parameters.
+  const drafts = params.getAll("draft").filter(value => value === "new");
   const views = params.getAll("view"), overview = views.length === 1 && views[0] === "reports";
-  if ([studies, conversations, jobs, projects, sessions, tabs, sections, views].some(values => values.length > 1)
+  if ([studies, conversations, jobs, projects, sessions, tabs, sections, views, drafts].some(values => values.length > 1)
     || (studies.length > 0 && conversations.length > 0)
     || ((studies.length > 0 || conversations.length > 0) && (projects.length > 0 || sessions.length > 0))
     || [...studies, ...conversations, ...jobs, ...projects, ...sessions].some(id => !validId(id))
+    || (drafts.length > 0 && (sessions.length > 0 || studies.length > 0 || conversations.length > 0))
     || views.some(view => view !== "reports") || tabs.some(tab => !agentReportTabs.has(tab)) || sections.some(section => !validSectionParam(section))
     || (jobs.length > 0 && !studies.length && !conversations.length && !projects.length && !sessions.length && !overview)
     || ((tabs.length > 0 || sections.length > 0) && !jobs.length)) return "/research";
@@ -29,6 +33,7 @@ export function researchPath(search = "") {
   if (conversations[0]) next.set("conversation", conversations[0]);
   if (projects[0]) next.set("project", projects[0]);
   if (sessions[0]) next.set("session", sessions[0]);
+  if (drafts[0]) next.set("draft", drafts[0]);
   if (jobs[0]) next.set("job", jobs[0]);
   if (tabs[0]) next.set("tab", tabs[0]);
   if (sections[0]) next.set("section", sections[0]);
@@ -39,7 +44,7 @@ export function researchPath(search = "") {
 /** Share the return-path allowlist; invalid or conflicting coordinates yield defaults. */
 export function parseAgentResearchParams(search: string): {
   projectId?: string; sessionId?: string; jobId?: string; tab: AgentReportTab; section?: string; overview: boolean;
-  legacyStudyId?: string; legacyConversationId?: string; invalid: boolean;
+  legacyStudyId?: string; legacyConversationId?: string; newDraft: boolean; invalid: boolean;
 } {
   const path = researchPath(search);
   const params = new URLSearchParams(path.split("?")[1]);
@@ -56,6 +61,7 @@ export function parseAgentResearchParams(search: string): {
     tab: (params.get("tab") || "original") as AgentReportTab,
     section: params.get("section") || undefined,
     overview: params.get("view") === "reports",
+    newDraft: params.get("draft") === "new",
   };
 }
 export function safeResearchContext(value: unknown): ResearchContext | undefined {

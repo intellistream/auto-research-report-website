@@ -4,7 +4,6 @@ import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -16,8 +15,8 @@ from research_workbench.agent_skills.artifact_store import RunIdentity
 from research_workbench.agent_skills.skill_run_api import build_skill_run_router
 from research_workbench.agent_skills.workflow_runner import BillingUnknownError, StageResult
 from research_workbench.agent_skills.workflow_specs import WORKFLOWS, workflow
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.auth.security import cookie, fingerprint
-from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.research_contracts import CreateSkillRun
 
 env, evidence, manifests, no_network = mm.env, mm.evidence, mm.manifests, mm.no_network
@@ -56,20 +55,10 @@ def runs(manifests, env):
             ).fetchone()
         return env.members[row[0]] if row else None
 
-    runtime = SimpleNamespace(
-        authenticate=manifests.store.authenticate,
-        service=SimpleNamespace(
-            kb_store=env.kb,
-            ledger=manifests.store.ledger,
-            control_store=env.control,
-        ),
-    )
     router = build_skill_run_router(
-        runtime_router=runtime,
+        access=manifests.store.session_access,
+        resolver=manifests.store.resolver,
         member_dependency=member,
-        research_store=env.research,
-        public_resolver=PublicSourceResolver(manifests.static),
-        clock=env.clock,
         defer_execution=True,
     )
     manifests.client.app.include_router(router)
@@ -604,7 +593,7 @@ def test_async_http_paths_never_connect_or_execute_sqlite_on_event_loop(runs, mo
         except RuntimeError:
             return False
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def execute(self, *args, **kwargs):
             if loop_running():
                 counts["execute"] += 1
@@ -613,7 +602,7 @@ def test_async_http_paths_never_connect_or_execute_sqlite_on_event_loop(runs, mo
     def connect(*args, **kwargs):
         if loop_running():
             counts["connect"] += 1
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     view = manifest(runs)
@@ -828,19 +817,10 @@ def test_unconfigured_executor_rejects_work_without_creating_stalled_runs(runs):
     # A production router defaults to refusing unconfigured execution; explicit
     # deferred dispatch is an opt-in used by these persistence tests only.
     view = manifest(runs)
-    runtime = SimpleNamespace(
-        authenticate=runs.store.authenticate,
-        service=SimpleNamespace(
-            kb_store=runs.env.kb,
-            ledger=runs.store.ledger,
-            control_store=runs.env.control,
-        ),
-    )
     router = build_skill_run_router(
-        runtime_router=runtime,
+        access=runs.store.session_access,
+        resolver=runs.store.resolver,
         member_dependency=lambda: runs.env.members[OWNER],
-        research_store=runs.env.research,
-        clock=runs.env.clock,
     )
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

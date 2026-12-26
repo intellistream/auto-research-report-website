@@ -22,7 +22,7 @@ from ..research_contracts import (
 )
 from . import evidence_packet as packet
 from .paper_index import index
-from .workflow_specs import WORKFLOWS
+from .workflow_specs import WORKFLOWS, workflow
 
 
 class FileRequest(StrictContract):
@@ -306,7 +306,24 @@ def preview_library(store, actor, session, body):
                 (identity,),
             ).fetchone()[0]
             deadline = store.clock() + 30 * 86400
+            calls = max(map(len, WORKFLOWS.values()))
+            if ranges is not None:
+                config = getattr(store, "packet_config", None)
+                window = getattr(config, "context_window_tokens", 128000)
+                limit = min(
+                    packet.REQUEST_BYTES, getattr(config, "max_request_bytes", packet.REQUEST_BYTES)
+                )
+                stages = [workflow(skill, "research-v2") for skill in WORKFLOWS]
+                cost = packet.input_cost(excerpts)
+                calls = max(
+                    len(group)
+                    + packet.extra_reads(
+                        cost, manifest.query, window, limit, max(s.max_output_tokens for s in group)
+                    )
+                    for group in stages
+                )
             metadata = dict(
+                estimatedMaxCalls=calls,
                 **({"ranges": ranges} if ranges is not None else {}),
                 request=request_digest,
                 snapshot=digest((files, excerpts)),
@@ -321,8 +338,7 @@ def preview_library(store, actor, session, body):
             revision=view.revision,
             scopeDigest=manifest.digest,
             files=files,
-            estimatedMaxCalls=max(map(len, WORKFLOWS.values()))
-            + (2 if "ranges" in metadata else 0),
+            estimatedMaxCalls=metadata.get("estimatedMaxCalls", 5 if "ranges" in metadata else 3),
             **({"workflowVersion": "research-v2"} if "ranges" in metadata else {}),
             expiresAt=metadata["expiresAt"],
             view=view,

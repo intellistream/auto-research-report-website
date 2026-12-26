@@ -1,80 +1,120 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useWorkbenchLocalFiles, type FileTransfer } from "../useWorkbenchLocalFiles";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSessionFiles } from "./useSessionFiles";
 import { localFileError, type WorkbenchLocalFilesApi } from "../workbench-local-files-api";
-import type { LocalFileUploadTarget } from "../workbench-local-files-types";
+import { fileBytes, type ComposerFile, type FileTransfer, type LocalFileUploadTarget } from "../workbench-local-files-types";
+import { AgentApiError } from "../workbench-agent-contracts";
 
-// Reuse the catalog reader. The workspace owns a separate, revocable upload queue:
-// closing a dialog may leave a retry in the composer, crossing a scope never may.
+// A batch belongs to the authenticated workspace. A dialog only observes it.
+// A retry, unlike an already admitted transfer, must come from its original view.
 export function useScopedLocalFiles(api: WorkbenchLocalFilesApi, projectId: string | null, sessionId: string | null,
-  authzEpoch: string, available: boolean, canWrite: () => boolean, contextCurrent: () => boolean) {
-  const { files, error, refresh } = useWorkbenchLocalFiles(api, sessionId, available);
+  authzEpoch: string, available: boolean, canWrite: () => boolean, contextCurrent: () => boolean,
+  initial?: ComposerFile[] | null) {
   const writable = available && canWrite();
-  const scope = useMemo(() => ({ projectId, sessionId, authzEpoch }), [api, projectId, sessionId, authzEpoch, writable]);
-  const owner = useRef<typeof scope | null>(null);
+  const scope = useMemo(() => ({ projectId, authzEpoch }), [api, projectId, authzEpoch, writable]);
+  const view = useMemo(() => ({ scope, sessionId }), [scope, sessionId]);
+  const activeView = useRef(view);
+  const { files, error, refresh } = useSessionFiles(api, view, available, initial);
   const controllers = useRef(new Map<string, AbortController>());
-  const [queue, setQueue] = useState<(FileTransfer & { owner: typeof scope })[]>([]);
-
-  const abortTransfers = useCallback(() => {
-    owner.current = null;
+  const [queue, setQueue] = useState<FileTransfer[]>([]);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const resetTransfers = useCallback(() => {
     for (const controller of controllers.current.values()) controller.abort();
     controllers.current.clear();
+    setQueue([]);
   }, []);
-  const resetTransfers = useCallback(() => {
-    abortTransfers();
-    setQueue([]);
-  }, [abortTransfers]);
+  useLayoutEffect(() => resetTransfers, [scope, resetTransfers]);
   useLayoutEffect(() => {
-    owner.current = scope;
-    setQueue([]);
-    return abortTransfers;
-  }, [scope, abortTransfers]);
+    activeView.current = view;
+    setQueue(rows => rows.filter(row => row.state !== "failed" || !row.target.sessionId || row.target.sessionId === sessionId));
+  }, [view, sessionId]);
 
-  function matches(target: LocalFileUploadTarget) {
-    return target.sessionId ? target.sessionId === scope.sessionId : !!target.studyId && target.studyId === scope.projectId;
+  const transfers = queue.filter(item => writable && (!item.target.sessionId || item.target.sessionId === sessionId));
+  const pending = queue.filter(row => !["failed", "uploaded"].includes(row.state)).length;
+  useEffect(() => {
+    if (!pending) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [pending]);
+
+  function allowed() {
+    return activeView.current.scope === scope && writable && canWrite();
   }
-  const transfers = queue.filter(item => writable && item.owner === scope && matches(item.target));
-  const allowed = (target: LocalFileUploadTarget) =>
-    owner.current === scope && writable && canWrite() && contextCurrent() && matches(target);
-
-  async function send(item: FileTransfer) {
-    if (!allowed(item.target) || controllers.current.has(item.id)) return;
+  function start(item: FileTransfer) {
     const controller = new AbortController();
     controllers.current.set(item.id, controller);
+    return controller;
+  }
+  async function send(item: FileTransfer, controller: AbortController, retry = false) {
+    const { signal } = controller;
+    const live = () => !signal.aborted && allowed();
     const update = (patch: Partial<FileTransfer>) => {
-      if (controller.signal.aborted || !allowed(item.target)) return;
-      setQueue(rows => rows.map(row => row.id === item.id ? { ...row, ...patch } : row));
+      if (live()) setQueue(rows => rows.map(row => row.id === item.id ? { ...row, ...patch } : row));
     };
-    update({ state: "uploading", error: undefined, loaded: 0 });
     try {
-      const result = await api.upload(item.file, item.target, item.key, (loaded, total) => update({ loaded, total }), controller.signal);
-      if (controller.signal.aborted || !allowed(item.target)) return;
-      update({ state: "uploaded", record: result.file, loaded: item.file.size, total: item.file.size });
+      if (!live()) return;
+      update({ state: "checking", error: undefined, loaded: 0 });
+      let record = retry && api.receipt ? await api.receipt(item.target, item.key, signal) : null;
+      if (!record && live()) {
+        const current = await api.quota(signal);
+        if (!live()) return;
+        const ext = item.file.name.split(".").pop()?.toLowerCase();
+        const format = ext === "htm" ? "html" : ext;
+        if (format !== "pdf" && format !== "txt" && format !== "md" && format !== "html") {
+          update({ state: "failed", error: "仅支持 PDF、TXT、MD、HTML 文件。" });
+          return;
+        }
+        const limit = current.limits?.singleFileBytes[format];
+        if (limit && item.file.size > limit) {
+          update({ state: "failed", error: `${format.toUpperCase()} 文件超过当前单文件上限 ${fileBytes(limit)}。` });
+          return;
+        }
+        // The server reserves remaining quota atomically, including concurrent uploads.
+        update({ state: "uploading" });
+        const result = await api.upload(item.file, item.target, item.key, (loaded, total) => update({ loaded, total }), signal, item.referenceSession);
+        record = result.file;
+        if (result.selectionFull) update({ error: "文件已保存。已选资料已达 16 份，请移除部分资料后手动选择。" });
+      }
+      if (!live() || !record) return;
+      update({ state: "uploaded", record, loaded: item.file.size, total: item.file.size });
+      setCatalogRevision(value => value + 1);
       refresh();
     } catch (cause) {
       update({ state: "failed", error: localFileError(cause) });
+      if (live() && cause instanceof AgentApiError && [401, 403].includes(cause.status)) resetTransfers();
     } finally {
-      controllers.current.delete(item.id);
+      if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
     }
   }
-
-  async function upload(selected: readonly File[], target: LocalFileUploadTarget, batchId: string, valid: () => boolean) {
-    for (const file of selected) {
-      if (!valid() || !allowed(target)) return;
-      const item = { id: crypto.randomUUID(), key: crypto.randomUUID(), owner: scope, file, target,
-        batchId, state: "uploading" as const, loaded: 0, total: file.size };
-      setQueue(rows => [...rows, item]);
-      await send(item);
-      if (!valid() || !allowed(target)) return;
-    }
+  async function upload(selected: readonly File[], target: LocalFileUploadTarget, batchId: string, valid: () => boolean, referenceSession?: string) {
+    if (!valid() || !allowed() || !contextCurrent() || activeView.current !== view ||
+      (target.studyId ? target.studyId !== projectId : !target.sessionId || target.sessionId !== sessionId)) return;
+    const items = Array.from(new Set(selected), file => ({
+      id: crypto.randomUUID(), key: crypto.randomUUID(), file, target, referenceSession,
+      batchId, state: "waiting" as const, loaded: 0, total: file.size,
+    }));
+    const batch = items.map(item => ({ item, controller: start(item) }));
+    setQueue(rows => [...rows, ...items]);
+    for (const { item, controller } of batch) await send(item, controller);
   }
   function retryTransfer(item: FileTransfer) {
-    const failed = transfers.find(row => row === item && row.state === "failed");
-    if (failed && allowed(failed.target)) return send(failed);
+    if (activeView.current !== view || !contextCurrent() || !allowed() || controllers.current.has(item.id)) return;
+    if (item.state === "failed" && transfers.includes(item)) return send(item, start(item), true);
+  }
+  function dismissTransfer(id: string) {
+    if (!transfers.some(row => row.id === id)) return;
+    controllers.current.get(id)?.abort();
+    controllers.current.delete(id);
+    setQueue(rows => rows.filter(row => row.id !== id));
+    setCatalogRevision(value => value + 1);
+    refresh();
   }
   const clearCompletedTransfers = useCallback(() => {
     setQueue(rows => rows.some(row => row.state === "uploaded") ? rows.filter(row => row.state !== "uploaded") : rows);
   }, []);
   return { files, error, refresh, transfers, upload, retryTransfer, clearCompletedTransfers, resetTransfers,
-    dismissTransfer: (id: string) => setQueue(rows => rows.filter(row => row.id !== id)),
-    uploading: transfers.some(row => row.state === "uploading") };
+    dismissTransfer, pending, catalogRevision, uploading: pending > 0 };
 }

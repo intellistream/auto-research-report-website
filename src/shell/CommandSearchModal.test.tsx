@@ -9,7 +9,8 @@ import type { TopicIndex } from "../pages/TopicPages";
 import type { Catalog } from "../pages/report-preview-data";
 import { makeAclGraphProblems } from "../pages/aclgraph-analysis.fixtures";
 import { DISTRIBUTED_PARALLEL_PROBLEMS } from "../pages/distributed-parallel";
-import CommandSearchModal, { computeCommandSearchResults } from "./CommandSearchModal";
+import CommandSearchModal from "./CommandSearchModal";
+import { computeCommandSearchResults } from "./command-search.fixtures";
 
 const request = vi.hoisted(() => ({ topics: undefined as unknown, paths: [] as (string | undefined)[] }));
 vi.mock("../pages/report-preview-data", async importOriginal => {
@@ -19,7 +20,6 @@ vi.mock("../pages/report-preview-data", async importOriginal => {
     return path === "topics.json" && request.topics ? { path, data: request.topics } : undefined;
   } };
 });
-vi.mock("../features/group-mods/full-mod-search", () => ({ useFullModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
 
 const fixtureProblems = makeAclGraphProblems();
 const topics = (actualIndex as unknown as TopicIndex).topics;
@@ -151,7 +151,8 @@ describe("pure command search query filtering", () => {
     problems[0].id = "p 1/&?";
     const original = structuredClone(problems);
     const results = computeCommandSearchResults({ ...inputs, query: "GraphBreak", aclProblems: problems });
-    expect(results.find(row => row.id === "topic-aclgraph-analysis")?.subtitle).toContain("6 大核心问题 · 24 篇论文 · 24 条 PR");
+    const counts = results.find(row => row.id === "topic-aclgraph-analysis")?.subtitle.match(/\d+/g)?.map(Number);
+    expect(counts).toEqual([problems.length, problems.flatMap(p => p.papers).length, problems.flatMap(p => p.prs).length]);
     const result = results.find(row => row.id === "topic-aclgraph-problem-p 1/&?")!;
     expect(result.to).toBe("/topics/aclgraph?view=analysis&problem=p+1%2F%26%3F");
     expect(problems).toEqual(original);

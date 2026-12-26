@@ -101,7 +101,7 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(await screen.findByText("已有笔记")).toBeTruthy();
-    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web" }), expect.any(AbortSignal));
+    expect(mocks.listItems).toHaveBeenCalledWith(expect.objectContaining({ sourceApp: "workbench-web", includeOtherVersions: true, dailyReportId: expect.any(String) }), expect.any(AbortSignal));
     expect(screen.getByText("查看原文")).toBeTruthy();
     expect(screen.queryByText(/^版本 \d+$/)).toBeNull();
   });
@@ -109,7 +109,7 @@ describe("public notes drawer", () => {
   it("opens a create editor from a capture and saves a private upsert", async () => {
     const handled = vi.fn();
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={handled} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "新笔记正文" } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "新笔记正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     const [event, options] = mocks.upsertItem.mock.calls[0];
@@ -177,7 +177,7 @@ describe("public notes drawer", () => {
   it("reuses the same idempotency key and body when retrying an unchanged draft", async () => {
     mocks.upsertItem.mockRejectedValueOnce(new AgentApiError("boom", "storage_unavailable", 500));
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "正文" } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
@@ -190,7 +190,7 @@ describe("public notes drawer", () => {
 
   it("refuses an oversized payload before sending it", async () => {
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "中".repeat(49000) } });
+    fireEvent.change(await screen.findByLabelText("笔记内容"), { target: { value: "中".repeat(49000) } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(await screen.findByText(/128 KiB/)).toBeTruthy();
     expect(mocks.upsertItem).not.toHaveBeenCalled();
@@ -209,17 +209,15 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(screen.getByRole("dialog", { name: "原文笔记" })).toBeTruthy();
-    expect(document.body.classList.contains("public-notes-open")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "关闭笔记面板" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "原文笔记" })).toBeNull());
     expect(screen.getByRole("button", { name: "笔记" }).getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("closes on Escape without modifying the reading column", async () => {
+  it("closes the notes drawer on Escape", async () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(screen.getByRole("dialog", { name: "原文笔记" })).toBeTruthy();
-    expect(document.body.classList.contains("public-notes-open")).toBe(false);
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "原文笔记" })).toBeNull());
   });
@@ -263,10 +261,12 @@ it("clears private state immediately and ignores a late list response after logo
 it("aborts a pending deletion and ignores its response after identity changes", async()=>{
   let resolve!: (value: unknown)=>void;
   mocks.deleteItem.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
-  vi.spyOn(window,"confirm").mockReturnValue(true);
   const {rerender}=render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={()=>{}} />);
   fireEvent.click(screen.getByRole("button",{name:"笔记"}));
   fireEvent.click(await screen.findByRole("button",{name:"删除"}));
+  expect(mocks.deleteItem).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button",{name:"取消"}));
+  fireEvent.click(screen.getByRole("button",{name:"删除笔记"}));
   const signal=mocks.deleteItem.mock.calls[0][1].signal;
   mocks.session.current={member:{role:"researcher",user_id:"other"}};
   mocks.listItems.mockResolvedValue({items:[],hasMore:false});

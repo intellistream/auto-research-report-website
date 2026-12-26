@@ -8,14 +8,23 @@ from pathlib import Path
 
 import pytest
 
-# Extra weight for modules with consistently slow calls in the December 10–11
-# Website runs. Counts alone underestimate these I/O-heavy modules.
+# A few hundred parser examples can finish before one database migration.
+# Cap the raw case count and spread the I/O-heavy modules across runners first.
+# These relative weights come from the slowest calls in Website CI, not seconds.
 SLOW_MODULE_WEIGHT = {
-    "test_phase2b_fault_matrix_e2e.py": 350,
-    "test_notes_hardening_regressions.py": 180,
-    "test_p0_4_upgrade_rollback.py": 180,
-    "test_phase2c_backend_glue.py": 100,
-    "test_agent_turn_recovery.py": 100,
+    "test_phase2c_backend_glue.py": 380,
+    "test_p0_4_upgrade_rollback.py": 340,
+    "test_turn_loop_unified.py": 300,
+    "test_long_paper_synthesis.py": 240,
+    "test_agent_runtime_and_sse.py": 180,
+    "test_phase2b_fault_matrix_e2e.py": 160,
+    "test_local_file_context_p0.py": 150,
+    "test_notes_hardening_regressions.py": 130,
+    "test_agent_turn_recovery.py": 120,
+    "test_agent_fast_selection.py": 80,
+    "test_evidence_range_tools.py": 70,
+    "test_p0_7_benchmarks.py": 70,
+    "test_static_cache_and_live_reports.py": 60,
 }
 
 
@@ -33,7 +42,7 @@ def partition(ids, count):
     if len(groups) < count:
         raise ValueError("Not enough test modules for nonempty shards")
     weights = {
-        path: len(nodes) + SLOW_MODULE_WEIGHT.get(Path(path).name, 0)
+        path: min(len(nodes), 80) + SLOW_MODULE_WEIGHT.get(Path(path).name, 0)
         for path, nodes in groups.items()
     }
     shards = [[] for _ in range(count)]

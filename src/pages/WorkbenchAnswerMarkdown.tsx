@@ -9,9 +9,11 @@ import type { AgentParagraph } from "./workbench-agent-contracts";
 
 // Keep literal line breaks for plain replies, including the persisted draft warning.
 // Only parse the already accumulated text. Never write formatted content to state.
+export const hasAnswerMarkdown = (text: string) => /[#*`~|\[>\\]|(?:^|\W)_|^ {0,3}(?:[-+]|\d+[.)])\s|^ {4}|^\t|^={2,}|^-{3,}|https?:\/\/|www\./im.test(text);
+
 export const WorkbenchAnswerMarkdown = memo(function WorkbenchAnswerMarkdown({ text }: { text: string }) {
   const plain = <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>;
-  const formatted = /[#*`~|\[>\\]|(?:^|\W)_|^ {0,3}(?:[-+]|\d+[.)])\s|^ {4}|^\t|^={2,}|^-{3,}|https?:\/\/|www\./im.test(text);
+  const formatted = hasAnswerMarkdown(text);
   return <div className="wb-agent-message-body">
     {formatted ? <AsyncLoadBoundary fallback={plain}><ResearchAssistantMarkdown text={text} literalHtml /></AsyncLoadBoundary> : plain}
   </div>;

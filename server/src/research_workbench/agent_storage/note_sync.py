@@ -12,17 +12,24 @@ SEMANTIC_DIGEST_VERSION = 2
 MAX_NOTE_VERSION = 9_007_199_254_740_991
 EXPIRY_MIGRATION = PREFIX + "migration:expiry-tracking-v1"
 EXPORT_FILTER_FIELDS = {"report": "reportId", "project": "projectId", "source": "sourceApp"}
-# Every equality precedes sequence, including when callers combine filters.
-EXPORT_SEQUENCE_INDEXES = {
-    (filters, tombstones): "notes_"
-    + ("export" if tombstones else "active")
-    + "".join("_" + field for field in filters)
-    + "_sequence"
+# A single tree for each filter set. Deleted rows have their own seek range;
+# sync merges both ranges while interactive readers skip deleted rows entirely.
+_SEQUENCES = {
+    filters: "notes_head" + "".join("_" + field for field in filters) + "_sequence"
     for size in range(len(EXPORT_FILTER_FIELDS) + 1)
     for filters in combinations(EXPORT_FILTER_FIELDS, size)
-    for tombstones in (False, True)
 }
-EXPORT_READ_INDEXES = (*EXPORT_SEQUENCE_INDEXES.values(), "notes_tombstone_source")
+# The wire is already updated/redacted in the note transaction. Index only its
+# locator, so a move or source deletion cannot leave a stale second mapping.
+_TARGET = (
+    "CASE WHEN json_valid(body) THEN "
+    "coalesce('file:'||json_extract(body,'$.target.fileId'),"
+    "'public:'||json_extract(body,'$.target.dailyReportId')) END"
+)
+_WIRE = "kind='notes_wire_metadata' AND note_id IS NOT NULL"
+_ACTIVE = "source_app GLOB '@notes-v1:item:*' AND json_extract(cursor,'$.operation')='upsert'"
+# Match kb_nodes.note_id's TEXT affinity or SQLite can scan all heads per match.
+_HEAD_ID = "CAST(json_extract(cursor,'$.noteId') AS TEXT)"
 
 
 def encoded(value):
@@ -75,24 +82,80 @@ def migrate_before_redaction(db, note, wire, record):
             record.update(digest=digest, semanticDigestVersion=SEMANTIC_DIGEST_VERSION)
 
 
-def install_export_sequence(db):
-    """Seek by every supplied filter, then stream only matching sequence entries."""
-    for (filters, tombstones), index in EXPORT_SEQUENCE_INDEXES.items():
-        columns = [f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')" for field in filters]
-        columns.extend(("updated_at", "source_app"))
-        predicate = "source_app GLOB '@notes-v1:item:*'"
-        if not tombstones:
-            predicate += " AND json_extract(cursor,'$.operation')!='delete'"
-        db.execute(
-            f"CREATE INDEX IF NOT EXISTS {index} ON note_sync_cursors({','.join(columns)}) "
-            f"WHERE {predicate}"
+def _export_indexes():
+    """Filter and operation equalities precede the monotonically increasing sequence."""
+    current = {
+        "notes_tombstone_source": "kb_tombstones(source_id,source_type,permanently_blocked)",
+        "notes_wire_target": f"kb_nodes(({_TARGET}),note_id) WHERE {_WIRE}",
+        "notes_active_identity": f"note_sync_cursors({_HEAD_ID},updated_at) WHERE {_ACTIVE}",
+    }
+    predicate = "WHERE source_app GLOB '@notes-v1:item:*'"
+    retired = {
+        "notes_record_report": f"note_sync_cursors(json_extract(cursor,'$.reportId')) {predicate}",
+    }
+    for filters, index in _SEQUENCES.items():
+        prefix = "".join(
+            f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')," for field in filters
         )
-    # Rendering an active note checks source IDs across tombstone types. Keep
-    # that guard bounded too when unrelated deleted notes accumulate.
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS notes_tombstone_source "
-        "ON kb_tombstones(source_id,source_type,permanently_blocked)"
+        current[index] = (
+            f"note_sync_cursors({prefix}json_extract(cursor,'$.operation'),updated_at) {predicate}"
+        )
+        old = f"note_sync_cursors({prefix}updated_at,source_app) {predicate}"
+        retired[index.replace("notes_head", "notes_export")] = old
+        retired[index.replace("notes_head", "notes_active")] = (
+            old + " AND json_extract(cursor,'$.operation')!='delete'"
+        )
+    return current, retired
+
+
+EXPORT_READ_INDEXES, RETIRED_EXPORT_INDEXES = _export_indexes()
+
+
+def seek_target(db, after, *, source, bounds):
+    """Start with the document, then seek its active heads in export order.
+
+    CROSS JOIN fixes the outer loop even on owner databases without statistics.
+    Only matches get sorted and passed through the normal visibility checks.
+    """
+    clauses = [
+        _WIRE,
+        f"({_TARGET}) BETWEEN ? AND ?",
+        "node_id='note:'||note_id||':wire'",
+        _ACTIVE,
+        f"{_HEAD_ID}=note_id",
+        "h.updated_at>?",
+    ]
+    params = [*bounds, after]
+    if source is not None:
+        clauses.append("json_extract(cursor,'$.sourceApp')=?")
+        params.append(source)
+    return db.execute(
+        "SELECT h.source_app,h.cursor,h.updated_at FROM kb_nodes INDEXED BY notes_wire_target "
+        "CROSS JOIN note_sync_cursors AS h INDEXED BY notes_active_identity "
+        f"WHERE {' AND '.join(clauses)} ORDER BY h.updated_at",
+        params,
     )
+
+
+def seek_notes(db, after, *, source, project, report, tombstones):
+    values = {"source": source, "project": project, "report": report}
+    filters = tuple(field for field in EXPORT_FILTER_FIELDS if values[field] is not None)
+    clauses = [
+        "source_app GLOB '@notes-v1:item:*'",
+        *(f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[key]}')=?" for key in filters),
+        "json_extract(cursor,'$.operation')=?",
+        "updated_at>?",
+    ]
+    query = (
+        f"SELECT source_app,cursor,updated_at FROM note_sync_cursors INDEXED BY {_SEQUENCES[filters]} "
+        f"WHERE {' AND '.join(clauses)}"
+    )
+    args = [values[field] for field in filters]
+    params = [*args, "upsert", after]
+    if tombstones:
+        query += " UNION ALL " + query
+        params.extend([*args, "delete", after])
+    return db.execute(query + " ORDER BY updated_at", params)
 
 
 def install_repair_tracking(db):
@@ -109,7 +172,6 @@ def install_repair_tracking(db):
         "CREATE INDEX IF NOT EXISTS kb_sources_identity ON kb_sources(source_id)",
         "CREATE INDEX IF NOT EXISTS highlight_notes_source ON highlight_notes(source_id)",
         "CREATE INDEX IF NOT EXISTS highlight_notes_report ON highlight_notes(report_id)",
-        "CREATE INDEX IF NOT EXISTS notes_record_report ON note_sync_cursors(json_extract(cursor,'$.reportId')) WHERE source_app GLOB '@notes-v1:item:*'",
     ]
     for table, action, condition, identity in [
         ("highlight_notes", "INSERT", "1", "NEW.note_id"),

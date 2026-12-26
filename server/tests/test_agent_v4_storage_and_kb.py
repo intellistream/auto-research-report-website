@@ -556,10 +556,33 @@ def test_reservation_idempotency_settlement_dedup_and_unknown_send(control):
     with pytest.raises(IdempotencyConflictError):
         store.settle_agent_turn(turn["turn_id"], actual_tokens=30, actual_cost_nusd=78)
     assert store.get_daily_usage_summary(OWNER) == dict(turns=1, tokens=30, cost_nusd=77)
-    metrics = store.get_admin_agent_metrics()
+    metrics = AuthStore(store.database_path, clock=store.clock).agent_metrics(ADMIN, 1)
     assert all(type(value) is int for value in metrics.values())
     assert metrics["actual_cost_nusd"] == 77 and metrics["turn_count"] == 1
     assert not {"owner_user_id", "session_id", "prompt", "response", "body"} & metrics.keys()
+
+
+def test_metrics_revalidate_admin_and_exclude_finished_execution_markers(control):
+    from research_workbench.auth.models import AuthError
+
+    store, _ = control
+    auth = AuthStore(store.database_path, clock=store.clock)
+    pending = reserve(store)
+    assert auth.agent_metrics(ADMIN, 1)["active_executions"] == 1
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO wb_runtime_meta VALUES(?,?)",
+            (
+                "agent_execution_finished:" + pending["turn_id"],
+                "1",
+            ),
+        )
+        db.execute("UPDATE wb_auth_members SET authz_version=2 WHERE user_id=?", (ADMIN,))
+    with pytest.raises(AuthError) as denied:
+        auth.agent_metrics(ADMIN, 1)
+    assert denied.value.status_code == 401 and denied.value.detail["code"] == "authz_stale"
+    metrics = auth.agent_metrics(ADMIN, 2)
+    assert metrics["active_executions"] == 0 and metrics["turn_count"] == 1
 
 
 def test_release_float_denial_disabled_and_viewer_quota(control):
@@ -2090,7 +2113,7 @@ def test_control_ancestor_directory_swap_with_inherited_fd_fails_closed(
 
 @pytest.mark.parametrize("readonly", [False, True])
 @pytest.mark.parametrize("retain_cached", [False, True])
-def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
+def test_control_same_database_concurrent_requests_and_cached_descriptors(
     control, readonly, retain_cached
 ):
     from research_workbench.research import ResearchStore
@@ -2098,7 +2121,8 @@ def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
     store, _ = control
     path = store.database_path
     auth, research = AuthStore(path), ResearchStore(path)
-    barrier = threading.Barrier(100)
+    workers = 12
+    barrier = threading.Barrier(workers)
     with auth.connection() as db:
         expected = db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0]
 
@@ -2131,8 +2155,8 @@ def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
             anchor.execute("SELECT * FROM wb_auth_schema").fetchall()
             with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True)) as cached:
                 cached.execute("PRAGMA schema_version").fetchone()
-        with ThreadPoolExecutor(max_workers=100) as executor:
-            assert list(executor.map(request, range(100))) == list(range(100))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            assert list(executor.map(request, range(workers))) == list(range(workers))
 
 
 def test_inflight_actual_spend_and_atomic_extensions(control):
@@ -2489,7 +2513,7 @@ def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, mon
     barrier = threading.Barrier(2)
     connect = sqlite3.connect
 
-    class SimultaneousInitialization(sqlite3.Connection):
+    class SimultaneousInitialization(kb_module._FencedConnection):
         def execute(self, sql, *args, **kwargs):
             if sql == "BEGIN IMMEDIATE":
                 # Both pools must reach schema initialization after releasing
@@ -2498,7 +2522,8 @@ def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, mon
             return super().execute(sql, *args, **kwargs)
 
     def simultaneous(*args, **kwargs):
-        return connect(*args, factory=SimultaneousInitialization, **kwargs)
+        kwargs["factory"] = SimultaneousInitialization
+        return connect(*args, **kwargs)
 
     monkeypatch.setattr(kb_module.sqlite3, "connect", simultaneous)
 
@@ -2888,12 +2913,11 @@ os.close(fd)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_first_create_closes_descriptor_before_second_pool_opens_and_locks(tmp_path, monkeypatch):
+def test_first_create_closes_descriptor_before_second_pool_opens(tmp_path, monkeypatch):
     pools = [UserKBConnectionPool(tmp_path), UserKBConnectionPool(tmp_path)]
-    path = tmp_path / "private-agents" / OWNER / "agent_kb.sqlite3"
     descriptor_lock = kb_module._SQLITE_DESCRIPTOR_LOCK
     original_open, original_close = os.open, os.close
-    connect, check_inode = sqlite3.connect, kb_module._check_kb_inode
+    connect = sqlite3.connect
     creation_paused, finish_creation = threading.Event(), threading.Event()
     second_attempted, second_opened = threading.Event(), threading.Event()
     creation_closed = threading.Event()
@@ -2944,13 +2968,6 @@ def test_first_create_closes_descriptor_before_second_pool_opens_and_locks(tmp_p
             second_opened.set()
         return connect(*args, **kwargs)
 
-    def lock_second_descriptor(directory, identity, previous_fds=None, **kwargs):
-        fd = check_inode(directory, identity, previous_fds, **kwargs)
-        if getattr(worker, "second", False) and previous_fds is not None:
-            _posix_record_lock(fd)
-            ordering.append("second_locked")
-        return fd
-
     def opened(pool, *, second=False):
         worker.second = second
         with pool.acquire(OWNER) as db:
@@ -2960,7 +2977,6 @@ def test_first_create_closes_descriptor_before_second_pool_opens_and_locks(tmp_p
     monkeypatch.setattr(os, "open", track_creation)
     monkeypatch.setattr(os, "close", pause_before_close)
     monkeypatch.setattr(kb_module.sqlite3, "connect", track_connect)
-    monkeypatch.setattr(kb_module, "_check_kb_inode", lock_second_descriptor)
     try:
         with ThreadPoolExecutor(max_workers=2) as threads:
             first = threads.submit(opened, pools[0])
@@ -2974,12 +2990,13 @@ def test_first_create_closes_descriptor_before_second_pool_opens_and_locks(tmp_p
             finally:
                 finish_creation.set()
             assert first.result(timeout=20) == second.result(timeout=20) == OWNER
-        assert ordering == ["created", "creation_closed", "second_opened", "second_locked"]
-        _probe_parent_record_lock(path, held=True)
+        # SQLite can release process locks while switching a new database to WAL.
+        # Check the unsafe overlap directly. The initialized DB tests below probe
+        # real record locks under an active read transaction.
+        assert ordering == ["created", "creation_closed", "second_opened"]
     finally:
         for pool in pools:
             pool.close_all()
-    _probe_parent_record_lock(path, held=False)
 
 
 @pytest.mark.parametrize("operation", ["verify", "migrate", "upgrade", "store"])
@@ -3589,7 +3606,6 @@ def no_proc(monkeypatch):
     control_module._control_path_watch.cache_clear()
     gc.collect()
     assert len(original_listdir("/proc/self/fd")) == before
-    assert None not in kb_module._REUSABLE_SQLITE_FDS
 
 
 def test_no_proc_control_read_write_migrate_and_reopen(tmp_path, no_proc):
@@ -3931,7 +3947,7 @@ def test_no_proc_kb_first_create_reuse_reopen_replay_and_eviction(tmp_path, no_p
         memory = store.propose_memory(OWNER, session, "no proc memory")
         store.confirm_memory(OWNER, memory)
         entry = store.pool._entries[OWNER]
-        assert entry.sqlite_fd is None and entry.path_guard is not None
+        assert entry.path_guard is not None
         with store.connection(OWNER) as db:
             assert db is entry.connection
         record_revocation(tmp_path, kind="memory", owner_user_id=OWNER, target_id=memory)
@@ -3957,7 +3973,7 @@ def test_no_proc_kb_first_create_reuse_reopen_replay_and_eviction(tmp_path, no_p
 
 
 @pytest.mark.parametrize("close_error", [False, True])
-def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_error):
+def test_entry_closes_guard_and_directory(monkeypatch, close_error):
     calls = []
 
     def close_connection():
@@ -3969,7 +3985,6 @@ def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_e
         SimpleNamespace(close=close_connection),
         123,
         (1, 2),
-        None,
         path_guard=SimpleNamespace(close=lambda: calls.append("guard")),
     )
     monkeypatch.setattr(os, "fstat", lambda fd: pytest.fail(f"unexpected fstat({fd})"))
@@ -3980,7 +3995,6 @@ def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_e
     else:
         entry.close()
     assert calls == ["connection", "guard", 123]
-    assert None not in kb_module._REUSABLE_SQLITE_FDS
 
 
 def test_invalid_checkout_evicts_without_touching_failed_connection(monkeypatch):
@@ -3990,7 +4004,6 @@ def test_invalid_checkout_evicts_without_touching_failed_connection(monkeypatch)
         SimpleNamespace(close=lambda: closed.append("connection")),
         123,
         (1, 2),
-        None,
         path_guard=SimpleNamespace(close=lambda: closed.append("guard")),
     )
     pool._entries[OWNER] = entry
@@ -4112,7 +4125,7 @@ def test_no_proc_database_attacks_fail_closed(tmp_path, no_proc, monkeypatch, ki
     original = sqlite3.connect
     observed = []
 
-    class WrongMain(sqlite3.Connection):
+    class WrongMain(kb_module._FencedConnection):
         def execute(self, statement, *args, **kwargs):
             if statement == "PRAGMA database_list":
                 main = (
@@ -4236,7 +4249,7 @@ def test_no_proc_kb_failed_open_releases_all_guards(tmp_path, no_proc, monkeypat
     def fail(*args, **kwargs):
         raise RuntimeError("injected open failure")
 
-    class FailedSchema(sqlite3.Connection):
+    class FailedSchema(kb_module._FencedConnection):
         def execute(self, statement, *args, **kwargs):
             if statement == "PRAGMA schema_version":
                 fail()
@@ -4247,9 +4260,12 @@ def test_no_proc_kb_failed_open_releases_all_guards(tmp_path, no_proc, monkeypat
         if stage == "connect":
             patch.setattr(sqlite3, "connect", fail)
         elif stage == "schema":
-            patch.setattr(
-                sqlite3, "connect", lambda *a, **kw: original(*a, **kw, factory=FailedSchema)
-            )
+
+            def failing_schema(*args, **kwargs):
+                kwargs["factory"] = FailedSchema
+                return original(*args, **kwargs)
+
+            patch.setattr(sqlite3, "connect", failing_schema)
         elif stage == "replay":
             patch.setattr(pool, "_replay", fail)
         else:

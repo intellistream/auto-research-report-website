@@ -1,5 +1,5 @@
 import { researchValidator } from "./workbench-research-validator";
-import { AgentHttpClient, agentPathId } from "./workbench-agent-api";
+import { AgentHttpClient, agentPathId } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { CreateMaterialManifest, MaterialManifestView } from "./workbench-research-contracts";
 
@@ -28,6 +28,7 @@ export function manifestConfirmationErrorMessage(error: unknown): string {
   if (error instanceof TypeError || (error instanceof AgentApiError && error.status === 0)) return "确认结果未能返回，请检查网络后重试。";
   if (!(error instanceof AgentApiError)) return "确认未完成，请稍后重试。";
   if (error.status === 422 && error.code === "no_readable_material") return noReadableMaterial;
+  if (error.status === 409 && error.code === "quota_exceeded") return "当前科研配额不足，本次未启动。可取消确认或保留草稿，待配额恢复后再确认。";
   const messages: Partial<Record<number, string>> = {
     401: "登录授权已过期，请重新登录。", 403: "当前权限无法确认本次材料。", 404: "材料或运行已不可访问，请重新读取项目资料。",
     409: "确认状态存在冲突，请重新读取当前状态，勿重复提交。", 422: "材料或运行参数不符合要求，请检查后重试。",

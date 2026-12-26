@@ -89,6 +89,22 @@ def private_configuration(tmp_path):
     return path, settings
 
 
+@pytest.mark.parametrize("mode", ["default", "compact", "0-63", ""])
+def test_http_scheduling_is_explicit_and_private(private_configuration, monkeypatch, mode):
+    path, settings = private_configuration
+    settings["WORKBENCH_HTTP_SCHEDULING"] = mode
+    path.write_text(json.dumps(settings))
+    monkeypatch.setattr(os, "environ", {"WORKBENCH_HTTP_SCHEDULING": "inherited"})
+    args = ["--config", str(path), "--check"]
+    if mode in ("default", "compact"):
+        runner.main(args)
+        assert "WORKBENCH_HTTP_SCHEDULING" not in os.environ
+    else:
+        with pytest.raises(SystemExit) as exc:
+            runner.main(args)
+        assert exc.value.code == 2
+
+
 RESEARCH_FLAGS = (
     "WORKBENCH_RESEARCH_V2",
     "WORKBENCH_STAGE_VERIFICATION",
@@ -104,6 +120,7 @@ def assert_research_flags(*, v2, verification, reuse):
         store, SimpleNamespace(context_window_tokens=4096), client_factory=client_factory
     )
     assert executor.verification is verification
+    assert store.paper_request_bytes == 128 * 1024
     client_factory.assert_not_called()
     db = Mock()
     db.execute.return_value = ()

@@ -1,24 +1,43 @@
+import { BackLink } from "../../shell/Controls";
+import { ModFilters } from "./ModFilters";
 import { navigationTerm } from "../../navigation-terms";
 import { Link, useSearchParams } from "react-router-dom";
-import { Fragment, useEffect, useRef } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
+import { Fragment, Suspense, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Badge, ComparisonStatusBadge, Empty, External, PyramidKvMmluEvidence, ResearchByline } from "./ModElements";
 import { ResearchDirections } from "./ResearchDirections";
-import { inferenceStageNames } from "./stages";
-import { mappedStages, researchStage, filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
-import { comparisonLabels, comparisonReviewedOn, comparisonSearchText, comparisonTypes, countResearchComparisons, researchComparisons } from "./research-comparisons";
-import type { ComparisonStatus, ResearchComparison } from "./research-comparisons";
-import { ComparisonStatusBadge, ResearchComparisonDetail } from "./ResearchComparisonDetail";
-import { researchTopicLinks } from "./research-topics";
+import inferenceStageNames from "../../inference-stages.json";
+import {
+  comparisonLabels, comparisonTypes, countResearchComparisons, type ComparisonStatus,
+  filterResearchMods, researchStage, researchHref, researchStatusLabels, researchTeamLabels,
+} from "./research-directory";
+import { useReaderIntent } from "../../pages/useReaderIntent";
+import { lazyReader } from "../../pages/lazy-reader";
+import { useReaderQuery } from "../reader/query";
+import { matchTerms } from "../reader/command-terms";
+import type { DirectoryMod } from "./research-projection";
+import researchAtlas from "virtual:mod-catalog";
+import loaders from "virtual:mod-loaders";
+import previewTerms from "virtual:preview-terms";
 import "./research-atlas.css";
-import type { ResearchMod } from "./research-atlas";
+
+// Fetch a single file of evidence in parallel with the shared detail view.
+// The page shell and return link remain usable while the reader is loading.
+const details = new Map([...loaders].map(([id, load]) => [id, lazyReader(async () => {
+  const [{ default: View }, { default: detail }] = await Promise.all([import("./ResearchModDetails"), load()]);
+  return { default: ({ entry }: { entry: DirectoryMod }) => <View entry={entry} detail={detail} /> };
+})]));
+
+export function preloadMod(id: string) {
+  return details.get(id)?.preload();
+}
 
 const compact = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
 const pageSize = 10;
 const directory = researchAtlas.categories.flatMap(category =>
   researchAtlas.mods.filter(mod => mod.classification === category.id)
 );
-const mappedCount = directory.filter(mod => mappedStages(mod.id).length > 0).length;
+const mappedCount = directory.filter(mod => mod.stages.length > 0).length;
 
 export default function ResearchAtlas() {
   const [query, setQuery] = useSearchParams();
@@ -26,18 +45,26 @@ export default function ResearchAtlas() {
   const comparisonView = query.get("section") === "compare";
   const requestedId = query.get("researchMod");
   const selected = requestedId ? researchAtlas.mods.find(mod => mod.id === requestedId) : undefined;
+  const Detail = selected && details.get(selected.id);
   const requestedStatus = query.get("comparison") ?? "";
   const status = requestedStatus === "supported" ? "direct"
     : requestedStatus === "rejected" ? "no"
     : Object.hasOwn(comparisonLabels, requestedStatus) ? requestedStatus as ComparisonStatus : null;
   const stage = researchStage(query);
-  const scope = stage ? directory.filter(mod => mappedStages(mod.id).includes(stage)) : directory;
+  const scope = stage ? directory.filter(mod => mod.stages.includes(stage)) : directory;
   const teams = Object.entries(researchTeamLabels).map(([id, label]) => ({
     id, label, count: scope.filter(mod => mod.team === id).length
   }));
-  const comparisonTotals = countResearchComparisons(scope.map(mod => mod.id));
-  const matchingMods = filterResearchMods({ ...researchAtlas, mods: directory }, query, comparisonSearchText);
-  const visible = status ? matchingMods.filter(mod => researchComparisons.get(mod.id)?.kind === status) : matchingMods;
+  const comparisonTotals = countResearchComparisons(scope);
+  const search = !requestedId && query.get("search")?.trim();
+  const [attempt, retry] = useState(0);
+  const result = useReaderQuery(search && !previewTerms
+    ? { kind: "command", query: search, category: "directory", limit: 1 } : undefined, attempt);
+  const matches = !search ? undefined : previewTerms
+    ? matchTerms(previewTerms, search, "directory") : result?.data?.matches;
+  const pending = !!search && !matches && !result?.error;
+  const matchingMods = filterResearchMods(directory, query, search ? new Set(matches) : undefined);
+  const visible = status ? matchingMods.filter(mod => mod.comparison?.kind === status) : matchingMods;
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const rawPage = Number(query.get("page"));
   const page = Number.isInteger(rawPage) ? Math.max(1, Math.min(pages, rawPage)) : 1;
@@ -45,6 +72,7 @@ export default function ResearchAtlas() {
   const rows = compact ? visible.slice(start, start + pageSize) : visible;
   const previous = useRef({ requestedId, page: 1 });
   useEffect(() => {
+    if (pending || result?.error) return;
     const last = previous.current;
     previous.current = { requestedId, page };
     if (!compact) return;
@@ -59,8 +87,8 @@ export default function ResearchAtlas() {
         target?.scrollIntoView?.({ block: "start", behavior: "instant" });
       }
     }
-  }, [requestedId, page]);
-  const availableStatuses = countResearchComparisons(matchingMods.map(mod => mod.id));
+  }, [requestedId, page, pending, result?.error]);
+  const availableStatuses = countResearchComparisons(matchingMods);
   const returnHref = researchHref(query, { researchMod: null, section: null, relation: null });
   const companionQuery = new URLSearchParams({ directory: returnHref.split("?")[1] ?? "" });
   function update(key: string, value: string) {
@@ -74,7 +102,7 @@ export default function ResearchAtlas() {
   return <div className="gm-page gm-atlas">
     <header className="gm-hero">
       <div>
-        {requestedId && <Link className="gm-back" aria-label="返回 MOD 目录与筛选" to={returnHref}>组内 MOD ›</Link>}
+        {requestedId && <BackLink className="gm-back" to={returnHref}>返回 MOD 目录与筛选</BackLink>}
         <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
         {selected && <p>{selected.subcategory}</p>}
         <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
@@ -91,18 +119,18 @@ export default function ResearchAtlas() {
       <Link to={"/group-mods/sources?" + companionQuery}>来源与口径</Link>
     </nav>}
     {requestedId ? <>
-      {selected ? <>
+      {selected && Detail ? <>
         {selected.id === "pyramidkv-ascend-migration" && <PyramidKvMmluEvidence />}
         <nav className="gm-tabs" aria-label="MOD 详情">
           <Link aria-current={!comparisonView ? "page" : undefined} to={researchHref(query, { section: null, relation: null })}>研究说明</Link>
           <Link aria-current={comparisonView ? "page" : undefined} to={researchHref(query, { section: "compare" })}>社区对照</Link>
         </nav>
-        {comparisonView ? <ResearchComparisonDetail mod={selected} comparison={researchComparisons.get(selected.id)} relation={query.get("relation")} /> : <ResearchProfile mod={selected} />}
+        <Suspense fallback={<p role="status">正在载入材料…</p>}><Detail entry={selected} /></Suspense>
       </> : <Empty>未找到该研究组件。</Empty>}
     </> : <>
       {stage && <section className="gm-stage-scope" data-selection-ignore="true" aria-label="当前推理环节">
         <label>推理环节
-          <select value={stage} onChange={e => update("stage", e.target.value)}>
+          <select className="site-field" value={stage} onChange={e => update("stage", e.target.value)}>
             {Object.entries(inferenceStageNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
@@ -114,7 +142,7 @@ export default function ResearchAtlas() {
       </section>}
       {communityView && scope.length > 0 && <section className="gm-panel">
         <h2>社区对照</h2>
-        <p className="gm-muted">{stage ? "本环节 " : ""}{scope.length} 项已复核 · 原文核查日期 {comparisonReviewedOn}</p>
+        <p className="gm-muted">{stage ? "本环节 " : ""}{scope.length} 项已复核 · 原文核查日期 {researchAtlas.comparisonReviewedOn}</p>
         <div className="gm-atlas-comparison-counts" role="group" aria-label="按社区对照判定筛选">
           {comparisonTypes.map(kind => <button key={kind} type="button" aria-pressed={status === kind}
             onClick={() => update("comparison", status === kind ? "" : kind)}>
@@ -123,32 +151,25 @@ export default function ResearchAtlas() {
         </div>
       </section>}
       {scope.length > 0 && <>
-      <div className="gm-filters">
-        <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
-          <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
-        <label>研究方向<select value={query.get("category") ?? ""} onChange={e => update("category", e.target.value)}>
-          <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{navigationTerm(c.name)}</option>)}
-        </select></label>
-        <details className="gm-extra"><summary>更多筛选</summary>
-        <label>团队归属<select value={query.get("team") ?? ""} onChange={e => update("team", e.target.value)}>
-          <option value="">全部团队</option>{teams.map(t => <option key={t.id} value={t.id}>{t.label}（{t.count}）</option>)}
-        </select></label>
-        <label>登记状态<select value={query.get("registryStatus") ?? ""} onChange={e => update("registryStatus", e.target.value)}>
-          <option value="">全部状态</option>{Object.entries(researchStatusLabels).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
-        </select></label>
-        <label>对照状态<select value={status ?? ""} onChange={e => update("comparison", e.target.value)}>
-          <option value="">全部判定（{matchingMods.length}）</option>
-          {comparisonTypes.map(kind => <option key={kind} value={kind}>{comparisonLabels[kind]}（{availableStatuses[kind]}）</option>)}
-        </select></label>
-        </details>
-        {["category", "team", "registryStatus", "comparison", "search", "stage"].some(key => query.get(key)) &&
-          <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>}
-      </div>
+      <ModFilters searchKey="search" reset={new URLSearchParams(communityView ? { view: "research-community" } : {})}
+        context={stage ? ["stage", inferenceStageNames[stage]] : undefined}
+        primary={{ key: "category", label: "研究方向", all: "全部方向",
+          options: researchAtlas.categories.map(c => [c.id, navigationTerm(c.name)]) }}
+        extra={[
+          { key: "team", label: "团队归属", all: "全部团队", options: teams.map(t => [t.id, t.label + "（" + t.count + "）"]) },
+          { key: "registryStatus", label: "登记状态", all: "全部状态", options: Object.entries(researchStatusLabels) },
+          { key: "comparison", label: "对照状态", all: "全部判定（" + matchingMods.length + "）", value: status ?? "",
+            options: comparisonTypes.map(kind => [kind, comparisonLabels[kind] + "（" + availableStatuses[kind] + "）"]) },
+        ]} />
+      {result?.error
+        ? <div role="alert">{result.error} <button type="button" onClick={() => retry(n => n + 1)}>重试</button></div>
+        : pending ? <p className="gm-result" role="status">正在检索…</p> : <>
       <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
-      {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
+      {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
       {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
+      </>}
       {!stage && <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => {
         update("category", id);
         requestAnimationFrame(() => {
@@ -179,10 +200,12 @@ function CatalogPages({ page, pages, query }: { page: number; pages: number; que
   </nav>;
 }
 
-function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { mod: ResearchMod; href: string; compareHref: string; comparison?: ResearchComparison; showComparison: boolean }) {
-  const { summary } = mod;
-  const { topics } = researchTopicLinks(mod.id);
-  const comparisonTitle = comparison?.sources.find(source => source.decisive)?.label;
+function ResearchCard({ mod, href, compareHref, showComparison }: {
+  mod: DirectoryMod; href: string; compareHref: string; showComparison: boolean;
+}) {
+  const { summary, topics, comparison } = mod;
+  const comparisonTitle = comparison?.title;
+  const intent = useReaderIntent(() => { void preloadMod(mod.id); });
   const content = <>
     {topics.length > 0 && <p className="gm-card-meta gm-atlas-topics">
       <strong>关联专题</strong>{topics.map(topic => <Link className="gm-badge" key={topic.id} to={topic.href}>{compact ? navigationTerm(topic.name) : topic.name}</Link>)}
@@ -194,9 +217,9 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
       <p className="gm-card-meta">{summary.conditions}</p>
     </div>
     <ResearchByline mod={mod} />
-    {showComparison && comparisonTitle && <p className="gm-card-meta"><Link to={compareHref}>{comparisonTitle}</Link></p>}
-    <div className="gm-card-bottom"><Link to={href}>查看完整说明与依据</Link>
-      <Link to={compareHref}>社区对照</Link><ComparisonStatusBadge comparison={comparison} />
+    {showComparison && comparisonTitle && <p className="gm-card-meta"><Link to={compareHref} {...intent}>{comparisonTitle}</Link></p>}
+    <div className="gm-card-bottom"><Link to={href} {...intent}>查看完整说明与依据</Link>
+      <Link to={compareHref} {...intent}>社区对照</Link><ComparisonStatusBadge comparison={comparison} />
     </div>
   </>;
   const status = <Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge>;
@@ -216,42 +239,7 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
   </article>;
   return <article className="gm-card" aria-label={mod.displayName}>
     <div className="gm-card-top"><Badge>{mod.classification}</Badge>{status}</div>
-    <h3><Link to={href}>{mod.displayName}</Link></h3>
+    <h3><Link to={href} {...intent}>{mod.displayName}</Link></h3>
     {content}
-  </article>;
-}
-
-function ResearchByline({ mod }: { mod: ResearchMod }) {
-  return <div className="gm-card-meta gm-atlas-byline">
-    <span className={"gm-atlas-team " + mod.team}>{researchTeamLabels[mod.team]}</span>
-    {mod.people.split(" · ").map(part => {
-      const match = /^(导师|维护|负责人|协作)\s+(.+)$/.exec(part);
-      return match ? <span key={part}>{match[1]} <strong className={match[1] === "导师" ? "gm-atlas-advisor" : "gm-atlas-member"}>{match[2]}</strong></span>
-        : <span key={part}>{part}</span>;
-    })}
-  </div>;
-}
-
-function ResearchProfile({ mod }: { mod: ResearchMod }) {
-  const { problems } = researchTopicLinks(mod.id);
-  return <article className="gm-profile" aria-label={mod.displayName}>
-    <div><Badge>{mod.classification}</Badge><ResearchByline mod={mod} /></div>
-    <section className="gm-panel"><h2>背景与问题</h2><h3>背景</h3><p>{mod.background}</p><h3>问题</h3><p>{mod.problem}</p></section>
-    <section className="gm-panel"><h2>核心思想</h2><p>{mod.idea}</p></section>
-    {problems.length > 0 && <section className="gm-panel">
-      <h2>专题与对应问题</h2>
-      <ul className="gm-atlas-sources">{problems.map(problem => <li className="gm-atlas-source" key={problem.href}>
-        <p><Link to={problem.topicHref}>{problem.topicName}</Link></p>
-        <h3><Link to={problem.href}>{problem.question}</Link></h3>
-        <p>{problem.basis}</p>
-      </li>)}</ul>
-    </section>}
-    <section className="gm-panel"><h2>效果与适用范围</h2><p>{mod.effect}</p><p className="gm-muted">{mod.scope}</p>{mod.caveats && <p className="gm-notice">{mod.caveats}</p>}</section>
-    <section className="gm-panel"><h2>团队贡献与项目关系</h2><p>{mod.contribution}</p></section>
-    <section className="gm-panel"><h2>材料依据</h2><p className="gm-muted">{mod.reviewDepth}</p>
-      <ul>{mod.sources.map((s, i) => <li key={i}>{s.url ? <External href={s.url}>{s.role}</External> : <span>{s.role} · 本地研究材料，待公开</span>}</li>)}</ul>
-      {mod.sourceDifference && <p>{mod.sourceDifference}</p>}
-
-    </section>
   </article>;
 }

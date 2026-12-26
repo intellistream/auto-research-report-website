@@ -6,6 +6,8 @@ import pytest
 import test_fulltext_paragraph_answers as full
 import test_local_files as h
 
+from research_workbench.agent_runtime.answer_markdown import NO_SOURCE_NOTICE
+
 env, files, no_network, pdf_samples = h.env, h.files, h.no_network, h.pdf_samples
 
 BAD_LINKS = [
@@ -47,17 +49,20 @@ def test_invalid_public_items_do_not_abort_valid_answer(files, style, with_file)
     sent = []
 
     def supplier(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        sent.append(data)
+        messages = json.loads(request.content)["messages"]
         assert "INVALID_SOURCE_TEXT" not in request.content.decode()
         assert not any(url in request.content.decode() for url in BAD_LINKS)
+        if "rewrite keywords" in messages[0]["content"]:
+            return full.response('{"queries":["evidence"]}')
+        data = json.loads(messages[-1]["content"])
+        sent.append(data)
         source = next(
             x["sourceId"]
             for x in data["sourceCatalog"]
             if x.get("url") == "https://example.test/valid"
         )
         return full.response(
-            json.dumps(
+            full.markdown_fixture(
                 dict(paragraphs=[dict(text="Valid evidence remains usable.", sources=[source])])
             )
         )
@@ -82,17 +87,34 @@ def test_all_invalid_public_links_follow_empty_result_behavior(files, style):
     sent = []
 
     def supplier(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        messages = json.loads(request.content)["messages"]
+        assert "INVALID_SOURCE_TEXT" not in request.content.decode()
+        assert not any(url in request.content.decode() for url in BAD_LINKS)
+        if "rewrite keywords" in messages[0]["content"]:
+            return full.response('{"queries":["evidence"]}')
+        data = json.loads(messages[-1]["content"])
         sent.append(data)
         assert not data["sourceCatalog"]
-        assert "INVALID_SOURCE_TEXT" not in request.content.decode()
-        return full.response('{"paragraphs":[{"text":"No usable public evidence.","sources":[]}]}')
+        return full.response("No usable public evidence.")
 
     client = full.model(files, supplier)
     try:
         events, status, messages = full.ask(files, [], "查询公开资料“evidence”。")
         assert status["state"] == "completed", events.text
-        assert len(sent) == 1 and not messages[0]["citations"]
+        assert len(sent) == 1 and sent[0]["query"] == "查询公开资料“evidence”。"
+        message = messages[0]
+        assert not message["citations"]
+        assert message["body"] == "No usable public evidence.\n\n" + NO_SOURCE_NOTICE
+        assert message["body"].count(NO_SOURCE_NOTICE) == 1
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+        detail = files[0].get("/api/agent/sessions/" + files[4]).json()
+        restored = next(
+            row for row in detail["messages"] if row["messageId"] == message["messageId"]
+        )
+        assert restored["body"] == message["body"] and not restored["citations"]
+        visible = events.text + replay.text + json.dumps(restored, ensure_ascii=False)
+        assert "INVALID_SOURCE_TEXT" not in visible
+        assert not any(url in visible for url in BAD_LINKS)
     finally:
         files[0].portal.call(client.aclose)
 
@@ -166,18 +188,20 @@ def test_compact_input_retains_complete_positions_states_and_gaps(kind):
     compact = compact_files([file])[0]
     assert compact["version"] == "v3"
     assert [row[0] for row in compact["segments"]] == ["S1", "S2"]
-    assert [row[4] for row in compact["segments"]] == [row["text"] for row in file["segments"]]
-    assert [(row[2], row[3]) for row in compact["segments"]] == [
-        ("ocr", False),
-        ("visual_description", True),
-    ]
-    assert all(full.wire_position(compact, row[1]) == loc for row in compact["segments"])
-    assert sum(len(group[2]) for group in compact["coverage"]["gaps"]) == 2
-    assert full.wire_position(compact, compact["coverage"]["gaps"][0][2][0]) == loc
-    if kind == "pdf":
-        assert len(compact["pages"]) == 1
-        region = full.wire_position(compact, compact["coverage"]["gaps"][0][1])
-        assert region["bbox"] == [0, 0, 100, 100]
+    assert [row[2] for row in compact["segments"]] == [row["text"] for row in file["segments"]]
+    assert compact["quality"] == dict(representation="ocr", aiReviewed=False)
+    assert compact["qualityOverrides"] == [["S2", "visual_description", True]]
+    expected_position = [1] if kind == "pdf" else [2, 3]
+    assert all(row[1] == expected_position for row in compact["segments"])
+    assert (
+        sum(group["count"] for group in compact["coverage"]["gaps"] if group["kind"] == "missing")
+        == 2
+    )
+    assert all("bbox" not in group for group in compact["coverage"]["gaps"])
+    # Full geometry, character offsets, diagnostics and identities remain on the
+    # original server-side record, unchanged by compacting the model view.
+    assert file["segments"][0]["location"] == loc
+    assert file["coverage"]["missing"][0] == gap
     serialized = json.dumps(compact)
     assert "PRIVATE_" not in serialized
     assert "Repeated internal diagnostic" not in serialized
@@ -203,7 +227,7 @@ def test_compact_positions_preserve_unusual_fields_and_inconsistent_page_geometr
     "url", ["http://example.test/source", "https://example.test:8443/source?q=one-two"]
 )
 def test_existing_safe_url_policy_is_preserved(url):
-    from research_workbench.agent_runtime.engine import public_url_or_none
+    from research_workbench.agent_runtime.reference_contract import public_url_or_none
 
     assert public_url_or_none(url) == url
 
@@ -248,13 +272,13 @@ def test_duplicate_coverage_is_removed_only_for_complete_selected_versions():
 
 
 def test_invalid_link_filter_does_not_swallow_other_runtime_failures(monkeypatch):
-    from research_workbench.agent_runtime import engine
+    from research_workbench.agent_runtime import reference_contract
     from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
 
     def unavailable(value):
         raise fail("provider_unavailable")
 
-    monkeypatch.setattr(engine, "public_url", unavailable)
+    monkeypatch.setattr(reference_contract, "public_url", unavailable)
     with pytest.raises(AgentRuntimeError) as error:
-        engine.public_url_or_none("https://example.test/source")
+        reference_contract.public_url_or_none("https://example.test/source")
     assert error.value.code == "provider_unavailable"

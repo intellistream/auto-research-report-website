@@ -4,7 +4,7 @@ import json
 
 from .sse import AgentRuntimeError
 
-SEARCH_TOOLS = ("kb_decision_search", "public_daily_search")
+SEARCH_TOOLS = ("kb_decision_search", "public_daily_search", "auto_retrieval")
 FIELDS = (
     "resourceId",
     "text",
@@ -58,6 +58,7 @@ def turn_sources(service, owner, turn_id):
     session_id = turn["sessionId"]
     session = service._recovery_session(owner, session_id)
     accepted, unavailable = [], 0
+    summary = None
     selected_contexts = []
     if session["archived_at"] is not None:
         return dict(
@@ -65,20 +66,30 @@ def turn_sources(service, owner, turn_id):
         )
     with service.kb_store.connection(owner) as db:
         rows = db.execute(
-            "SELECT call_id,tool_name,output_json,source_refs_json FROM agent_tool_calls WHERE turn_id=? AND tool_name IN (?,?) ORDER BY created_at,call_id LIMIT 21",
+            "SELECT call_id,tool_name,output_json,source_refs_json FROM agent_tool_calls WHERE turn_id=? AND tool_name IN (?,?,?) ORDER BY created_at,rowid LIMIT 21",
             (turn_id, *SEARCH_TOOLS),
         ).fetchall()
         for row in rows[:20]:
             try:
                 output = json.loads(row["output_json"])
                 refs = json.loads(row["source_refs_json"])
-                if "hits" not in output and "results" not in output:
-                    unavailable += 1
-                    continue
                 roots, retained = _provenance(service, db, turn_id, row["call_id"], refs)
                 service.journal.verify_sources(
                     owner, roots, retained_source_ids=retained, session_id=session_id, db=db
                 )
+                # Restore the authorized scope independently of the evidence
+                # rows. Completed tool receipts can describe a skipped or timed
+                # out reader; neither means the historical source was revoked.
+                if row["tool_name"] == "auto_retrieval" or output.get("routingMode"):
+                    if isinstance(output.get("summary"), str):
+                        summary = (output["summary"], roots, retained, refs)
+                    if row["tool_name"] == "auto_retrieval":
+                        continue
+                if output.get("status") in {"skipped", "timeout", "disabled", "unavailable"}:
+                    continue
+                if "hits" not in output and "results" not in output:
+                    unavailable += 1
+                    continue
                 hits = []
                 for index, stored in enumerate(output.get("hits", output.get("results", []))[:50]):
                     if not isinstance(stored, dict):
@@ -114,6 +125,13 @@ def turn_sources(service, owner, turn_id):
         # Full explicit input is reconstructed from immutable positions, not copied
         # into the tool journal. This bounded view does not bound the model input.
         meta = service.journal.metadata(db, turn_id)
+        attached = {
+            row.get("resourceId")
+            for row in meta.get("answerCitations", [])
+            if isinstance(row, dict)
+        }
+        attached.discard(None)
+        statuses = []
         for selection in meta.get("selectedFileVersions", []):
             try:
                 from ..local_files.policy import citation_fields
@@ -122,9 +140,15 @@ def turn_sources(service, owner, turn_id):
                 refs, _ = service.journal.verify_sources(
                     owner, (source,), session_id=session_id, db=db
                 )
+                ids = selection.get("locationIds")
                 records = db.execute(
-                    "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id LIMIT 51",
-                    (selection["fileId"], selection["parseVersion"]),
+                    "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? AND (? IS NULL OR location_id IN (SELECT value FROM json_each(?))) ORDER BY ordinal,location_id LIMIT 51",
+                    (
+                        selection["fileId"],
+                        selection["parseVersion"],
+                        None if ids is None else 1,
+                        json.dumps(ids or []),
+                    ),
                 ).fetchall()
                 if not records:
                     raise ValueError("unavailable file context")
@@ -139,16 +163,44 @@ def turn_sources(service, owner, turn_id):
                         title=row["title"],
                         level=3,
                         score=None,
-                        scoreKind="explicit_full_context",
+                        scoreKind="selected_excerpt" if ids else "explicit_full_context",
                         modelId=None,
                         **citation_fields(db, row["node_id"]),
                     )
                     for row in records
                 ]
                 accepted.append((group, (source,), (), refs))
+                current = db.execute(
+                    "SELECT f.filename,v.coverage_json FROM local_files f JOIN local_file_versions v USING(file_id) WHERE f.file_id=? AND v.parse_version=? AND f.deleted_at IS NULL",
+                    (selection["fileId"], selection["parseVersion"]),
+                ).fetchone()
+                if not current:
+                    raise ValueError("unavailable version")
+                coverage = json.loads(current["coverage_json"])
+                cited = any(item["resourceId"] in attached for item in group)
+                used = "已引用" if cited else "本轮未引用"
+                if not cited and selection.get("selection", {}).get("mode") == "representative":
+                    used = "仅取部分段落，本轮未引用"
+                if ids is None and (coverage.get("missing") or coverage.get("issues")):
+                    used += " · 部分页面不可读或待复核"
+                pages = sorted(
+                    {s["location"]["page"] for s in group if s.get("location", {}).get("page")}
+                )
+                status = f"{current['filename']} · {used} · 取到 {selection['segmentCount']} 段"
+                if pages:
+                    status += (
+                        " · "
+                        + ("已展示部分页码 " if len(pages) > 12 else "页码 ")
+                        + "、".join(map(str, pages[:12]))
+                    )
+                statuses.append((source, status))
                 selected_contexts.append(
                     dict(
-                        selection,
+                        {
+                            k: v
+                            for k, v in selection.items()
+                            if k not in {"locationIds", "selection"}
+                        },
                         contextStatus="sent" if meta.get("answerContextSent") else "prepared",
                     )
                 )
@@ -157,6 +209,7 @@ def turn_sources(service, owner, turn_id):
         # Recheck only accepted groups, preserving other legal tool results if
         # a different receipt has expired or is revoked at the final boundary.
         hits = []
+        authorized = set()
         for group, roots, retained, recorded_refs in accepted:
             try:
                 current_refs, _ = service.journal.verify_sources(
@@ -164,8 +217,45 @@ def turn_sources(service, owner, turn_id):
                 )
                 if set(current_refs) != set(recorded_refs):
                     raise ValueError("tool lineage changed during read")
+                authorized.update(roots)
                 hits.extend(group)
             except (AgentRuntimeError, ValueError):
+                unavailable += 1
+        scope = {}
+        readings = [label for source, label in statuses if source in authorized]
+        seen_ids = {item["fileId"] for item in selected_contexts}
+        for chip in meta.get("request", {}).get("references", []):
+            if chip.get("fileId") and chip["fileId"] not in seen_ids:
+                try:
+                    service.journal.verify_sources(
+                        owner, ("local_file:" + chip["fileId"],), session_id=session_id, db=db
+                    )
+                    item = db.execute(
+                        "SELECT filename FROM local_files WHERE file_id=? AND deleted_at IS NULL",
+                        (chip["fileId"],),
+                    ).fetchone()
+                    if item:
+                        readings.append(item[0] + " · 本轮未用")
+                except AgentRuntimeError:
+                    unavailable += 1
+            if chip["kind"] == "project":
+                readings.append("项目资料仅有标识或标题，暂无正文")
+        if readings:
+            scope["materialReadings"] = readings
+        if attached:
+            # Put verified citations first so a capped history card still exposes their positions.
+            for hit in hits:
+                hit["cited"] = hit.get("resourceId") in attached
+            hits.sort(key=lambda hit: not hit["cited"])
+        if summary:
+            text, roots, retained, recorded_refs = summary
+            try:
+                current, _ = service.journal.verify_sources(
+                    owner, roots, retained_source_ids=retained, session_id=session_id, db=db
+                )
+                if set(current) == set(recorded_refs):
+                    scope["summary"] = text
+            except AgentRuntimeError:
                 unavailable += 1
         result = service.skills.bounded_items(
             "hits",
@@ -176,11 +266,12 @@ def turn_sources(service, owner, turn_id):
             status="unavailable"
             if unavailable and not hits
             else "ready"
-            if rows or selected_contexts
+            if rows or selected_contexts or readings
             else "not_recorded",
             unavailableCount=unavailable,
             callsTruncated=len(rows) > 20,
             selectedFileContexts=selected_contexts,
+            **scope,
         )
     service._recovery_session(owner, session_id)
     return result

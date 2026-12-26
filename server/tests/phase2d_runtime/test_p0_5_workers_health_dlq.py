@@ -8,14 +8,14 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, get_ident
-from types import ModuleType
 from uuid import uuid4
 
 import pytest
 
 from research_workbench.agent_runtime import workers
-from research_workbench.agent_runtime.workers import ColdRetentionScheduler, seed_default_quotas
+from research_workbench.agent_runtime.workers import ColdRetentionScheduler
 from research_workbench.agent_skills import AgentOutboxWorker
+from research_workbench.agent_storage.control_schema import seed_default_agent_quotas
 from research_workbench.archive_backup import RECOVERY_GENERATION_BLOCK
 from research_workbench.config import NotesConfig
 
@@ -87,7 +87,7 @@ def test_quota_seeding_is_idempotent_preserves_custom_limits(env):
     before = env.rows("SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (OWNER,))[0]
     with env.control.transaction() as db:
         db.execute("DELETE FROM wb_agent_meta WHERE owner_user_id=?", (OTHER,))
-    seed_default_quotas(env.control, clock=env.clock)
+    seed_default_agent_quotas(env.control.database_path, clock=env.clock)
     assert env.rows("SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (OWNER,))[0] == before
     seeded = env.rows("SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (OTHER,))[0]
     assert tuple(
@@ -101,7 +101,7 @@ def test_quota_seeding_is_idempotent_preserves_custom_limits(env):
             "burst_60s_limit",
         )
     ) == (100, 1000000, 5000000000, 1, 2, 30)
-    seed_default_quotas(env.control, clock=env.clock)
+    seed_default_agent_quotas(env.control.database_path, clock=env.clock)
     assert env.rows("SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (OTHER,))[0] == seeded
 
 
@@ -201,6 +201,50 @@ def test_b2_real_lifespan_restart_reaps_without_request_and_stops_worker(env):
         )
 
 
+def test_partial_start_and_failing_stop_release_workers_and_allow_restart(worlds, caplog):
+    class Runner:
+        starts = stops = 0
+
+        async def start(self):
+            self.starts += 1
+            if self.starts == 2:
+                self.outbox = world.app.state.agent_outbox_task
+                self.reaper = world.app.state.agent_unstarted_reconciler
+                self.files = world.app.state.local_files_worker
+                raise ValueError("startup failed")
+
+        async def stop(self):
+            self.stops += 1
+            if self.stops == 2:
+                raise RuntimeError("sensitive-provider-exception")
+
+        def health(self):
+            return {"running": self.starts > self.stops}
+
+    runner = Runner()
+    world = worlds(notes_pull_sync_runner=runner)
+    world.client.__exit__(None, None, None)
+
+    async def partial_start():
+        async with world.app.router.lifespan_context(world.app):
+            pytest.fail("served requests after startup failure")
+
+    with pytest.raises(ValueError, match="startup failed"):
+        asyncio.run(partial_start())
+    assert runner.starts == runner.stops == 2
+    assert "sensitive-provider-exception" not in caplog.text
+    assert runner.outbox.done() and runner.files.stopping.is_set()
+    assert not runner.reaper.health()["running"]
+    assert world.app.state.agent_runtime is world.app.state.user_kb_store is None
+    assert world.app.state.workbench_auth is world.app.state.research_worker is None
+    # Restart in the same process and directory, with the same valid session.
+    world.client.__enter__()
+    assert world.client.get("/readyz").status_code == 200
+    response = world.request("GET", "/api/agent/workspace")
+    assert response.status_code == 200
+    assert world.session in response.text
+
+
 def test_notes_runner_lifecycle_and_health_projection(worlds):
     class Runner:
         def __init__(self):
@@ -232,11 +276,8 @@ def test_notes_runner_lifecycle_and_health_projection(worlds):
     assert runner.stops == 1
 
 
-@pytest.mark.parametrize("location", ["package", "submodule"])
 @pytest.mark.parametrize("provider_json", [False, True])
-def test_track3_exact_pull_constructor_and_threaded_lifecycle(
-    worlds, monkeypatch, location, provider_json
-):
+def test_notes_pull_uses_shared_store_and_threaded_lifecycle(worlds, monkeypatch, provider_json):
     import research_workbench.agent_notes as notes
 
     secret = "notes-secret-must-stay-private"
@@ -337,26 +378,14 @@ def test_track3_exact_pull_constructor_and_threaded_lifecycle(
         def health(self):
             return dict(running=self.running, lag_seconds=3, private=secret)
 
-    module = notes
-    if location == "package":
-        original = workers.optional_module
-        monkeypatch.setattr(
-            workers,
-            "optional_module",
-            lambda name: None
-            if name == "research_workbench.agent_notes.pull_sync"
-            else original(name),
-        )
-    if location == "submodule":
-        module = ModuleType("research_workbench.agent_notes.pull_sync")
-        monkeypatch.setitem(sys.modules, module.__name__, module)
+    from research_workbench.agent_notes import pull_sync as module
+
     for name, value in (
         ("NotesPullSyncRunner", Runner),
         ("PullSyncProviderConfig", Provider),
         ("parse_pull_sync_providers", parse),
     ):
         monkeypatch.setattr(module, name, value, raising=False)
-    monkeypatch.setattr(notes, "EnvOrFileIntegrationSecretResolver", Resolver, raising=False)
     resolver_module = importlib.import_module("research_workbench.agent_notes.secret_resolver")
     monkeypatch.setattr(resolver_module, "EnvOrFileIntegrationSecretResolver", Resolver)
     monkeypatch.setattr(notes, "build_agent_notes_router", notes_router)
@@ -378,8 +407,7 @@ def test_track3_exact_pull_constructor_and_threaded_lifecycle(
     assert runner.stops == 1 and not runner.running
 
 
-@pytest.mark.parametrize("location", ["package", "submodule"])
-def test_track1_frozen_storage_hooks_and_health(worlds, monkeypatch, location):
+def test_storage_revocations_and_health(worlds, monkeypatch):
     import research_workbench.agent_storage as storage
     import research_workbench.agent_storage.control_schema as schema
 
@@ -403,9 +431,7 @@ def test_track1_frozen_storage_hooks_and_health(worlds, monkeypatch, location):
 
     def seed(database_path, defaults=None, *, clock):
         seen["seed"] = database_path, clock
-        seed_default_quotas(
-            original_control(database_path, clock=clock), defaults=defaults, clock=clock
-        )
+        return seed_default_agent_quotas(database_path, defaults=defaults, clock=clock)
 
     def ready(data_dir, *, revocation_dir, artifact_root):
         seen["recovery"] = data_dir, revocation_dir, artifact_root
@@ -420,34 +446,12 @@ def test_track1_frozen_storage_hooks_and_health(worlds, monkeypatch, location):
         if seen.get("fail_revocation"):
             raise RevocationError("private-revocation-failure")
 
-    revocations = writer_metrics = storage
-    seeding = schema
-    if location == "package":
-        original = workers.optional_module
-        monkeypatch.setattr(
-            workers,
-            "optional_module",
-            lambda name: None
-            if name
-            in {
-                "research_workbench.agent_storage.revocation_log",
-                "research_workbench.agent_storage.writer_metrics",
-            }
-            else original(name),
-        )
-    if location == "submodule":
-        seeding = schema
-        native = importlib.import_module("research_workbench.agent_storage.revocation_log")
-        revocations = ModuleType(native.__name__)
-        revocations.__dict__.update(vars(native))
-        native_metrics = importlib.import_module("research_workbench.agent_storage.writer_metrics")
-        writer_metrics = ModuleType(native_metrics.__name__)
-        writer_metrics.__dict__.update(vars(native_metrics))
-        for module in (revocations, writer_metrics):
-            monkeypatch.setitem(sys.modules, module.__name__, module)
+    from research_workbench.agent_storage import revocation_log as revocations
+    from research_workbench.agent_storage import writer_metrics
+
     monkeypatch.setattr(storage, "ControlPlaneStore", Control)
     monkeypatch.setattr(storage, "UserKBStore", KB)
-    monkeypatch.setattr(seeding, "seed_default_agent_quotas", seed, raising=False)
+    monkeypatch.setattr(schema, "seed_default_agent_quotas", seed, raising=False)
     monkeypatch.setattr(revocations, "recovery_ready", ready, raising=False)
     monkeypatch.setattr(revocations, "record_revocation", record, raising=False)
     monkeypatch.setattr(

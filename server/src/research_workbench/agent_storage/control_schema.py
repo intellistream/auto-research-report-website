@@ -4,6 +4,7 @@ This module is deliberately not wired into the v3 application bootstrap. Callers
 must authenticate HTTP actors; these primitives never open a private knowledge DB.
 """
 
+import asyncio
 import ctypes
 import errno
 import hashlib
@@ -36,8 +37,10 @@ from ..archive_contract import (
     OPTIONAL_PRE_LOCAL_AUTH_TABLES,
 )
 from ..auth.store import AUTH_SCHEMA_VERSION
+from ..read_indexes import ReadIndexes
 from ..research import schema as research_schema
 from ..research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
+from .queries import UNSETTLED, active_execution_count
 from .writer_metrics import writer_attempt, writer_transaction
 
 Pathish = str | os.PathLike[str]
@@ -133,6 +136,17 @@ class ControlPlaneMigrationResult:
     sessions_total: int = 0
     sessions_invalidated: int = 0
     session_epochs_reset: int = 0
+
+
+# Keep derived lookups outside the required v4 schema. An existing backup
+# must verify before we open a writer or consider adding a read index.
+CONTROL_INDEXES = ReadIndexes(
+    {
+        "wb_calls_by_turn": "wb_agent_calls(turn_id)",
+        "wb_session_usage": "wb_agent_usage_ledger(session_id)",
+        "wb_unsettled_usage": f"wb_agent_usage_ledger(state,owner_user_id,turn_id) WHERE {UNSETTLED}",
+    }
+)
 
 
 CONTROL_DDL = """
@@ -898,6 +912,14 @@ class _ControlPathGuard:
                 os.close(descriptor)
 
 
+@contextmanager
+def borrowed_path_guard(directory):
+    """Guard one SQLite open, without allocating a watch queue per connection."""
+    with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
+        with closing(_ControlPathGuard(directory, watch=watch)) as guard:
+            yield guard
+
+
 def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=None, chain=None):
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)
@@ -922,28 +944,20 @@ def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=N
             raise ControlPathError("verified database directory chain required")
         _verify_directory_chain(chain)
         return
-    # The caller watches every ancestor and the DB entry from BEFORE stat/open
-    # through AFTER this check. That proves this filename stayed bound to the
-    # pinned inode while SQLite resolved/opened it, including pUnused fd reuse.
-    # Filename/ctime checks or process-wide fd snapshots alone cannot prove that.
-    # Inspect existing descriptors only: closing an auxiliary fd for this inode
-    # would release every POSIX record lock held by this process.
-    for descriptor in os.listdir("/proc/self/fd"):
-        try:
-            info = os.fstat(int(descriptor))
-        except OSError:
-            continue
-        if (info.st_dev, info.st_ino) == identity:
-            _safe_file(info)
-            return
-    raise ControlPathError("SQLite database descriptor did not match expected inode")
+    # Every ancestor and the database name stayed pinned under inotify
+    # from before the first stat until after this check. This also covers
+    # SQLite's pUnused descriptors. A process-wide descriptor scan cannot
+    # attribute another thread's file to this connection and races closes.
+    if os.path.normpath(main) != canonical:
+        raise ControlPathError("SQLite opened a different database path")
 
 
 @contextmanager
-def _open_control(database_path, *, readonly=False):
+def _open_control(database_path, *, readonly=False, shareable=False):
     path = _path(database_path)
     directory = db = None
     guard = None
+    verified = False
     try:
         proc_fd = _proc_fd_available()
         if not proc_fd:
@@ -962,7 +976,13 @@ def _open_control(database_path, *, readonly=False):
                 uri = (guard.verified_dir / path.name).as_uri() + (
                     "?mode=ro" if readonly else "?mode=rw"
                 )
-                db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+                db = sqlite3.connect(
+                    uri,
+                    uri=True,
+                    timeout=30,
+                    isolation_level=None,
+                    **({"check_same_thread": False} if shareable else {}),
+                )
                 guard.check(path.name)
                 db.execute("PRAGMA schema_version").fetchone()
                 _check_sqlite_inode(
@@ -975,6 +995,7 @@ def _open_control(database_path, *, readonly=False):
                 )
                 _check_sidecars(directory, path.name)
                 guard.check(path.name)
+            verified = True
             yield db
             return
         # Bound the number of inotify instances even during a request burst.
@@ -1022,14 +1043,25 @@ def _open_control(database_path, *, readonly=False):
             uri = Path(f"/proc/self/fd/{directory}/{path.name}").as_uri() + (
                 "?mode=ro" if readonly else "?mode=rw"
             )
-            db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+            db = sqlite3.connect(
+                uri,
+                uri=True,
+                timeout=30,
+                isolation_level=None,
+                **({"check_same_thread": False} if shareable else {}),
+            )
             watch.check(path.name)
             db.execute("PRAGMA schema_version").fetchone()
             _check_sqlite_inode(path, directory, identity, connection=db)
             _check_sidecars(directory, path.name)
             watch.check(path.name)
+        verified = True
         yield db
     except OSError as exc:
+        # Failures inside the borrower's transaction (including lock
+        # timeouts and storage exhaustion) are not path verification errors.
+        if verified:
+            raise
         raise ControlPathError("unsafe Control-Plane database path") from exc
     finally:
         try:
@@ -1311,6 +1343,21 @@ SAFE_ERROR_CODES = frozenset(
 )
 
 
+class _Writers(threading.local):
+    def __init__(self):
+        self.active = {}
+
+
+_writers = _Writers()
+
+
+def _task():
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
 class ControlPlaneStore:
     usd_to_nusd = staticmethod(usd_to_nusd)
     nusd_to_usd_str = staticmethod(nusd_to_usd_str)
@@ -1320,8 +1367,13 @@ class ControlPlaneStore:
         verify_control_plane_v4(database_path)
         self.database_path, self.clock = _path(database_path), clock
         self.revocation_dir = revocation_dir
+        self.connections = None
         self.migrate_memory_defaults()
         self.migrate_local_file_member_limits()
+        with _open_control(self.database_path) as db:
+            if CONTROL_INDEXES.changes(db):
+                with writer_transaction(db):
+                    CONTROL_INDEXES.install(db)
 
     def migrate_memory_defaults(self):
         """Owner-approved one-time reset; later explicit choices are never reset."""
@@ -1436,10 +1488,29 @@ class ControlPlaneStore:
     def connection(self):
         from ..request_timing import record
 
+        # A source check nested in a synchronous write belongs to that same
+        # authorization snapshot. A fresh checkout might need to advance a
+        # replay cursor and block on the write lock held by its own caller.
+        active = _writers.active.get(self)
+        if active is not None:
+            pid, task, db = active
+            if pid != os.getpid() or task is not _task() or not db.in_transaction:
+                raise RuntimeError("invalid control writer scope")
+            from .revocation_log import require_no_pending_restore
+
+            require_no_pending_restore(self.database_path.parent)
+            yield db
+            return
+
         record("control_entries", 1)
-        with _open_control(self.database_path) as db:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
+        with (
+            self.connections.borrow()
+            if self.connections
+            else _open_control(self.database_path) as db
+        ):
+            if self.connections is None:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
             from .revocation_log import ensure_control_revocations_replayed
 
             ensure_control_revocations_replayed(
@@ -1452,8 +1523,14 @@ class ControlPlaneStore:
 
     @contextmanager
     def transaction(self):
+        if self in _writers.active:
+            raise RuntimeError("nested control writer")
         with self.connection() as db, writer_transaction(db):
-            yield db
+            _writers.active[self] = (os.getpid(), _task(), db)
+            try:
+                yield db
+            finally:
+                del _writers.active[self]
 
     def _member(self, db, owner, epoch=None, *, write=False):
         row = db.execute(
@@ -1484,8 +1561,17 @@ class ControlPlaneStore:
             (str(uuid4()), actor, action, owner, self.clock()),
         )
 
+    @contextmanager
+    def _authz_transaction(self, owner):
+        # A worker might already have validated the old epoch but not yet
+        # returned to the loop. Fence this owner through commit or rollback.
+        from .read_fence import read_fence
+
+        with read_fence(self.database_path.parent, owner).writing(), self.transaction() as db:
+            yield db
+
     def _change_authz(self, owner, action, assignments, values, actor):
-        with self.transaction() as db:
+        with self._authz_transaction(owner) as db:
             cursor = db.execute(
                 f"UPDATE wb_auth_members SET {assignments} authz_version=authz_version+1 WHERE user_id=?",
                 (*values, owner),
@@ -1502,7 +1588,7 @@ class ControlPlaneStore:
         if role not in VALID_MEMBER_ROLES:
             raise ValueError("invalid member role")
         # Authorize the actor before changing a possibly identical target.
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             self._audit(db, owner_user_id, "member.role", actor_user_id)
             if role != "admin":
                 self._protect_last_admin(db, owner_user_id)
@@ -1518,7 +1604,7 @@ class ControlPlaneStore:
     def set_member_status(self, owner_user_id, status, *, actor_user_id=None):
         if status not in {"active", "disabled"}:
             raise ValueError("invalid member status")
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             self._audit(db, owner_user_id, "member.status", actor_user_id)
             if status == "disabled":
                 self._protect_last_admin(db, owner_user_id)
@@ -1571,7 +1657,7 @@ class ControlPlaneStore:
 
     def reconcile_authz_version_floor(self, owner_user_id, floor):
         _integer(floor, 1)
-        with self.transaction() as db:
+        with self._authz_transaction(owner_user_id) as db:
             row = db.execute(
                 "UPDATE wb_auth_members SET authz_version=max(authz_version,?) WHERE user_id=? RETURNING authz_version",
                 (floor, owner_user_id),
@@ -1698,9 +1784,15 @@ class ControlPlaneStore:
                 (owner_user_id, idempotency_digest),
             ).fetchone()
             if old:
-                if old["request_digest"] != request_digest or old["session_id"] != session_id:
+                if old["request_digest"] != request_digest or (
+                    session_id is not None and old["session_id"] != session_id
+                ):
                     raise IdempotencyConflictError()
                 return dict(old)
+            # Starting a conversation reserves both identifiers in the same
+            # authoritative receipt. A replay above recovers the original pair.
+            if session_id is None:
+                session_id = str(uuid4())
             day = utc_day_for_timestamp(now)
             wallet = getattr(self, "site_budget", None)
             if wallet is not None:
@@ -1711,10 +1803,7 @@ class ControlPlaneStore:
                 except SiteBudgetError as exc:
                     raise ControlStoreError(exc.code, 429) from None
             usage = self._usage(db, owner_user_id, day)
-            active = db.execute(
-                "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-                (owner_user_id,),
-            ).fetchone()[0]
+            active = active_execution_count(db, owner_user_id)
             if (
                 usage["turns"] + 1 > meta["daily_turn_limit"]
                 or usage["tokens"] + reserved_tokens > meta["daily_token_limit"]
@@ -1989,18 +2078,6 @@ class ControlPlaneStore:
                 (self.clock(), turn_id),
             )
             return True
-
-    def get_admin_agent_metrics(self):
-        with self.connection() as db:
-            row = db.execute(
-                "SELECT count(*) turn_count,COALESCE(SUM(actual_tokens),0) actual_tokens,COALESCE(SUM(actual_cost_nusd),0) actual_cost_nusd,COALESCE(SUM(state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)),0) active_executions,COALESCE(SUM(error_code IS NOT NULL),0) error_count FROM wb_agent_usage_ledger"
-            ).fetchone()
-            return dict(row) | {
-                "active_streams": db.execute(
-                    "SELECT count(*) FROM wb_agent_stream_leases WHERE lease_until>?",
-                    (self.clock(),),
-                ).fetchone()[0]
-            }
 
     def upsert_project_settings(
         self,

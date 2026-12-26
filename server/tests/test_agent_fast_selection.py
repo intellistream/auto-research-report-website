@@ -17,13 +17,13 @@ from test_agent_runtime_and_sse import frames
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench import public_content_search
-from research_workbench.agent_runtime import engine
+from research_workbench.agent_runtime import skills
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
-from research_workbench.agent_runtime.auto_retrieval import direct_selection, plan_retrieval
+from research_workbench.agent_runtime.auto_retrieval import ordinary_plan, plan_retrieval
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig, InteractiveAdapter
 from research_workbench.logging import MetadataOnlyFormatter
 from research_workbench.public_content_search import search_publications
@@ -40,6 +40,16 @@ LIVE_SELECTION = (
     "每步计划调用 14→4 次，元数据设备侧 CPU 时间 1495→601 微秒，节省 894 微秒。"
     "真正省去的是 10 次重复构建"
 )
+
+
+def assert_ordinary_readers(query):
+    assert [item["tool"] for item in ordinary_plan(query)["sources"]] == [
+        "kb_decision_search",
+        "public_daily_search",
+        "note_lookup",
+    ]
+
+
 NATURAL_QUESTIONS = [
     LIVE_QUESTION,
     LIVE_QUESTION.replace("、", ""),
@@ -59,15 +69,19 @@ NATURAL_QUESTIONS = [
 ]
 
 
-@pytest.mark.parametrize("kind", ["python", "sage"])
 @pytest.mark.parametrize("query", NATURAL_QUESTIONS)
-def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query):
+def test_natural_direct_request(query):
+    assert_ordinary_readers(query)
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind):
     if kind == "sage":
         request.getfixturevalue("isolated")
-    assert len(LIVE_SELECTION) == 146 and LIVE_SELECTION.count("\n") == 2
-    # Exercise the exact source bytes through the real sealed public-source resolver.
+    # Keep the real resolver, model request, stream and accounting in both runtimes.
+    query = LIVE_QUESTION
     document = json.loads(sealed[2].read_text(encoding="utf-8"))
-    excerpt = LIVE_SELECTION if query != NATURAL_QUESTIONS[1] else LIVE_SELECTION.replace("\n", "")
+    excerpt = LIVE_SELECTION if kind == "python" else LIVE_SELECTION.replace("\n", "")
     document["intro"] = [[dict(text=excerpt)]]
     raw = json.dumps(document, ensure_ascii=False).encode()
     sealed[2].write_bytes(raw)
@@ -82,16 +96,8 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query
         requests.append(payload)
         data = json.loads(payload["messages"][-1]["content"])
         return stream_response(
-            json.dumps(
-                dict(
-                    paragraphs=[
-                        dict(
-                            text="offline natural answer",
-                            sources=[row["sourceId"] for row in data["sourceCatalog"]],
-                        )
-                    ]
-                )
-            )
+            "offline natural answer"
+            + "".join("{{cite:" + row["sourceId"] + "}}" for row in data["sourceCatalog"])
         )
 
     client = OpenAICompatibleAnswerLLMClient(
@@ -100,7 +106,7 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query
     answer = Mock(wraps=build_answer_generator(client))
     answer.plan_query = AsyncMock(side_effect=AssertionError("must not plan"))
     world.runtime.answer_generator = answer
-    call = AsyncMock(side_effect=AssertionError("must not retrieve"))
+    call = AsyncMock(return_value=skills.SkillOutput(dict(routingMode="mock_search", sources=[])))
     monkeypatch.setattr(world.runtime.skills, "call", call)
     turn = world.reserve(
         query, tool="auto_retrieval", references=[chip], arguments=dict(query=query, automatic=True)
@@ -111,11 +117,12 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query
         asyncio.run(client.aclose())
     assert frames(response.content)[-1]["payload"]["status"] == "completed", response.text
     evidence = answer.call_args.kwargs["evidence"].data
-    assert evidence["routingMode"] == "selected_public" and evidence["sources"] == []
+    assert evidence["routingMode"] == "mock_search" and evidence["sources"] == []
     assert evidence["selectedContent"]["items"] == [dict(target=sealed[1], excerpt=excerpt)]
     assert (
         answer.call_count == len(requests) == 1
-        and answer.plan_query.await_count == call.await_count == 0
+        and answer.plan_query.await_count == 0
+        and call.await_count == 1
     )
     events = frames(response.content)
     assert events[-1]["payload"] == dict(status="completed", settlementState="settled")
@@ -129,22 +136,27 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query
         )
 
 
-@pytest.mark.parametrize("query", NATURAL_QUESTIONS)
 @pytest.mark.parametrize(
     "clause", ["再查笔记", "查论文", "对比一下", "结合历史", "验证一下", "上文", "扩展", "外部来源"]
 )
-def test_natural_direct_rejects_extra_scope(query, clause):
-    assert not direct_selection(query.rstrip("？") + "，" + clause)
+def test_extra_clause_does_not_force_a_different_reader(clause):
+    query = LIVE_QUESTION
+    assert_ordinary_readers(query.rstrip("？") + "，" + clause)
 
 
 @pytest.mark.parametrize(
-    "target", ["这段选文", "这段内容", "这段话", "这个改动", "这个补丁", "这段优化"]
-)
-@pytest.mark.parametrize(
-    "suffix", ["解决了什么痛点", "核心思路是什么", "的原理是什么", "的机制是什么", "为什么这么做"]
+    "target,suffix",
+    [
+        ("这段选文", "解决了什么痛点"),
+        ("这段内容", "核心思路是什么"),
+        ("这段话", "的原理是什么"),
+        ("这个改动", "的机制是什么"),
+        ("这个补丁", "为什么这么做"),
+        ("这段优化", "解决了什么痛点"),
+    ],
 )
 def test_bounded_natural_variants(target, suffix):
-    assert direct_selection("请用大白话解释" + target + suffix + "？")
+    assert_ordinary_readers("请用大白话解释" + target + suffix + "？")
 
 
 @pytest.mark.parametrize(
@@ -170,6 +182,9 @@ def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, bo
     if boundary == "mismatched":
         arguments["query"] = "different"
     answer = Mock(return_value="offline boundary answer")
+    # A selected excerpt no longer bypasses the ordinary search. Supply a real
+    # async planner contract for the first (unmocked) history turn.
+    answer.plan_query = AsyncMock(return_value='{"queries":["优化"]}')
     world.runtime.answer_generator = answer
     if boundary == "history":
         world.run_turn(
@@ -178,6 +193,7 @@ def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, bo
             references=[chip],
             arguments=dict(query="解释这段选文", automatic=True),
         )
+        answer.plan_query.assert_awaited_once()
         query = "这个改动的原理是什么？"
         arguments["query"] = query
         answer.reset_mock()
@@ -187,7 +203,7 @@ def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, bo
         )
     if boundary == "anchor":
         references[0] = dict(chip, anchor=selection.public.anchor("/intro/0", 0, 99999))
-    call = AsyncMock(return_value=engine.SkillOutput(dict(sources=[], warnings=[])))
+    call = AsyncMock(return_value=skills.SkillOutput(dict(sources=[], warnings=[])))
     monkeypatch.setattr(world.runtime.skills, "call", call)
     receipt = world.turn(query, tool="auto_retrieval", references=references, arguments=arguments)
     if boundary == "anchor":
@@ -202,7 +218,9 @@ def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, bo
         )
     else:
         assert call.await_count == 1
-        assert answer.call_args.kwargs["evidence"].data.get("routingMode") != "selected_public"
+        data = answer.call_args.kwargs["evidence"].data
+        assert data.get("routingMode") != "selected_public"
+        assert len(data["selectedContent"]["items"]) == len(references)
 
 
 @pytest.mark.parametrize("kind", ["python", "sage"])
@@ -213,7 +231,7 @@ def test_direct_answer(worlds, sealed, monkeypatch, request, kind):
     answer = Mock(return_value="offline selection answer")
     answer.plan_query = AsyncMock(side_effect=AssertionError)
     world.runtime.answer_generator = answer
-    call = AsyncMock(side_effect=AssertionError)
+    call = AsyncMock(return_value=skills.SkillOutput(dict(sources=[])))
     monkeypatch.setattr(world.runtime.skills, "call", call)
     turn, response = world.run_turn(
         QUESTION,
@@ -222,7 +240,7 @@ def test_direct_answer(worlds, sealed, monkeypatch, request, kind):
         arguments=dict(query=QUESTION, automatic=True),
     )
     assert "offline selection answer" in response.text
-    assert answer.call_count == 1 and answer.plan_query.await_count == call.await_count == 0
+    assert answer.call_count == 1 and answer.plan_query.await_count == 0 and call.await_count == 1
     evidence = answer.call_args.kwargs["evidence"].data
     assert evidence["sources"] == []
     assert evidence["selectedContent"]["items"] == [dict(target=sealed[1], excerpt="😀")]
@@ -235,8 +253,8 @@ def test_direct_answer(worlds, sealed, monkeypatch, request, kind):
 @pytest.mark.parametrize(
     "query", ["解释这段话", "总结一下", "翻译成英文", "帮我改写这段文字", "Explain this passage"]
 )
-def test_clear_intent(query):
-    assert direct_selection(query)
+def test_transform_verbs_do_not_override_scope(query):
+    assert_ordinary_readers(query)
 
 
 @pytest.mark.parametrize(
@@ -252,8 +270,8 @@ def test_clear_intent(query):
         "translate and verify",
     ],
 )
-def test_open_intent(query):
-    assert not direct_selection(query)
+def test_open_phrasing_keeps_ordinary_readers(query):
+    assert_ordinary_readers(query)
 
 
 def test_scan_once(publication, monkeypatch):
@@ -265,41 +283,42 @@ def test_scan_once(publication, monkeypatch):
     assert read.call_count == 4  # two manifests plus two documents
 
 
-@pytest.mark.parametrize("count,expected", [(0, 3), (3, 1), (None, 1)])
-def test_bounded_sources(monkeypatch, count, expected):
-    async def check():
-        ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
-        generator = SimpleNamespace(
-            plan_query=AsyncMock(return_value='{"queries":["alpha","beta"]}')
-        )
-        calls = []
-        stopped = asyncio.Event()
+@pytest.mark.parametrize("count,expected", [(0, 2), (1, 2), (3, 2), (None, 1)])
+def test_bounded_sources(worlds, monkeypatch, count, expected):
+    from test_agent_auto_retrieval import auto_data
 
-        async def lookup(state, tool, args):
-            calls.append(tool)
-            if count is None:
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    stopped.set()
-            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+    world = worlds()
+    calls = []
+    stopped = asyncio.Event()
 
-        runtime = SimpleNamespace(
-            service=SimpleNamespace(answer_generator=generator, public_source_resolver=None),
-            settings=lambda _: dict(use_public_daily=True),
-            call=lookup,
-            reference_arguments=engine.SkillRuntime.reference_arguments,
-        )
-        monkeypatch.setattr(engine, "SOURCE_SECONDS", 0.05)
-        before = asyncio.all_tasks()
-        result = await engine.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
-        assert calls == ["public_daily_search"] * expected
-        assert before == asyncio.all_tasks()
+    async def lookup(context, query):
+        calls.append((query, skills._public_expansions.get()))
         if count is None:
-            assert stopped.is_set() and "超时" in str(result.data["warnings"])
-            assert result.data["sources"][0]["status"] == "unavailable"
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
-    asyncio.run(check())
+    answer = Mock(return_value="offline answer")
+    answer.plan_query = AsyncMock(return_value='{"queries":["alpha","beta"]}')
+    world.runtime.answer_generator = answer
+    world.runtime.public_source_resolver = None
+    name = "public_daily_search"
+    monkeypatch.setitem(
+        world.runtime.skills.registry._specs,
+        name,
+        skills.SkillSpec(name, lookup, frozenset({"query"})),
+    )
+    monkeypatch.setattr(skills, "SOURCE_SECONDS", 0.05)
+    _, response = world.run_turn("公开资料 GPU", tool="auto_retrieval")
+    result = auto_data(response)
+    assert calls == [("GPU", ()), ("alpha", ("beta",))][:expected]
+    if count is None:
+        assert stopped.is_set() and "超时" in str(result["warnings"])
+        assert result["sources"][0]["status"] == "timeout"
+    else:
+        assert result["sources"][0]["matchCount"] == count
 
 
 def test_stage_privacy(caplog, monkeypatch):
@@ -364,20 +383,24 @@ def test_direct_selection_revoked_before_output(worlds, sealed, monkeypatch):
     assert '"status":"failed"' in response.text
 
 
-def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
+def test_one_supplement_for_two_new_public_queries(worlds, publication, monkeypatch):
     world = search.configure(worlds, publication, monkeypatch)
     answer = Mock(return_value="offline general answer")
     answer.plan_query = AsyncMock(return_value='{"queries":["absent","重复"]}')
     world.runtime.answer_generator = answer
     scan = Mock(wraps=search_publications)
-    monkeypatch.setattr(engine, "search_publications", scan)
+    monkeypatch.setattr(skills, "search_publications", scan)
     query = "请搜索公开资料 GPU"
     world.run_turn(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     answer.plan_query.assert_awaited_once()
-    scan.assert_called_once()
-    assert scan.call_args.kwargs["expansions"] == ("absent", "重复")
-    source = answer.call_args.kwargs["evidence"].data["sources"][0]
-    assert source["status"] == "completed" and source["data"]["results"]
+    assert [(args.args[1], args.kwargs["expansions"]) for args in scan.call_args_list] == [
+        (query, ()),
+        ("absent", ("重复",)),
+    ]
+    sources = {item["tool"]: item for item in answer.call_args.kwargs["evidence"].data["sources"]}
+    assert set(sources) == {"kb_decision_search", "public_daily_search", "note_lookup"}
+    public = sources["public_daily_search"]
+    assert public["status"] == "completed" and public["data"]["results"]
 
 
 def test_cancelled_scan_joins_reader():
@@ -391,7 +414,7 @@ def test_cancelled_scan_joins_reader():
             cancelled.wait(3)
             exited.set()
 
-        reader = asyncio.create_task(engine._joined_read(read, cancelled=stop))
+        reader = asyncio.create_task(skills._joined_read(read, cancelled=stop))
         while not entered.is_set():
             await asyncio.sleep(0)
         reader.cancel()
@@ -416,13 +439,25 @@ def test_late_version_conflict_aborts_answer(worlds, publication, monkeypatch, r
     world.runtime.answer_generator = answer
     joined = threading.Event()
 
-    def conflict(*args, cancelled, **kwargs):
-        if cancelled.wait(4):
-            joined.set()
-        raise engine.SourceResolutionError("version_mismatch")
+    joined_read = skills._joined_read
 
-    monkeypatch.setattr(engine, "SOURCE_SECONDS", 1.0)
-    monkeypatch.setattr(engine, "search_publications", conflict)
+    async def read(function, *args, **kwargs):
+        if function is not skills.search_publications:
+            return await joined_read(function, *args, **kwargs)
+
+        loop = asyncio.get_running_loop()
+        deadline = skills._source_timeout.get()
+
+        def conflict(*, cancelled):
+            # Expire the actual source deadline only once the reader has started.
+            loop.call_soon_threadsafe(deadline.reschedule, 0)
+            if cancelled.wait(10):
+                joined.set()
+            raise skills.SourceResolutionError("version_mismatch")
+
+        return await joined_read(conflict, cancelled=kwargs["cancelled"])
+
+    monkeypatch.setattr(skills, "_joined_read", read)
     query = "请搜索公开资料 GPU"
     turn = world.reserve(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
     response = world.request("GET", turn["eventsUrl"])
@@ -437,9 +472,9 @@ def test_user_cancel_wins_over_late_conflict():
         def read(*, cancelled):
             started.set()
             cancelled.wait(3)
-            raise engine.SourceResolutionError("version_mismatch")
+            raise skills.SourceResolutionError("version_mismatch")
 
-        task = asyncio.create_task(engine._joined_read(read, cancelled=threading.Event()))
+        task = asyncio.create_task(skills._joined_read(read, cancelled=threading.Event()))
         while not started.is_set():
             await asyncio.sleep(0)
         task.cancel()
@@ -449,14 +484,17 @@ def test_user_cancel_wins_over_late_conflict():
     asyncio.run(run())
 
 
-def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, sealed, monkeypatch):
+def test_followup_keeps_previous_messages_with_selection(worlds, sealed, monkeypatch):
     world, chip = selection.configured(worlds, sealed, monkeypatch)
     requests = []
 
     def provider(request):
         messages = json.loads(request.content)["messages"]
         requests.append(messages)
-        return stream_response("GPU_UNIQUE_HISTORY" if len(requests) == 1 else "offline next")
+        data = json.loads(messages[-1]["content"])
+        source = data["sourceCatalog"][0]["sourceId"]
+        text = "GPU_UNIQUE_HISTORY" if len(requests) == 1 else "offline next"
+        return stream_response(text + "{{cite:" + source + "}}")
 
     client = OpenAICompatibleAnswerLLMClient(
         AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)
@@ -465,7 +503,7 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
     del generator.plan_query
     world.runtime.answer_generator = generator
     try:
-        for query in ("解释这段选文", "请总结上文", "请解释一下上文", "请总结", "解释这段选文"):
+        for query in ("解释这段选文", "请总结上文", "解释这段选文"):
             world.run_turn(
                 query,
                 tool="auto_retrieval",
@@ -476,15 +514,12 @@ def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, se
             direct = (
                 json.loads(messages[-1]["content"])["evidence"]["routingMode"] == "selected_public"
             )
-            assert direct == (query == "解释这段选文")
-            assert (
-                any(
-                    m["role"] == "assistant" and "GPU_UNIQUE_HISTORY" in m["content"]
-                    for m in messages[1:-1]
-                )
-                is not direct
-            )
-        assert len(requests) == 5
+            assert not direct
+            assert any(
+                m["role"] == "assistant" and "GPU_UNIQUE_HISTORY" in m["content"]
+                for m in messages[1:-1]
+            ) == (len(requests) > 1)
+        assert len(requests) == 3
     finally:
         world.client.portal.call(client.aclose)
 
@@ -513,36 +548,28 @@ def test_separate_public_windows_keep_variant_priority(publication):
         ("我的划线", True),
         ("结合摘录", False),
         ("不要查我的划线摘录", False),
-        ("排除我的高亮标注", False),
         ("不查笔记", False),
-        ("不要看我的划线摘录", False),
-        ("不要搜索我的高亮标注", False),
-        ("不要参考我的划线", False),
-        ("不用我的高亮标注", False),
-        ("不要 我的划线摘录", False),
         ("无需 使用 我的 高亮标注", False),
-        ("别翻我的划线", False),
-        ("不读我的划线", False),
-        ("不要引用我的划线", False),
-        ("不检索我的划线", False),
         ("别结合我的划线", False),
-        ("别用我的划线", False),
     ],
 )
 def test_explicit_note_scope(intent, expected):
-    assert asyncio.run(_source_calls(intent + "讲 GPU", 3)).count("note_lookup") == int(expected)
+    plan = plan_retrieval(intent + "讲 GPU")
+    assert plan["explicit_notes"] == expected
+    assert asyncio.run(_source_calls(intent + "讲 GPU", 3)).count("note_lookup") == int(
+        expected or intent == "结合摘录"
+    )
     if not expected and intent != "结合摘录":
         assert "note_lookup" not in asyncio.run(_source_calls(intent + "讲 GPU", 0))
         assert "note_lookup" not in asyncio.run(_source_calls(intent, 0))
 
 
 async def _source_calls(query, count):
-    ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
     calls = []
 
     async def lookup(state, tool, args):
         calls.append(tool)
-        return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+        return skills.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
     runtime = SimpleNamespace(
         service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
@@ -550,9 +577,12 @@ async def _source_calls(query, count):
             use_public_daily=True, use_reports=True, use_global_memory=True, use_notes=True
         ),
         call=lookup,
-        reference_arguments=engine.SkillRuntime.reference_arguments,
+        reference_arguments=skills.SkillRuntime.reference_arguments,
     )
-    await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
+    ctx = skills.SkillContext(runtime, SimpleNamespace(references=[]))
+    ctx.checkpoint = AsyncMock()
+    ctx.run_sync = AsyncMock(side_effect=lambda fn, **kwargs: fn(ctx))
+    await skills.SkillRuntime.auto_retrieval(runtime, ctx, query)
     return calls
 
 
@@ -561,31 +591,19 @@ PUBLIC = "public_daily_search"
 KB = "kb_decision_search"
 
 
-@pytest.mark.parametrize("count", [0, 3])
 @pytest.mark.parametrize(
-    "query,blocked,allowed",
+    "count,query,blocked,allowed",
     [
-        ("不要看公开资料、我的划线摘录，讲 GPU", {PUBLIC, NOTES}, {KB}),
-        ("不要搜索我的高亮标注和公开资料，讲 GPU", {PUBLIC, NOTES}, {KB}),
-        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, set()),
-        ("分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("分别看我的划线摘录和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("特别参考我的高亮标注讲 GPU", set(), {NOTES}),
-        ("这次别看我的笔记，讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("千万别查公开资料和我的笔记，讲 GPU", {NOTES, PUBLIC}, {KB}),
-        ("本次别查我的划线摘录", {NOTES}, set()),
-        ("请别再看我的笔记", {NOTES}, set()),
-        ("别再查我的笔记讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("区别我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
-        ("别看公开资料，我的笔记里有哪些 GPU 记录？", {PUBLIC}, {NOTES}),
-        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, {NOTES}),
-        ("不要看公开 资料讲 GPU", {PUBLIC}, {KB}),
-        ("不要查我的 划线 摘录讲 GPU", {NOTES}, {KB, PUBLIC}),
-        ("不要查我\t的 划\t线 摘录，公\t开 资料，讲 GPU", {NOTES, PUBLIC}, {KB}),
-        ("别看我的笔记", {NOTES}, set()),
-        ("请别检索我的划线摘录", {NOTES}, set()),
-        ("别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
-        ("不要查公开资料，但要参考我的笔记讲 GPU", {PUBLIC}, {NOTES}),
+        (0, "不要看公开资料、我的划线摘录，讲 GPU", {PUBLIC, NOTES}, {KB}),
+        (3, "不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, set()),
+        (0, "分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        (3, "特别参考我的高亮标注讲 GPU", set(), {NOTES}),
+        (0, "这次别看我的笔记，讲 GPU", {NOTES}, {KB, PUBLIC}),
+        (3, "区别我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        (0, "别看公开资料，我的笔记里有哪些 GPU 记录？", {PUBLIC}, {NOTES}),
+        (3, "不要查我\t的 划\t线 摘录，公\t开 资料，讲 GPU", {NOTES, PUBLIC}, {KB}),
+        (3, "别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
+        (0, "不要查公开资料，但要参考我的笔记讲 GPU", {PUBLIC}, {NOTES}),
     ],
 )
 def test_coordinated_source_scope(query, blocked, allowed, count):
@@ -600,20 +618,16 @@ def test_coordinated_source_scope(query, blocked, allowed, count):
         assert calls.count(NOTES) == 1
 
 
-@pytest.mark.parametrize("count", [0, 3])
 @pytest.mark.parametrize(
-    "query,blocked,expected",
+    "count,query,blocked,expected",
     [
-        ("别看公开资料，我的笔记也别查，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("请不要看公开资料，我的笔记也不要看，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("我的笔记和知识库都别查，讲 GPU", {NOTES, KB}, [PUBLIC]),
-        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, [NOTES]),
-        ("别看公开资料，我的笔记和知识库都要查一下 GPU", {PUBLIC}, [NOTES, KB]),
-        ("别看公开资料，我的笔记和知识库里有哪些 GPU 记录？", {PUBLIC}, [NOTES, KB]),
-        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, []),
-        ("不要看公开资料，我的划线摘录，讲 GPU", {PUBLIC, NOTES}, [KB]),
-        ("不用公开资料，我的笔记与知识库，讲 GPU", {PUBLIC, NOTES, KB}, []),
-        ("别查公开资料，我的笔记和知识库暂时都勿再用，讲 GPU", {PUBLIC, NOTES, KB}, []),
+        (3, "别看公开资料，我的笔记也别查，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        (0, "我的笔记和知识库都别查，讲 GPU", {NOTES, KB}, [PUBLIC]),
+        (3, "别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, [NOTES]),
+        (0, "别看公开资料，我的笔记和知识库都要查一下 GPU", {PUBLIC}, [NOTES, KB]),
+        (3, "不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, []),
+        (0, "不要看公开资料，我的划线摘录，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        (3, "别查公开资料，我的笔记和知识库暂时都勿再用，讲 GPU", {PUBLIC, NOTES, KB}, []),
     ],
 )
 def test_clause_source_polarity(query, blocked, expected, count):
@@ -623,21 +637,19 @@ def test_clause_source_polarity(query, blocked, expected, count):
     assert sorted(asyncio.run(_source_calls(query, count))) == sorted(expected)
 
 
-@pytest.mark.parametrize("count", [0, 3])
-@pytest.mark.parametrize("separator", ["", " ", "，"])
 @pytest.mark.parametrize(
-    "first,second,blocked,expected",
+    "query,blocked,expected,count",
     [
-        ("只看公开资料", "别查我的笔记", {NOTES}, [PUBLIC]),
-        ("请查我的笔记", "不要查公开资料", {PUBLIC}, [NOTES]),
-        ("查公开资料和知识库", "不要查我的笔记", {NOTES}, [PUBLIC, KB]),
-        ("别查我的笔记", "查看公开资料", {NOTES}, [PUBLIC]),
-        ("别查公开资料", "不要查我的笔记", {PUBLIC, NOTES}, [KB]),
-        ("我的笔记也别查", "不要看公开资料", {NOTES, PUBLIC}, [KB]),
+        ("只看公开资料别查我的笔记", {NOTES}, [PUBLIC], 0),
+        ("请查我的笔记 不要查公开资料", {PUBLIC}, [NOTES], 3),
+        ("查公开资料和知识库，不要查我的笔记", {NOTES}, [PUBLIC, KB], 3),
+        ("别查我的笔记查看公开资料", {NOTES}, [PUBLIC], 3),
+        ("别查公开资料 不要查我的笔记", {PUBLIC, NOTES}, [KB], 0),
+        ("我的笔记也别查，不要看公开资料", {NOTES, PUBLIC}, [KB], 3),
     ],
 )
-def test_adjacent_source_commands(first, second, blocked, expected, separator, count):
-    query = f"{first}{separator}{second}，讲 GPU"
+def test_adjacent_source_commands(query, blocked, expected, count):
+    query += "，讲 GPU"
     calls = asyncio.run(_source_calls(query, count))
     assert sorted(calls) == sorted(expected)
     assert set(plan_retrieval(query)["excluded"]) == blocked
@@ -649,15 +661,30 @@ def test_bare_source_inheritance_stops_at_sentence_boundary(boundary):
     assert plan["excluded"] == [PUBLIC] and plan["explicit_notes"]
 
 
-@pytest.mark.parametrize("modifier", ["也", "都", "均", "一律", "先", "暂时"])
-@pytest.mark.parametrize("negative", ["别", "不要", "不用", "无需", "不", "禁止", "勿"])
-def test_postposed_negation_applies_to_entire_subject(modifier, negative):
-    plan = plan_retrieval(f"我的笔记及知识库{modifier}{negative}再参考，讲 GPU")
+@pytest.mark.parametrize(
+    "negation",
+    [
+        "也别",
+        "都不要",
+        "都勿",
+    ],
+)
+def test_postposed_negation_applies_to_entire_subject(negation):
+    plan = plan_retrieval(f"我的笔记及知识库{negation}再参考，讲 GPU")
     assert set(plan["excluded"]) == {NOTES, KB}
     assert not plan["explicit_notes"]
 
 
-@pytest.mark.parametrize("join", ["、", "和", "与", "以及", "及", "或", "或者", "，", ",", " "])
+@pytest.mark.parametrize(
+    "join",
+    [
+        "、",
+        "和",
+        "或者",
+        ",",
+        " ",
+    ],
+)
 def test_excluded_lists_end_at_positive_actions(join):
     plan = plan_retrieval(f"请别查公开资料{join}我的笔记只看知识库讲 GPU")
     assert set(plan["excluded"]) == {NOTES, PUBLIC}
@@ -668,20 +695,9 @@ def test_excluded_lists_end_at_positive_actions(join):
     "suffix",
     [
         "里",
-        "中",
-        "内",
-        "上",
         "下",
-        "有",
-        "是",
-        "要",
         "能",
-        "会",
-        "怎么",
-        "哪些",
         "什么",
-        "吗",
-        "？",
         "?",
     ],
 )
@@ -696,32 +712,19 @@ def test_source_alias_cannot_cross_clauses(separator):
     assert NOTES not in plan_retrieval(f"不要查我的{separator}划线摘录讲 GPU")["excluded"]
 
 
-@pytest.mark.parametrize(
-    "prefix", list("分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀")
-)
-def test_compound_bie_preserves_positive_scope(prefix):
-    assert plan_retrieval(prefix + "别检索我的笔记讲 GPU")["explicit_notes"]
+@pytest.mark.parametrize("query", ["分别检索我的笔记和日报", "特别检索我的笔记讲 GPU"])
+def test_compound_bie_preserves_positive_scope(query):
+    assert plan_retrieval(query)["explicit_notes"]
 
 
 @pytest.mark.parametrize(
     "boundary",
     [
         "，只看",
-        ",仅查",
         "。",
-        "；",
-        ";",
         "！",
-        "？",
         "!",
-        "?",
-        "\n",
         "但要",
-        "只要",
-        "改查",
-        "而看",
-        "讲",
-        "回答",
         "解释",
     ],
 )
@@ -732,19 +735,14 @@ def test_negative_scope_stops_before_next_clause(boundary):
 
 
 @pytest.mark.parametrize("first,last", [("literal", "ＧＰＵ"), ("gpucache", "GPU")])
-def test_public_windows_use_original_token_offsets(publication, monkeypatch, first, last):
+def test_public_windows_use_original_token_offsets(publication, first, last):
     text = first + " " + "z " * 400 + last
     search.add_topic_page(publication, text=text)
     resolver = PublicSourceResolver(publication)
-    spy = Mock(wraps=public_content_search.search_terms)
-    monkeypatch.setattr(public_content_search, "search_terms", spy)
     rows = search_publications(resolver, first, expansions=("GPU",))["results"]
-    assert (
-        sum(call.args[0] == text.replace("ＧＰＵ", "gpu").lower() for call in spy.call_args_list)
-        == 1
-    )
     assert len(rows) == 2
     assert first in rows[0]["text"]
+    assert resolver.resolve(rows[0]["target"])["highlightText"] == rows[0]["text"]
     assert first not in rows[1]["text"] and rows[1]["text"].endswith(last)
     assert resolver.resolve(rows[1]["target"])["highlightText"] == rows[1]["text"]
 

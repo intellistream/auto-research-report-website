@@ -1,8 +1,8 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useCallback, type ReactNode } from "react";
-import { ResearchProgress } from "./ResearchQuery";
+import { ResearchProgress } from "./WorkbenchJobProgress";
 import type { WorkbenchApi, Job } from "./workbench-api";
-import { Notice, dateText, generationWait, pending, workbenchStageLabels } from "./workbench-ui";
+import { Notice, dateText, generationWait, pending } from "./workbench-ui";
 import { qualityLabels, reviewLabel, synthesisLabel } from "./workbench-quality";
 import WorkbenchReportFiles, { type ReportFileReader, type ReportFormat } from "./WorkbenchReportFiles";
 import { archivedReportNotice, purgePendingNotice, useReportDeadline } from "./workbench-retention";
@@ -59,7 +59,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
           onCreateHighlight={dualView.onCreateHighlight}
           onSelectionDismiss={dualView.onSelectionDismiss}
           onSelectionIntentReset={dualView.onSelectionIntentReset}
-          onAskSection={dualView.onAskSection}
+          askDisabled={dualView.askDisabled} onAskSection={dualView.onAskSection}
           onAskSelection={dualView.onAskSelection}
           onDeriveResearch={dualView.onDeriveResearch}
           onOpenSectionNotes={dualView.onOpenSectionNotes}
@@ -93,7 +93,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
         : <p className="wb-meta">目录未提供具体问题或依据。</p>}
       {info?.issuesTruncated && <p className="wb-meta">部分质量说明已省略。</p>}
     </section>}
-    {job.status !== "complete" ? <ResearchProgress job={job} /> : !!job.stageHistory?.length && <details className="wb-report-stages"><summary>执行阶段记录</summary><ol>{job.stageHistory.map((stage, index) => <li key={index}>{workbenchStageLabels[stage] ?? "阶段未提供"}</li>)}</ol></details>}
+    <ResearchProgress job={job} />
     </section></details>
   </div>;
 }

@@ -28,6 +28,7 @@ from research_workbench.agent_runtime.answer_llm import (
 from research_workbench.agent_runtime.interactive import InteractiveRuntime
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig
 from research_workbench.agent_runtime.workers import ColdRetentionScheduler
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.config import WorkbenchConfig
 
 env = harness.env
@@ -162,7 +163,11 @@ def test_http(env, isolated, monkeypatch, scan):
     service = router.service
     app.include_router(router)
     app.include_router(
-        build_local_files_router(**shared, runtime_router=router, tree_cache=service.tree_cache)
+        build_local_files_router(
+            member_dependency=shared["member_dependency"],
+            access=service.access,
+            tree_cache=service.tree_cache,
+        )
     )
     file_id = str(uuid4())
     with env.kb.transaction(OWNER) as db:
@@ -188,14 +193,14 @@ def test_http(env, isolated, monkeypatch, scan):
         counts[kind] += 1
         sql.add(tuple((f.name, f.lineno) for f in traceback.extract_stack()[-9:-1]))
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             observe_sql("close")
             return super().close()
 
     def connect(*args, **kwargs):
         observe_sql("connect")
-        kwargs.setdefault("factory", Connection)
+        kwargs["factory"] = Connection
         db = original(*args, **kwargs)
 
         def trace(statement):
@@ -514,7 +519,7 @@ def test_four_private_databases(env, isolated):
 
 
 def test_hot_lease_and_external_wal(env, monkeypatch):
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
 
     row = reserve(env)
     _, service = app_for(env)

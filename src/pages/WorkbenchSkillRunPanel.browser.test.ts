@@ -1,10 +1,10 @@
 // @vitest-environment node
-// Build with workbench-csp.vite.config.ts, then WORKBENCH_CSP_BROWSER=1 vitest run this file.
-import { createServer, type Server } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+// Use WORKBENCH_OUT with the same sealed build as the reader delivery suite.
+import { openReader } from "../../scripts/tests/reader-fixture.mjs";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { skillRunArtifactFixture, skillRunCompletedFixture, researchArtifactsFixture, readableManifestFixture } from "./workbench-skill-runs-fixtures";
@@ -21,8 +21,8 @@ function originalPagePdf() {
   return Buffer.from(pdf, "ascii");
 }
 
-describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual Edge layout and citations", () => {
-  let server: Server, browser: Browser, origin: string, csp: string;
+describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromium layout and citations", () => {
+  let close: () => Promise<void>, browser: Browser, origin: string, csp: string;
   const results: unknown[] = [];
   const evidenceDir = process.env.ITEM130_EVIDENCE_DIR ?? path.join(os.tmpdir(), "item130-panel-browser");
   const stamp = "2026-12-10T00:00:00Z";
@@ -34,34 +34,14 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
     "|" + "固定模型与负载，比较 SLO|".repeat(12), ...Array<string>(25).fill("完整条件与原页依据留在正文，当前测试不发送任何模型请求。")].join("\n");
   const output = { ...skillRunArtifactFixture, revision: 2, evidenceIds: [source.id], markdown };
   beforeAll(async () => {
-    const security = await readFile("server/src/research_workbench/security.py", "utf8");
-    csp = [...security.match(/^CSP = \(([\s\S]*?)^\)/m)![1].matchAll(/"[^"\n]*"/g)].map(m => JSON.parse(m[0])).join("");
-    expect(csp).toContain("script-src 'self';");
-    server = createServer(async (req, res) => {
-      res.setHeader("Content-Security-Policy", csp);
-      const url = new URL(req.url!, "http://local.test");
-      const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
-      const file = path.resolve("dist", name);
-      if (!file.startsWith(path.resolve("dist") + path.sep)) { res.writeHead(403); res.end(); return; }
-      try {
-        const bytes = await readFile(file);
-        const types: Record<string,string> = { ".js":"text/javascript", ".mjs":"text/javascript", ".css":"text/css", ".html":"text/html", ".svg":"image/svg+xml", ".webp":"image/webp" };
-        res.writeHead(200, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream" }); res.end(bytes);
-      } catch { res.writeHead(404); res.end(); }
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing local address");
-    origin = `http://127.0.0.1:${address.port}`;
-    browser = await chromium.launch({ channel: "msedge", headless: true });
+    ({ browser, base: origin, csp, close } = await openReader());
     await mkdir(evidenceDir, { recursive: true });
-  });
+  }, 30_000);
   afterAll(async () => {
     if (browser) {
       await writeFile(path.join(evidenceDir, "panel-browser-results.json"), JSON.stringify({ browser: browser.version(), csp, results }, null, 2));
-      await browser.close();
     }
-    server?.closeAllConnections();
-    if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+    await close?.();
   });
   const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false })));
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false })));
@@ -84,16 +64,24 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       const w = window as typeof window & { violations: string[] };
       w.violations = []; document.addEventListener("securitypolicyviolation", e => w.violations.push(e.effectiveDirective));
     });
+    const chosen = new Map<string, { id: string }>();
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url()), p = url.pathname;
       const json = (value: unknown) => route.fulfill({ json: value });
       if (p === "/api/session") return json({ authenticated: true, csrf_token:"offline", expires_at:"2099-01-01T00:00:00Z", member: {
         user_id:"owner-A", username:"owner-A", display_name:"Owner", auth_provider:"local", github_id:null, github_login:null,
         is_admin:false, status:"active", authz_version:1, role:"researcher", daily_generation_limit:10, active_job_limit:2 } });
+      if (p === "/api/agent/workspace") return json({ projects:[{id:"p1",name:"项目 p1",description:"",createdAt:stamp,updatedAt:stamp,reportCount:0,activeJobCount:0}], sessions:[session], nextCursor:null });
       if (p === "/api/research/studies") return json({ studies:[{id:"p1",name:"项目 p1",description:"",createdAt:stamp,updatedAt:stamp,reportCount:0,activeJobCount:0}], total:1,offset:0,limit:20 });
       if (p.endsWith("/jobs")) return json({jobs:[],total:0,offset:0,limit:20});
       if (p === "/api/agent/sessions") return json({ sessions:[session],total:1,hasMore:false });
       if (p === "/api/agent/sessions/s1") return json({...session,messages:[],turns:[]});
+      if (p.endsWith("/materials")) {
+        const request = route.request().method() === "PATCH" ? route.request().postDataJSON() : {};
+        for (const id of request.remove ?? []) chosen.delete(id);
+        for (const item of request.add ?? []) chosen.set(item.id, item);
+        return json({ studyId: session.studyId, references: [...chosen.values()], pending: false });
+      }
       if (p.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
       if (p.endsWith("/research-cards")) return json({sessionId:"s1",cards:[]});
       if (p.endsWith("/research-turns")) return json({items:[{...snapshot, runId:snapshot.id, artifactRefs:snapshot.artifacts, createdAt:1, summary:"离线长稿验收", nextAction: state === "failed" ? "retry" : "read",
@@ -104,7 +92,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       if (p === "/api/agent/usage") return json({ track1:{charged:0,dailyGenerationLimit:10,active:0,activeJobLimit:2,resetsAt:"2099-01-01T00:00:00Z"},track2:{configured:false,state:"unconfigured",limits:{turns:100,tokens:10000,costNusd:1000000,activeExecutions:2,activeStreams:2},used:{turns:0,tokens:0,costNusd:0,activeExecutions:0,activeStreams:0},resetsAt:"2099-01-01T00:00:00Z"} });
       if (p.endsWith("/evidence")) return json({items:revoked ? [] : [source],nextCursor:null});
       if (p.endsWith("/judgments")) return json({items:[],nextCursor:null});
-      if (p.endsWith("/mechanism-matrix")) return json({items:[]});
+      if (p.endsWith("/mechanism-matrix")) return json({projectId:"p1",items:[],nextCursor:null,evidenceSections:{}});
       if (p.endsWith("/research-materials/preview")) {
         previews++;
         const request = route.request().postDataJSON();
@@ -129,7 +117,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       unexpected.push(p); return route.fulfill({status:500,json:{detail:{code:"unmocked"}}});
     });
     try {
-      await page.goto(origin + "/#/research?project=p1&session=s1");
+      await page.goto(origin + "/research?project=p1&session=s1");
       await page.getByRole("button", {name:"查看成果",exact:true}).click();
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
       await body.getByRole("heading", {name:"正文首标题",exact:true}).waitFor();
@@ -141,7 +129,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
           paneOverflow:panel.scrollWidth-panel.clientWidth,bodyOverflow:el.scrollWidth-el.clientWidth,tableOverflow:table.scrollWidth-table.clientWidth};
       });
       results.push({width,height,state,long,confirmation,metrics});
-      if (width >= 640) expect(metrics.top).toBeLessThanOrEqual(220);
+      // Reading starts without scrolling and wide tables scroll within their own frame.
+      const citation = body.locator("button.wb-citation").first();
+      expect(await citation.evaluate(button => {
+        const { left, top, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      })).toBe(true);
       expect(metrics.overflow).toBe(0); expect(metrics.paneOverflow).toBe(0); expect(metrics.bodyOverflow).toBe(0);
       expect(metrics.tableOverflow).toBeGreaterThan(0);
       expect(await body.locator("button.wb-citation").count()).toBe(long ? 257 : 2);
@@ -152,7 +145,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       if (state === "billing") {
         const warning = page.getByText("费用待核销，已禁止自动重跑", {exact:true});
         expect(await warning.count()).toBe(1);
-        expect(await warning.getAttribute("title")).toContain("系统不会自动重发，实际费用暂未知");
+        expect(await warning.locator("..").textContent()).toContain("实际费用暂未知");
         expect(await page.getByText("执行已停止（超时）",{exact:true}).count()).toBeGreaterThan(0);
       }
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
@@ -178,7 +171,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       }
       if (long) {
         for (const pageNumber of pages) {
-          await body.locator("button.wb-citation").filter({hasText:`[材料:paper p.${pageNumber}]`}).first().click();
+          await body.locator("button.wb-citation").nth(pages.indexOf(pageNumber)).click();
           const canvas = page.getByLabel(`原件第 ${pageNumber} 页`, {exact:true});
           await canvas.waitFor();
           await expect.poll(() => page.getByLabel(`PDF 第 ${pageNumber} 页`, {exact:true}).getAttribute("aria-busy")).toBe("false");
@@ -198,7 +191,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
       }
       if (confirmation) {
         await page.getByRole("tab",{name:"项目资料",exact:true}).click();
-        await page.getByRole("checkbox",{name:/本次引用 local_file:paper/}).check();
+        await page.getByRole("checkbox",{name:/local_file:paper/}).check();
         if (width < 1280) await page.getByRole("button", {name:"关闭报告栏",exact:true}).click();
         const selectSkill = async () => {
           await page.getByRole("button",{name:"选择技能与引用",exact:true}).click();

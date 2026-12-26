@@ -36,6 +36,7 @@ describe("RSI technical topic", () => {
       ["框架自进化", ["engine-architecture", "live-state", "acceptance"]],
     ]);
     const guide = renderRoute(rsiPath);
+    expect(guide).toContain('href="/rsi-support"');
     const analysis = renderRoute(rsiAnalysisPath());
     expect(guide.match(/<h2[^>]*>(算子自进化|框架自进化)<\/h2>/g)).toHaveLength(2);
     expect(analysis).toContain('role="group" aria-label="算子自进化"');

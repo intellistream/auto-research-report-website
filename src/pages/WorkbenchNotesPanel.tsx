@@ -8,7 +8,14 @@ import {
 } from "./workbench-agent-contracts";
 import type { ReportSection, StructuredReportDocument } from "./workbench-report-model";
 import { reportLabel } from "./workbench-report-presentation";
-import { decodeReportSelectionAnchor, normalizeReportTargetForWrite, noteMatchesSectionScope, reportLocationForWrite, resolveHighlightInBlock, type CapturedReportSelection } from "./WorkbenchReportSelection";
+import { decodeReportSelectionAnchor } from "./workbench-text-anchors";
+import {
+  normalizeReportTargetForWrite,
+  noteMatchesSectionScope,
+  reportLocationForWrite,
+  resolveHighlightInBlock,
+  type CapturedReportSelection,
+} from "./WorkbenchReportSelection";
 import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
 import { Notice, dateText } from "./workbench-ui";
 import "./workbench-reader.css";

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/pipeline-reordering";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import PipelineReorderingGuide from "./PipelineReorderingGuide";
 import {
@@ -27,7 +28,7 @@ export default function PipelineReorderingTopic() {
     } else if (!hasTarget) window.scrollTo(0, 0);
   }, [section, category.id, hasTarget, needsNormalize, query]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     title={PIPELINE_TITLE}
     subtitle="沿一次前向，从阶段交接看到主机准备与算子间重叠"
     className="pipeline-topic"

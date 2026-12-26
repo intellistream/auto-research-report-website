@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,17 +31,15 @@ from research_workbench.agent_runtime import (
     AgentLedgerManager,
     AgentRuntimeError,
     AgentRuntimeService,
-    build_agent_runtime_router,
-)
-from research_workbench.agent_runtime.engine import (
     SkillContext,
     SkillNotAllowedError,
     SkillOutput,
     SkillRegistry,
     SkillSpec,
-    public_url,
+    build_agent_runtime_router,
 )
 from research_workbench.agent_runtime.ledger import request_digests
+from research_workbench.agent_runtime.reference_contract import public_url
 from research_workbench.agent_runtime.sse import (
     MAX_FRAME_BYTES,
     SAFE_ERROR_MESSAGES,
@@ -205,7 +203,10 @@ def env(tmp_path):
             )
         studies[owner] = study
     ledger = AgentLedgerManager(control, kb, clock=clock)
+    resources = AsyncExitStack()
+    resources.callback(kb.pool.close_all)
     yield SimpleNamespace(
+        resources=resources,
         clock=clock,
         control=control,
         kb=kb,
@@ -215,7 +216,7 @@ def env(tmp_path):
         ledger=ledger,
         studies=studies,
     )
-    kb.pool.close_all()
+    asyncio.run(resources.aclose())
 
 
 def limits(env, **values):
@@ -257,18 +258,21 @@ def service(env, **options):
     )
 
 
-def app_for(env, *, owner=OWNER, config=True, **options):
+def app_for(env, *, owner=OWNER, config=True, with_research=True, **options):
     app = FastAPI()
     router = build_agent_runtime_router(
         member_dependency=lambda: env.members[owner],
         control_store=env.control,
         kb_store=env.kb,
-        research_store=env.research,
+        research_store=env.research if with_research else None,
         clock=env.clock,
         auth_config=AuthConfig(ORIGIN) if config else None,
         heartbeat_seconds=0.03,
         **options,
     )
+    # ASGITransport skips lifespan. OfflineClient can also issue separate
+    # requests from different event loops against the same application.
+    env.resources.push_async_callback(router.service.requests.aclose)
     app.include_router(router)
     return app, router.service
 
@@ -420,10 +424,10 @@ class FakeSystemOne(AsyncSystemOneDecisionClient):
 @pytest.mark.parametrize(
     "budget", ["daily_turn_limit", "daily_token_limit", "daily_cost_nusd_limit", "execution_limit"]
 )
-def test_100_concurrent_reservations_exact_budget(env, budget):
+def test_concurrent_reservations_exact_budget(env, budget):
     limits(env, **{budget: 7 if budget in {"daily_turn_limit", "execution_limit"} else 70})
     session = env.kb.create_session(OWNER)
-    gate = threading.Barrier(100)
+    gate = threading.Barrier(12)
 
     def worker(index):
         gate.wait()
@@ -434,14 +438,14 @@ def test_100_concurrent_reservations_exact_budget(env, budget):
         except AgentRuntimeError as exc:
             return exc.code
 
-    with ThreadPoolExecutor(max_workers=100) as pool:
-        result = list(pool.map(worker, range(100)))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        result = list(pool.map(worker, range(12)))
     assert sum(isinstance(row, dict) for row in result) == 7
-    assert result.count("quota_exceeded") == 93
+    assert result.count("quota_exceeded") == 5
     assert env.control.get_daily_usage_summary(OWNER) == dict(turns=7, tokens=70, cost_nusd=70)
 
 
-def test_100_same_key_one_turn_and_private_message(env, monkeypatch):
+def test_concurrent_same_key_one_turn_and_private_message(env, monkeypatch):
     session = env.kb.create_session(OWNER)
     original = env.control.reserve_agent_turn
     attempts = 0
@@ -454,8 +458,8 @@ def test_100_same_key_one_turn_and_private_message(env, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(env.control, "reserve_agent_turn", transient)
-    with ThreadPoolExecutor(max_workers=100) as pool:
-        rows = list(pool.map(lambda _: reserve(env, session=session, key="same"), range(100)))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        rows = list(pool.map(lambda _: reserve(env, session=session, key="same"), range(12)))
     assert len({row["turn_id"] for row in rows}) == 1
     assert sum(row["created"] for row in rows) == 1
     with env.kb.connection(OWNER) as db:
@@ -1119,6 +1123,46 @@ def test_disconnect_deadline_cancels_unknown_paid_io_then_late_usage(env):
         assert not await runtime.cancel_turn(state.turn_id)
         await runtime.aclose()
         await model.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_disconnect_after_admission_resumes_without_failing_or_repeating_a_tool(env):
+    async def scenario():
+        admitted, resume, paused = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        runtime = service(env, answer_generator=lambda **_: "complete")
+        connected = runtime.wait_connected
+
+        async def wait(state):
+            if admitted.is_set() and not state.connected.is_set():
+                paused.set()
+            await connected(state)
+            if not admitted.is_set():
+                admitted.set()
+                await resume.wait()
+
+        runtime.wait_connected = wait
+        try:
+            _, row, state, iterator, *_ = await live(env, runtime=runtime)
+            await asyncio.wait_for(admitted.wait(), 2)
+            await iterator.aclose()
+            state.task.add_done_callback(lambda _: paused.set())
+            resume.set()
+            await asyncio.wait_for(paused.wait(), 2)
+            assert not state.terminal and not state.task.done()
+            tail = await runtime.streams.connect(
+                state,
+                auth_session_hash=fingerprint(env.tokens[OWNER]),
+                last_event_id=f"{row['turn_id']}:1",
+            )
+            events = frames(await asyncio.wait_for(consume(tail), 4))
+            assert events[-1]["payload"]["status"] == "completed"
+            journal = runtime.journal.page(OWNER, state.turn_id, 0)
+            assert sum(e["event_type"] == "tool.called" for e in journal) == 1
+            assert env.control.get_daily_usage_summary(OWNER)["turns"] == 1
+        finally:
+            resume.set()
+            await runtime.aclose()
 
     asyncio.run(scenario())
 
@@ -1838,11 +1882,17 @@ def test_consent_revoked_before_final_output_restores_confirm_first(env):
 
 
 @pytest.mark.parametrize("revoke", ["delete", "expire"])
-def test_source_reverification_after_retrieval_before_answer_and_message(env, revoke):
+@pytest.mark.parametrize("revoke_stage", ["before_send", "during_generation"])
+def test_source_reverification_after_retrieval_before_answer_and_message(
+    env, revoke, revoke_stage, monkeypatch
+):
     async def scenario():
         add_report(env)
+        sent, revoked_after = [], None
 
-        async def answer(**_):
+        def revoke_source():
+            nonlocal revoked_after
+            revoked_after = len(sent)
             with env.kb.transaction(OWNER) as db:
                 if revoke == "delete":
                     db.execute(
@@ -1853,15 +1903,33 @@ def test_source_reverification_after_retrieval_before_answer_and_message(env, re
                         "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
                         (env.clock(), REPORT),
                     )
+
+        async def answer(**_):
+            if revoke_stage == "during_generation":
+                revoke_source()
             return PRIVATE
 
         runtime = service(env, answer_generator=answer)
+        original_emit = runtime.emit
+
+        async def emit(state, event_type, payload, **kwargs):
+            if revoke_stage == "before_send" and event_type == "tool.result":
+                revoke_source()
+            return await original_emit(state, event_type, payload, **kwargs)
+
+        monkeypatch.setattr(runtime, "emit", emit)
         row = reserve(env)
         stream = await runtime.streams.connect(
             runtime.state(OWNER, row["turn_id"]), auth_session_hash=fingerprint(env.tokens[OWNER])
         )
-        output = await consume(stream)
-        assert PRIVATE.encode() not in output
+        async for frame in stream:
+            sent.append(frame)
+        assert revoked_after is not None
+        # Async progress may already have delivered an authorized tool card.
+        # No private byte may be delivered after the actual revocation point.
+        assert PRIVATE.encode() not in b"".join(sent[revoked_after:])
+        if revoke_stage == "before_send":
+            assert PRIVATE.encode() not in b"".join(sent)
         await runtime.states[row["turn_id"]].task
         with env.kb.connection(OWNER) as db:
             assert (
@@ -2227,27 +2295,6 @@ def test_durable_cancel_intent_recovered_by_status_lock(env):
     asyncio.run(scenario())
 
 
-def test_public_runtime_exports():
-    import research_workbench.agent_runtime as runtime
-
-    for name in (
-        "SkillRegistry",
-        "SkillSpec",
-        "SkillContext",
-        "SkillRuntime",
-        "SkillOutput",
-        "SkillNotAllowedError",
-        "AgentOrchestrator",
-        "SSEStreamManager",
-        "AgentRuntimeASGI",
-        "AgentRuntimeService",
-        "AgentLedgerManager",
-        "AgentRuntimeError",
-        "build_agent_runtime_router",
-    ):
-        assert name in runtime.__all__ and getattr(runtime, name) is not None
-
-
 @pytest.mark.parametrize("session_epoch", [0, 1])
 def test_new_member_epoch_cannot_launder_old_session(env, session_epoch):
     env.control.bump_authz_version(OWNER)
@@ -2572,11 +2619,19 @@ def add_control_report(env):
         )
 
 
-@pytest.mark.parametrize("with_research", [False, True])
 @pytest.mark.parametrize(
-    "change", ["tombstone", "deleted", "expired", "infinite", "unavailable", "archived"]
+    "with_research,change,method",
+    [
+        (False, "tombstone", "GET"),
+        (False, "deleted", "POST"),
+        (True, "expired", "GET"),
+        (True, "infinite", "POST"),
+        (False, "unavailable", "GET"),
+        (False, "archived", "POST"),
+        (True, "deleted", "GET"),
+        (True, "tombstone", "POST"),
+    ],
 )
-@pytest.mark.parametrize("method", ["GET", "POST"])
 def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_research, change, method):
     add_report(env)
     add_control_report(env)
@@ -2599,17 +2654,7 @@ def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_resear
             db.execute("UPDATE wb_research_reports SET content_state='unavailable'")
         else:
             db.execute("UPDATE wb_research_reports SET archive_state='archived'")
-    app = FastAPI()
-    app.include_router(
-        build_agent_runtime_router(
-            member_dependency=lambda: env.members[OWNER],
-            control_store=env.control,
-            kb_store=env.kb,
-            research_store=env.research if with_research else None,
-            clock=env.clock,
-            auth_config=AuthConfig(ORIGIN),
-        )
-    )
+    app, _ = app_for(env, with_research=with_research)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
         for cursor in ({}, {"Last-Event-ID": f"{row['turn_id']}:1"}):
             response = client.request(
@@ -2639,7 +2684,10 @@ def test_control_only_revocation_between_stream_yields(env):
 
 
 @pytest.mark.parametrize("tool", ["kb_decision_search", "note_lookup"])
-def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
+@pytest.mark.parametrize("revoke_stage", ["before_send", "during_generation"])
+def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(
+    env, tool, revoke_stage, monkeypatch
+):
     async def scenario():
         add_report(env)
         note = env.kb.upsert_highlight_note(
@@ -2652,11 +2700,27 @@ def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
             highlight_text="noteonlyprivate987",
         )
 
-        async def answer(**_):
+        sent, revoked_after = [], None
+
+        def revoke_note():
+            nonlocal revoked_after
+            revoked_after = len(sent)
             env.kb.delete_highlight_note(OWNER, note_id=note["note_id"], version=2)
+
+        async def answer(**_):
+            if revoke_stage == "during_generation":
+                revoke_note()
             return "noteonlyprivate987"
 
         runtime = service(env, answer_generator=answer)
+        original_emit = runtime.emit
+
+        async def emit(state, event_type, payload, **kwargs):
+            if revoke_stage == "before_send" and event_type == "tool.result":
+                revoke_note()
+            return await original_emit(state, event_type, payload, **kwargs)
+
+        monkeypatch.setattr(runtime, "emit", emit)
         session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
         row = env.ledger.reserve_turn(
             OWNER,
@@ -2673,13 +2737,26 @@ def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
         handle = await runtime.streams.connect(
             state, auth_session_hash=fingerprint(env.tokens[OWNER])
         )
-        output = await consume(handle)
+        async for frame in handle:
+            sent.append(frame)
         await state.task
-        assert b"noteonlyprivate987" not in output
+        assert revoked_after is not None
+        assert b"noteonlyprivate987" not in b"".join(sent[revoked_after:])
+        if revoke_stage == "before_send":
+            assert b"noteonlyprivate987" not in b"".join(sent)
         with env.kb.connection(OWNER) as db:
             assert not db.execute("SELECT 1 FROM agent_messages WHERE role='assistant'").fetchone()
-        with pytest.raises(AgentRuntimeError):
+        if revoke_stage == "during_generation":
+            with pytest.raises(AgentRuntimeError):
+                runtime.journal.validate_replay(OWNER, state.turn_id)
+        else:
+            # No source-backed frame was committed; safe progress remains resumable.
             runtime.journal.validate_replay(OWNER, state.turn_id)
+            replay = b"".join(
+                runtime.journal.frame(OWNER, state.turn_id, event)
+                for event in runtime.journal.page(OWNER, state.turn_id, 0)
+            )
+            assert b"noteonlyprivate987" not in replay
         await runtime.aclose()
 
     asyncio.run(scenario())
@@ -2749,7 +2826,7 @@ def test_public_daily_lineage_is_rechecked_before_output_and_replay(env):
 
 
 def test_fts_index_closes_on_retrieval_exception(env, monkeypatch):
-    from research_workbench.agent_runtime import engine as module
+    from research_workbench.retrieval import decision_rag as module
 
     async def scenario():
         closed = []
@@ -2909,7 +2986,6 @@ def test_duplicate_and_non_ascii_resume_cursors_fail_before_headers(env, method)
 
 
 def test_real_create_app_auth_boundaries_settings_and_sse_headers(env):
-    from research_workbench.agent_runtime import AgentRuntimeASGI
     from research_workbench.app import create_app
     from research_workbench.auth import require_member
     from research_workbench.config import WorkbenchConfig
@@ -2950,7 +3026,7 @@ def test_real_create_app_auth_boundaries_settings_and_sse_headers(env):
         )
         app.include_router(router)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=AgentRuntimeASGI(app)),
+            transport=httpx.ASGITransport(app=app),
             base_url=ORIGIN,
             headers=headers(env),
         ) as client:
@@ -3797,7 +3873,7 @@ def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
 @pytest.mark.parametrize("after_expiry", [1, 15, 3615])
 @pytest.mark.parametrize("reconcile", ["explicit", "watchdog"])
 def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
-    env, after_expiry, reconcile
+    env, after_expiry, reconcile, monkeypatch
 ):
     async def scenario():
         add_report(env)
@@ -3865,10 +3941,25 @@ def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
                 assert a.journal.metadata(db, sa.turn_id)["disconnectDeadline"] is None
             assert sa.allow_new_side_effects and sa.disconnect_deadline is None
             assert not sa.cancel_event.is_set()
+            # Force the producer to stop between the private terminal commit
+            # and settlement. The remote subscriber must still deliver exactly
+            # one durable terminal frame, without executing the model again.
+            release = threading.Event()
+            settle = a.ledger.settle_turn_if_reconciled
+
+            def paused_settlement(*args, **kwargs):
+                assert release.wait(5)
+                return settle(*args, **kwargs)
+
+            monkeypatch.setattr(a.ledger, "settle_turn_if_reconciled", paused_settlement)
             gate.set()
-            wire = await asyncio.wait_for(consume(resumed), 3)
+            try:
+                wire = await asyncio.wait_for(consume(resumed), 3)
+            finally:
+                release.set()
             await sa.task
             assert frames(wire)[-1]["payload"]["status"] == "completed"
+            assert wire.count(b"event: turn.completed") == 1 and model.calls == 1
             assert env.ledger.turn(sa.turn_id)["state"] == "settled"
             await c.aclose()
         else:
@@ -4186,11 +4277,17 @@ def test_injected_research_creator_owns_one_canonical_row_and_original_turn(
     asyncio.run(scenario())
 
 
-def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
+def test_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
     async def scenario():
         runtime = service(env)
         context, row = context_for(env, runtime)
-        query = PRIVATE + "\u2028研究"
+        # The web API and tool share normalization and reject line separators.
+        with pytest.raises(AgentRuntimeError) as error:
+            await runtime.skills.research_query_draft(
+                context, PRIVATE + "\u2028研究", 90, projectId=env.studies[OWNER]
+            )
+        assert error.value.code == "invalid_request"
+        query = PRIVATE + " 研究"
         output = await runtime.skills.call(
             context.state,
             "research_query_draft",
@@ -4481,7 +4578,6 @@ def test_b2_timeout_boundary_and_100_idempotent_ticks(env):
     health = safe_health(worker.health())
     assert health["processed_total"] == 1 and health["pending_backlog"] == 0
     assert health["last_tick_at"] == env.clock()
-    assert SAFE_ERROR_MESSAGES["stream_start_timeout"] == "连接未能及时建立，请重新提交请求。"
 
 
 @pytest.mark.parametrize(

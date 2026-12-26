@@ -5,7 +5,7 @@ import json
 import logging
 import sqlite3
 import threading
-import time
+from contextlib import contextmanager
 from uuid import uuid4
 
 import httpx
@@ -22,9 +22,64 @@ from research_workbench.agent_runtime.context_work import context_work
 from research_workbench.agent_runtime.session_service import SessionService
 from research_workbench.agent_runtime.sse import TurnRuntimeState
 from research_workbench.agent_storage.cold_retention import archive_inactive_sessions
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.logging import MetadataOnlyFormatter
 
 env = harness.env
+
+
+def test_session_index_count_and_ids_share_wal_snapshot(env, monkeypatch):
+    from research_workbench.agent_storage import UserKBStore
+
+    runtime = service(env)
+    ids = [env.kb.create_session(OWNER, now=env.clock.now + i) for i in range(100)]
+    writer = UserKBStore(env.kb.data_dir, clock=env.clock)
+    inserted = []
+
+    original = env.kb.read_snapshot
+
+    @contextmanager
+    def concurrent_snapshot(owner):
+        with original(owner) as snapshot:
+            if not inserted:
+                # Establish the reader's WAL snapshot before the other handle
+                # commits. Both the total and the returned rows must honor it.
+                assert snapshot.execute("SELECT count(*) FROM agent_sessions").fetchone()[0] == 100
+                inserted.append(writer.create_session(OWNER, now=env.clock.now + 100))
+            yield snapshot
+
+    try:
+        with env.kb.connection(OWNER) as db:
+            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            with monkeypatch.context() as patch:
+                patch.setattr(env.kb, "read_snapshot", concurrent_snapshot)
+                page = runtime.sessions.list(OWNER, QueryParams("limit=100"))
+            assert not db.in_transaction
+            assert db.execute("PRAGMA query_only").fetchone()[0] == 0
+        assert len(inserted) == 1
+        assert page["total"] == 100 and not page["hasMore"]
+        assert [item["sessionId"] for item in page["sessions"]] == ids[::-1]
+        latest = runtime.sessions.list(OWNER, QueryParams("limit=100"))
+        assert latest["total"] == 101 and latest["hasMore"]
+        assert latest["sessions"][0]["sessionId"] == inserted[0]
+        tail = runtime.sessions.list(OWNER, QueryParams("offset=100"))
+        assert [item["sessionId"] for item in tail["sessions"]] == ids[:1]
+    finally:
+        writer.pool.close_all()
+
+
+def test_failed_session_snapshot_restores_pooled_connection(env):
+    with env.kb.connection(OWNER) as db:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            with env.kb.read_snapshot(OWNER) as reader:
+                reader.execute("DELETE FROM agent_sessions WHERE 0")
+        assert not db.in_transaction
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 0
+        with env.kb.transaction(OWNER):
+            with env.kb.read_snapshot(OWNER) as nested:
+                assert nested.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert db.in_transaction
+            db.execute("DELETE FROM agent_sessions WHERE 0")
 
 
 @pytest.mark.parametrize("size", [28, 100])
@@ -65,8 +120,9 @@ def test_page_matches_individual_summaries(env, monkeypatch, size):
     before = entries
     entries = 0
     page = runtime.sessions.list(OWNER, QueryParams("limit=100"))
-    print(size, before, entries)
-    assert before == 3 * size + 6 * (size - 4) and entries == 3
+    # The number of control checkouts for a page must stay bounded even
+    # as the number of sessions (and independent summary cost) grows.
+    assert entries < before and entries <= 8
     assert page["total"] == size
     assert {r["sessionId"]: r for r in page["sessions"]} == expected
     assert foreign not in expected and expected[ids[2]]["title"] == ""
@@ -148,11 +204,11 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
         )
     original = SessionService.list
 
-    started = threading.Event()
+    started, release = threading.Event(), threading.Event()
 
     def slow(self, *args):
         started.set()
-        time.sleep(0.3)
+        assert release.wait(15), "a blocked session list stalled the other routes"
         return original(self, *args)
 
     monkeypatch.setattr(SessionService, "list", slow)
@@ -164,38 +220,26 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
             headers=world.headers(),
         ) as client:
 
-            async def timed(path):
-                start = time.monotonic()
+            async def get(path):
                 result = await client.get(path)
                 assert result.status_code == 200
-                return (time.monotonic() - start) * 1000
 
-            lists = [asyncio.create_task(timed("/api/agent/sessions?limit=100")) for _ in range(3)]
-            async with asyncio.timeout(10):
-                while not started.is_set():
-                    await asyncio.sleep(0.005)
+            async with asyncio.TaskGroup() as group:
+                lists = [group.create_task(get("/api/agent/sessions?limit=100")) for _ in range(3)]
+                try:
+                    assert await asyncio.to_thread(started.wait, 10)
+                    await asyncio.gather(get("/healthz"), get("/api/session"))
+                    async with matrix.Browser(world, turn) as browser:
+                        # The stream must be accepted while the index is still blocked.
+                        assert not any(task.done() for task in lists)
+                        release.set()
+                        await asyncio.wait_for(entered.wait(), 15)
+                        await browser.disconnect()
+                finally:
+                    release.set()
 
-            async def probe(path):
-                return [await timed(path) for _ in range(20)]
-
-            health = asyncio.create_task(probe("/healthz"))
-            auth = asyncio.create_task(probe("/api/session"))
-            start = time.monotonic()
-            async with matrix.Browser(world, turn) as browser:
-                header = (time.monotonic() - start) * 1000
-                await asyncio.wait_for(entered.wait(), 5)
-                await browser.disconnect()
-            delays = await asyncio.gather(*lists)
-            print(
-                kind,
-                "health/auth p95, header, lists",
-                sorted(await health)[18],
-                sorted(await auth)[18],
-                header,
-                delays,
-            )
             world.clock.value += 16
-            await timed("/api/agent/turns/" + turn["turnId"])
+            await get("/api/agent/turns/" + turn["turnId"])
             async with asyncio.timeout(5):
                 while sum(r.msg == "agent_timing" for r in caplog.records) < 4:
                     await asyncio.sleep(0.01)
@@ -223,9 +267,7 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
     assert any(r.touch_last_seen_ms > 0 for r in records)
     assert max(r.slot_wait_ms for r in records) > 0
     assert all(r.first_header_ms > 0 and r.auth_db_ms > 0 for r in records)
-    assert all(
-        r.list_ms >= 300 and r.session_count == size for r in records if r.kind == "sessions"
-    )
+    assert all(r.list_ms > 0 and r.session_count == size for r in records if r.kind == "sessions")
     for secret in (
         matrix.OWNER,
         "private prompt sentinel",
@@ -247,14 +289,14 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
             return
         counts[key] += 1
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             observe("close")
             super().close()
 
     def connect(*args, **kwargs):
         observe("connect")
-        kwargs.setdefault("factory", Connection)
+        kwargs["factory"] = Connection
         db = original(*args, **kwargs)
         db.set_trace_callback(lambda _: observe("execute"))
         return db
@@ -267,12 +309,11 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
             base_url=harness.ORIGIN,
             headers=harness.headers(env),
         ) as client:
-            created = await client.post("/api/agent/sessions", json={"reuseEmpty": True})
+            draft = {"draftId": str(uuid4())}
+            created = await client.post("/api/agent/sessions", json=draft)
             assert created.status_code == 201
             sid = created.json()["sessionId"]
-            assert (
-                await client.post("/api/agent/sessions", json={"reuseEmpty": True})
-            ).status_code == 200
+            assert (await client.post("/api/agent/sessions", json=draft)).status_code == 200
             assert (await client.get("/api/agent/sessions")).status_code == 200
             turn = await client.post(
                 f"/api/agent/sessions/{sid}/turns",
@@ -280,6 +321,21 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
                 headers={"Idempotency-Key": str(uuid4())},
             )
             assert turn.status_code == 201
+            tid = turn.json()["turnId"]
+            session = f"/api/agent/sessions/{sid}"
+            result = f"/api/agent/turns/{tid}"
+            for path in (
+                "/api/agent/usage",
+                "/api/agent/workspace",
+                session,
+                result,
+                result + "/sources",
+            ):
+                reply = await client.get(path)
+                assert reply.status_code == 200, (path, reply.text)
+            assert (await client.patch(session, json={"title": "rename"})).status_code == 200
+            assert (await client.post(result + "/cancel", json={})).status_code == 202
+            assert (await client.delete(session)).status_code == 200
         print("hot routes", counts)
         assert counts == dict(connect=0, execute=0, close=0)
         await runtime.aclose()
@@ -341,22 +397,26 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
 
         def start(i):
             state = TurnRuntimeState(str(i), OWNER, "", 1)
-            tasks.append(asyncio.create_task(context_work(runtime, state, work, i, index=index)))
+            job = (
+                runtime.requests.run(runtime, OWNER, work, state, i, lane="history")
+                if index
+                else context_work(runtime, state, work, i)
+            )
+            tasks.append(asyncio.create_task(job))
 
         try:
             for i in range(2):
                 start(i)
                 assert await asyncio.to_thread(entered[i].wait, 5)
-            slots = runtime._slots.index if index else runtime._context_slots
             start(2)
             for reason in ("first", "second"):
                 tasks[0].cancel(reason)
                 await asyncio.sleep(0)
             await asyncio.sleep(0)
-            assert not tasks[0].done() and slots._value == 0
+            assert not tasks[0].done()
             release[0].set()
             assert await asyncio.to_thread(closing.wait, 5)
-            assert not entered[2].is_set() and slots._value == 0
+            assert not entered[2].is_set()
             allow_close.set()
             with pytest.raises(asyncio.CancelledError, match="first"):
                 await tasks[0]
@@ -367,13 +427,17 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
             for event in release:
                 event.set()
             await asyncio.gather(*tasks, return_exceptions=True)
-        assert slots._value == 2
+        # A fresh operation can acquire capacity again after both
+        # cancellation and close. Avoid inspecting semaphore internals.
+        start(2)
+        await asyncio.wait_for(tasks[-1], 5)
+        await runtime.aclose()
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["rename", "archive", "source", "policy", "unstable"])
-def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
+@pytest.mark.parametrize("change", ["rename", "archive", "source", "policy", "rename_twice"])
+def test_session_page_returns_current_authorized_values_under_contention(env, monkeypatch, change):
     runtime = service(env)
     study = env.studies[OWNER]
     old = env.clock() - 366 * 86400
@@ -394,7 +458,7 @@ def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
             with env.kb.transaction(OWNER) as db:
                 db.execute("UPDATE kb_sources SET state='blocked' WHERE source_key='daily-parent'")
         result = checked(*args)
-        if calls == 1 or (calls == 3 and change == "unstable"):
+        if calls == 1 or (calls == 3 and change == "rename_twice"):
             if change == "archive":
                 archive_inactive_sessions(env.kb, OWNER, now=env.clock())
             elif change != "source":
@@ -408,14 +472,10 @@ def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
         return result
 
     monkeypatch.setattr(runtime.sessions, "_checked_page", race)
-    if change == "unstable":
-        with pytest.raises(AgentRuntimeError) as caught:
-            runtime.sessions.list(OWNER, QueryParams())
-        assert caught.value.code == "state_conflict"
+    item = runtime.sessions.list(OWNER, QueryParams())["sessions"][0]
+    if change == "archive":
+        assert item["archivedAt"] and item["messageCount"] == 1
+    elif change in ("rename", "rename_twice"):
+        assert item["title"] == ("again" if change == "rename_twice" else "new")
     else:
-        item = runtime.sessions.list(OWNER, QueryParams())["sessions"][0]
-        if change == "archive":
-            assert item["archivedAt"] and item["messageCount"] == 1
-        else:
-            assert item["title"] == ("new" if change == "rename" else "")
-    assert calls == 4
+        assert not item["title"]

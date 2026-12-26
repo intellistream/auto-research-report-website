@@ -30,6 +30,7 @@ import {
   GitPullRequest,
   Layers,
   Menu,
+  MessageSquare,
   Search,
   ShieldCheck,
   X,
@@ -230,8 +231,8 @@ export default function App() {
             日报档案
           </NavLink>
           <NavLink to="/research">
-            <Search size={18} />
-            研究查询
+            <MessageSquare size={18} />
+            研究助手
           </NavLink>
           <NavLink to={"/reports/" + currentReportId}>
             <BookOpen size={18} />
@@ -312,7 +313,7 @@ export default function App() {
             </Link>{" "}
             <ChevronRight size={13} />
             <span>
-              {research ? "研究查询" : location.pathname === "/"
+              {research ? "研究助手" : location.pathname === "/"
                 ? "优化总览"
                 : location.pathname === "/reports"
                   ? "日报档案"

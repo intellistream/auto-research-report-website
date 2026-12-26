@@ -444,9 +444,49 @@ def research_block(raw):
     return body, data, codes, recovery
 
 
-def extract(raw, spans, skill, revision, single, warnings=None):
+# Both Markdown and the workbench read the same plain text. The locator
+# scanner also accepts full-width brackets and parentheses, so use distinct
+# quotation marks for all of its opening/closing pairs.
+_EVIDENCE_PUNCTUATION = str.maketrans(
+    r"[]［］【】()（）\&<>`*_~|#$!", "〔〕〔〕〔〕❨❩❨❩＼＆＜＞｀＊＿～｜＃＄！"
+)
+
+
+def _evidence_text(value):
+    return " ".join(value.split()).translate(_EVIDENCE_PUNCTUATION)
+
+
+def _supplement(claims, spans):
+    lines = []
+    for claim in claims:
+        ids = claim["spanIds"]
+        if (
+            claim["role"] != "fact"
+            or not all(re.fullmatch(r"[0-9a-f]{16}", sid) for sid in ids)
+            or not verified_fact(claim, spans)
+        ):
+            continue
+        text = _evidence_text(claim["statement"])
+        conditions = claim["conditions"]
+        if conditions:
+            text += (
+                "（"
+                + "，".join(
+                    f"{key}={_evidence_text(conditions[key])}"
+                    for key in FIELDS
+                    if key in conditions
+                )
+                + "）"
+            )
+        lines.append("- " + text + " " + " ".join(f"[{sid}]" for sid in ids))
+        if len(lines) == 2:
+            break
+    return "本轮新增证据（由已核附录提取）：\n\n" + "\n".join(lines) if lines else ""
+
+
+def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplement=False):
     """Only strictly decoded, individually rechecked proposals enter the dossier."""
-    body, data, codes, _ = research_block(raw)
+    body, data, codes, recovery = research_block(raw)
     if warnings is None:
         warnings = []
     warnings.extend(codes)
@@ -456,8 +496,13 @@ def extract(raw, spans, skill, revision, single, warnings=None):
         claim = check(p, spans, revision) if isinstance(p, dict) else None
         if claim:
             claims.append(dict(id=f"{revision}-{len(claims) + 1}", **claim))
+    # Only generated opinions may be softened. Keep verified quotes separate.
+    excerpt = ""
     if not body.strip():
-        return "", []
+        if allow_supplement and recovery and not recovery["retryRequired"] and not codes:
+            excerpt = _supplement(claims, spans)
+        if not excerpt:
+            return "", []
     if any(c["status"] == "unverified" for c in claims):
         warnings.append("condition_mismatch")
         body += "\n\n待核对：有提议无法与同一段原文及实验条件唯一匹配。"
@@ -482,8 +527,8 @@ def extract(raw, spans, skill, revision, single, warnings=None):
             body += "；需缩减第 " + "、".join(map(str, result["reduceRows"])) + " 行"
     if skill == "problem_definition" and single:
         body += "\n\n仅与文中工作比较，未做外部查新"
+    banner = ""
     if skill == "review_diagnosis":
-        body = "争议与待澄清（指控须人工确认）\n\n" + re.sub(
-            r"major|重大缺陷", "待澄清", body, flags=re.I
-        )
-    return body, claims
+        banner = "争议与待澄清（指控须人工确认）\n\n"
+        body = re.sub(r"major|重大缺陷", "待澄清", body, flags=re.I)
+    return banner + excerpt + body, claims

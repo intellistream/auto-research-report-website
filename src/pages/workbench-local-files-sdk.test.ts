@@ -71,13 +71,18 @@ describe("local file transport contract", () => {
     const result = await api.createTurn("s1", input as Parameters<typeof api.createTurn>[1], { idempotencyKey: "turn-key" });
     expect(result.retryInput).toEqual(input); expect(result.excludedFileIds).toEqual(["f2"]);
     expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual(input);
+    for (const page of [0, "5", null, 5.5]) {
+      expect(() => normalizeAgentTurn({ ...turn, references: [{ ...references[0], page }] })).toThrow();
+    }
     expect(() => normalizeAgentTurn({ ...turn, retryInput: { ...input, excludedFileIds: [3] } })).toThrow();
   });
   it("lists file notes by a bounded page and original session without downloading originals", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ items: [], hasMore: false, nextCursor: null }));
     const api = new WorkbenchNotesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
     await api.listItems({ fileId: "f1", sessionId: "s1", limit: 20, cursor: "next-page" });
-    expect(fetchImpl).toHaveBeenCalledOnce(); expect(fetchImpl.mock.calls[0][0]).toBe("/api/notes/v1/items?sessionId=s1&limit=20&cursor=next-page");
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const page = new URL(String(fetchImpl.mock.calls[0][0]), "https://example.test");
+    expect(Object.fromEntries(page.searchParams)).toEqual({fileId: "f1", sessionId: "s1", limit: "20", cursor: "next-page"});
   });
 });
 

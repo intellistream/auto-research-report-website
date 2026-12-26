@@ -1,11 +1,12 @@
 import json
 import sqlite3
+from contextlib import closing
 
 from research_workbench.admin import audit_page
 
 
 def fixture(database, *, expanded=True):
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript("""
         CREATE TABLE wb_auth_members(user_id TEXT,github_login TEXT);
         INSERT INTO wb_auth_members VALUES('admin','controlled-admin'),('A','controlled-alice');

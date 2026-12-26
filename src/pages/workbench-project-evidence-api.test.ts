@@ -43,3 +43,22 @@ describe("project evidence transport", () => {
     await expect(api.list("p1")).rejects.toMatchObject({ code: "invalid_response" });
   });
 });
+
+it("batches unique citations within the request limit and rejects an unrelated or repeated pin", async () => {
+  const ids = Array.from({ length: 49 }, (_, i) => "pin-" + i);
+  const served: string[] = [];
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async path => {
+    const requested = new URL(String(path), "https://offline.test").searchParams.get("evidenceIds")!.split(",");
+    expect(requested.length).toBeLessThanOrEqual(24);
+    served.push(...requested);
+    return response({ items: requested.map(id => ({ ...item, id })), nextCursor: null });
+  });
+  const api = new WorkbenchProjectEvidenceApi(auth, { fetchImpl });
+  const pins = await api.byIds(item.projectId, [...ids, ...ids]);
+  expect(served).toEqual([...ids].sort());
+  expect(pins.map(pin => pin.id)).toEqual(served);
+  for (const items of [[item], [item, item]]) {
+    const lookup = setup(response({ items, nextCursor: null })).api;
+    await expect(lookup.byIds(item.projectId, items.length === 1 ? ["other"] : [item.id])).rejects.toThrow();
+  }
+});

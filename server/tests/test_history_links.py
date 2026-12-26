@@ -95,7 +95,9 @@ def test_list_counts_archived_messages_without_loading_history_links(env, monkey
         pytest.fail("A summary list escalated into full archive restoration")
 
     monkeypatch.setattr(engine, "load_cold_session", unexpected)
-    monkeypatch.setattr(engine, "restore_links", unexpected)
+    from research_workbench.agent_runtime import session_history
+
+    monkeypatch.setattr(session_history, "restore_links", unexpected)
     result = harness.service(env).sessions.list(OWNER, QueryParams())
     (item,) = result["sessions"]
     assert item["sessionId"] == session
@@ -107,13 +109,13 @@ def test_archived_detail_restores_the_right_citations_and_revalidates_them(env, 
     session, citations = archive_messages(env, 2)
     runtime = harness.service(env)
     builds = []
-    index_history = engine.index_cold_history_links
+    index_history = engine.load_cold_session
 
-    def count_index(records):
+    def count_index(*args, **kwargs):
         builds.append(True)
-        return index_history(records)
+        return index_history(*args, **kwargs)
 
-    monkeypatch.setattr(engine, "index_cold_history_links", count_index)
+    monkeypatch.setattr(engine, "load_cold_session", count_index)
     details = runtime.session_detail(OWNER, session)
     assert {item["messageId"]: item["citations"] for item in details["messages"]} == citations
     assert builds == [True]

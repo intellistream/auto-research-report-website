@@ -1,11 +1,15 @@
+import { ReaderTool } from "../shell/ReaderTools";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, MessageCircle, X } from "lucide-react";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
-import { TopicCommentForm, type CommentDraft, type Thread, type useTopicThreads } from "./WorkbenchTopicCommentForm";
+import { previewSize, usePreviews, type Thread, type useTopicThreads } from "./workbench-topic-discussions";
+import { TopicCommentForm, type CommentDraft } from "./WorkbenchTopicCommentForm";
 import { useWorkbenchSession } from "./WorkbenchSession";
+import { CommentReactions } from "./WorkbenchCommentReactions";
 import "./workbench-comment-panel.css";
 
 type Props = {
+  local?: boolean;
   open: boolean;
   source: PublicSource;
   blocks: PublicProjection;
@@ -26,7 +30,7 @@ type Props = {
 type Row = { thread: Thread; selection?: PublicSelection; position: number };
 
 export default function WorkbenchCommentPanel({
-  open, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
+  local, open, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
   sending, onSaving, onOpen, onClose, onToggleMarks, onActivate,
 }: Props) {
   const id = useId();
@@ -41,7 +45,9 @@ export default function WorkbenchCommentPanel({
   const active = discussion?.target.anchor;
   const identity = sourceIdentity(source);
   const { items, loading, error, retry } = comments;
-  const total = items.reduce((sum, item) => sum + item.count, 0);
+  const [visible, setVisible] = useState(previewSize);
+  useLayoutEffect(() => { if (!open) setVisible(previewSize); }, [open]);
+  const total = comments.total ?? items.reduce((sum, item) => sum + item.count, 0);
   const rows = useMemo(() => {
     if (!open) return [];
     const order = new Map(Array.from(blocks.keys(), (key, n) => [key, n]));
@@ -53,6 +59,11 @@ export default function WorkbenchCommentPanel({
     });
     return result.sort((a, b) => a.position - b.position || (a.selection?.start ?? 0) - (b.selection?.start ?? 0));
   }, [open, items, blocks, identity]);
+  // Late batches can insert earlier passages. Keep the active editor mounted
+  // and request only its own preview if it moves past the visible page.
+  const shown = rows.filter(({ thread }, index) =>
+    index < visible || thread.anchor === expanded || thread.anchor === active);
+  const previews = usePreviews(identity, shown.map(row => row.thread.head));
   const targets = rows.flatMap(row => row.selection ? [row.selection] : []);
   const index = targets.findIndex(row => row.target.anchor === active);
   const previous = targets[index - 1], next = targets[index + 1];
@@ -69,6 +80,9 @@ export default function WorkbenchCommentPanel({
       else if (row.bottom > bounds.bottom) rail.scrollTop += Math.min(row.top - bounds.top, row.bottom - bounds.bottom);
     }
   }, [active, index]);
+  function select(selection: PublicSelection) {
+    onActivate(selection);
+  }
   function dismiss() {
     if (sending) return;
     onClose();
@@ -95,24 +109,27 @@ export default function WorkbenchCommentPanel({
   }, [open, sending, onClose]);
 
   return <>
-    <button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
+    <ReaderTool local={local}><button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
       aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled || sending}
-      onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button>
+      onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button></ReaderTool>
     {open && <aside className="wb-comments" id={id} aria-label="本页评论" data-selection-ignore="true" data-topic-comment="">
       <header>
         <h2>评论 <span>{total}</span></h2>
-        <button type="button" disabled={!previous || sending} title="上一处评论" aria-label="上一处评论" onClick={() => onActivate(previous)}><ChevronUp /></button>
-        <button type="button" disabled={!next || sending} title="下一处评论" aria-label="下一处评论" onClick={() => onActivate(next)}><ChevronDown /></button>
+        <button type="button" disabled={!previous || sending} title="上一处评论" aria-label="上一处评论" onClick={() => select(previous)}><ChevronUp /></button>
+        <button type="button" disabled={!next || sending} title="下一处评论" aria-label="下一处评论" onClick={() => select(next)}><ChevronDown /></button>
         <button type="button" disabled={sending} title={hidden ? "显示评论划线" : "隐藏评论划线"}
           aria-label={hidden ? "显示评论划线" : "隐藏评论划线"} onClick={onToggleMarks}>{hidden ? <EyeOff /> : <Eye />}</button>
         <button type="button" ref={close} disabled={sending} aria-label="关闭评论面板" onClick={dismiss}><X /></button>
       </header>
       {error && <p role="alert">评论列表加载失败 <button type="button" onClick={retry}>重试</button></p>}
+      {previews.error && <p role="alert">评论预览加载失败 <button type="button" onClick={previews.retry}>重试</button></p>}
       {!rows.length && !error && (loading ? <div className="wb-comments-loading" role="status" aria-label="读取评论" /> :
         <div className="wb-comments-empty"><MessageCircle aria-hidden /><strong>本页还没有评论</strong>
           {canPost && <p>选中正文即可评论。</p>}</div>)}
       <ol className="wb-comments-list" ref={list} aria-label="按原文顺序排列的讨论">
-        {rows.map(({ thread, selection }) => {
+        {shown.map(({ thread: marker, selection }) => {
+          const preview = previews.rows?.get(marker.head);
+          const thread = preview?.anchor === marker.anchor ? { ...marker, ...preview } : marker;
           const current = active === thread.anchor;
           const showReplies = expanded === thread.anchor;
           return <li key={thread.anchor} ref={current ? selected : null} data-active={current}>
@@ -127,6 +144,9 @@ export default function WorkbenchCommentPanel({
                 <span className="wb-comments-text">{thread.text}</span>
               </>}
             </button>
+            {!showReplies && thread.id && <CommentReactions key={thread.id} id={thread.id}
+              source={identity} anchor={thread.anchor} reactions={thread.reactions}
+              unavailable={!selection} />}
             {current && unavailable && <p role="status">找不到对应原文</p>}
             {selection && <button type="button" className="wb-comments-hint" disabled={sending}
               aria-expanded={showReplies} onClick={() => setExpanded(showReplies ? undefined : thread.anchor)}>
@@ -137,6 +157,12 @@ export default function WorkbenchCommentPanel({
               <TopicCommentForm selection={selection} visible inPanel preview={thread} drafts={drafts} onSaving={onSaving} />}
           </li>;
         })}
+        {(visible < rows.length || comments.more) && <li className="wb-comments-more">
+          <button type="button" disabled={loading || previews.loading} onClick={() => {
+            if (visible >= rows.length) comments.more?.();
+            setVisible(n => n + previewSize);
+          }}>加载更多讨论</button>
+        </li>}
       </ol>
     </aside>}
   </>;

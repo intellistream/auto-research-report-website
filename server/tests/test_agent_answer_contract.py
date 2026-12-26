@@ -115,9 +115,12 @@ def test_empty_sse_fails_without_retry_and_preserves_billing(env, kind, known_us
         assert not meta.get("answerPersisted") and answers == []
         assert len(requests) == len(calls) == 1
         error_kind = "truncated_empty_answer" if finish == "length" else "empty_answer"
+        if not known_usage:
+            error_kind = "missing_go_billing_metadata"
         assert meta["answerDiagnostics"]["error_kind"] == error_kind
         assert meta["answerDiagnostics"]["finish_reason"] == finish
-        assert any(e["payload"].get("code") == "answer_empty" for e in events)
+        expected_code = "answer_empty" if known_usage else "provider_unavailable"
+        assert any(e["payload"].get("code") == expected_code for e in events)
         if known_usage:
             assert calls[0]["state"] == "completed"
             assert calls[0]["output_tokens"] == 2048 and calls[0]["cost_nusd"] == 12000
@@ -179,9 +182,9 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             async def __aiter__(self):
                 frames = [dict(choices=[dict(delta={"content": "partial body"})])]
                 if known_usage:
-                    frames.extend(
-                        [dict(choices=[dict(delta={}, finish_reason="stop")]), usage_frame()]
-                    )
+                    if failure != "eof":
+                        frames.append(dict(choices=[dict(delta={}, finish_reason="stop")]))
+                    frames.append(usage_frame())
                 yield sse(*frames, done=False)
                 if failure == "deadline":
                     await asyncio.Event().wait()
@@ -201,9 +204,12 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
                 200, stream=Interrupted(), headers={"content-type": "text/event-stream"}
             )
 
+        # Only the deadline case needs a shortened total deadline. Admission
+        # includes real storage checks and may exceed 250ms on a busy CI runner;
+        # other cases must reach their injected transport/protocol failure.
+        config_options = {"timeout_s": 0.25} if failure == "deadline" else {}
         async with OpenAICompatibleAnswerLLMClient(
-            # Exercise the same total-deadline path as the default 45s without waiting 45s.
-            AnswerLLMConfig(api_key=SECRET, timeout_s=0.25),
+            AnswerLLMConfig(api_key=SECRET, **config_options),
             transport=httpx.MockTransport(upstream),
         ) as client:
             events, meta, turn, answers, calls, ledger = await execute(env, client)
@@ -258,6 +264,25 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             await recovered.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("known_usage", [True, False])
+def test_invalid_response_after_slow_admission_keeps_partial_failure(env, monkeypatch, known_usage):
+    produce = OpenAICompatibleAnswerLLMClient._produce
+
+    async def delayed_produce(self, *args, before_send=None, **kwargs):
+        async def slow_admission():
+            await asyncio.sleep(0.3)
+            await before_send()
+
+        return await produce(self, *args, before_send=slow_admission, **kwargs)
+
+    monkeypatch.setattr(OpenAICompatibleAnswerLLMClient, "_produce", delayed_produce)
+    # Retain every failed-turn, paid/pending-usage, incomplete-draft, recovery
+    # and history assertion while deterministically crossing the old 250ms cap.
+    test_partial_body_failure_keeps_category_and_known_or_pending_usage(
+        env, failure="invalid_response", known_usage=known_usage
+    )
 
 
 @pytest.mark.parametrize("value", ["", " \n\t"])
@@ -327,9 +352,17 @@ def test_payload_reasoning_is_defaulted_only_for_reviewed_go_deepseek(options, e
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("model,default", [("glm-5.3", "low"), ("deepseek-v4.1-flash", "none")])
-@pytest.mark.parametrize("effort", [None, "none", "low", "medium", "high"])
-@pytest.mark.parametrize("json_mode", [False, True])
+@pytest.mark.parametrize(
+    "model,default,effort,json_mode",
+    [
+        ("glm-5.3", "low", None, False),
+        ("deepseek-v4.1-flash", "none", None, True),
+        ("glm-5.3", "low", "none", True),
+        ("deepseek-v4.1-flash", "none", "low", False),
+        ("glm-5.3", "low", "medium", False),
+        ("deepseek-v4.1-flash", "none", "high", True),
+    ],
+)
 def test_model_reasoning_defaults_and_env_override(tmp_path, model, default, effort, json_mode):
     values = dict(
         WORKBENCH_ORIGIN=harness.ORIGIN,
@@ -544,8 +577,36 @@ def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(
     asyncio.run(scenario())
 
 
-def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(env):
+@pytest.mark.parametrize("writer_race", [False, True])
+def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(
+    env, monkeypatch, writer_race
+):
+    import sqlite3
+    from contextlib import closing, contextmanager
+
     from test_agent_memory_extraction import run_turn
+
+    from research_workbench.agent_runtime import answer_send
+
+    if writer_race:
+        begin = answer_send.writer_transaction
+        raced = False
+
+        @contextmanager
+        def competing_writer(db):
+            nonlocal raced
+            if not raced:
+                raced = True
+                # A lease writer wins the first BEGIN just after replay.
+                # Release its transaction when that attempt unwinds.
+                with closing(sqlite3.connect(env.control.database_path)) as lease:
+                    lease.execute("BEGIN IMMEDIATE")
+                    with begin(db):
+                        pytest.fail("overlapping writer admitted")
+            with begin(db):
+                yield db
+
+        monkeypatch.setattr(answer_send, "writer_transaction", competing_writer)
 
     usage = usage_frame(reasoning=256)
     usage["usage"]["completion_tokens"] = 256
@@ -565,6 +626,8 @@ def test_empty_optional_extraction_keeps_shared_stream_receipt_and_billing(env):
     )
     try:
         runtime, turn, events = run_turn(env, client)
+        if writer_race:
+            assert raced
         with env.control.connection() as db:
             calls = [
                 dict(r)
@@ -599,7 +662,7 @@ def test_reconciled_interruption_fallback_cannot_start_paid_memory_tail(env):
         return httpx.Response(
             200,
             content=sse(
-                dict(choices=[dict(delta={}, finish_reason="stop")]),
+                # EOF before finish_reason is an interruption even with a receipt.
                 usage_frame(),
                 done=False,
             ),

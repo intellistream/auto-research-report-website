@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
@@ -33,6 +34,7 @@ from research_workbench.agent_skills.nature_skill_prompts import (
 )
 from research_workbench.agent_skills.workflow_runner import StageInput
 from research_workbench.agent_skills.workflow_specs import WORKFLOWS
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.research_contracts import CancelSkillRun, CreateSkillRun
 from research_workbench.site_budget import SiteBudget, SiteBudgetConfig
 
@@ -306,10 +308,65 @@ def test_provably_unsent_timeout_partial_resume_skips_completed_stage(runs, env,
     ]
 
 
+@pytest.mark.parametrize("source", ["", None, "   ", False, 1, [], {}])
+def test_invalid_source_before_go_holds_budget(runs, env, go, source):
+    def fail(key):
+        result = response(body(key))
+        bad = json.dumps({"usage": {"opencode": {"billing_source": source}}}).encode()
+        raw = b"data: " + bad + b'\n\ndata: {"usage":{}}\n\n' + result.content
+        return httpx.Response(200, headers=result.headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+@pytest.mark.parametrize("single", [True, False])
 @pytest.mark.parametrize(
-    "failure", ["disconnect", "read_timeout", "no_usage", "no_cost", "wrong_billing"]
+    "price",
+    [
+        b"-1e-400",
+        b'"-1e-9999999"',
+        b'"1e-9999999"',
+        b'"0.000000001000000000000000000000000000000001"',
+    ],
 )
-def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure):
+def test_inexact_cost_holds_budget(runs, env, go, single, price):
+    def fail(key):
+        result = response(body(key), single=single)
+        raw = result.content.replace(b'"0.000001234"', price)
+        headers = {"content-type": result.headers["content-type"]}
+        return httpx.Response(200, headers=headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+def assert_frozen_billing(runs, env, go, fail):
+    runs.runner.executor.verification = True
+    go.failure = fail
+    initial, _ = wf.create(runs)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "billing_unknown" and not final["artifacts"]
+    assert len(go.calls) == 1
+    assert attempts(runs)[0]["billing_state"] == "unknown_pending"
+    assert calls(runs)[0]["state"] == "sent_unknown"
+    assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
+
+
+@pytest.mark.parametrize(
+    "failure,verification",
+    [
+        ("disconnect", False),
+        ("read_timeout", True),
+        ("no_usage", False),
+        ("no_cost", True),
+        ("wrong_billing", False),
+        ("missing_source", True),
+        ("empty_usage", False),
+        ("conflict", True),
+    ],
+)
+def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure, verification):
+    runs.runner.executor.verification = verification
+
     def fail(key):
         if failure == "disconnect":
             raise httpx.RemoteProtocolError(PRIVATE + SECRET)
@@ -318,11 +375,17 @@ def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure)
         if failure == "no_usage":
             return response(body(key), usage=False)
         result = response(body(key))
-        raw = (
-            result.content.replace(b'"list_cost": "0.000001234"', b'"list_cost": null')
-            if failure == "no_cost"
-            else result.content.replace(b'"billing_source": "go"', b'"billing_source": "other"')
-        )
+        raw = result.content
+        if failure == "no_cost":
+            raw = raw.replace(b'"list_cost": "0.000001234"', b'"list_cost": null')
+        elif failure == "missing_source":
+            raw = raw.replace(b'"billing_source": "go"', b'"billing_source": null')
+        elif failure == "empty_usage":
+            raw = b'data: {"usage":{}}\n\n' + response(body(key), usage=False).content
+        elif failure == "conflict":
+            raw = b'data: {"usage":{"opencode":{"billing_source":"balance"}}}\n\n' + raw
+        else:
+            raw = raw.replace(b'"billing_source": "go"', b'"billing_source": "balance"')
         return httpx.Response(200, headers=result.headers, content=raw)
 
     go.failure = fail
@@ -330,6 +393,10 @@ def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure)
     final = wf.get(runs, initial).json()
     assert final["state"] in {"failed", "partial"} and final["artifacts"] == []
     assert len(go.calls) == 1
+    if failure in {"wrong_billing", "missing_source", "empty_usage", "conflict", "no_usage"}:
+        assert final["errorCode"] == (
+            "billing_unknown" if verification else "billing_reconciliation_required"
+        )
     assert attempts(runs)[0]["billing_state"] == "unknown_pending"
     assert calls(runs)[0]["state"] == "sent_unknown"
     assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
@@ -487,7 +554,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
         except RuntimeError:
             return False
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def executemany(self, *args, **kwargs):
             counts["executemany"] += int(on_loop())
             return super().executemany(*args, **kwargs)
@@ -498,7 +565,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
 
     def connect(*args, **kwargs):
         counts["connect"] += int(on_loop())
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     with env.kb.connection(OWNER) as db:
@@ -546,7 +613,7 @@ def test_app_auto_assembly_uses_shared_config_and_offline_or_disabled_stays_503(
         answer_llm=AnswerLLMConfig(api_key=SECRET if configured else ""),
     )
     auth_config = AuthConfig(config.origin, "mock-client", "mock-secret", bootstrap_github_id=9001)
-    auth = SimpleNamespace(router=APIRouter(), config=auth_config)
+    auth = SimpleNamespace(router=APIRouter(), config=auth_config, store=SimpleNamespace())
     worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)
     monkeypatch.setattr(host, "_prepare_directory", lambda c: None)
     monkeypatch.setattr(
@@ -667,6 +734,51 @@ def test_last_instant_admission_rechecks_permissions_lease_and_quota_zero_http(
         )
         assert all(r["status"] != "consumed" for r in manifest_body["receipts"])
         assert db.execute("SELECT count(*) FROM agent_skill_artifacts").fetchone()[0] == 0
+
+
+def test_repeated_cancellation_during_preparation_releases_unsent_reservation(
+    runs, env, go, monkeypatch
+):
+    executor = runs.runner.executor
+    prepare = executor._prepare
+    produce = OpenAICompatibleAnswerLLMClient._produce
+
+    async def interrupt(client, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        reserved, release = asyncio.Event(), threading.Event()
+
+        def hold_result(*args):
+            call = prepare(*args)
+            loop.call_soon_threadsafe(reserved.set)
+            assert release.wait(5)
+            return call
+
+        monkeypatch.setattr(executor, "_prepare", hold_result)
+        task = asyncio.create_task(produce(client, *args, **kwargs))
+        try:
+            await asyncio.wait_for(reserved.wait(), timeout=5)
+            task.cancel()  # Transport deadline.
+            await asyncio.sleep(0)  # Let the first cancellation reach the shield.
+            task.cancel()  # Stage deadline during cleanup.
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        raise TimeoutError
+
+    monkeypatch.setattr(OpenAICompatibleAnswerLLMClient, "_produce", interrupt)
+    initial, _ = wf.create(runs)
+    assert wf.get(runs, initial).json()["state"] == "partial"
+    assert go.calls == []
+    (call,) = calls(runs)
+    assert call["state"] == "not_started"
+    assert env.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+    with env.control.connection() as db:
+        usage = db.execute(
+            "SELECT state,charged_turn FROM wb_agent_usage_ledger WHERE turn_id=?",
+            (call["turn_id"],),
+        ).fetchone()
+        assert tuple(usage) == ("released", 0)
 
 
 def test_phase_deadline_before_http_is_resumable_and_reservations_are_released(
@@ -1404,22 +1516,12 @@ def test_compound_citations(citation_stage, locator, expected):
         "FAKE p.10 图7",
         "M1 p.99",
         "M1 p.9-8",
-        "M1 p.1-50",
         "M1 p.1-11",
-        "M1 p.1-12",
-        "M1 p.14-18",
         "M1 p.1,15,19",
-        "M1 p.3/p.99",
         "M1 图7",
         "M1 Table 2",
-        "M1 p.10 任意长句",
         "M1 p.8-9 图7 FAKE",
-        "M1 p.9 Appendix FAKE",
-        "M1 p.1,",
         "M1 p.1,,2",
-        "M1 p.1-",
-        "M1 p.0",
-        "M1 p.999999999",
         "M1 p.3, M2 p.4",
     ],
 )
@@ -1448,8 +1550,17 @@ def test_unknown_alias_rejected_even_alongside_valid_citation(runs, env, go, bad
     assert go.calls == ["ingest_evidence"] and attempts(runs)[0]["cost_units"] == COST
 
 
-@pytest.mark.parametrize("gap", ["", " ", "\t", "\u3000"])
-@pytest.mark.parametrize("label", ["Table 2", "Fig. 7", "图7", "§5", "Section 6.4", "附录A"])
+@pytest.mark.parametrize(
+    "gap,label",
+    [
+        ("", "Table 2"),
+        (" ", "Fig. 7"),
+        ("\t", "图7"),
+        ("\u3000", "§5"),
+        ("", "Section 6.4"),
+        (" ", "附录A"),
+    ],
+)
 def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, label, gap):
     key = citation_stage.stage.stageKey
     inside = f"[材料:M1 p.1 {label}]"

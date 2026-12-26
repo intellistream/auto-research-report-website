@@ -1,7 +1,7 @@
 .specdec-community { min-width: 0; color: var(--ink-primary); }
 .specdec-week-search { align-items: end; }
-.specdec-week-search input { min-width: 0; width: 100%; border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: .55rem; background: var(--bg-surface); color: var(--ink-primary); font: inherit; }
-.specdec-week-search button { padding: .5rem .8rem; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--ink-primary); cursor: pointer; }
+.specdec-week-search .search-field { flex: 1 1 16rem; }
+.specdec-week-search > button { padding: .5rem .8rem; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--ink-primary); cursor: pointer; }
 .specdec-community .survey-trend { min-width: 0; }
 .specdec-trend-scroll { max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
 .specdec-trend-scroll:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }

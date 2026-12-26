@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import runpy
@@ -14,6 +15,26 @@ from report_archive import CHAPTERS
 IMPORTER = runpy.run_path(str(Path(__file__).with_name("import-pipeline-report.py")))
 PNG = b"\x89PNG\r\n\x1a\n"
 DAY = "2026-11-09"
+
+
+def archive_fixture(report):
+    """Explicit structured test data for archive mechanics; never a prose parser.
+
+    Legacy imports remain readable, but new snapshots must now be v2. The
+    separate legacy publication assertion checks that this cannot happen via CLI.
+    """
+    from research_workbench.daily_report_contract import derived_paragraphs
+    report = copy.deepcopy(report)
+    report["schemaVersion"] = 2
+    for section in report["sections"]:
+        for entry in section["blocks"]:
+            if entry["kind"] != "entry":
+                continue
+            entry["structured"] = {"problem": "原问题。", "method": "原方法。", "effect_and_boundary": "原结果。"}
+            entry["supplements"] = []
+            entry["source_links"] = [{"label": part["text"], "url": part["url"]} for row in entry["paragraphs"] for part in row if part.get("url")]
+            entry["paragraphs"] = derived_paragraphs(entry)
+    return report
 
 
 class PipelineReportTest(unittest.TestCase):
@@ -100,7 +121,7 @@ class PipelineReportTest(unittest.TestCase):
         self.assertNotIn("intro", report["sections"][1])
         self.assertEqual(report["sections"][2]["intro"], intro)
         self.assertTrue(report["sections"][2]["blocks"][0]["chapterIntro"])
-        IMPORTER["save_report"](self.output, report, figure)
+        IMPORTER["save_report"](self.output, archive_fixture(report), figure)
         chapters = json.loads((self.output / "flow-index.json").read_bytes())["chapters"]
         self.assertEqual(chapters, [{
             "day": DAY, "version": report["sha256"], "stage": "startup", "title": "startup",
@@ -111,9 +132,9 @@ class PipelineReportTest(unittest.TestCase):
         self.write_run()
         revision, figure, _ = self.load()
         self.assertNotEqual(revision["sha256"], report["sha256"])
-        IMPORTER["save_report"](self.output, revision, figure)
+        IMPORTER["save_report"](self.output, archive_fixture(revision), figure)
         self.assertEqual(json.loads((self.output / "flow-index.json").read_bytes())["chapters"][0]["intro"], intro)
-        IMPORTER["save_report"](self.output, revision, figure, promote=True)
+        IMPORTER["save_report"](self.output, archive_fixture(revision), figure, promote=True)
         self.assertEqual(json.loads((self.output / "flow-index.json").read_bytes())["chapters"][0]["intro"], "修订后的导语。")
 
     def test_intro_only_input_and_unavailable_placeholders(self):
@@ -146,7 +167,8 @@ class PipelineReportTest(unittest.TestCase):
         self.assertNotIn("intro", self.load()[0]["sections"][2])
 
     def test_same_day_stays_current_until_promotion_and_reimport_is_idempotent(self):
-        save = IMPORTER["save_report"]
+        def save(root, report, figure, **options):
+            return IMPORTER["save_report"](root, archive_fixture(report), figure, **options)
         self.write_run()
         first, figure, _ = self.load()
         save(self.output, first, figure)
@@ -218,22 +240,21 @@ class PipelineReportTest(unittest.TestCase):
         manifest.write_bytes(original)
         status, stdout, _ = self.invoke("--publish", "--reviewed-sha256", approved,
                                         "--expected-day", DAY)
-        self.assertEqual(status, 0)
-        version = json.loads(stdout)["version_sha256"]
-        report = json.loads((public / "word-reports" / DAY / version / "report.json").read_bytes())
-        self.assertEqual(report["publicationStatus"], "reviewed")
+        self.assertEqual(status, 1)
+        self.assertIn("legacy_v1", self.invoke("--publish", "--reviewed-sha256", approved)[2])
+        self.assertFalse(public.exists())
 
     def test_bad_existing_archive_is_rejected_before_a_new_revision_is_written(self):
         self.write_run()
         first, figure, _ = self.load()
-        IMPORTER["save_report"](self.output, first, figure)
+        IMPORTER["save_report"](self.output, archive_fixture(first), figure)
         (self.output / DAY / first["sha256"] / "report.json").write_bytes(b"broken")
         before = self.archive_files()
         self.content["title_zh"] = "修订标题"
         self.write_run()
         revised, figure, _ = self.load()
         with self.assertRaises(ValueError):
-            IMPORTER["save_report"](self.output, revised, figure)
+            IMPORTER["save_report"](self.output, archive_fixture(revised), figure)
         self.assertEqual(self.archive_files(), before)
 
 

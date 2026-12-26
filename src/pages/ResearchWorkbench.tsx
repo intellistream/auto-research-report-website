@@ -1,36 +1,47 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
 import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
+import { sessionActionsBlocked } from "./workbench-session-access";
+import { AgentWorkspace as WorkbenchAgentWorkspace } from "./navigation-pages";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
-import WorkbenchWorkspace from "./WorkbenchWorkspace";
-import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
-import WorkbenchAdmin from "./WorkbenchAdmin";
-import WorkbenchArchives from "./WorkbenchArchives";
+import "./workbench-base.css";
 import "./workbench.css";
-import "./workbench-agent.css";
-import "./workbench-agent-layout.css";
+
+const WorkbenchWorkspace = lazy(() => import("./WorkbenchWorkspace"));
+const WorkbenchAdmin = lazy(() => import("./WorkbenchAdmin"));
+const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
+
+// Each view loads independently so a slow or failed import cannot discard a draft in another view.
+function WorkbenchView({ name, hidden, children }: {
+  name: "research" | "archives" | "admin"; hidden: boolean; children: ReactNode;
+}) {
+  return <div hidden={hidden} data-workbench-view={name}>
+    <AsyncLoadBoundary fallback={<PageLoadError siteUnavailable={name === "research"} />}>
+      <Suspense fallback={<LoadingSkeleton layout="section" label="正在加载工作台…" />}>
+        {children}
+      </Suspense>
+    </AsyncLoadBoundary>
+  </div>;
+}
 
 export default function ResearchWorkbench() {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const admin = location.pathname === adminLocation, archives = location.pathname === archivesLocation;
   if (!state) return <div className="workbench"><LoadingSkeleton layout="page" label="正在确认登录状态…" /></div>;
-  const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch, rememberResearch } = state;
+  const { api, session, checking, logoutRetry, logout, research, openResearch, rememberResearch } = state;
   const question = !admin && !archives && !location.search ? homeQuestion() : "";
   const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
-    <header><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
+    <header><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究助手"}</h1>
       {admin && <p>仅管理员可访问</p>}</header>
     {question && <div className="wb-incoming-question"><p>{question}</p></div>}
     {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>
-      {message && <Notice><p>{message}</p>
-        {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
-        {logoutRetry === null && <button type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}
-      </Notice>}
       {logoutRetry !== null ? <button className="wb-primary" onClick={() => void logout(logoutRetry)}>重试退出</button>
         : <div className="wb-actions"><Link className="wb-button wb-primary" to={loginRouteFor(location.pathname, location.search)} onClick={() => {
           if (question) retainForSignIn();
@@ -41,18 +52,17 @@ export default function ResearchWorkbench() {
             <a className="wb-button" href={githubLoginHref(safeNext)} onClick={state.clearLoginResult}><Github size={17} aria-hidden />使用 GitHub 账号登录</a>
           </>}
         </div>}
-      {checkError && <Notice error><p>{checkError}</p><button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
       {admin && <Link className="wb-button" to="/research">返回我的研究</Link>}
     </>}
   </section>;
   const isPersonalAgent = session.member.authz_version !== undefined;
   return <div className="workbench">
-    {connection && <Notice error>{connection} <button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!checking && !validating && !checkError && Date.parse(session.expires_at) > Date.now()} routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} notifyAuthRejected={state.notifyAuthRejected} />
+    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!sessionActionsBlocked(state)} routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} composerDraftStore={state.composerDraftStore} notifyAuthRejected={state.notifyAuthRejected} />
   </div>;
 }
-function SignedWorkbench({ api: sourceApi, session, available, routineRevalidating, sessionValidation, research, openResearch, onArchives, onClearMemory, notifyAuthRejected }: {
+function SignedWorkbench({ api: sourceApi, session, available, routineRevalidating, sessionValidation, research, openResearch, onArchives, onClearMemory, composerDraftStore, notifyAuthRejected }: {
   api: WorkbenchApi; session: Session; available: boolean; research: { path: string; scrollY: number }; openResearch: (path: string) => void; onArchives: () => void;
+  composerDraftStore?: WorkbenchSessionState["composerDraftStore"];
   routineRevalidating: boolean; sessionValidation: WorkbenchSessionState["sessionValidation"];
   onClearMemory?: WorkbenchSessionState["onClearMemory"]; notifyAuthRejected?: WorkbenchSessionState["notifyAuthRejected"];
 }) {
@@ -96,15 +106,19 @@ function SignedWorkbench({ api: sourceApi, session, available, routineRevalidati
   }, [admin, archives, location.key]);
   const search = admin || archives ? context.path.slice(context.path.indexOf("?") < 0 ? context.path.length : context.path.indexOf("?")) : location.search;
   return <>
-    {(visitedResearch || (!admin && !archives)) && <div hidden={admin || archives} data-workbench-view="research">
-      {isPersonalAgent ? <WorkbenchAgentWorkspace initialQuestion={initialQuestion} api={api} session={session} available={available} routineRevalidating={routineRevalidating} sessionValidation={sessionValidation} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} notifyAuthRejected={notifyAuthRejected} />
+    {(visitedResearch || (!admin && !archives)) && <WorkbenchView name="research" hidden={admin || archives}>
+      {isPersonalAgent ? <WorkbenchAgentWorkspace initialQuestion={initialQuestion} api={api} session={session} available={available} routineRevalidating={routineRevalidating} sessionValidation={sessionValidation} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} composerDraftStore={composerDraftStore} notifyAuthRejected={notifyAuthRejected} />
         : <WorkbenchWorkspace initialQuestion={initialQuestion} ownerId={session.member.user_id} api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />}
-    </div>}
+    </WorkbenchView>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
-    {(visitedArchives || archives) && <div hidden={!archives} data-workbench-view="archives"><WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} /></div>}
+    {(visitedArchives || archives) && <WorkbenchView name="archives" hidden={!archives}>
+      <WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} />
+    </WorkbenchView>}
     {admin && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台 / 管理</span><h1>管理后台</h1></div>
       <Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
-    {session.member.is_admin ? (visitedAdmin || admin) && <div hidden={!admin} data-workbench-view="admin"><WorkbenchAdmin api={api} available={available} readOnly={session.member.read_only} /></div>
+    {session.member.is_admin ? (visitedAdmin || admin) && <WorkbenchView name="admin" hidden={!admin}>
+      <WorkbenchAdmin api={api} available={available} readOnly={session.member.read_only} />
+    </WorkbenchView>
       : admin && <Notice error>当前账号没有管理权限。请返回本人的研究，或使用具有管理权限的账号登录。</Notice>}
   </>;
 }

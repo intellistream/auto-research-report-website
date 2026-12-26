@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/kv-reuse";
 import type { Entry } from "./TopicPages";
 import { KvQuestionEvidence } from "./KvEvidenceFigures";
 import KvRelatedMods from "./KvRelatedMods";
@@ -49,7 +50,7 @@ export default function KvReuseTopic({ entries }: { entries: readonly Entry[] })
     setQuery(params, { replace: true });
   }
 
-  return <TopicDetailLayout title="KV 复用" subtitle={section === "guide"
+  return <TopicDetailLayout relatedMods={relatedMods} title="KV 复用" subtitle={section === "guide"
     ? "两个人先后提交同一份长手册，再问不同的问题。第二次请求能省下哪些计算？"
     : "沿四类研究问题，对读代表论文、案例与工程证据。"}
     sections={sections.map(item => ({ label: item.label, to: { pathname: KV_PATH, search: item.search },

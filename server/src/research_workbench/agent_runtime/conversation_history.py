@@ -3,35 +3,35 @@
 import json
 
 from ..retrieval.tree_builder import estimate_tokens
+from .message_page import MessagePage
 from .sse import AgentRuntimeError, fail
 
 TRUNCATED = "\n[History truncated]"
 MESSAGE_TOKENS = 4  # Allow for role/message framing as well as estimated body tokens.
 
 
-def message_sources(service, owner, session_id, db, message):
+def message_sources(
+    service, owner, session_id, db, message, *, control=None, graph=None, page=None, source_ids=None
+):
     """Validate the body, including retained-summary exceptions, without replaying evidence."""
-    if db.execute(
-        "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 "
-        "AND ((source_type='turn' AND source_id=?) OR (source_type='message' AND source_id=?))",
-        (message["turn_id"], message["message_id"]),
-    ).fetchone():
+    turn_id, message_id = message["turn_id"], message["message_id"]
+    if page is None:
+        page = MessagePage.read(db, [(turn_id, message_id)])
+    if page.denied(turn_id, message_id):
         raise fail("stream_resume_unavailable")
-    retained = (
-        service.journal.metadata(db, message["turn_id"])
-        .get("retainedMessages", {})
-        .get(message["message_id"], [])
-    )
-    source_ids = json.loads(message["source_refs_json"])
-    refs, _ = service.journal.verify_sources(
+    retained = page.metadata.get(turn_id, {}).get("retainedMessages", {}).get(message_id, [])
+    if source_ids is None:
+        source_ids = json.loads(message["source_refs_json"])
+    checked = service.journal.checked_sources(
         owner,
         source_ids,
         retained_source_ids=retained,
         session_id=session_id,
         db=db,
+        control=control,
+        graph=graph,
     )
-    excerpts = service.journal.source_closure(db, set(source_ids) - set(retained), excerpt=True)
-    return refs, refs - excerpts
+    return checked.refs, checked.retained
 
 
 def message_bytes(message):
@@ -83,16 +83,30 @@ def enabled_history_sources(db, refs, settings):
     return True
 
 
-def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128 * 1024):
+def conversation_history(
+    service,
+    state,
+    *,
+    max_turns,
+    max_tokens,
+    max_bytes=128 * 1024,
+    register=True,
+    with_sources=False,
+):
     """Return recent turns oldest first; register only the history actually sent.
 
     Call after the final checkpoint under the turn lock. No contents are cached,
     logged, loaded from cold archives, or read from another owner's database.
     """
-    if not max_turns or not max_tokens or max_bytes <= 0:
-        return []
+    if (
+        getattr(state, "material_scope", {}).get("skip_history")
+        or not max_turns
+        or not max_tokens
+        or max_bytes <= 0
+    ):
+        return ([], []) if with_sources else []
     owner, session_id = state.owner_user_id, state.session_id
-    from .engine import SkillContext
+    from .skill_contract import SkillContext
 
     settings = service.skills.settings(SkillContext(service.skills, state))
     session = service.live_session(owner, session_id)
@@ -173,9 +187,78 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
             selected.append(entries)
             used += cost
             used_bytes += size
-    history = []
+    history, dependencies = [], []
     for entries in reversed(selected):
         for message, refs, retained in entries:
-            service.track_sources(state, refs, retained)
+            if register:
+                service.track_sources(state, refs, retained)
             history.append(message)
-    return history
+            dependencies.append((refs, retained))
+    return (history, dependencies) if with_sources else history
+
+
+def planned_conversation_turns(service, state, *, max_turns, user_refs_only=False):
+    """Read live authorized pairs without registering trial/evicted sources.
+
+    Unlike legacy replay, a partially hidden or unfinished turn is omitted as a
+    unit. Only ContextPlan's final retained pairs become send dependencies.
+    """
+    if getattr(state, "material_scope", {}).get("skip_history") or not max_turns:
+        return ()
+    from types import SimpleNamespace
+
+    from ..local_files.retrieval import filter_refs
+    from .context_plan import HistoryTurn
+    from .context_work import check_cancelled
+    from .skill_contract import SkillContext
+
+    owner, session_id = state.owner_user_id, state.session_id
+    settings = service.skills.settings(SkillContext(service.skills, state))
+    if service.live_session(owner, session_id)["archived_at"] is not None:
+        raise fail("stream_resume_unavailable")
+    selected = []
+    with service.kb_store.connection(owner) as db:
+        try:
+            service.kb_store._session(db, session_id)
+        except ValueError:
+            raise fail("stream_resume_unavailable") from None
+        turns = db.execute(
+            "SELECT t.* FROM agent_turns t JOIN agent_turns current ON current.turn_id=? "
+            "AND current.session_id=t.session_id WHERE t.session_id=? "
+            "AND (t.created_at,t.rowid)<(current.created_at,current.rowid) "
+            "ORDER BY t.created_at DESC,t.rowid DESC LIMIT ?",
+            (state.turn_id, session_id, max_turns),
+        ).fetchall()
+        for turn in turns:
+            check_cancelled(state)
+            if turn["state"] != "completed":
+                continue
+            entries, sources, retained_sources = [], set(), set()
+            for message in db.execute(
+                "SELECT * FROM agent_messages WHERE session_id=? AND turn_id=? "
+                "AND role IN ('user','assistant') "
+                "ORDER BY CASE role WHEN 'user' THEN 0 ELSE 1 END,created_at,rowid",
+                (session_id, turn["turn_id"]),
+            ):
+                if not message["body"].strip():
+                    break
+                try:
+                    refs, retained = message_sources(service, owner, session_id, db, message)
+                    filter_refs(SimpleNamespace(state=state), db, refs)
+                except AgentRuntimeError:
+                    break
+                if not enabled_history_sources(db, refs, settings) or refs & getattr(
+                    state, "memory_replacements", set()
+                ):
+                    break
+                entries.append(dict(role=message["role"], content=message["body"]))
+                if user_refs_only and message["role"] != "user":
+                    continue
+                sources.update(refs | {service.journal.history_ref(db, message)})
+                retained_sources.update(retained)
+            else:
+                if tuple(message["role"] for message in entries) == ("user", "assistant"):
+                    selected.append(
+                        HistoryTurn(tuple(entries), frozenset(sources), frozenset(retained_sources))
+                    )
+    return tuple(reversed(selected))

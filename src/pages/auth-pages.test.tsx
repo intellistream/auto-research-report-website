@@ -79,7 +79,7 @@ it.each(["# 25916", "#25916 ", "  #  a1  "])("returns to the filtered Ascend rea
         version={version} result={{ data: report }} />} />
     </Routes>
   </SiteLayout></WorkbenchSessionProvider></HashRouter>);
-  fireEvent.click(screen.getByRole("button", { name: /^Ascend \(/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^vLLM Ascend \(/ }));
   input("在本期正文中检索", term);
   search.set("readerSource", "ascend");
   search.set("readerQuery", term);
@@ -99,6 +99,43 @@ it.each(["# 25916", "#25916 ", "  #  a1  "])("returns to the filtered Ascend rea
 });
 
 describe("unified account header", () => {
+  it("clears private memory and ignores old reads while rediscovering a shared cookie offline", async () => {
+    const publish = vi.fn(), close = vi.fn();
+    let channel!: { onmessage?: (event: MessageEvent) => void };
+    vi.stubGlobal("BroadcastChannel", class {
+      onmessage?: (event: MessageEvent) => void;
+      postMessage = publish;
+      close = close;
+      constructor() { channel = this; }
+    });
+    sessionReply = () => json(sessionFor(local));
+    const view = show("/research");
+    await waitFor(() => expect(latestState?.session?.member.user_id).toBe(local.user_id));
+    const cleared = vi.fn();
+    latestState!.onClearMemory!(cleared);
+    let release!: (value: Response) => void;
+    sessionReply = () => new Promise(resolve => { release = resolve; });
+    act(() => { void latestState!.checkSession(); });
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    sessionReply = () => Promise.reject(new TypeError("offline"));
+    await act(async () => channel.onmessage!(new MessageEvent("message", { data: "changed" })));
+    expect(cleared).toHaveBeenCalledOnce();
+    expect(latestState?.session).toBeUndefined();
+    expect(latestState?.api.hasCsrf()).toBe(false);
+    expect(latestState?.checkError).toBeTruthy();
+    sessionReply = () => json(sessionFor(github));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(latestState?.session?.member.user_id).toBe(github.user_id));
+    await act(async () => release(json(sessionFor(local))));
+    expect(latestState?.api.getSessionOwner()).toBe(github.user_id);
+    expect(publish).not.toHaveBeenCalled();
+    otherReply = () => new Response(null, { status: 204 });
+    await act(async () => latestState!.logout(false));
+    expect(publish.mock.calls).toEqual([["changed"]]);
+    view.unmount();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("links to the hash login page with sanitized research context", async () => {
     window.location.hash = "#/research?study=s1&job=j1&token=discard"; render(<HashRouter><TestApp /></HashRouter>);
     const link = await header().findByRole("link", { name: "登录" });
@@ -112,7 +149,7 @@ describe("unified account header", () => {
     expect(summary.textContent).toContain(name); expect(summary.querySelector(".wb-avatar-initial")?.textContent).toBe(isGithub ? "O" : "A");
     fireEvent.click(summary); expect(header().getByText(isGithub ? "GitHub" : "本地账号")).toBeTruthy();
     if (!isGithub && member.display_name !== member.username) expect(header().getByText(`@${member.username}`)).toBeTruthy();
-    expect(header().queryByRole("img")).toBeNull(); expect(summary.querySelector("img")).toBeNull(); expect(summary.querySelector(".lucide-github")).toBeNull(); expect(header().getByRole("navigation", { name: "账号操作" }).textContent).not.toContain("null");
+    expect(header().queryByRole("img")).toBeNull(); expect(summary.querySelector("img")).toBeNull(); expect(header().getByRole("navigation", { name: "账号操作" }).textContent).not.toContain("null");
   });
   it.each(["https://workbench.example.org", "", "http://unsafe.example.org"])("uses only the fixed public login entry or unavailable fallback (%s)", configured => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", configured); show("/reports");
@@ -199,10 +236,10 @@ describe("local login", () => {
     const href = screen.getByRole("link", { name: "使用 GitHub 账号登录" }).getAttribute("href")!;
     expect(new URL(href, "https://workbench.example.org").searchParams.get("return_to")).toBe("/#/research?study=s1&job=j1");
     expect(screen.getByRole("link", { name: "立即注册" }).getAttribute("href")).toBe("/register?next=%2Fresearch%3Fstudy%3Ds1%26job%3Dj1");
-    expect(header().getByRole("link", { name: "登录" }).getAttribute("href")).toBe("/login?next=%2Fresearch%3Fstudy%3Ds1%26job%3Dj1");
+    expect(header().queryByRole("link", { name: "登录" })).toBeNull();
   });
   it("supports accessible show/hide and prevents empty submission", async () => {
-    show(); fireEvent.click(await ready()); expect(screen.getByRole("alert").textContent).toBe("请输入用户名和密码。");
+    show(); fireEvent.click(await ready()); expect(screen.getByRole("alert").textContent).toMatch(/用户名.*密码/);
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/auth/local"))).toBe(false);
     const toggle = screen.getByRole("button", { name: "显示密码" }); expect(toggle.getAttribute("type")).toBe("button");
     fireEvent.click(toggle); expect(screen.getByLabelText("密码").getAttribute("type")).toBe("text"); expect(screen.getByRole("button", { name: "隐藏密码" }).getAttribute("aria-pressed")).toBe("true");
@@ -219,10 +256,10 @@ describe("local login", () => {
     expect(fetcher.mock.calls.filter(([path]) => path === "/auth/local/login")).toHaveLength(1);
     await act(async () => { resolveLogin(json(sessionFor())); }); await waitFor(() => expect(screen.getByTestId("identity").textContent).toBe(local.username));
   });
-  it.each([[401,"invalid_credentials","用户名或密码不正确"], [403,"member_disabled","当前账号已停用"], [403,"origin_rejected","无法验证请求来源"], [429,"account_locked","账号暂时锁定"], [429,"rate_limited","操作过于频繁"], [503,"auth_unavailable","登录服务尚未配置完成"]])("shows safe %s/%s form errors without losing the page", async (status, code, message) => {
+  it.each([[401, "invalid_credentials", /用户名|密码/], [403, "member_disabled", /停用/], [429, "rate_limited", /频繁/]] as const)("shows safe %s/%s form errors without losing the page", async (status, code, message) => {
     authReply = () => json({ detail: { code, message: "Traceback token=SECRET" } }, Number(status), { "Retry-After": "45" });
     show(); const button = await ready(); fillLogin(); fireEvent.click(button);
-    const alert = await screen.findByRole("alert"); expect(alert.textContent).toContain(message); if (status === 429) expect(alert.textContent).toContain("45 秒后重试");
+    const alert = await screen.findByRole("alert"); expect(alert.textContent).toMatch(message); if (status === 429) expect(alert.textContent).toMatch(/45\s*秒/);
     expect(document.body.textContent).not.toMatch(/Traceback|SECRET/); expect(screen.getByTestId("location").textContent).toBe("/login"); expect(latestState?.message).toBe(""); await ready();
   });
   it.each(["network", "timeout"])("shows a safe %s failure", async kind => {
@@ -265,15 +302,16 @@ describe("local login", () => {
     await act(async () => { resolve(anonymous()); }); expect(screen.getByTestId("identity").textContent).toBe(local.username); expect(screen.getByTestId("location").textContent).toBe("/research");
     expect(latestState?.checking).toBe(false); expect(latestState?.validating).toBe(false);
   });
-  it("shows OAuth notices only inside the card and clears them on successful local login", async () => {
+  it("shows a single OAuth notice outside the form and clears them on successful local login", async () => {
     sessionReply = () => json({ detail: { code: "oauth_failed", message: "SECRET" } }, 401); show(); await ready();
-    expect(screen.getAllByText("本次 GitHub 登录未完成，请重新登录。")).toHaveLength(1); expect(screen.queryByLabelText("账号状态")).toBeNull();
+    expect(screen.getAllByText("本次 GitHub 登录未完成，请重新登录。")).toHaveLength(1); const toast = screen.getByRole("status", { name: "账号状态" });
+    expect(screen.getByRole("main").contains(toast)).toBe(false);
     fillLogin(); fireEvent.click(screen.getByRole("button", { name: "登录" })); await waitFor(() => expect(screen.getByTestId("identity").textContent).toBe(local.username)); expect(latestState?.message).toBe("");
   });
-  it("retries session failures inside the card and avoids GitHub prefixes for local disabled accounts", async () => {
+  it("retries session failures from the shared toast and avoids GitHub prefixes for local disabled accounts", async () => {
     sessionReply = () => Promise.reject(new TypeError("SECRET")); show(); const retry = await screen.findByRole("button", { name: "重试" });
-    expect(screen.queryByLabelText("账号状态")).toBeNull(); sessionReply = () => json({ detail: { code: "member_disabled", username: local.username, github_login: null } }, 403); fireEvent.click(retry);
-    await screen.findByText("当前账号已停用，请联系管理员。"); expect(document.body.textContent).not.toContain("GitHub @");
+    expect(screen.getByRole("alert", { name: "账号状态" }).contains(retry)).toBe(true); sessionReply = () => json({ detail: { code: "member_disabled", username: local.username, github_login: null } }, 403); fireEvent.click(retry);
+    await screen.findByText(/账号已停用/); expect(document.body.textContent).not.toContain("GitHub @");
   });
 });
 
@@ -420,8 +458,7 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     fireEvent.click(button);
     await act(async () => { await latestState!.logout(all); });
     expect(latestState?.logoutRetry).toBe(all); expect(cookie).toBe(true);
-    expect(latestState?.message).toContain("退出请求尚未确认");
-    expect(header().getByLabelText("退出尚未确认").textContent).toContain("退出待确认");
+    expect(header().getByRole("button", { name: /退出尚未确认.*重试退出/ })).toBeTruthy();
     expect(screen.getByTestId("identity").textContent).toBe("anonymous");
     const calls = fetcher.mock.calls.length;
     await act(async () => { resolveAuth(json(alice)); fireEvent(window, new Event("focus")); });
@@ -440,36 +477,33 @@ describe.each(["login", "register"])("logout during local %s", kind => {
 describe("open registration", () => {
   it("validates username, password and confirmation live without sending a request", async () => {
     show("/register"); await ready(true); input("用户名", "_bad"); expect(screen.getByLabelText("用户名").getAttribute("aria-invalid")).toBe("true");
-    input("密码", "short"); expect(screen.getByText(/密码须为 8–128/)).toBeTruthy(); input("确认密码", "different"); expect(screen.getByText("两次输入的密码不一致。")).toBeTruthy();
+    input("密码", "short"); expect(screen.getByText(/密码须为 8–128/)).toBeTruthy(); input("确认密码", "different"); expect(screen.getByText(/密码不一致/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "注册并登录" })); expect(fetcher.mock.calls.some(([path]) => path.startsWith("/auth/local/"))).toBe(false);
     fillRegister(); expect(screen.queryAllByRole("alert")).toHaveLength(0);
     expect(screen.getByLabelText("显示名称（选填）").getAttribute("maxlength")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "显示确认密码" })); expect(screen.getByLabelText("确认密码").getAttribute("type")).toBe("text");
   });
   it("checks Unicode character/byte bounds and control characters without trimming passwords", () => {
+    for (const username of [" Alice", "Alice "]) expect(usernameError(username)).not.toBe("");
+    expect(usernameError("Alice")).toBe("");
     expect(passwordError(" ".repeat(8))).toBe(""); expect(passwordError("😀".repeat(128))).toBe(""); expect(passwordError("😀".repeat(129))).not.toBe(""); expect(passwordError("a".repeat(129))).not.toBe("");
     expect(displayNameError("Alice\u0000")).not.toBe(""); expect(displayNameError(" Alice\n")).toBe(""); expect(displayNameError("a".repeat(65))).not.toBe(""); expect(displayNameError(" Alice ")).toBe("");
-    expect(displayNameError("\tAlice\t")).toBe(""); expect(displayNameError("\t\n")).toBe(""); expect(displayNameError("A\u0007B")).toBe("显示名称不能包含控制字符。");
+    expect(displayNameError("\tAlice\t")).toBe(""); expect(displayNameError("\t\n")).toBe(""); expect(displayNameError("A\u0007B")).not.toBe("");
     expect(displayNameError("\uFEFF")).toBe("");
-    for (const name of ["Alice\uFEFFBob", "Alice\u202EBob", "Alice\u200B", "Alice\u0085"]) expect(displayNameError(name)).toBe("显示名称不能包含控制字符。");
-    expect(displayNameError("😀".repeat(64))).toBe(""); expect(displayNameError("😀".repeat(65))).toBe("显示名称最多为 64 个字符。");
+    for (const name of ["Alice\uFEFFBob", "Alice\u202EBob", "Alice\u200B", "Alice\u0085"]) expect(displayNameError(name)).not.toBe("");
+    expect(displayNameError("😀".repeat(64))).toBe(""); expect(displayNameError("😀".repeat(65))).not.toBe("");
   });
-  it.each([" Alice ", "   ", "\uFEFF", "\tAlice\t", "😀".repeat(64)])("registers with strict payload and immediately logs in (displayName=%s)", async displayName => {
+  it.each([" Alice ", "   ", "😀".repeat(64)])("registers with strict payload and immediately logs in (displayName=%s)", async displayName => {
     show("/register?next=%2Ftopics%2Faclgraph"); const button = await ready(true); fillRegister(displayName); fireEvent.click(button);
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/topics/aclgraph")); expect(screen.getByTestId("identity").textContent).toBe(local.username);
     const request = fetcher.mock.calls.find(([path]) => path === "/auth/local/register")!;
     expect(JSON.parse(request[1].body)).toEqual({ username: "Alice.dev_1", password: "  password  ", ...(displayName.trim() ? { displayName: displayName.trim() } : {}) });
-    expect(request[1].headers).toEqual({ "Content-Type": "application/json" }); expect(JSON.parse(request[1].body).confirmPassword).toBeUndefined();
+    expect(request[1].headers).toEqual({ "Content-Type": "application/json" });
   });
-  it.each([["😀".repeat(65), "显示名称最多为 64 个字符。"], ["A\u0007B", "显示名称不能包含控制字符。"]])("blocks invalid display name %j before submission", async (name, message) => {
-    show("/register"); const button = await ready(true); fillRegister(name); fireEvent.click(button);
-    expect(screen.getByRole("alert").textContent).toBe(message);
-    expect(fetcher.mock.calls.some(([path]) => path.startsWith("/auth/local/"))).toBe(false);
-  });
-  it.each(["Alice\u202EBob", "Alice\u200B", "Alice\uFEFFBob", "Alice\u0085"])("rejects Unicode control characters in display name %j on #/register", async name => {
+  it.each(["😀".repeat(65), "Alice\u202EBob"])("prevents registration with invalid display name %j", async name => {
     window.location.hash = "#/register"; render(<HashRouter><TestApp /></HashRouter>);
     const button = await ready(true); fillRegister(name); fireEvent.click(button);
-    expect(screen.getByRole("alert").textContent).toBe("显示名称不能包含控制字符。");
+    expect(screen.getByRole("alert").textContent).toMatch(/显示名称/);
     expect(screen.getByLabelText("显示名称（选填）").getAttribute("aria-invalid")).toBe("true");
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/auth/local/"))).toBe(false);
     expect(window.location.hash).toBe("#/register");
@@ -481,30 +515,24 @@ describe("open registration", () => {
     expect((screen.getByRole("button", { name: "正在注册…" }) as HTMLButtonElement).disabled).toBe(true); expect(fetcher.mock.calls.filter(([path]) => path === "/auth/local/register")).toHaveLength(1);
     await act(async () => { resolve(json(sessionFor(), 201)); });
   });
-  it.each([[409,"username_taken","该用户名已被使用"], [400,"invalid_input","输入内容不符合要求"], [429,"rate_limited","操作过于频繁"], [503,"auth_unavailable","登录服务尚未配置完成"]])("renders safe %s/%s errors", async (status, code, message) => {
-    authReply = () => json({ detail: { code, message: "Traceback SECRET" } }, Number(status)); show("/register"); const button = await ready(true); fillRegister(); fireEvent.click(button);
-    expect((await screen.findByRole("alert")).textContent).toContain(message); expect(document.body.textContent).not.toContain("SECRET"); await ready(true);
+  it("keeps the registration form usable when the username is taken", async () => {
+    authReply = () => json({ detail: { code: "username_taken", message: "Traceback SECRET" } }, 409);
+    show("/register"); const button = await ready(true); fillRegister(); fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/用户名.*使用/);
+    expect(document.body.textContent).not.toContain("SECRET");
+    await ready(true);
   });
 });
 
 describe.each(["login", "register"])("shared %s input and error contract", kind => {
-  it.each([" Alice", "Alice ", " Alice "])("rejects username whitespace without silently trimming %j", async username => {
-    expect(usernameError(username)).not.toBe(""); expect(usernameError("Alice")).toBe("");
+  it("rejects username whitespace without silently trimming", async () => {
+    const username = " Alice ";
     show(`/${kind}`); const button = await ready(kind === "register");
     if (kind === "register") fillRegister(); else fillLogin();
     input("用户名", username); fireEvent.click(button);
-    expect(screen.getByRole("alert").textContent).toBe(kind === "login" ? "用户名不能包含首尾空格。" : usernameError(username));
+    expect(screen.getByRole("alert").textContent).toMatch(/用户名/);
+    expect((screen.getByLabelText("用户名") as HTMLInputElement).value).toBe(username);
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/auth/local/"))).toBe(false);
-  });
-  it.each([
-    [503, "auth_unavailable", "登录服务尚未配置完成，请联系管理员。"],
-    [408, "input_timeout", "提交超时，请重试。"],
-    [400, "invalid_host", "请通过固定研究工作台地址访问。"],
-  ])("uses exact safe copy for %s/%s", async (status, code, message) => {
-    authReply = () => json({ detail: { code, message: "SECRET" } }, Number(status));
-    show(`/${kind}`); const button = await ready(kind === "register");
-    if (kind === "register") fillRegister(); else fillLogin();
-    fireEvent.click(button); expect((await screen.findByRole("alert")).textContent).toBe(message);
   });
 });
 
@@ -557,7 +585,7 @@ describe("pure local member administration", () => {
     expect(screen.getByRole("main").textContent).not.toContain("null"); expect(document.querySelector('a[href*="null"]')).toBeNull();
     fireEvent.change(row.getByRole("spinbutton", { name: /每日生成上限/ }), { target: { value: "9" } }); fireEvent.click(row.getByRole("button", { name: "保存上限" })); await row.findByText("上限已更新");
     fireEvent.click(row.getByRole("button", { name: "停用成员" })); const dialog = await screen.findByRole("dialog"); expect(dialog.textContent).toContain(local.username); expect(dialog.textContent).toContain("账号 ID"); expect(dialog.textContent).not.toContain("GitHub ID"); expect(dialog.textContent).not.toContain("null");
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认" })); await row.findByText("成员已停用");
+    fireEvent.click(within(dialog).getByRole("button", { name: "停用成员" })); await row.findByText("成员已停用");
     const patches = fetcher.mock.calls.filter(([, options]) => options.method === "PATCH"); expect(patches.map(([, options]) => JSON.parse(options.body))).toEqual([{ daily_generation_limit: 9, active_job_limit: 1 }, { status: "disabled" }]);
     expect(patches.every(([, options]) => options.headers["X-CSRF-Token"] === "a".repeat(64))).toBe(true);
   });

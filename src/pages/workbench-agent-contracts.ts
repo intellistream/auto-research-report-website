@@ -1,3 +1,5 @@
+import type { AgentSession } from "./workbench-workspace-client";
+export type { AgentSession, AgentSessionListPage, ProjectKnowledgeSettings } from "./workbench-workspace-client";
 import type { LocalFileAnchor, LocalFileNoteTarget } from "./workbench-local-files-types";
 import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
@@ -50,18 +52,24 @@ export class AgentApiError extends Error {
   }
 }
 export interface AgentClientAuthProvider {
+  requestVersion?: WorkbenchApi["requestVersion"];
+  pendingSessionCheck?: () => Promise<boolean> | undefined;
   getCsrfToken(): string;
+  getReadBinding?(): string;
   currentAuthEpoch?: () => number;
   onAuthLost?: (error: AgentApiError) => void;
 }
 export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: AgentApiError) => void): AgentClientAuthProvider {
   // WorkbenchApi.clear/adoptSession need not change its login-attempt epoch.
   // Include owner and credentials in our in-memory generation as well.
-  let epoch = 0, previous: [number, string, string] | undefined;
+  let epoch = 0, previous: [number, number, string, string] | undefined;
   return {
+    requestVersion: api.requestVersion,
+    pendingSessionCheck: api.pendingSessionCheck,
     getCsrfToken: () => api.getCsrfToken(),
+    getReadBinding: () => api.getReadBinding?.() ?? "",
     currentAuthEpoch: () => {
-      const current: [number, string, string] = [api.currentAuthEpoch(), api.getSessionOwner(), api.getCsrfToken()];
+      const current: [number, number, string, string] = [api.currentAuthEpoch(), api.sessionRevision?.() ?? 0, api.getSessionOwner(), api.getCsrfToken()];
       if (previous && current.some((value, index) => value !== previous![index])) epoch++;
       previous = current;
       return epoch;
@@ -73,18 +81,15 @@ export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: 
   };
 }
 
-export type MemoryMode = "confirm_first" | "auto_commit_with_undo";
-export interface AgentSession {
-  sessionId: string; title: string; studyId: string | null; memoryMode: MemoryMode;
-  consentVersion?: string | null; createdAt?: string; lastActiveAt?: string; archivedAt?: string | null; messageCount?: number;
-}
-export interface AgentSessionListPage { sessions: AgentSession[]; total?: number; limit?: number; offset?: number; hasMore?: boolean; }
+export type MemoryMode = AgentSession["memoryMode"];
 export type AnswerKind = "synthesized" | "retrieval_only";
 export function isAnswerKind(value: unknown): value is AnswerKind {
   return value === "synthesized" || value === "retrieval_only";
 }
 export interface AgentParagraph { text: string; citations: AgentCitation[]; }
+export type AnswerFormat = "markdown-citations-v1";
 export interface AgentMessage {
+  answerFormat?: AnswerFormat;
   answerKind?: AnswerKind;
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
@@ -93,7 +98,7 @@ export interface AgentMessage {
   requestedSkill?: AgentSkillName | null;
 }
 // Older injected clients may omit recovery fields; HTTP responses normalize them.
-export type AgentSessionDetail = AgentSession & { messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
+export type AgentSessionDetail = AgentSession & { composerFiles?: import("./workbench-local-files-types").ComposerFile[]; messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
 export type AgentTurnState = "prepared" | "running" | "completed" | "cancelled" | "failed";
 export type AgentSettlementState = "pending" | "settled";
 export interface AgentSourceNotice { fileId: string; sourceState: "deleted" | "scope_unavailable"; message?: string; }
@@ -124,16 +129,20 @@ export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
-export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
+// Execution tools may grow independently of the user-selectable skills.
+export type AgentToolName = AgentSkillName | (string & {});
+export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file" | "project";
 // Selection-time UI metadata. Symbol keys survive composer copies but never enter JSON requests.
 export const selectionPageCount = Symbol("selectionPageCount");
 export interface StructuredReferenceChip {
   [selectionPageCount]?: number;
+  evidenceId?: string; pinnedRevision?: string; noteVersion?: string; dailyVersion?: string; unavailable?: boolean;
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
   dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string; locationId?: string; page?: number;
 }
 export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
+  cited?: boolean;
   resourceId: string; text: string; sourceId: string; sourceArchived: boolean; score: number | null;
   scoreKind?: "retrieval_relevance"; modelId: string | null; sourcePath: string; title: string; level: number;
   reportId?: string; sectionId?: string; jsonPointer?: string;
@@ -141,9 +150,11 @@ export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
 }
 export interface TurnEvidence {
   turnId: string; sessionId: string; status: "ready" | "unavailable" | "not_recorded";
-  hits: RetrievalTraceHit[]; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
+  materialReadings?: string[];
+  hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
+  citationSourceId?: string;
   sourceDeleted?: boolean;
   publicTarget?: { dailyReportId: string; anchor: string };
   citationId?: string; messageId?: string; resourceId?: string; url?: string; title?: string;
@@ -157,10 +168,10 @@ export type AgentSSEEventType = typeof AGENT_SSE_EVENT_TYPES[number];
 export interface AgentSSEPayloads {
   "turn.started": { sessionId: string; messageId: string; reservationId: string; requestedSkill?: AgentSkillName | null };
   "thinking.delta": { phase: AgentThinkingPhase; status: AgentThinkingStatus };
-  "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
+  "tool.called": { callId: string; tool: AgentToolName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
-  "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived: boolean };
-  "message.delta": { answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
+  "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived?: boolean };
+  "message.delta": { answerFormat?: AnswerFormat; answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
   "citation.attached": AgentCitation & { paragraphIndex?: number };
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };
@@ -184,7 +195,6 @@ export interface Track2UsageSummary {
   limits: Track2QuotaCounters; used: Track2QuotaCounters; remaining: Track2QuotaCounters;
 }
 export interface AgentUsageSummary { track1: Track1UsageSummary; track2: Track2UsageSummary; }
-export interface ProjectKnowledgeSettings { use_reports: boolean; use_notes: boolean; use_global_memory: boolean; use_public_daily: boolean; }
 
 export type ResearchDays = 7 | 30 | 90 | 180 | 365;
 export interface ResearchDraftQuota {
@@ -202,6 +212,9 @@ export interface ResearchDraft {
   estimatedDurationBasis?: string | null;
 }
 export interface ResearchCard extends ResearchDraft, Partial<ResearchQuality> {
+  // research.quality.result_disclosure; absent on older servers.
+  resultState?: "archived" | "evidence_only" | "needs_revision" | "ready" | "quality_unverified" | null;
+  resultNotice?: string | null;
   title?: string;
   jobId?: string; studyId?: string; reportId?: string | null; reused?: boolean;
   job?: Record<string, unknown>; jobStatus?: string; stage?: string | null; stageHistory?: string[];
@@ -266,7 +279,7 @@ export interface AgentMemoryItem {
 export interface AgentMemoryListPage { items: AgentMemoryItem[]; limit: number; offset: number; hasMore: boolean; }
 export interface AgentMemoryPatchInput { body: string; version: number; confirm?: boolean; memoryType?: AgentMemoryType; }
 export interface SessionMemoryModeResult { sessionId: string; memoryMode: MemoryMode; consentVersion: string | null; }
-export interface NotesListParams { sourceApp?: string; projectId?: string; reportId?: string; fileId?: string; sessionId?: string; includeTombstones?: boolean; limit?: number; cursor?: string; }
+export interface NotesListParams { sourceApp?: string; projectId?: string; reportId?: string; fileId?: string; dailyReportId?: string; includeOtherVersions?: boolean; sessionId?: string; includeTombstones?: boolean; limit?: number; cursor?: string; }
 export interface MemoryListParams { status?: "proposed" | "committed" | "confirmed" | "retracted"; studyId?: string; projectId?: string; limit?: number; offset?: number; q?: string; kind?: "preference" | "research_finding"; }
 export interface AgentWriteOptions { idempotencyKey: string; signal?: AbortSignal; }
 export interface NotesClientLike {
@@ -292,7 +305,7 @@ export interface DeriveSubResearchPayload { projectId?: string; queryDraft: stri
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
   enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
-  defaultStructured?: boolean;
+  defaultStructured?: boolean; askDisabled?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
   onAskAgentAboutSection?: (payload: AskAgentSectionPayload) => void;

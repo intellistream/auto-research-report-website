@@ -18,6 +18,7 @@ import os
 import queue
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import stat
@@ -40,6 +41,7 @@ from research_workbench.report_release import (
     REPORTS_MANIFEST,
     REPORTS_V1,
     REPORTS_V2,
+    TOPICS_SCHEMA,
     ReleaseValidationError,
     SafeDirectory,
     is_immutable_report_path,
@@ -47,6 +49,7 @@ from research_workbench.report_release import (
     read_active,
     safe_relative_path,
     strict_json_loads,
+    validate_schema,
     validate_snapshot,
     validate_snapshot_retention,
 )
@@ -76,12 +79,196 @@ STAGES = {
     "confirm_app_baseline",
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
+# These paths are never extracted into a report snapshot. Unknown paths still
+# require an application release, including files elsewhere under public/.
+NON_RUNTIME_DIRS = (
+    b".github/",
+    b"benchmarks/",
+    b"docs/",
+    b"tests/",
+    b"server/tests/",
+    b"engine/tests/",
+    b"scripts/tests/",
+)
+NON_RUNTIME_FILES = {
+    b".gitignore",
+    b"data/group-research/qualification-fixture.json",
+    b"server/scripts/ci_backend_shard.py",
+    b"server/scripts/local-files-dev.py",
+    b"server/scripts/local-files-samples.py",
+    b"server/scripts/verify-local-files-http.py",
+    b"scripts/pr_search_fixture.py",
+    b"scripts/verify-distributed-parallel-browser.mjs",
+    b"scripts/verify-memory-backdrop-browser.mjs",
+    b"src/pages/phase2c-live-server.mjs",
+    b"src/pages/phase2c-test-support.tsx",
+}
+PUBLISHER_PATH = "scripts/sync_live_reports.py"
+# Pin the installed source on startup. Replacing the file on disk must not
+# allow a still-running older worker to accept a new publisher from Git.
+PUBLISHER_SOURCE = Path(__file__).read_bytes()
+TOPIC_SHARDS = "word-reports/topic-index/"
 ACTIVATION_RETRY_SECONDS = 30.0
 HEALTHZ_MAX_BYTES = 65536
+GIT_STDERR_BYTES = 16 * 1024
+GIT_OPERATIONS = {
+    "fetch",
+    "rev-parse",
+    "init",
+    "diff-tree",
+    "ls-tree",
+    "cat-file",
+    "update-ref",
+    "merge-base",
+}
+
+
+def non_runtime_path(path):
+    if path.startswith(NON_RUNTIME_DIRS) or path in NON_RUNTIME_FILES:
+        return True
+    if path.endswith(b".md"):
+        return (
+            b"/" not in path
+            or path.startswith((b"topics/", b"deploy/"))
+            or re.fullmatch(rb"(?:server|engine|workloads)/[^/]+\.md", path) is not None
+            or (
+                path.startswith((b"src/", b"server/src/"))
+                and path.endswith(b"/README.md")
+            )
+        )
+    if re.fullmatch(rb"topics/[^/]+/verification/[^/]+\.(?:png|jpe?g|webp)", path):
+        return True
+    if re.fullmatch(
+        rb"(?:scripts|server/scripts|engine/scripts|deploy/[^/]+)/test_[^/]+\.py", path
+    ):
+        return True
+    if path.startswith((b"src/", b"workloads/", b"scripts/")):
+        return (
+            b"/__tests__/" in path
+            or b"/__fixtures__/" in path
+            or re.search(rb"[.](?:test|spec|fixtures)[.][cm]?[jt]sx?\Z", path)
+            is not None
+            or re.fullmatch(rb"src/pages/workbench-[^/]+-fixtures\.ts", path)
+            is not None
+        )
+    return False
 
 
 class SyncError(ValueError):
     """Fixed, non-sensitive diagnostic code; never include raw subprocess errors."""
+
+
+def git_error_class(stderr, *, proxy=""):
+    """Classify bounded, private bytes into fixed labels; never return input."""
+    text = bytes(stderr).lower()
+    proxy_status = re.search(
+        rb"(?:\bhttp(?:/1\.[01]|/2|/3)?(?: code)?\s+|\breturned error:\s*)407\b|\b407 proxy\b",
+        text,
+    )
+    proxy_target_failed = False
+    if proxy:
+        try:
+            parsed = urllib.parse.urlsplit(proxy)
+            host = (parsed.hostname or "").lower().encode("utf-8")
+            port = str(
+                parsed.port or (443 if parsed.scheme == "https" else 80)
+            ).encode()
+            # Match the configured endpoint, including the port boundary. A
+            # remote's refusal must not become a proxy failure merely because
+            # a proxy was configured. Neither endpoint nor stderr is returned.
+            targets = (host, b"[" + host + b"]") if b":" in host else (host,)
+            proxy_target_failed = bool(host) and any(
+                re.search(
+                    rb"failed to connect to "
+                    + re.escape(target)
+                    + rb" port "
+                    + port
+                    + rb"\b",
+                    text,
+                )
+                for target in targets
+            )
+        except ValueError:
+            pass  # Invalid URL ports must not replace the original Git error.
+    for category, markers in (
+        (
+            "tls_certificate",
+            (b"certificate", b"unable to get local issuer", b"self-signed"),
+        ),
+        (
+            "proxy_connect",
+            (
+                b"could not resolve proxy",
+                b"cannot connect proxy",
+                b"could not connect to proxy",
+                b"couldn't connect to proxy",
+                b"failed to connect to proxy",
+                b"connection refused by proxy",
+                b"proxy connection refused",
+                b"proxy connect",
+                b"proxy authentication",
+                b"connect tunnel failed",
+                b"from proxy after connect",
+            ),
+        ),
+        (
+            "tls_protocol",
+            (
+                b"wrong version number",
+                b"ssl routines",
+                b"ssl_error_syscall",
+                b"gnutls_handshake",
+            ),
+        ),
+        ("network_timeout", (b"timed out", b"timeout")),
+        ("dns_error", (b"could not resolve host", b"name or service not known")),
+        ("connection_reset", (b"connection reset", b"connection was reset")),
+        ("http_error", (b"requested url returned error", b"http error", b"http code")),
+        (
+            "permission",
+            (
+                b"permission denied",
+                b"access denied",
+                b"authentication failed",
+                b"could not read username",
+            ),
+        ),
+        (
+            "repository_error",
+            (
+                b"not a git repository",
+                b"not a valid object",
+                b"bad object",
+                b"does not appear to be a git repository",
+                b"couldn't find remote ref",
+                b"repository not found",
+            ),
+        ),
+    ):
+        if any(marker in text for marker in markers) or (
+            category == "proxy_connect" and (proxy_status or proxy_target_failed)
+        ):
+            return category
+    return "unclassified"
+
+
+class GitError(SyncError):
+    def __init__(
+        self, arguments, code, stderr, *, timed_out, proxy_enabled, duration, proxy=""
+    ):
+        super().__init__("git_timeout" if timed_out else "git_failed")
+        operation = arguments[2:3] if arguments[:1] == ["--git-dir"] else arguments[:1]
+        operation = operation[0] if operation else "unknown"
+        self.diagnostics = {
+            "git_op": operation if operation in GIT_OPERATIONS else "unknown",
+            "git_exit_code": code,
+            "git_error_class": "network_timeout"
+            if timed_out
+            else git_error_class(stderr, proxy=proxy if proxy_enabled else ""),
+            "git_timed_out": timed_out,
+            "git_proxy_enabled": proxy_enabled,
+            "git_duration_seconds": round(max(0.0, duration), 3),
+        }
 
 
 def require(condition, code):
@@ -600,43 +787,155 @@ class Git:
         return prefix + [self.binary, *self.security, *arguments]
 
     @contextmanager
-    def process(self, arguments, *, batch=False):
+    def process(self, arguments, *, batch=False, timeout_seconds=120):
         require(not self.stop.is_set(), "interrupted")
-        process = subprocess.Popen(
+        started = time.monotonic()
+        deadline = started + timeout_seconds
+        with subprocess.Popen(
             self.command(arguments),
             cwd=self.home,
             env=self.env,
             stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        expired = threading.Event()
+            stderr=subprocess.PIPE,
+            start_new_session=os.name == "posix",
+        ) as process:
+            expired = threading.Event()
+            stderr = bytearray()
 
-        def timeout():
-            expired.set()
+            def kill():
+                try:
+                    if os.name == "posix":
+                        # Include Git's HTTPS helper, which can otherwise keep
+                        # stdout/stderr open after the parent is killed.
+                        os.killpg(process.pid, signal.SIGKILL)
+                    elif process.poll() is None:
+                        process.kill()
+                except OSError:
+                    # Some platforms reject killpg once the group leader has
+                    # exited. Still reap it and try the direct child if alive.
+                    if process.poll() is None:
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+
+            def drain_stderr():
+                try:
+                    with ExitStack() as stack:
+                        fd = process.stderr.fileno()
+                        if os.name == "posix":
+                            selector = stack.enter_context(selectors.DefaultSelector())
+                            selector.register(fd, selectors.EVENT_READ)
+                        else:
+                            # select() cannot poll Windows pipe handles. Peek
+                            # before reading, including on Python 3.11 where
+                            # os.set_blocking() does not support those pipes.
+                            import _winapi
+                            import msvcrt
+
+                            handle = msvcrt.get_osfhandle(fd)
+                        finish_deadline = deadline
+                        while True:
+                            now = time.monotonic()
+                            if process.poll() is not None:
+                                finish_deadline = min(finish_deadline, now + 0.1)
+                            remaining = finish_deadline - now
+                            if remaining <= 0:
+                                break
+                            if os.name == "posix":
+                                if not selector.select(min(0.01, remaining)):
+                                    continue
+                                size = CHUNK
+                            else:
+                                try:
+                                    size = min(CHUNK, _winapi.PeekNamedPipe(handle)[0])
+                                except OSError as error:
+                                    if error.winerror in (
+                                        109,
+                                        232,
+                                    ):  # Broken/closed pipe.
+                                        break
+                                    raise
+                                if not size:
+                                    time.sleep(min(0.01, remaining))
+                                    continue
+                            # Only this thread reads the fd. Read available
+                            # bytes directly, never hold a BufferedReader lock
+                            # while waiting for an escaped descendant's EOF.
+                            chunk = os.read(fd, size)
+                            if not chunk:
+                                break
+                            # Retain only the prefix; drain excess until EOF
+                            # or the shared/short post-exit deadline is reached.
+                            stderr.extend(
+                                chunk[: max(0, GIT_STDERR_BYTES - len(stderr))]
+                            )
+                except OSError:
+                    kill()
+
+            def timeout():
+                expired.set()
+                kill()
+
+            reader = threading.Thread(
+                target=drain_stderr, name="report-sync-git-stderr"
+            )
+            timer = threading.Timer(timeout_seconds, timeout)
+            timer.daemon = True
+            failure = None
             try:
-                process.kill()
-            except OSError:
-                pass
+                reader.start()
+                timer.start()
+                try:
+                    yield process
+                except Exception as error:
+                    failure = error
+            finally:
+                kill()
+                process.wait()
+                timer.cancel()
+                if timer.ident is not None:
+                    timer.join()
+                if reader.ident is not None:
+                    reader.join()
+                if process.stdin is not None and not process.stdin.closed:
+                    try:
+                        try:
+                            process.stdin.close()
+                        finally:
+                            # BufferedWriter.close normally closes raw even
+                            # when flushing fails. Ensure no fd remains for a
+                            # second flush or a later ResourceWarning.
+                            if not process.stdin.closed:
+                                process.stdin.raw.close()
+                    except OSError:
+                        # close() flushes again after an EPIPE. Do not let
+                        # Popen.__exit__ replace the timeout/original failure.
+                        if not (
+                            expired.is_set()
+                            or failure is not None
+                            or process.returncode
+                        ):
+                            raise
+            # Check the timer AFTER cleanup and BEFORE any exit-code/pipe error.
+            if expired.is_set() or (
+                isinstance(failure, SyncError) and str(failure) == "git_failed"
+            ):
+                raise GitError(
+                    arguments,
+                    process.returncode,
+                    stderr,
+                    timed_out=expired.is_set(),
+                    proxy_enabled=bool(self.env.get("HTTPS_PROXY")),
+                    duration=time.monotonic() - started,
+                    proxy=self.env.get("HTTPS_PROXY", ""),
+                ) from None
+            if failure is not None:
+                raise failure
 
-        timer = threading.Timer(120, timeout)
-        timer.daemon = True
-        timer.start()
-        try:
-            yield process
-            require(not expired.is_set(), "git_timeout")
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            timer.cancel()
-            timer.join()
-            process.stdout.close()
-            if process.stdin is not None:
-                process.stdin.close()
-
-    def run(self, *arguments, accepted=(0,), limit=1024 * 1024):
-        with self.process(list(arguments)) as process:
+    def run(self, *arguments, accepted=(0,), limit=1024 * 1024, timeout_seconds=120):
+        with self.process(list(arguments), timeout_seconds=timeout_seconds) as process:
             raw = process.stdout.read(limit + 1)
             require(len(raw) <= limit, "git_output_limit")
             code = process.wait()
@@ -679,6 +978,26 @@ class Git:
                 os.fchmod(directory.fd, 0o700)
             else:
                 os.chmod(self.mirror, 0o700)
+
+    def publisher_installed(self, commit):
+        # Compare bytes only. Never import or execute the fetched script.
+        entry, _ = self.local("ls-tree", "-l", commit, "--", PUBLISHER_PATH, limit=512)
+        if not entry:
+            return False
+        mode, kind, _, size, _ = entry.split()
+        if (
+            mode not in (b"100644", b"100755")
+            or kind != b"blob"
+            or int(size) != len(PUBLISHER_SOURCE)
+        ):
+            return False
+        source, _ = self.local(
+            "cat-file",
+            "blob",
+            f"{commit}:{PUBLISHER_PATH}",
+            limit=len(PUBLISHER_SOURCE),
+        )
+        return source == PUBLISHER_SOURCE
 
     def extract(self, commit, destination):
         raw, _ = self.local(
@@ -763,6 +1082,32 @@ class Git:
             process.stdin.close()
             require(process.wait() == 0, "git_failed")
         return files
+
+
+def add_topic_shards(directory, files):
+    """Match Vite's topic batch without accepting derived files from the Git tree."""
+    key = "word-reports/topics.json"
+    require(key in files, "missing_index")
+    require(not any(name.startswith(TOPIC_SHARDS) for name in files), "topic_shard")
+    metadata = files[key]
+    with SafeDirectory(directory) as root:
+        raw = root.read(key, size=metadata["size"], limit=MAX_JSON_BYTES)
+    index = strict_json_loads(raw)
+    validate_schema(index, TOPICS_SCHEMA)
+    require(len(files) + len(index["topics"]) <= MAX_FILES, "snapshot_budget")
+    prefix = TOPIC_SHARDS + metadata["sha256"] + "/"
+    (directory / prefix).mkdir(mode=PRIVATE_DIR_MODE, parents=True)
+    for topic in index["topics"]:
+        name = safe_relative_path(prefix + topic["id"] + ".json")
+        require(name not in files, "topic_id")
+        shard = json.dumps(
+            {"schemaVersion": index["schemaVersion"], "topics": [topic]},
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        write_new(directory / name, shard)
+        files[name] = digest(shard)
 
 
 class Publisher:
@@ -1402,9 +1747,14 @@ class Publisher:
             "--",
             limit=MAX_FILES * 4300,
         )
-        return sum(
-            not path.startswith(HOT_PREFIXES) for path in changed.split(b"\0") if path
-        )
+        count = 0
+        for path in changed.split(b"\0"):
+            if not path or path.startswith(HOT_PREFIXES) or non_runtime_path(path):
+                continue
+            if path == PUBLISHER_PATH.encode() and git.publisher_installed(commit):
+                continue
+            count += 1
+        return count
 
     def confirm_app_baseline(self, commit):
         """Explicit operator action: verify sealed deployed web AND running API.
@@ -1514,6 +1864,12 @@ class Publisher:
                 self.note_poll()
                 self.save_state()
                 return {"status": "waiting_app_release", "pending_app_release": True}
+            # A revert or a publisher-only upgrade can resolve an earlier
+            # wait. A legacy accepted snapshot alone is not deployment proof.
+            if self.state["app_baseline_commit"]:
+                self.state.update(
+                    pending_app_release=False, pending_app_changed_files_count=0
+                )
             trees = []
             for folder in ("word-reports", "feedback-pages"):
                 tree = git.oid(commit + ":public/" + folder)
@@ -1527,6 +1883,7 @@ class Publisher:
                 and self.state["active_format"] == REPORTS_V2
                 and self.state["active_reports_tree_oid"] == tree
                 and self.state["active_feedback_tree_oid"] == feedback_tree
+                and any(name.startswith(TOPIC_SHARDS) for name in previous.files)
             ):
                 git.local("update-ref", "refs/workbench-sync/accepted", commit)
                 self.state.update(
@@ -1539,6 +1896,7 @@ class Publisher:
                 self.stage = "extract"
                 files = git.extract(commit, directory)
                 self.stage = "validation"
+                add_topic_shards(directory, files)
                 snapshot_id = self.build_manifest(directory, files, commit)
                 self.validate_candidate(directory, snapshot_id, previous)
                 self.publish(directory, snapshot_id, commit, tree, feedback_tree)
@@ -1692,7 +2050,10 @@ class Publisher:
                 reason = error.reason
             elif isinstance(error, SyncError):
                 reason = str(error)
-            return {"status": "error", "stage": self.stage, "reason": reason}
+            result = {"status": "error", "stage": self.stage, "reason": reason}
+            if isinstance(error, GitError):
+                result.update(error.diagnostics)
+            return result
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -1718,7 +2079,11 @@ def parse_args(argv=None):
     )
     parser.add_argument("--repo-url", default=REPO_URL)
     parser.add_argument("--branch", default="main")
-    parser.add_argument("--proxy", default="http://127.0.0.1:18080")
+    parser.add_argument(
+        "--proxy",
+        default="",
+        help="explicit Git HTTP(S) proxy; default: direct, ignoring inherited proxies",
+    )
     parser.add_argument("--git-user", default="workbenchsync")
     parser.add_argument("--api-group", default="workbenchapi")
     parser.add_argument(

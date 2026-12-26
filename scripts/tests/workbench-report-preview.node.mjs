@@ -6,7 +6,8 @@ import { chromium } from "playwright-core";
 import { build } from "vite";
 
 // Mount the real preview on an isolated origin. jsdom cannot verify sandbox navigation.
-test("original report TOC scrolls inside the same document for both report formats", { timeout: 20000 }, async t => {
+// Include Vite compilation and browser startup; per-action deadlines remain 5s.
+test("original report TOC scrolls inside the same document for both report formats", { timeout: 60000 }, async t => {
   const entry = resolve("report-preview-fixture.jsx");
   const bundle = await build({
     configFile: false, logLevel: "error", publicDir: false,
@@ -44,6 +45,20 @@ test("original report TOC scrolls inside the same document for both report forma
     }
   });
   await page.goto(origin);
+  async function loadedReport(link) {
+    const child = await (await link.elementHandle()).ownerFrame();
+    await child.waitForLoadState("load");
+    return child;
+  }
+  async function checkPosition(child, id, inset) {
+    // A same-document jump can finish before the click resolves. Observe its result
+    // in the frame that owns this edition, including keyboard and history navigation.
+    await child.waitForFunction(({ id, inset }) =>
+      location.href === "about:srcdoc#" + encodeURIComponent(id) &&
+      Math.abs(document.getElementById(id).getBoundingClientRect().top - inset) < 1,
+      { id, inset });
+    assert.equal(page.url(), origin);
+  }
   const legacy = ["pull-requests", "papers", "gaps"];
   const current = ["abstract", "research-questions", "section-1", "section-2", "taxonomy", ...legacy];
   for (const [version, ids] of Object.entries({ legacy, current })) {
@@ -52,16 +67,13 @@ test("original report TOC scrolls inside the same document for both report forma
     const html = `<style>nav, section { min-height: 500px }</style><nav>${nav}</nav>${sections}`;
     await page.evaluate(args => window.preview(...args), [version, html]);
     const frame = page.frameLocator("iframe");
+    const child = await loadedReport(frame.getByRole("link", { name: ids[0], exact: true }));
     // Revisit the paper list by keyboard after another fragment has been selected.
     for (const [index, id] of [...ids, "papers"].entries()) {
       const link = frame.getByRole("link", { name: id, exact: true });
       if (index === ids.length) await link.press("Enter");
       else await link.click();
-      const target = frame.locator("#" + id);
-      await page.mainFrame().childFrames()[0].waitForURL("about:srcdoc#" + id);
-      const top = await target.evaluate(el => el.getBoundingClientRect().top);
-      assert.ok(Math.abs(top) < 1, version + " did not scroll to " + id);
-      assert.equal(page.url(), origin);
+      await checkPosition(child, id, 0);
     }
   }
 
@@ -75,15 +87,9 @@ test("original report TOC scrolls inside the same document for both report forma
     <div style="height:500px"></div>${targets.map(id => `<section id="${id}">${id}</section>`).join("")}`;
   await page.evaluate(report => window.preview("narrow", report), html);
   const pane = page.frameLocator("iframe");
-  await pane.getByText("bad").waitFor();
+  const child = await loadedReport(pane.getByText("bad"));
   assert.equal(await pane.getByText("bad").getAttribute("href"), null);
-  const child = page.mainFrame().childFrames()[0];
-  async function check(index) {
-    const id = targets[index % targets.length];
-    await child.waitForURL(url => url.href === "about:srcdoc#" + encodeURIComponent(id));
-    await child.waitForFunction(id => Math.abs(document.getElementById(id).getBoundingClientRect().top - 40) < 1, id);
-    assert.equal(page.url(), origin);
-  }
+  const check = index => checkPosition(child, targets[index % targets.length], 40);
   for (const i of [0, 1, 2, 3, 4, 4]) {
     const link = pane.getByRole("link", { name: "go" + i });
     if (i === 3) await link.press("Enter");

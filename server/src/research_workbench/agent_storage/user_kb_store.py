@@ -20,24 +20,33 @@ from time import monotonic, sleep, time
 from typing import Any
 from uuid import UUID, uuid4
 
+from ..read_indexes import ReadIndexes
 from ..runtime import open_private_directory
-from .control_schema import _ControlPathGuard, _open_control, _proc_fd_available
-from .history_refs import history_message
+from .control_schema import (
+    ControlPathError,
+    _ControlPathGuard,
+    _open_control,
+    _proc_fd_available,
+    borrowed_path_guard,
+)
+from .history_refs import history_message, history_messages
 from .note_quota import QUOTA_KEY, active_note_count, install_note_quota
 from .note_sync import (
     EXPIRY_MIGRATION,
     EXPORT_READ_INDEXES,
     MAX_NOTE_VERSION,
+    RETIRED_EXPORT_INDEXES,
     install_expiry_tracking,
-    install_export_sequence,
     install_repair_tracking,
     item_key,
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .queries import bind_groups, registered_sources
+from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
-from .writer_metrics import writer_attempt
+from .writer_metrics import writer_attempt, writer_transaction
 
 Pathish = str | os.PathLike[str]
 
@@ -291,6 +300,37 @@ CREATE TABLE note_write_receipts (
 """
 
 
+# These indexes have no on-disk data contract. Install them on both new and
+# existing owner stores, in the same one-time transaction as other migrations.
+_LOOKUP_INDEXES = {
+    # Raw provenance references can be denied without a known source type.
+    "blocked_identity": "kb_tombstones(source_id,source_type) WHERE permanently_blocked=1",
+    "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
+    "session_memories": "agent_memories(session_id)",
+    "session_messages": "agent_messages(session_id,created_at,message_id)",
+    "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
+    "session_turns": "agent_turns(session_id,created_at,turn_id)",
+    "txt_end_offsets": "local_file_locations(file_id,parse_version,json_extract(location_json,'$.originalEnd')) WHERE page_number IS NULL",
+    "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
+}
+PRIVATE_INDEXES = ReadIndexes(EXPORT_READ_INDEXES | _LOOKUP_INDEXES, RETIRED_EXPORT_INDEXES)
+# Research tables are created independently of the v4 core. Keep these
+# secondary indexes out of the structural schema used to verify old backups.
+PROJECT_INDEXES = ReadIndexes(
+    {
+        "project_evidence_page": "agent_project_evidence(study_id,evidence_id)",
+        "project_judgments_page": "agent_research_judgments(study_id,judgment_id,revision)",
+    }
+)
+
+
+def install_session_materials(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_session_materials (
+          session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+          chip_id TEXT NOT NULL,file_id TEXT,chip_json TEXT NOT NULL,
+          PRIMARY KEY(session_id,chip_id))""")
+
+
 def _execute_schema(db):
     statement = ""
     for line in KB_DDL.splitlines(keepends=True):
@@ -351,68 +391,41 @@ def _database_identity(directory):
 
 
 _SQLITE_DESCRIPTOR_LOCK = threading.RLock()
-_REUSABLE_SQLITE_FDS = {}
 
 
-def _descriptor_identities(*, proc_fd=True):
-    if not proc_fd:
-        return {}
-    result = {}
-    for descriptor in os.listdir("/proc/self/fd"):
-        try:
-            info = os.fstat(int(descriptor))
-            result[int(descriptor)] = info.st_dev, info.st_ino
-        except OSError:
-            pass
-    return result
+def _check_kb_inode(directory, identity, *, connection, guard=None):
+    """The guarded open pins main. A checkout proves the name still designates it.
 
-
-def _check_kb_inode(directory, identity, previous_fds=None, *, connection=None, guard=None):
+    Do not infer SQLite ownership by observing other threads' fd numbers. They
+    can be closed, reused or retained by SQLite between fstat and readlink.
+    Never open auxiliary handles to a DB or sidecar with active POSIX locks.
+    """
+    name = "agent_kb.sqlite3"
     if guard is not None:
-        guard.check("agent_kb.sqlite3")
+        guard.check(name)
         guard.verify()
-        pinned, current = os.fstat(guard.directory), os.fstat(directory)
-        if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino):
-            raise OwnerMismatchError("private database directory replaced")
-        info = _stat_database_file(directory, "agent_kb.sqlite3")
-        if (info.st_dev, info.st_ino) != identity:
-            raise OwnerMismatchError("private database replaced during open")
-        canonical = str(guard.verified_dir / "agent_kb.sqlite3")
-        main = next(
-            (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
-        )
-        if not main or os.path.normpath(main) != canonical or os.path.realpath(main) != canonical:
-            raise OwnerMismatchError("SQLite opened a different private database path")
-        _sidecars(directory)
-        guard.verify()
-        guard.check("agent_kb.sqlite3")
-        return None
-    info = _stat_database_file(directory, "agent_kb.sqlite3")
+        _same_directory(guard.directory, directory)
+        canonical = str(guard.verified_dir / name)
+    else:
+        canonical = os.readlink(f"/proc/self/fd/{directory}") + "/" + name
+    info = _stat_database_file(directory, name)
     if (info.st_dev, info.st_ino) != identity:
         raise OwnerMismatchError("private database replaced during open")
-    canonical = os.readlink(f"/proc/self/fd/{directory}") + "/agent_kb.sqlite3"
-    found = None
-    for descriptor in os.listdir("/proc/self/fd"):
-        try:
-            info = os.fstat(int(descriptor))
-            target = os.readlink(f"/proc/self/fd/{descriptor}").removesuffix(" (deleted)")
-        except OSError:
-            continue
-        actual = info.st_dev, info.st_ino
-        if target == canonical and actual != identity:
-            raise OwnerMismatchError("SQLite opened a different private database inode")
-        fd = int(descriptor)
-        if actual == identity and (
-            previous_fds is None
-            or previous_fds.get(fd) != actual
-            or _REUSABLE_SQLITE_FDS.get(fd) == actual
-        ):
-            found = fd
-    if found is None:
-        raise OwnerMismatchError("SQLite private database descriptor did not match expected inode")
-    if previous_fds is not None:
-        _REUSABLE_SQLITE_FDS.pop(found, None)
-    return found
+    main = next(
+        (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
+    )
+    if not main or os.path.normpath(main) != canonical or os.path.realpath(main) != canonical:
+        raise OwnerMismatchError("SQLite opened a different private database path")
+    _sidecars(directory)
+    if guard is not None:
+        guard.verify()
+        guard.check(name)
+
+
+def _same_directory(pinned, current):
+    before, after = os.fstat(pinned), os.fstat(current)
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        raise OwnerMismatchError("private database directory replaced")
 
 
 def _sidecars(directory, *, newly_created=()):
@@ -494,23 +507,102 @@ def _source_key(db, identity):
     return rows[0][0]
 
 
+def _source_keys(db, identities):
+    """An exact key always wins. Resolve only actual aliases individually."""
+    identities = set(identities)
+    if len(identities) <= 1:
+        return {_source_key(db, key) for key in identities}
+    if any(not isinstance(key, str) or not key for key in identities):
+        raise ValueError("source key required")
+    known = registered_sources(db, identities)
+    return known | {_source_key(db, key) for key in identities - known}
+
+
+# Keep the frontier outermost so only (target_type, target_id) paths from
+# these roots are visited. UNION terminates cycles independently for each root.
+_ANCESTORS = """WITH RECURSIVE ancestors(root,source_key) AS (
+ SELECT source_key,source_key FROM kb_sources WHERE source_key IN ({slots})
+ UNION SELECT a.root,r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
+ ON r.target_type='source' AND r.target_id=a.source_key
+) """
+
+
 def _source_ancestors(db, source_keys):
-    result = set()
-    for key in source_keys:
-        # Keep the discovered frontier outermost: reordering this join can walk
-        # every source edge instead of seeking (target_type, target_id).
-        result.update(
-            r[0]
-            for r in db.execute(
-                """WITH RECURSIVE ancestors(source_key) AS (
-                 SELECT source_key FROM kb_sources WHERE source_key=?
-                 UNION SELECT r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
-                 ON r.target_type='source' AND r.target_id=a.source_key
-                ) SELECT source_key FROM ancestors""",
-                (key,),
-            )
+    return {
+        row[0]
+        for slots, keys in bind_groups(source_keys)
+        for row in db.execute(
+            _ANCESTORS.format(slots=slots) + "SELECT source_key FROM ancestors", keys
         )
-    return result
+    }
+
+
+_SOURCE_BLOCK = """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
+ AND (source_type='account' OR (source_type={kind}
+ AND source_id IN ({identity},{key},{kind}||':'||{identity})))"""
+
+
+def source_lineages(db, roots):
+    """Yield (root, ancestor, readable) from a single private read snapshot."""
+    blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="a.source_key")
+    for slots, keys in bind_groups(roots):
+        query = (
+            _ANCESTORS.format(slots=slots)
+            + f"""
+            SELECT a.root,a.source_key,s.source_type,s.source_id,s.state,s.readable_until,
+                   EXISTS({blocked}) AS denied
+            FROM ancestors a LEFT JOIN kb_sources s ON s.source_key=a.source_key"""
+        )
+        for row in db.execute(query, keys):
+            try:
+                if row["denied"] or row["source_type"] is None:
+                    raise SourceDeletedError("source lineage unavailable")
+                UserKBStore._check_live_source(
+                    db, row["source_key"], row, row["source_type"], row["source_id"]
+                )
+            except SourceDeletedError:
+                yield row["root"], row, False
+            else:
+                yield row["root"], row, True
+
+
+def _verified_ancestors(db, roots, now, *, excerpt):
+    """Verify once per distinct source in a private transaction, including cycles."""
+    roots = set(roots)
+    blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="a.source_key")
+    found = {}
+    history = []
+    for slots, group in bind_groups(roots):
+        rows = db.execute(
+            f"""WITH RECURSIVE ancestors(source_key) AS (
+                SELECT source_key FROM kb_sources WHERE source_key IN ({slots})
+                UNION SELECT r.source_id FROM ancestors p CROSS JOIN agent_source_refs r
+                ON r.target_type='source' AND r.target_id=p.source_key)
+                SELECT s.source_key,s.source_type,s.source_id,s.state,s.readable_until,s.study_id,
+                       EXISTS({blocked}) AS denied
+                FROM ancestors a LEFT JOIN kb_sources s ON s.source_key=a.source_key""",
+            group,
+        )
+        for row in rows:
+            key = row["source_key"]
+            if not key or row["denied"]:
+                raise SourceDeletedError("source lineage unavailable")
+            if key in found:
+                continue
+            UserKBStore._check_source_state(db, row, row["source_type"], row["source_id"])
+            if excerpt and _report_unreadable(row, now):
+                raise SourceArchivedError("report excerpt expired")
+            if key.startswith("history:") or row["source_type"] == "history":
+                history.append(key)
+            found[key] = row
+    if not roots <= found.keys():
+        raise ValueError("source not found")
+    try:
+        for _, group in bind_groups(history, size=64):
+            history_messages(db, group, session_check=UserKBStore._session)
+    except (ValueError, TypeError, KeyError):
+        raise SourceDeletedError("history identity unavailable") from None
+    return found
 
 
 def _derived_sources(db, source_key):
@@ -577,29 +669,61 @@ class _Entry:
     connection: sqlite3.Connection
     directory: int
     identity: tuple[int, int]
-    sqlite_fd: int | None
     in_use: int = 0
     thread_id: int | None = None
     path_guard: Any = None
+    canonical_path: str | None = None
 
     def close(self):
         try:
             with _SQLITE_DESCRIPTOR_LOCK:
                 self.connection.close()
-                if self.sqlite_fd is not None:
-                    try:
-                        info = os.fstat(self.sqlite_fd)
-                    except OSError:
-                        _REUSABLE_SQLITE_FDS.pop(self.sqlite_fd, None)
-                    else:
-                        if (info.st_dev, info.st_ino) == self.identity:
-                            _REUSABLE_SQLITE_FDS[self.sqlite_fd] = self.identity
         finally:
             try:
                 if self.path_guard is not None:
                     self.path_guard.close()
             finally:
                 os.close(self.directory)
+
+
+_checkout_state = threading.local()
+
+
+def private_db_path(data_dir, owner):
+    """Canonical private-file identity; compute outside writer-lock admission."""
+    return os.path.realpath(Path(data_dir) / "private-agents" / owner / "agent_kb.sqlite3")
+
+
+def private_checkout_conflict(pool, db_path):
+    """O(1), thread-local reads only: no pool lock, SQL, or filesystem access."""
+    return bool(
+        getattr(_checkout_state, "pools", {}).get(id(pool), 0)
+        or getattr(_checkout_state, "paths", {}).get(db_path, 0)
+    )
+
+
+@contextmanager
+def _track_checkout(pool, owner, canonical_path):
+    # Observe only the caller's active checkout. Do not change pool scheduling,
+    # connection guards, writer transactions, backup behavior, or read fences.
+    # Native pool entries already have an absolute, component-verified path.
+    # Alternate pool implementations may accept path aliases.
+    path = canonical_path or private_db_path(pool.data_dir, owner)
+    pool_id = id(pool)  # The active context retains pool, so its identity cannot be reused.
+    if not hasattr(_checkout_state, "pools"):
+        _checkout_state.pools, _checkout_state.paths = {}, {}
+    pools, paths = _checkout_state.pools, _checkout_state.paths
+    pools[pool_id] = pools.get(pool_id, 0) + 1
+    paths[path] = paths.get(path, 0) + 1
+    try:
+        yield
+    finally:
+        for counts, key in ((pools, pool_id), (paths, path)):
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+        if not pools and not paths:
+            del _checkout_state.pools, _checkout_state.paths
 
 
 class UserKBConnectionPool:
@@ -638,53 +762,51 @@ class UserKBConnectionPool:
         try:
             with private_user_directory(self.data_dir, owner, create=True) as directory:
                 # Only the directory is pinned. SQLite alone owns DB/SHM descriptors.
-                with _SQLITE_DESCRIPTOR_LOCK:
-                    # Close the first-create fd before any pool can open SQLite:
-                    # closing any fd for its inode drops this process's POSIX locks.
-                    if not proc_fd:
-                        guard = _ControlPathGuard(self.data_dir / "private-agents" / owner)
-                        pinned, current = os.fstat(guard.directory), os.fstat(directory)
-                        if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino):
-                            raise OwnerMismatchError("private database directory replaced")
-                    identity = _database_identity(directory)
-                    existing_sidecars = _sidecars(directory)
-                    if proc_fd:
-                        previous_fds = _descriptor_identities()
-                        for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
-                            if previous_fds.get(fd) != previous:
-                                _REUSABLE_SQLITE_FDS.pop(fd)
-                        db = sqlite3.connect(
-                            f"/proc/self/fd/{directory}/agent_kb.sqlite3",
-                            timeout=30,
-                            isolation_level=None,
-                            check_same_thread=False,
-                        )
-                    else:
-                        guard.enable_entries()
+                path = self.data_dir / "private-agents" / owner
+                # Chroots without proc keep an owned guard through checkout.
+                # On Linux with proc, the pinned directory provides the stable
+                # name and a borrowed inotify queue witnesses the entire open.
+                if not proc_fd:
+                    guard = _ControlPathGuard(path)
+                db = None
+                try:
+                    with (
+                        _SQLITE_DESCRIPTOR_LOCK,
+                        borrowed_path_guard(path) if proc_fd else nullcontext(guard) as opening,
+                    ):
+                        _same_directory(opening.directory, directory)
+                        identity = _database_identity(directory)
+                        existing_sidecars = _sidecars(directory)
+                        opening.enable_entries()
                         info = _stat_database_file(directory, "agent_kb.sqlite3")
                         if (info.st_dev, info.st_ino) != identity:
                             raise OwnerMismatchError("private database replaced during open")
-                        guard.verify()
-                        guard.check("agent_kb.sqlite3")
+                        opening.verify()
+                        opening.check("agent_kb.sqlite3")
+                        target = (
+                            f"/proc/self/fd/{directory}/agent_kb.sqlite3"
+                            if proc_fd
+                            else (opening.verified_dir / "agent_kb.sqlite3").as_uri() + "?mode=rw"
+                        )
                         db = sqlite3.connect(
-                            (guard.verified_dir / "agent_kb.sqlite3").as_uri() + "?mode=rw",
-                            uri=True,
+                            target,
+                            uri=not proc_fd,
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
+                            factory=_FencedConnection,
                         )
-                    try:
+                        db = guarded_connection(db)
                         db.execute("PRAGMA schema_version").fetchone()
-                        sqlite_fd = (
-                            _check_kb_inode(directory, identity, previous_fds)
-                            if proc_fd
-                            else _check_kb_inode(
-                                directory, identity, None, connection=db, guard=guard
-                            )
-                        )
-                    except BaseException:
+                        if proc_fd and os.readlink(f"/proc/self/fd/{directory}") != str(path):
+                            raise OwnerMismatchError("private database directory replaced")
+                        _check_kb_inode(directory, identity, connection=db, guard=opening)
+                except BaseException as exc:
+                    if db is not None:
                         db.close()
-                        raise
+                    if proc_fd and isinstance(exc, ControlPathError):
+                        raise OwnerMismatchError("private database path changed") from exc
+                    raise
                 try:
                     db.row_factory = sqlite3.Row
                     db.execute("PRAGMA busy_timeout=10000")
@@ -738,13 +860,7 @@ class UserKBConnectionPool:
                             migrations,
                         ).fetchone()[0]
                         == len(migrations)
-                        and db.execute(
-                            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ("
-                            + ",".join("?" for _ in EXPORT_READ_INDEXES)
-                            + ")",
-                            EXPORT_READ_INDEXES,
-                        ).fetchone()[0]
-                        == len(EXPORT_READ_INDEXES)
+                        and not PRIVATE_INDEXES.changes(db)
                     )
                     # Reopening an initialized owner is a read, including while
                     # another pool/process holds a reserved WAL writer lock.
@@ -777,7 +893,6 @@ class UserKBConnectionPool:
                                     )
                                 install_repair_tracking(db)
                                 install_expiry_tracking(db)
-                                install_export_sequence(db)
                                 from .memory_records import install_schema
 
                                 install_schema(db)
@@ -788,11 +903,20 @@ class UserKBConnectionPool:
                                 )
 
                                 install_local_files(db)
+                                PRIVATE_INDEXES.install(db)
                                 db.commit()
                             except BaseException:
                                 db.rollback()
                                 raise
                     ensure_research_schema(db)
+                    if PROJECT_INDEXES.changes(db):
+                        with writer_transaction(db):
+                            PROJECT_INDEXES.install(db)
+                    if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session_materials'"
+                    ).fetchone():
+                        with writer_transaction(db):
+                            install_session_materials(db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
                     _sidecars(
                         directory,
@@ -805,7 +929,13 @@ class UserKBConnectionPool:
                     )
                     self._replay(owner, db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
-                    return _Entry(db, os.dup(directory), identity, sqlite_fd, path_guard=guard)
+                    return _Entry(
+                        db,
+                        os.dup(directory),
+                        identity,
+                        path_guard=guard,
+                        canonical_path=str(path / "agent_kb.sqlite3"),
+                    )
                 except BaseException:
                     db.close()
                     raise
@@ -818,13 +948,14 @@ class UserKBConnectionPool:
     def _validate(self, owner, entry):
         self._check_pending()
         with private_user_directory(self.data_dir, owner) as directory:
+            _same_directory(entry.directory, directory)
             _check_kb_inode(
                 directory, entry.identity, connection=entry.connection, guard=entry.path_guard
             )
             _check_owner(entry.connection, owner)
-            _sidecars(directory)
         self._replay(owner, entry.connection)
         with private_user_directory(self.data_dir, owner) as directory:
+            _same_directory(entry.directory, directory)
             _check_kb_inode(
                 directory, entry.identity, connection=entry.connection, guard=entry.path_guard
             )
@@ -865,11 +996,14 @@ class UserKBConnectionPool:
                         self._opening.add(owner)
                         opening = outer = True
                         break
-                remaining = deadline - monotonic()
                 from .optional_work import deadline as optional_deadline
+                from .optional_work import handoff_seconds
 
-                if optional_deadline.get() is not None:
-                    remaining = 0
+                now = monotonic()
+                if (limit := optional_deadline.get()) is not None:
+                    # A wakeup for another owner must not restart the wait.
+                    deadline = min(deadline, now + handoff_seconds(limit, now))
+                remaining = deadline - now
                 if remaining <= 0:
                     raise ConnectionPoolExhaustedError("all private connections are busy")
                 self._condition.wait(remaining)
@@ -893,7 +1027,7 @@ class UserKBConnectionPool:
                     raise
             from .optional_work import bounded_sql
 
-            with bounded_sql(entry.connection):
+            with bounded_sql(entry.connection), _track_checkout(self, owner, entry.canonical_path):
                 yield entry.connection
         finally:
             with self._condition:
@@ -985,8 +1119,37 @@ class UserKBStore:
         if self.pool.data_dir != self.data_dir:
             raise ValueError("pool directory mismatch")
 
+    def validation_fence(self, owner_user_id):
+        from .read_fence import read_fence
+
+        return read_fence(self.data_dir, validate_strict_user_id(owner_user_id))
+
+    @contextmanager
     def connection(self, owner_user_id):
-        return self.pool.acquire(owner_user_id)
+        fence = self.validation_fence(owner_user_id)
+        with self.pool.acquire(owner_user_id) as db:
+            view = guarded_connection(db)
+            with view.observing(fence):
+                yield view
+
+    @contextmanager
+    def read_snapshot(self, owner_user_id):
+        """Pin related reads after replay, without taking a writer lock."""
+        with self.connection(owner_user_id) as db:
+            # The pool allows reentry. Never commit a caller's transaction or
+            # leave query_only enabled for the next borrower.
+            query_only = db.execute("PRAGMA query_only").fetchone()[0]
+            db.execute("PRAGMA query_only=ON")
+            try:
+                if db.in_transaction:
+                    yield db
+                else:
+                    with db:
+                        db.execute("BEGIN")
+                        yield db
+            finally:
+                if not query_only:
+                    db.execute("PRAGMA query_only=OFF")
 
     @contextmanager
     def existing_readonly_connection(self, owner_user_id):
@@ -1000,7 +1163,7 @@ class UserKBStore:
 
     @contextmanager
     def transaction(self, owner_user_id):
-        with self.connection(owner_user_id) as db:
+        with self.connection(owner_user_id) as db, self.validation_fence(owner_user_id).writing():
             nested = db.in_transaction
             savepoint = "kb_" + uuid4().hex
             with nullcontext() if nested else writer_attempt(db):
@@ -1064,19 +1227,26 @@ class UserKBStore:
             }:
                 source_type, source_id = kind, identity
         if db.execute(
-            """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
-            AND (source_type='account' OR (source_type=?
-              AND source_id IN (?,?,?||':'||?)))""",
-            (source_type, source_id, source_key, source_type, source_id),
+            _SOURCE_BLOCK.format(kind="?1", identity="?2", key="?3"),
+            (source_type, source_id, source_key),
         ).fetchone():
             raise SourceDeletedError("source permanently deleted")
-        if source is not None and source["state"] in {"deleted", "blocked"}:
-            raise SourceDeletedError("source unavailable")
+        return UserKBStore._check_live_source(db, source_key, source, source_type, source_id)
+
+    @staticmethod
+    def _check_live_source(db, source_key, source, source_type, source_id):
+        UserKBStore._check_source_state(db, source, source_type, source_id)
         if source_key.startswith("history:") or source_type == "history":
             try:
                 history_message(db, source_key, session_check=UserKBStore._session)
             except (ValueError, TypeError, KeyError):
                 raise SourceDeletedError("history identity unavailable") from None
+        return source
+
+    @staticmethod
+    def _check_source_state(db, source, source_type, source_id):
+        if source is not None and source["state"] in {"deleted", "blocked"}:
+            raise SourceDeletedError("source unavailable")
         memory_id = source_id if source_type == "memory" else None
         if (
             memory_id is not None
@@ -1086,7 +1256,6 @@ class UserKBStore:
             ).fetchone()
         ):
             raise SourceDeletedError("memory permanently retracted")
-        return source
 
     @staticmethod
     def _generation(db, expected):
@@ -1106,6 +1275,8 @@ class UserKBStore:
             raise ValueError("source not found")
         archived = _report_unreadable(source, now)
         for key in _source_ancestors(db, [source_id]):
+            if key == source_id:
+                continue
             ancestor = UserKBStore._live_source(db, key)
             if ancestor is None:
                 raise SourceDeletedError("source lineage unavailable")
@@ -1115,13 +1286,23 @@ class UserKBStore:
         return source, archived
 
     @staticmethod
-    def _refs(db, source_ids, target_type, target_id, now, *, excerpt=False):
-        for source_id in {_source_key(db, ref) for ref in source_ids}:
-            UserKBStore._source(db, source_id, now, excerpt=excerpt)
-            db.execute(
-                "INSERT OR IGNORE INTO agent_source_refs VALUES(?,?,?)",
-                (source_id, target_type, target_id),
-            )
+    def _refs(db, source_ids, target_type, target_id, now, *, excerpt=False, session_id=None):
+        keys = _source_keys(db, source_ids)
+        if not keys:
+            return
+        _verified_ancestors(db, keys, now, excerpt=excerpt)
+        UserKBStore._link(db, keys, target_type, target_id, session_id)
+
+    @staticmethod
+    def _link(db, keys, target_type, target_id, session_id):
+        """Attach verified canonical keys before leaving the writer snapshot."""
+        targets = [(target_type, target_id)]
+        if session_id is not None:
+            targets.append(("session", session_id))
+        db.executemany(
+            "INSERT OR IGNORE INTO agent_source_refs VALUES(?,?,?)",
+            ((key, kind, identity) for kind, identity in targets for key in keys),
+        )
 
     @staticmethod
     def _session(db, session_id, *, writable=True):
@@ -1182,15 +1363,13 @@ class UserKBStore:
                 ).fetchone()
             ):
                 raise VersionConflictError("source identity already has a key")
-            source_refs = {_source_key(db, ref) for ref in source_refs} | {
+            source_refs = _source_keys(db, source_refs) | {
                 r[0]
                 for r in db.execute(
                     "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
                     (key,),
                 )
             }
-            for ref in source_refs:
-                self._source(db, ref, now)
             if expected_source_version is not None and (
                 old is None or old["source_version"] != _source_version(expected_source_version)
             ):
@@ -1246,15 +1425,17 @@ class UserKBStore:
                     now,
                 ),
             )
-            self._refs(db, source_refs, "source", key, now)
-            for ref in _source_ancestors(db, [key]):
-                ancestor = db.execute(
-                    "SELECT * FROM kb_sources WHERE source_key=?", (ref,)
-                ).fetchone()
-                if (
-                    ancestor["source_type"] == "report"
-                    and _summary_chars(db, ref) > MAX_RETAINED_SUMMARY_CHARS
-                ):
+            ancestors = _verified_ancestors(db, source_refs, now, excerpt=False)
+            if source_refs:
+                db.executemany(
+                    "INSERT OR IGNORE INTO agent_source_refs VALUES(?,'source',?)",
+                    ((ref, key) for ref in source_refs),
+                )
+            reports = {ref for ref, row in ancestors.items() if row["source_type"] == "report"}
+            if source_type == "report":
+                reports.add(key)
+            for ref in reports:
+                if _summary_chars(db, ref) > MAX_RETAINED_SUMMARY_CHARS:
                     raise ValueError("report summary budget exceeded")
             self._bump(db)
             return "updated" if old else "created"
@@ -1280,24 +1461,20 @@ class UserKBStore:
     ):
         # Provenance is monotonic: omitting an older edge on an update must not
         # evade its lifecycle fence or its share of a report's summary budget.
-        source_refs = {_source_key(db, ref) for ref in source_refs} | {
+        source_refs = _source_keys(db, source_refs) | {
             r[0]
             for r in db.execute(
                 "SELECT source_id FROM agent_source_refs WHERE target_type='node' AND target_id=?",
                 (node_id,),
             )
         }
-        source, archived = self._source(
-            db, source_id, now, excerpt=retention_class == "source_excerpt"
-        )
+        keys = {source_id, *source_refs}
+        lineage = _verified_ancestors(db, keys, now, excerpt=retention_class == "source_excerpt")
         self._check_node_identity(db, node_id, kind, memory_id=memory_id, note_id=note_id)
-        report_keys = set()
-        for ref in _source_ancestors(db, {source_id, *source_refs}):
-            referenced, _ = self._source(db, ref, now, excerpt=retention_class == "source_excerpt")
-            if referenced["source_type"] == "report":
-                report_keys.add(ref)
         if retention_class == "user_summary":
-            for report in report_keys:
+            for report, ancestor in lineage.items():
+                if ancestor["source_type"] != "report":
+                    continue
                 retained = _summary_chars(db, report, exclude_node=node_id)
                 if retained + len(body) + len(title[:256]) > MAX_RETAINED_SUMMARY_CHARS:
                     raise ValueError("report summary budget exceeded")
@@ -1336,7 +1513,7 @@ class UserKBStore:
                 title,
                 body,
                 "" if kind == "notes_wire_metadata" else build_search_text(title + " " + body),
-                study_id if study_id is not None else source["study_id"],
+                study_id if study_id is not None else lineage[source_id]["study_id"],
                 session_id,
                 memory_id,
                 note_id,
@@ -1344,9 +1521,7 @@ class UserKBStore:
                 now,
             ),
         )
-        self._refs(db, {source_id, *source_refs}, "node", node_id, now)
-        if session_id is not None:
-            self._refs(db, {source_id, *source_refs}, "session", session_id, now)
+        self._link(db, keys, "node", node_id, session_id)
 
     @staticmethod
     def _check_node_identity(db, node_id, kind, *, memory_id=None, note_id=None):
@@ -1401,7 +1576,9 @@ class UserKBStore:
             source_id = source_key or source_id
             self._generation(db, expected_kb_generation)
             self._check_node_identity(db, node_id, kind)
-            current, _ = self._source(db, source_id, self._now(now))
+            current = self._live_source(db, source_id)
+            if current is None:
+                raise ValueError("source not found")
             if source_version is None:
                 raise VersionConflictError("source writes require source_version")
             for version in (source_version, expected_source_version):
@@ -1426,12 +1603,16 @@ class UserKBStore:
 
     @staticmethod
     def _delete_nodes(db, node_ids):
-        for node_id in node_ids:
+        for slots, group in bind_groups(node_ids):
             db.execute(
-                "WITH RECURSIVE subtree(id,node_id) AS (SELECT id,node_id FROM kb_nodes WHERE node_id=? UNION SELECT n.id,n.node_id FROM kb_nodes n JOIN subtree s ON n.parent_id=s.id) DELETE FROM agent_source_refs WHERE target_type='node' AND target_id IN (SELECT node_id FROM subtree)",
-                (node_id,),
+                f"""WITH RECURSIVE subtree(id,node_id) AS (
+                      SELECT id,node_id FROM kb_nodes WHERE node_id IN ({slots})
+                      UNION SELECT n.id,n.node_id FROM kb_nodes n JOIN subtree s ON n.parent_id=s.id)
+                    DELETE FROM agent_source_refs WHERE target_type='node'
+                    AND target_id IN (SELECT node_id FROM subtree)""",
+                group,
             )
-            db.execute("DELETE FROM kb_nodes WHERE node_id=?", (node_id,))
+            db.execute(f"DELETE FROM kb_nodes WHERE node_id IN ({slots})", group)
         _rebuild_fts(db)
 
     def delete_kb_node(self, owner_user_id, node_id):
@@ -1571,7 +1752,7 @@ class UserKBStore:
     ):
         message_id, now = message_id or str(uuid4()), self._now(now)
         with self.transaction(owner_user_id) as db:
-            self._session(db, session_id)
+            session = self._session(db, session_id)
             if (
                 turn_id
                 and not db.execute(
@@ -1580,18 +1761,15 @@ class UserKBStore:
                 ).fetchone()
             ):
                 raise ValueError("turn does not belong to session")
-            self._refs(db, source_ids, "message", message_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "message", message_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?)",
                 (message_id, session_id, turn_id, role, body, _json(sorted(set(source_ids))), now),
             )
-            if role == "user" and body.strip():
-                first = db.execute(
-                    "SELECT body FROM agent_messages WHERE session_id=? AND role='user' AND trim(body)<>'' ORDER BY created_at,message_id LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-                apply_initial_title(db, session_id, first[0], now)
+            if role == "user" and body.strip() and session["title_origin"] == "pending":
+                apply_initial_title(db, session_id, now)
             db.execute(
                 "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?", (now, session_id)
             )
@@ -1617,8 +1795,15 @@ class UserKBStore:
             seq = db.execute(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM agent_turn_events WHERE turn_id=?", (turn_id,)
             ).fetchone()[0]
-            self._refs(db, source_ids, "event", f"{turn_id}:{seq}", now, excerpt=True)
-            self._refs(db, source_ids, "session", turn["session_id"], now)
+            self._refs(
+                db,
+                source_ids,
+                "event",
+                f"{turn_id}:{seq}",
+                now,
+                excerpt=True,
+                session_id=turn["session_id"],
+            )
             db.execute(
                 "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
                 (turn_id, seq, event_type, encoded, _json(sorted(set(source_ids))), now),
@@ -1648,8 +1833,9 @@ class UserKBStore:
                 "DELETE FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
                 (session_id,),
             )
-            self._refs(db, source_ids, "notepad", session_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "notepad", session_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "UPDATE agent_sessions SET notepad_json=?,last_active_at=? WHERE session_id=?",
                 (_json(notepad), now, session_id),
@@ -1669,8 +1855,9 @@ class UserKBStore:
                 raise sqlite3.IntegrityError("memory identity already exists")
             self._deny_revoked(db, "memory", memory_id)
             self._session(db, session_id)
-            self._refs(db, source_ids, "memory", memory_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "memory", memory_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "INSERT INTO agent_memories(memory_id,session_id,body,state,source_refs_json,created_at,updated_at) VALUES(?,?,?,'proposed',?,?,?)",
                 (memory_id, session_id, body, _json(sorted(set(source_ids))), now, now),
@@ -1681,8 +1868,7 @@ class UserKBStore:
     def _commit_memory(self, db, memory, now, consent_version):
         self._deny_revoked(db, "memory", memory["memory_id"])
         sources = json.loads(memory["source_refs_json"])
-        for source_id in sources:
-            self._source(db, source_id, now, excerpt=True)
+        _verified_ancestors(db, sources, now, excerpt=True)
         source_id = sources[0] if sources else "memory:" + memory["memory_id"]
         if not sources:
             db.execute(

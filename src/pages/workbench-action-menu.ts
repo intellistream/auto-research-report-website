@@ -22,6 +22,6 @@ export function workbenchActions(keyword: string, floating = false) {
       label: skill === "public_daily_search" ? "检索公开资料" : AGENT_SKILL_LABELS[skill], description: descriptions[skill],
     };
     if (keyword && ![label, skill, ...aliases].some(word => word.includes(keyword.toLowerCase()))) return [];
-    return [{ id: skill, skill, label: `@${label}`, description, group: isNatureSkill(skill) ? "科研工作流技能" as const : "操作" as const }];
+    return [{ id: skill, skill, label: `@${label}`, description, group: isNatureSkill(skill) ? "研究工具" as const : "操作" as const }];
   });
 }

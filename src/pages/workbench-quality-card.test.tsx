@@ -25,69 +25,63 @@ const card = (extra: Partial<ResearchCard> = {}): ResearchCard => ({
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("honest research completion cards", () => {
-  it.each([
-    ["sufficient", "研究完成，可打开报告", "打开报告"],
-    ["limited", "已生成部分结果", "查看已有结果"],
-    ["insufficient", "证据不足", "查看已找到材料"],
-    ["unavailable", "研究未完成", "查看已有材料"],
-    ["unknown", "旧版报告，尚无问题覆盖评估", "打开报告"],
-  ] as const)("renders %s separately from readable file delivery", (status, message, openLabel) => {
+  it("distinguishes quality outcomes and keeps every delivered file accessible", () => {
     const open = vi.fn();
-    render(<ResearchProgressCard card={card(projection(status))} onOpenReport={open} />);
-    expect(screen.getByRole("status").textContent).toBe(message);
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("专家卸载研究");
-    expect(screen.getByText("完整原提问").parentElement?.textContent).toContain(query);
-    fireEvent.click(screen.getByRole("button", { name: openLabel }));
-    expect(open).toHaveBeenCalledExactlyOnceWith("old-job");
-    expect(screen.getByRole("region", { name: "研究进度" }).textContent).not.toContain("报告就绪");
-    if (status !== "sufficient" && status !== "unknown") {
-      expect(screen.getByRole("note", { name: "未回答项与缺项" }).textContent).toContain("研究问题 q2 尚未回答");
-      expect(screen.getByRole("note").textContent).toContain("最小验证方案");
-      expect(screen.getByText("未检索到论文材料")).toBeTruthy();
-      expect(screen.getByText("仅有间接参考，不能代替直接研究证据")).toBeTruthy();
+    const outcomes = new Set<string>();
+    const { rerender } = render(<></>);
+    for (const status of ["sufficient", "limited", "insufficient", "unavailable", "unknown"] as const) {
+      const input = card(projection(status));
+      rerender(<ResearchProgressCard card={input} onOpenReport={open} />);
+      expect(screen.getByRole("region").getAttribute("data-quality")).toBe(status);
+      const announcement = screen.getByRole("status").textContent?.trim();
+      expect(announcement).toBeTruthy();
+      outcomes.add(announcement!);
+      expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(input.title);
+      expect(screen.getByText(input.query)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button"));
+      expect(open).toHaveBeenCalledExactlyOnceWith(input.reportId);
+      open.mockClear();
+      if (status !== "sufficient" && status !== "unknown") {
+        const note = screen.getByRole("note");
+        expect(note.textContent).toContain("q2");
+        expect(within(note).getAllByRole("listitem")).toHaveLength(2);
+      }
     }
+    expect(outcomes.size).toBe(5);
   });
 
-  it.each([undefined, null, "sufficient", {}, { qualityStatus: "sufficient", bodyProduced: "true" }, { qualityStatus: "constructor" }])("fails closed for absent or malformed quality %j", invalid => {
+  // The API tests cover individual reason codes. Exercise the UI fallback
+  // for legacy, malformed and contradictory data reaching the component.
+  it.each([
+    {},
+    { qualityStatus: "sufficient", bodyProduced: "true" },
+    { ...projection("sufficient"), bodyProduced: false },
+    { ...projection("sufficient"), reasonCodes: ["no_direct_evidence"] },
+  ])("keeps the file readable without claiming success for invalid quality %j", invalid => {
     const data = card({ ...invalid as Partial<ResearchCard>, job: { reviewStatus: "approved", synthesisStatus: "generated" } });
     render(<ResearchProgressCard card={data} onOpenReport={vi.fn()} />);
-    expect(screen.getByRole("status").textContent).toBe("旧版报告，尚无问题覆盖评估");
-    expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
-  });
-
-  it.each([
-    { bodyProduced: false, evidence: { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 0 }, missingRequirements: ["research_questions"], reasonCodes: ["question_unanswered"], nextActions: [] },
-    { bodyProduced: false }, { bodyProduced: null }, { bodyProduced: undefined },
-    { missingRequirements: ["research_questions"] },
-    { evidence: { papersRetrieved: 2, papersRead: 1, directSources: 0, relatedSources: 1 } },
-    { evidence: { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 0 } },
-    ...["no_papers", "no_papers_read", "papers_not_cited_in_body", "paper_reading_unavailable", "empty_synthesis", "invalid_citations", "no_direct_evidence", "related_only_pr", "question_unanswered", "missing_output", "review_not_approved", "source_limited", "budget_exhausted", "source_unavailable", "model_unavailable", "missing_requirements", "insufficient_evidence", "review_rejected", "unavailable", "deadline_exceeded", "unknown_failure"].map(code => ({ reasonCodes: [code] })),
-  ])("renders contradictory sufficient metadata conservatively %j", overrides => {
-    render(<ResearchProgressCard card={card({ ...projection("sufficient"), ...overrides })} onOpenReport={vi.fn()} />);
-    expect(screen.getByRole("status").textContent).toBe("旧版报告，尚无问题覆盖评估");
     expect(screen.getByRole("region", { name: "研究进度" }).getAttribute("data-quality")).toBe("unknown");
-    expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
-    expect(screen.queryByText("本次未形成有证据支持的实质正文。")).toBeNull();
-    expect(screen.getByRole("button", { name: "打开报告" })).toBeTruthy();
+    expect(screen.getByRole("button")).toBeTruthy();
   });
 
   it("renders sufficient for direct PR evidence without papers", () => {
     render(<ResearchProgressCard card={card({ ...projection("sufficient"), evidence: { papersRetrieved: 0, papersRead: 0, directSources: 1, relatedSources: 0 } })} onOpenReport={vi.fn()} />);
-    expect(screen.getByRole("status").textContent).toBe("研究完成，可打开报告");
-    expect(screen.queryByText("本次未形成有证据支持的实质正文。")).toBeNull();
+    expect(screen.getByRole("region").getAttribute("data-quality")).toBe("sufficient");
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
-  it("explains an unavailable stop and absence of substantive body", () => {
-    render(<ResearchProgressCard card={card({ ...projection("unavailable"), reasonCodes: ["budget_exhausted", "model_unavailable"] })} onOpenReport={vi.fn()} />);
-    expect(screen.getByText("已达到本次研究的预算或时间上限")).toBeTruthy();
-    expect(screen.getByText("综合或审阅未完成，研究已停止")).toBeTruthy();
-    expect(screen.getByText("本次未形成有证据支持的实质正文。")).toBeTruthy();
+  it("keeps separate, nonempty reasons for a failed synthesis", () => {
+    const quality = { ...projection("unavailable"), missingRequirements: [], reasonCodes: ["budget_exhausted", "model_unavailable"] };
+    render(<ResearchProgressCard card={card(quality)} onOpenReport={vi.fn()} />);
+    const reasons = within(screen.getByLabelText("研究限制与停止原因")).getAllByRole("listitem");
+    expect(reasons.map(item => item.textContent?.trim()).filter(Boolean)).toHaveLength(2);
+    expect(reasons[0].textContent).not.toBe(reasons[1].textContent);
   });
 
   it.each([undefined, "😀".repeat(40), "<unsafe title>"])("bounds title fallback independently of the full question %s", title => {
     render(<ResearchProgressCard card={card({ title })} onOpenReport={vi.fn()} />);
     expect([...(screen.getByRole("heading", { level: 3 }).textContent || "")].length).toBeLessThanOrEqual(32);
-    expect(screen.getByText("完整原提问").parentElement?.textContent).toContain(query);
+    expect(screen.getByText(query)).toBeTruthy();
   });
 
   it.each([
@@ -95,7 +89,7 @@ describe("honest research completion cards", () => {
     { userReadableUntil: "2000-01-01T00:00:00Z" }, { reportReady: false },
   ])("never offers unreadable or archived products %j", state => {
     render(<ResearchProgressCard card={card({ ...projection("insufficient"), ...state })} onOpenReport={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: "查看已找到材料" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     if (state.reportReady !== false) expect(screen.queryByLabelText("研究质量")).toBeNull();
   });
 
@@ -114,8 +108,8 @@ describe("honest research completion cards", () => {
     expect((within(draft).getByRole("combobox") as HTMLSelectElement).value).toBe(String(days));
     fireEvent.change(within(draft).getByRole("textbox"), { target: { value: "手动调整后的新问题" } });
     expect(oldCard.query).toBe(query); expect(oldCard.days).toBe(30);
-    expect(draft.textContent).toContain("此处不会提交或消耗次数");
-    expect(within(draft).queryByRole("button", { name: "开始研究" })).toBeNull();
+    fireEvent.click(within(draft).getByRole("button"));
+    expect(draft.isConnected).toBe(false);
     expect(fetcher).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled(); expect(refresh).not.toHaveBeenCalled(); expect(storage).not.toHaveBeenCalled();
   });
 

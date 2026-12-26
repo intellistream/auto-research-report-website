@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import { PanelRightOpen, RefreshCw } from "lucide-react";
@@ -130,7 +131,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     } finally { if (mounted.current) setBusy(false); }
   }
   async function copy(job?: string) {
-    const url = new URL(window.location.href); url.search = ""; url.hash = "/research?conversation=" + encodeURIComponent(id) + (job ? "&job=" + encodeURIComponent(job) : "");
+    const url = readerUrl("/research?conversation=" + encodeURIComponent(id) + (job ? "&job=" + encodeURIComponent(job) : ""));
     try { await navigator.clipboard.writeText(url.href); if (mounted.current) setCopyMessage(job ? "报告链接已复制，仅本人登录后可访问。" : "研究链接已复制，仅本人登录后可访问。"); }
     catch { if (mounted.current) setCopyMessage("复制不可用，请复制浏览器地址。链接只供本人登录后定位。"); }
   }
@@ -147,7 +148,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
       <header className="wb-conversation-heading"><div><span className="wb-meta">{projects.find(p => p.id === project)?.name || "不加入项目"}</span><h2>{study.name}</h2></div><div className="wb-conversation-heading-actions">
         <button className="wb-refresh wb-icon-button" aria-label="刷新状态" title="刷新状态" onClick={() => setRefresh(v => v + 1)}><RefreshCw size={17} aria-hidden="true" /></button><button aria-expanded={panelOpen} onClick={toggleReport}><PanelRightOpen size={17} aria-hidden="true" />报告 {reports.length}</button></div></header>
       <div className="wb-message-history">
-        <div className="wb-conversation-info"><span>{total} 次报告请求</span><span>对话保留至 {dateText(study.expiresAt)}</span>{study.description && <details><summary>研究说明</summary><p>{study.description}</p></details>}</div>
+        <div className="wb-conversation-info"><span>{total} 次报告请求</span>{study.expiresAt && <span>对话保留至 {dateText(study.expiresAt)}</span>}{study.description && <details><summary>研究说明</summary><p>{study.description}</p></details>}</div>
         {copyMessage && <p role="status" className="wb-meta">{copyMessage}</p>}
         {deletionMessage && <Notice>{deletionMessage}</Notice>}
         {Object.values(deleteAttempts).map(attempt => <Notice key={attempt.job.id} error={attempt.state === "unknown"}>报告 #{attempt.job.number}：{attempt.state === "pending" ? purgePendingNotice : "删除结果尚未确认；检查将沿用原报告和同一删除操作。"}<button disabled={!available || busy} onClick={() => void deleteContent(attempt.job)}>{attempt.state === "pending" ? "检查清理状态" : "检查删除结果"}</button></Notice>)}
@@ -163,7 +164,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     </section>
     {panelOpen && <WorkbenchReportPanel api={api} available={available} job={reportJob} jobId={jobId} jobs={visibleJobs} context={"当前对话 · " + reports.length + " 份报告"} error={jobError}
       deleted={!!jobId && deletedReports.has(reportJob?.reportId ?? jobId)} onClose={closeReport} onSelect={id => openJob(id)} onRetry={() => setRefresh(v => v + 1)} onCopy={() => void copy(jobId)} />}
-    {remove && <ConfirmDialog title={remove.status === "complete" ? "删除这份报告" : "删除这条生成记录"} busy={busy} onCancel={() => setRemove(undefined)} onConfirm={() => void deleteContent()}>
+    {remove && <ConfirmDialog confirmLabel={remove.status === "complete" ? "删除报告" : "删除记录"} title={remove.status === "complete" ? "删除这份报告" : "删除这条生成记录"} busy={busy} onCancel={() => setRemove(undefined)} onConfirm={() => void deleteContent()}>
       <p>#{remove.number} · {remove.query}</p><p>{remove.status === "complete" ? reportDeletionScope : "只删除选中的终态生成记录及其提问。本研究和其他报告保留。"}</p><p>已登记的生成用量和不含正文的操作记录继续保留。</p>
     </ConfirmDialog>}
   </div>;

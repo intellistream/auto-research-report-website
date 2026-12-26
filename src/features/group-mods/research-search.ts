@@ -1,7 +1,6 @@
 import audit from "../../../data/group-research/research-audit.v3.json";
 
-// Share the directory's reviewed community terms with global search without
-// importing the detailed comparison tables. Global search loads this on open.
+// Both search surfaces index the reviewed community terms at publication.
 const comparisonTerms = new Map(audit.items.map(record => [record.modId, [
   record.axis,
   record.reason,

@@ -409,22 +409,43 @@ the v1 TTL before declaring successful pairing.
 
 The authority is now `scripts/sync_live_reports.py`, imported against the same
 reviewed installed backend wheel as the API. It never executes fetched repository
-code. A single fetch freezes one commit; both full Git trees and their historical
-archives are extracted from that commit. Only exact `public/word-reports/` and
-`public/feedback-pages/` prefixes count as static changes. Similar prefixes,
-application code, dependencies, scripts, docs and configuration require app
-release. Rename detection is disabled for this check so both the removed and
-added paths count, including moves into a hot content tree. Mixed commits return
-`waiting_app_release` **without changing ACTIVE or
-last_accepted_commit**, until an operator confirms the deployed application.
+code. Each fetch pins a commit. Only the exact `public/word-reports/` and
+`public/feedback-pages/` trees and their historical archives enter the snapshot.
+
+The publisher compares the entire candidate with the confirmed application
+baseline. It ignores known documentation, test, benchmark and CI paths listed in
+`non_runtime_path`. If only those paths changed, a healthy current snapshot stays
+in place and `last_accepted_commit` advances. Report changes in the same range
+still publish normally. Neither operation changes the application baseline.
+Application code, dependencies, build configuration and unknown paths still
+return `waiting_app_release` without changing ACTIVE or `last_accepted_commit`.
+Rename detection is disabled so a move into an ignored or published tree cannot
+hide removal of an application file.
+
+For a standalone publisher update, install the reviewed script and restart only
+the publisher. A change to `scripts/sync_live_reports.py` is accepted only when
+the candidate is a regular file matching the bytes loaded at publisher startup.
+With a confirmed application baseline, the next clean comparison clears a stale
+`pending_app_release` flag, including after a revert. No manual state edit or
+new baseline confirmation is needed.
 
 State v1 migrates idempotently to v2, preserving pause, failures, accepted commit,
 sticky pending_app_release and any publication journal. The new fields record
 active_feedback_tree_oid, active_format and explicit app-baseline evidence.
-Same accepted head with a v1 active snapshot or missing/different feedback tree
-marker forces a complete v2 rebuild. Noop requires both tree OIDs, the actual
-active v2 contract and matching active state. An empty initial installation also
-requires explicit application baseline confirmation before publishing.
+The publisher rebuilds the snapshot even at the same accepted head if the active
+format is v1, the feedback tree marker is missing or different, or the snapshot
+predates topic shards. An empty initial installation also requires explicit
+application baseline confirmation before publishing.
+
+Vite and the live publisher both derive
+`word-reports/topic-index/<sha256 of raw topics.json>/<topic-id>.json` from
+`word-reports/topics.json`. Keep the generated directory out of Git. Each file
+contains the original schema version and one complete topic. The live publisher
+includes these files in the snapshot manifest and compression pass. Rollback
+keeps the target snapshot's set of shards. The web directory selects the batch
+it was built from. If the active snapshot lacks that batch, detail links read
+the active full index until a matching web build is deployed. Search continues
+to use the full index.
 
 Publication order is private staging, complete validation, file/directory fsync,
 seal rename and parent fsync, durable pending_publication state, ACTIVE atomic
@@ -478,7 +499,7 @@ validates the sealed web artifact and source commit, and requires the **running*
 API's webSourceCommit **and backendSourceCommit** to match. Use the currently serving origin, not a staged
 candidate or a supplied JSON response. Requests inherit no proxy/credentials and
 follow no redirects. One fetch then verifies the deployed commit is an ancestor
-of head and no non-static Git differences remain. Otherwise confirmation fails
+of head and no changes requiring application deployment remain. Otherwise confirmation fails
 without clearing pending. Success records deployed commit, checked head, UTC time
 and receipt SHA-256, then clears sticky pending. It neither deploys application
 code nor publishes content. A newly built app not yet installed is insufficient.

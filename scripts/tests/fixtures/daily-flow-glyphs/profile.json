@@ -1,0 +1,31 @@
+{
+  "rendering": {
+    "schema_version": "daily-diagram-render/1",
+    "renderer": "resvg-py",
+    "version": "0.5.0",
+    "canvas": [
+      2200,
+      2100
+    ],
+    "fonts": [
+      {
+        "name": "msyh.ttc",
+        "sha256": "c2ce69631a8100d77e8174da0f719ceff8c6196b9b2abba35e8feb4114138cc5"
+      }
+    ],
+    "sans_serif_family": "Heiti SC",
+    "skip_system_fonts": true
+  },
+  "cases": {
+    "multi": {
+      ".svg": "3b43bd765f639e8bf5c45505cf271ea70957312f86e48cb100f28c7a68c00916",
+      ".png": "81d9d146620abf48b8cb1fe36f9f780cfddac66ffba6181f322a81ec32300c6d",
+      ".numbers.json": "8ea54d8c2f45b2f6d041726638543789829ab873a16848b1a76f265322f80457"
+    },
+    "compact": {
+      ".svg": "a4999e9d92010608c46a61822676d2e3ba099a7385b1fed9e9e7660bb985492c",
+      ".png": "33fd08eaf17052763c3561f9ff4982fe622ed732df73eeb3ccf5706bbbb357f8",
+      ".numbers.json": "1d1eb64488fbea478cbccc92d89c8f5d2899142f05498e9ea3d5f69d3ebcbf05"
+    }
+  }
+}

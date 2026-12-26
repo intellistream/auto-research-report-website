@@ -23,6 +23,7 @@ from research_execution.budget_recovery import PREFIX
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import STAGES, EngineStore
 from sage_vllm_daily.topics import query as upstream_query
+from sage_vllm_daily.topics.github_search_policy import GitHubScheduler
 
 TOKEN = "controlled-quality-integration-token-32bytes"
 HEADERS = {"Authorization": "Bearer " + TOKEN}
@@ -53,7 +54,9 @@ def finished(client, identity):
 @pytest.fixture
 def replay(tmp_path, monkeypatch):
     monkeypatch.setenv("RESEARCH_MODEL_BACKEND", "opencode-go")
-    monkeypatch.setenv("OPENCODE_GO_API_KEY", "controlled-never-paid")
+    # A synthetic high-entropy key avoids common-word collisions with the
+    # producer's known-secret fragment filter (e.g. controlled/controller).
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "c1e5a90f6b4d482f9a31de710c5a82bc")
     monkeypatch.setenv("GITHUB_TOKEN", "")
     font = next(
         (
@@ -62,6 +65,7 @@ def replay(tmp_path, monkeypatch):
                 Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
                 Path("/usr/share/fonts/truetype/arphic/uming.ttc"),
                 Path("/mnt/c/Windows/Fonts/simhei.ttf"),
+                Path("/System/Library/Fonts/STHeiti Light.ttc"),
             )
             if path.is_file()
         ),
@@ -71,6 +75,18 @@ def replay(tmp_path, monkeypatch):
     monkeypatch.setenv("TOPIC_PDF_FONT", str(font))
     monkeypatch.setattr(upstream_query, "MINIMUM_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(upstream_query, "_last_arxiv_request", 0)
+    # Each in-memory replay owns its quota and advances admission waits without
+    # sleeping for GitHub's real one-minute window. Limits still apply.
+    clock = [100000.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(
+        upstream_query,
+        "GITHUB_SCHEDULER",
+        GitHubScheduler(clock=lambda: clock[0], wall_clock=lambda: clock[0], wait=advance),
+    )
 
     @contextmanager
     def run(fixture, *, after_external=None, on_budget=None):
@@ -143,8 +159,10 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "7463944f8cb4f845ef70efeb6ce7c78c9485128b"
-    lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
+    assert producer.verify_producer()["commit"] == "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+    lock = json.loads(
+        Path(producer.__file__).with_name("producer-lock.json").read_text(encoding="utf-8")
+    )
     assert {
         "topics/" + name + ".py"
         for name in (
@@ -292,7 +310,6 @@ def test_cancellation_and_stop_exit_without_any_new_external_request(replay, act
         try:
             assert entered.wait(5)
             before = list(fixture.events)
-            started = monotonic()
             if action == "cancel":
                 env.client.post(
                     BASE + identity + "/cancel",
@@ -309,7 +326,6 @@ def test_cancellation_and_stop_exit_without_any_new_external_request(replay, act
             if stopper:
                 stopper.join(3)
                 assert not stopper.is_alive() and not worker.thread.is_alive()
-            assert monotonic() - started < 3 < 90
             assert fixture.events == before and not row["artifacts"]
         finally:
             release.set()

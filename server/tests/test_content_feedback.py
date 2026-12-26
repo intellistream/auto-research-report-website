@@ -63,12 +63,15 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
     assert [row["text"] for row in result["items"]] == [body["text"]]
     assert set(result["items"][0]) == {"id", "author", "createdAt", "text"}
     preview = api.request(
-        "GET", route, owner=harness.OTHER, params={"source": target["source"], "preview": True}
+        "GET",
+        route,
+        owner=harness.OTHER,
+        params={"source": target["source"], "head": created.json()["id"]},
     ).json()
     first = result["items"][0]
-    assert preview["items"] == [{"anchor": target["anchor"], "count": 1, **first}]
+    assert preview["items"] == [{"anchor": target["anchor"], **first}]
     assert api.request("GET", route, params={"source": target["source"]}).json()["items"] == [
-        {"anchor": target["anchor"], "count": 1}
+        {"anchor": target["anchor"], "count": 1, "head": first["id"]}
     ]
     assert (
         api.request("GET", route, params={"source": "page:topics-demo@" + "0" * 64}).json()["items"]
@@ -76,6 +79,18 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
     )
     archive = "page:reports@" + "0" * 64
     assert api.request("GET", route, params={"source": archive}).status_code == 422
+    assert api.request("GET", BASE + "/items").json()["total"] == 0
+    reaction = f"{route}/{created.json()['id']}/reaction"
+    respond = dict(target, emoji="👍", active=True)
+    assert (
+        api.client.put(reaction, headers={"Origin": harness.ORIGIN}, json=respond).status_code
+        == 401
+    )
+    assert (
+        api.client.put(reaction, headers=api.headers(csrf=False), json=respond).status_code == 403
+    )
+    assert api.request("PUT", reaction, owner=harness.OTHER, json=respond).status_code == 403
+    assert api.request("PUT", reaction, json=respond).json()["reactions"][0]["mine"] is True
     assert api.request("GET", BASE + "/items").json()["total"] == 0
 
 

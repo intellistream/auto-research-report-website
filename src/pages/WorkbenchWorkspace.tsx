@@ -130,7 +130,7 @@ export default function WorkbenchWorkspace({ initialQuestion = "", api, availabl
     available={available} selected={!overview && selected === item.id} onChoose={() => choose(item.id)} onChanged={change} onDeleted={conversationDeleted} />; }
   const draftRow = <li className="wb-new-conversation"><button aria-current="page" onClick={() => setMobileList(false)}><span>新对话</span><WorkbenchConversationStatus /></button></li>;
   return <div className="wb-layout wb-workspace-layout wb-conversation-workspace" style={sidebarWidth.style}>
-    <div className="wb-sidebar"><header className="wb-workspace-heading"><span className="wb-eyebrow">个人研究工作台</span><h1>研究查询</h1></header>
+    <div className="wb-sidebar"><header className="wb-workspace-heading"><span className="wb-eyebrow">个人研究工作台</span><h1>研究助手</h1></header>
       <button className="wb-mobile-toggle" aria-label="展开工作区" aria-expanded={mobileList} aria-controls="wb-studies" onClick={() => setMobileList(value => !value)}><List size={17} aria-hidden="true" />工作区 · {overview ? "报告总览" : isNew ? "新对话" : current?.name || "选择对话"}</button>
       <aside id="wb-studies" className={"wb-studies" + (mobileList ? " wb-list-open" : "")} aria-label="项目与对话">
         <div className="wb-workspace-actions"><button aria-label="新建对话" onClick={fresh}><SquarePen size={18} aria-hidden="true" />新建对话</button><button aria-current={overview ? "page" : undefined} onClick={() => navigate({ view: "reports" })}><Files size={18} aria-hidden="true" />报告总览</button></div>
@@ -159,7 +159,7 @@ export default function WorkbenchWorkspace({ initialQuestion = "", api, availabl
           draft={drafts[selected] ?? { query: "", days: 30 }} onDraft={draft => setDrafts(old => ({ ...old, [selected]: draft }))} operation={operations[selected]} operationError={opErrors[selected]}
           onGenerate={(draft, retry) => void generate(selected, draft, retry)} onChanged={change} onJob={job => choose(selected, job)} />}
     </main>
-    {projectAction && (projectAction.kind === "delete" ? <ConfirmDialog title="删除整个项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><p>{projectAction.project.name}</p><p>{studyDeletionScope.replace("整项研究", "整个项目")} 项目中的全部对话一并删除。</p>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>
+    {projectAction && (projectAction.kind === "delete" ? <ConfirmDialog title="删除整个项目" confirmLabel="删除项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><p>{projectAction.project.name}</p><p>{studyDeletionScope.replace("整项研究", "整个项目")} 项目中的全部对话一并删除。</p>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>
       : <ConfirmDialog title="重命名项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><label>项目名称<input value={projectName} maxLength={120} onChange={event => setProjectName(event.target.value)} /></label>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>)}
   </div>;
 }

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+import { parseAgentApiError } from "./workbench-agent-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
-import { normalizeAgentSessionDetail, parseAgentApiError } from "./workbench-agent-api";
+import { normalizeAgentSessionDetail } from "./workbench-agent-api";
 import { parseAgentSSEFrame } from "./workbench-agent-stream";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState } from "./workbench-agent-state";
 import type { AgentCitation, AgentMessage, AgentParagraph, AgentSSEEvent, AgentSSEEventType } from "./workbench-agent-contracts";
@@ -102,6 +103,16 @@ it("uses the capacity message for HTTP errors and restores original question and
   const code="local_file_context_too_large",error=parseAgentApiError(new Response(null,{status:413}),{detail:{code,message:"backend diagnostic"}});expect(error.message).toBe("所选内容超出本轮可处理范围，请缩小页码或问题范围；如勾选了多份文件，可适当减少选中文件。");expect(error.failureCategory).toBe("not_sent");
   let state=running();state=agentWorkspaceReducer(state,{type:"SSE_EVENT",event:event("error",{code,message:"backend diagnostic",retryable:false,traceId:"trace"},1)});
   expect(state.composer.text).toBe("  The original question?\n");expect(state.composer.references).toEqual([{id:"local:a",kind:"local_file",label:"Paper",fileId:"a",parseVersion:"v1"}]);expect(state.activeTurn!.failure!.message).toBe(error.message);
+});
+it("respects a newer selection or an explicit removal on a delayed capacity error", () => {
+  const rejection = event("error", {code:"local_file_context_too_large", message:"too large", retryable:false, traceId:"trace"}, 1);
+  const next = {id:"local:b", kind:"local_file" as const, label:"Second paper", fileId:"b", parseVersion:"v1"};
+  const selected = agentWorkspaceReducer(running(), {type:"COMPOSER", patch:{references:[next]}});
+  expect(agentWorkspaceReducer(selected, {type:"SSE_EVENT", event:rejection}).composer.references).toEqual([next]);
+  const removed = agentWorkspaceReducer(selected, {type:"COMPOSER", patch:{references:[]}});
+  const restored = agentWorkspaceReducer(removed, {type:"SSE_EVENT", event:rejection});
+  expect(restored.composer.text).toBe("  The original question?\n");
+  expect(restored.composer.references).toEqual([]);
 });
 it("does not replace a newer draft or restore redacted question text on capacity errors", () => {
   const e=event("error",{code:"local_file_context_too_large",message:"too large",retryable:false,traceId:"trace"},1);let state=running();state=agentWorkspaceReducer(state,{type:"COMPOSER",patch:{text:"New draft"}});expect(agentWorkspaceReducer(state,{type:"SSE_EVENT",event:e}).composer.text).toBe("New draft");

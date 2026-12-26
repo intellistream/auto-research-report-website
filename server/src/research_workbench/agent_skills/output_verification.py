@@ -274,6 +274,22 @@ def text_nodes(markdown):
     return "".join(masked)
 
 
+PAGE_RUN = re.compile(r"(\[材料:[\w.-]{1,128} p\.[0-9]+\])(?:\1)+")
+
+
+def compact_pages(markdown, diagnostic=None):
+    """Fold only consecutive identical page labels outside Markdown code."""
+    parts, cursor, folded = [], 0, 0
+    for match in PAGE_RUN.finditer(text_nodes(markdown)):
+        folded += len(match[0]) // len(match[1]) - 1
+        parts.extend((markdown[cursor : match.start()], match[1]))
+        cursor = match.end()
+    parts.append(markdown[cursor:])
+    if diagnostic is not None:
+        diagnostic["foldedPageLabels"] = folded
+    return "".join(parts)
+
+
 def mask_spans(masked, ticks):
     ends, pairs = {}, {}
     for tick in reversed(ticks):
@@ -364,6 +380,62 @@ def locate(identity, atom, sources):
             return "ambiguous_locator", None
     return None, "".join(f"[材料:{identity} p.{page}]" for page in range(lo, hi + 1)) + (
         f"（{label}{number}）" if label else ""
+    )
+
+
+_PLACEHOLDER = re.compile(
+    r"(?:暂无相关内容|无相关内容|暂无数据|请等待补充|待补充|待完善|无内容|暂无|暂缺|待定|不详|略同|同上|待核实|未提供|待查|未知)(?!\w)"
+    r"|(?<![a-z0-9])(?:n\s*/\s*a|tbd|none)(?![a-z0-9])|(?<!\w)略(?!\w)",
+    re.I,
+)
+
+
+def _reading_prose(section, title):
+    section = re.sub(r"\[[^\]\n]*\]", "", section)
+    # Remove numbered labels before punctuation is folded. Keep numbers in
+    # measurements and do not strip single characters from words like 策略.
+    section = re.sub(
+        r"(?m)^[ \t>*#-]*[（(]?(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+|[a-zA-Z])"
+        r"[)）、.．:：][ \t]*(?=[（(【*]*" + re.escape(title) + ")",
+        "",
+        section,
+    )
+    section = section.replace(title, "")
+    return _substantive_body(_PLACEHOLDER.sub("", section))
+
+
+def complete_reading(markdown, spans):
+    """Check visible prose, not the research appendix, metadata or code examples."""
+    visible = text_nodes(markdown)
+    headings = list(_H2.finditer(visible))
+    required = STAGE_PROMPTS["causal_chain_reading"].headings
+    intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
+    bodies, titles = set(), []
+    grounded = False
+    for n, heading in enumerate(headings):
+        title = (heading[1] or heading[2] or "").strip()
+        if title not in (*intros, *required):
+            continue
+        end = headings[n + 1].start() if n + 1 < len(headings) else len(visible)
+        section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", visible[heading.end() : end])
+        refs = re.findall(r"\[([0-9a-f]{16})\]", section)
+        prose = _reading_prose(section, title)
+        if (
+            len(prose) < (12 if title in intros[2:] else 8)
+            or len(set(prose)) < 5
+            or prose in bodies
+        ):
+            return False
+        titles.append(title)
+        bodies.add(prose)
+        if title in required[:2] and any(
+            sid in spans and spans[sid]["text"].strip() for sid in refs
+        ):
+            grounded = True
+    return grounded and tuple(titles) in (
+        (*intros[:2], *required),
+        (intros[2], *required),
+        (intros[3], *required),
     )
 
 
@@ -589,4 +661,9 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     )
     if recovery:
         diagnostic["recovery"] = recovery
-    return "".join(pieces), diagnostic
+    rendered = "".join(pieces)
+    if finish == "stop" and research:
+        rendered = compact_pages(rendered, diagnostic)
+        # atoms/located count all verified locators before display compaction.
+        diagnostic["charsStored"] = len(rendered)
+    return rendered, diagnostic

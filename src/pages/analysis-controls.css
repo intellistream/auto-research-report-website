@@ -1,0 +1,18 @@
+.chapter-steps, .pinned-source {
+  display: flex; gap: .75rem; align-items: center; flex-wrap: wrap;
+  margin-block: .75rem; color: var(--ink-secondary); font-size: .875rem;
+}
+.chapter-steps { justify-content: space-between; gap: .25rem; }
+.chapter-steps button {
+  display: inline-flex; align-items: center; border: 0; background: transparent;
+  color: var(--brand-primary); min-height: var(--field-size); padding: .25rem;
+}
+.chapter-steps button:disabled { color: var(--ink-tertiary); opacity: .65; }
+.evidence-count { margin: .25rem 0; color: var(--ink-secondary); font-size: .875rem; }
+.acl-analysis .acl-filter-types { flex-wrap: wrap; }
+.acl-analysis .acl-filter-types button[aria-pressed=true] { box-shadow: inset 0 -2px var(--brand-primary); }
+@media (max-width:760px) {
+  .acl-analysis .acl-filter-types button { min-height: 44px; }
+  .acl-filter-bar .search-field { flex-basis: 100%; }
+}
+#kv-research-question, .acl-problem-section { scroll-margin-block-start: calc(var(--header-height) + 1rem); }

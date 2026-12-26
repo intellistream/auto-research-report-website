@@ -2,8 +2,8 @@ import { Link } from "react-router-dom";
 import type { IndexedChapter } from "./chapter-intros";
 import "./chapter-intro.css";
 
-export default function ChapterIntro({ chapter, omitIntroPrefix = false }: {
-  chapter?: IndexedChapter; omitIntroPrefix?: boolean;
+export default function ChapterIntro({ chapter, omitIntroPrefix = false, pointer }: {
+  chapter?: Omit<IndexedChapter, "workIds">; omitIntroPrefix?: boolean; pointer?: string;
 }) {
   if (!chapter) return <p className="chapter-intro-missing">当前日期与来源范围内未提供适用的问题总结。</p>;
   const search = new URLSearchParams({ version: chapter.version, section: chapter.stage });
@@ -15,7 +15,8 @@ export default function ChapterIntro({ chapter, omitIntroPrefix = false }: {
   return (
     <p className="chapter-intro">
       <Link className="chapter-intro-text" to={{ pathname: `/reports/${chapter.day}`, search: search.toString() }}>
-        当日聚焦：{text}
+        {pointer ? <><span data-selection-ignore="true">当日聚焦：</span><span data-report-pointer={pointer}>{text}</span></>
+          : <>当日聚焦：{text}</>}
       </Link>
     </p>
   );

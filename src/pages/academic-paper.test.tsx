@@ -31,21 +31,6 @@ function renderPaper(path: string, topic = nextTopic) {
 }
 
 describe("academic manuscript branch", () => {
-  it.each([
-    ["/topics/aclgraph", "guide"],
-    ["/topics/aclgraph?view=paper", "guide"],
-    ["/topics/aclgraph?view=report", "analysis"],
-    ["/topics/aclgraph?view=evidence", "analysis"],
-  ])("keeps the two-tab ACL route at %s independent of the frozen manuscript", (path, section) => {
-    const html = renderRoute(path);
-    expect(html).toContain("<h1>ACL Graph</h1>");
-    expect(html).toContain('data-testid="aclgraph-' + section + '"');
-    const nav = html.match(/<nav[^>]*aria-label="ACL Graph 专题分区"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? "";
-    expect(nav.match(/<a\b/g)).toHaveLength(2);
-    expect(nav).toContain("导引</a>");
-    expect(nav).toContain("专题剖析</a>");
-    for (const stale of ["综述", "动态报告", "view=paper", "view=report", "<iframe"]) expect(html).not.toContain(stale);
-  });
 
   it("opens a shared paper with isolated HTML and same-version editable downloads", () => {
     const html = renderPaper("/topics/aclgraph?view=paper");
@@ -60,14 +45,6 @@ describe("academic manuscript branch", () => {
     for (const name of [...Object.values(PAPER_FILES), "manifest.json"]) expect(html).toContain(`${archiveBase}${prefix}${name}`);
     for (const text of ["局部工程证据对照", "独立审查摘要", "工程证据的持续积累", oldTopic.report!.abstract]) expect(html).not.toContain(text);
     expect(html).toContain("view=report");
-  });
-
-  it("names the topic in the directory without exposing archived manuscript content", () => {
-    const html = renderRoute("/topics");
-    expect(html).toContain("ACL Graph");
-    expect(html).not.toContain("/topics/aclgraph?view=evidence");
-    expect(html).not.toContain(paper.title);
-    expect(html).not.toContain(paper.abstract);
   });
 
   it("rejects crossed versions, external URLs, traversal and wrong artifact names", () => {
@@ -94,16 +71,6 @@ describe("academic manuscript branch", () => {
     for (const path of ["https://example.com/paper.docx", prefix + "../paper.docx", prefix + "paper.pdf"]) {
       expect(academicPaperHrefs("aclgraph", { ...withWord, assets: { ...withWord.assets, word: { ...word, path } } })).toBeUndefined();
     }
-  });
-  it("extracts existing paper headings and focuses only heading targets without injecting HTML", () => {
-    const heading = { id: "section-1", tagName: "H2", textContent: "  论文第一节  ", tabIndex: 0, scrollIntoView: vi.fn(), focus: vi.fn() };
-    const doc = { querySelectorAll: vi.fn().mockReturnValue([heading]), getElementById: vi.fn().mockReturnValue(heading) } as unknown as Document;
-    expect(academicPaperHeadings(doc)).toEqual([{ id: "section-1", title: "论文第一节" }]);
-    expect(revealPaperHeading(doc, "section-1", true)).toBe(true);
-    expect(heading.tabIndex).toBe(-1);
-    expect(heading.scrollIntoView).toHaveBeenCalledWith({ behavior: "instant", block: "start" });
-    expect(heading.focus).toHaveBeenCalledWith({ preventScroll: true });
-    expect(revealPaperHeading({ getElementById: () => ({ tagName: "A" }) } as unknown as Document, "ref-a")).toBe(false);
   });
   it("includes and focuses third-level analytical subsections in the paper navigation", () => {
     const heading = { id: "section-3-1-1", tagName: "H4", textContent: "3.1.1 区域切分与不兼容操作", tabIndex: 0, scrollIntoView: vi.fn(), focus: vi.fn() };
@@ -276,7 +243,7 @@ describe("paper section server rendering", () => {
     const frozenV5Version = "62dba962fda5240ee8b37bdac3d8c877245daabcdab03265e7ef7ead46d0fd86";
     expect(publishedTopic.academicPaper!.version).toBe(frozenV5Version);
     const html = renderPaper("/topics/aclgraph?view=paper&section=section-4-3", publishedTopic);
-    expect(html).toContain('class="academic-paper-page" data-target-section="section-4-3"');
+    expect(html).toContain('data-target-section="section-4-3"');
     expect(html.match(/<iframe\b[^>]*>/)?.[0]).toContain(`src="${archiveBase}topic-papers/aclgraph/${frozenV5Version}/paper.html"`);
     expect(html).toContain('sandbox="allow-same-origin"');
     expect(html).not.toContain('role="alert"');

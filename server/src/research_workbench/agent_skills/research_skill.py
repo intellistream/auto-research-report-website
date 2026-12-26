@@ -20,7 +20,7 @@ from ..agent_storage.user_kb_store import (
 )
 from ..research.common import _field
 from ..research.errors import ResearchError
-from ..research.quality import quality_projection, short_title
+from ..research.quality import quality_projection, result_disclosure, short_title
 from ..research.storage import ResearchStore
 
 MESSAGES = {
@@ -660,8 +660,11 @@ class ResearchSkillBridge:
             job["title"] = short_title(None, args["query"])
             if job.get("status") == "complete" and not readable:
                 job.update(reportExpired=True, reportArchived=True)
+        disclosure = result_disclosure(job)
+        job.update(disclosure)
         card.update(
             title=short_title(job.get("title"), args["query"]),
+            **disclosure,
             **quality_projection(job if ready else None),
             job=job,
             jobStatus=job.get("status"),

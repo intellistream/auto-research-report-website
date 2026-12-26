@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { WorkbenchError, errorMessage, isAbort, type Job, type WorkbenchApi } from "./workbench-api";
-import { ResearchProgress } from "./ResearchQuery";
+import { ResearchProgress } from "./WorkbenchJobProgress";
 import type { ReportFormat } from "./WorkbenchReportFiles";
-import { dateText, listDateText, pending, workbenchStageLabels } from "./workbench-ui";
+import { dateText, listDateText, pending, stageLabel } from "./workbench-ui";
 import { qualityLabels } from "./workbench-quality";
 import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
 export default function WorkbenchJobCard({ api, job, available, busy, retryDisabled, interrupted, onOpen, onRemove, onRetry, conversation = false }: {
@@ -28,7 +28,7 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
   readable.current = canDownload && available;
   useEffect(() => { if (!available || expired || deleting) download.current?.abort(); }, [available, expired, deleting]);
   const terminal = !pending(job), status = { complete: "已生成", failed: "生成失败", queued: "排队中", running: "生成中" }[job.status];
-  const labels = job.status === "complete" ? qualityLabels({ ...job, reviewOutcome: job.quality?.reviewOutcome ?? job.reviewOutcome, synthesisOutcome: job.quality?.synthesisOutcome ?? job.synthesisOutcome }) : [];
+  const labels = job.status === "complete" ? qualityLabels(job) : [];
   function closeMenu() { if (more.current) { more.current.open = false; more.current.querySelector("summary")?.focus(); } }
   async function save(format: ReportFormat) {
     if (busy || download.current || !readable.current || deadlineReached(until) || !formats.includes(format)) return;
@@ -65,9 +65,9 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
       {job.retryOf && <span>来自失败重试</span>}
     </div>
     {downloading && <p className="wb-meta" role="status">正在下载…</p>}{downloadError && <p className="wb-error-text" role="alert">{downloadError}{failedFormat && <button disabled={!available || busy || downloading} onClick={() => void save(failedFormat)}>重试下载 {failedFormat.toUpperCase()}</button>}</p>}
-    {pending(job) && <p className="wb-job-update">{interrupted ? "状态暂未更新 · " : ""}{job.status === "queued" ? "等待开始" : workbenchStageLabels[job.stage ?? ""] ? `正在${workbenchStageLabels[job.stage!]}` : "具体执行阶段尚未提供"}</p>}
+    {!conversation && pending(job) && <p className="wb-job-update">{interrupted ? "状态暂未更新 · " : ""}{job.status === "queued" ? "等待开始" : job.stage ? `正在${stageLabel(job.stage)}` : "具体执行阶段尚未提供"}</p>}
     {job.status === "failed" && <div className="wb-job-update"><p>{job.error || "本次生成未完成，可重试。"}</p>{job.retryable !== false && <button disabled={retryDisabled} onClick={onRetry}>重试（计一次生成）</button>}</div>}
-    {conversation && pending(job) && <ResearchProgress job={job} />}
+    {conversation && pending(job) && <ResearchProgress job={job} interrupted={interrupted} />}
     </div>
   </article></li>;
 }

@@ -1,13 +1,15 @@
+import { abortable, abortError, sleepWithAbort } from "../abort";
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   isAnswerKind, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
 } from "./workbench-agent-contracts";
+import { WorkbenchAgentApi } from "./workbench-agent-api";
 import {
-  WorkbenchAgentApi, agentAbortable, agentAbortError, agentObject, agentPathId,
+  agentObject, agentPathId,
   parseAgentApiError, readAgentAuthErrorBody, resolveAgentAuth, type AgentClientOptions,
-} from "./workbench-agent-api";
+} from "./workbench-agent-http";
 
 export const MAX_SSE_FRAME_BYTES = 65_536;
 // Together with the transport's frame byte limit, bounds retained unapproved data.
@@ -89,6 +91,17 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if (event === "turn.completed" && (Object.keys(payload).length !== 2
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
+  if (event === "tool.called" && (typeof payload.callId !== "string" || !payload.callId
+    || typeof payload.tool !== "string" || !payload.tool.trim()
+    || !["started", "pending_confirmation"].includes(String(payload.status)))) throw invalidFrame();
+  if (event === "tool.result" && (typeof payload.callId !== "string" || !payload.callId
+    || !["completed", "pending_confirmation"].includes(String(payload.status))
+    || !agentObject(payload.result)
+    // Older producers may omit this flag; an explicit flag must still be boolean.
+    || (payload.sourceArchived !== undefined && typeof payload.sourceArchived !== "boolean"))) throw invalidFrame();
+  if (event === "message.delta" && payload.answerFormat !== undefined && payload.answerFormat !== "markdown-citations-v1") throw invalidFrame();
+  if (event === "citation.attached" && payload.citationSourceId !== undefined
+    && (typeof payload.citationSourceId !== "string" || !/^[A-Za-z0-9_-]+$/.test(payload.citationSourceId))) throw invalidFrame();
   if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string"
     || (payload.answerKind !== undefined && !isAnswerKind(payload.answerKind)))) throw invalidFrame();
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
@@ -172,15 +185,6 @@ export class AgentSSEFrameParser {
     this.decoder = new TextDecoder("utf-8", { fatal: true });
   }
 }
-export function sleepWithAbort(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal?.removeEventListener("abort", abort);
-    const timer = setTimeout(() => { cleanup(); resolve(); }, milliseconds);
-    const abort = () => { clearTimeout(timer); cleanup(); reject(agentAbortError()); };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
-}
 function disconnected(): AgentApiError {
   return new AgentApiError("The stream ended before completion; check the existing turn status.", "stream_disconnected", 0, { failureCategory: "status_unknown", retryable: false });
 }
@@ -214,8 +218,8 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
   const abort = () => { stopStream(); if (!cancellationApi) api.cancelPending(); };
   const currentAuth = () => epoch === auth.currentAuthEpoch?.() && csrf === auth.getCsrfToken();
   const check = () => {
-    if (!currentAuth()) { abort(); throw agentAbortError(); }
-    if (controller.signal.aborted) throw agentAbortError();
+    if (!currentAuth()) { abort(); throw abortError(); }
+    if (controller.signal.aborted) throw abortError();
   };
   const notifyAuthLost = (error: AgentApiError) => {
     abort();
@@ -264,7 +268,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
         try {
           const headers: Record<string, string> = { Accept: "text/event-stream", "X-CSRF-Token": csrf };
           if (lastEventId) headers["Last-Event-ID"] = lastEventId;
-          const response = await agentAbortable(fetchImpl(url, {
+          const response = await abortable(fetchImpl(url, {
             method: "POST", headers, signal: connection.signal, credentials: "include", cache: "no-store", redirect: "error",
           }), connection.signal);
           check();
@@ -277,7 +281,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
             if (response.status === 401 || response.status === 403) {
               ({ body } = await readAgentAuthErrorBody(response, connection.signal, { ...options, sleep }));
             } else {
-              try { body = await agentAbortable(response.json(), connection.signal); } catch { check(); }
+              try { body = await abortable(response.json(), connection.signal); } catch { check(); }
             }
             check();
             const error = parseAgentApiError(response, body, { dispatched: true });
@@ -292,7 +296,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
           const parser = new AgentSSEFrameParser();
           while (!completion) {
             check();
-            const chunk = await agentAbortable(reader.read(), connection.signal);
+            const chunk = await abortable(reader.read(), connection.signal);
             check();
             if (chunk.done) {
               for (const frame of parser.finish()) { consume(frame, recovered); if (completion) break; }
@@ -322,7 +326,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
         if (remaining <= 0) throw disconnected();
         changeState("reconnecting");
         check();
-        await agentAbortable(sleep(Math.min(RECONNECT_DELAYS[Math.min(retry++, RECONNECT_DELAYS.length - 1)], remaining), controller.signal), controller.signal);
+        await abortable(sleep(Math.min(RECONNECT_DELAYS[Math.min(retry++, RECONNECT_DELAYS.length - 1)], remaining), controller.signal), controller.signal);
       }
       changeState("completed");
       return { state: "completed", lastEventId, completion };
@@ -350,7 +354,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
     cancelTurn: signal => {
       if (cancellation) return cancellation;
       if (completion) return Promise.resolve();
-      if (!currentAuth()) { abort(); return Promise.reject(agentAbortError()); }
+      if (!currentAuth()) { abort(); return Promise.reject(abortError()); }
       controller.abort();
       closeReader();
       cancellation = api.cancelTurn(options.turnId, signal);

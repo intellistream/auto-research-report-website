@@ -114,6 +114,39 @@ def report_quality(value):
     return quality_projection({**value, "qualityStatus": value.get("status")})
 
 
+def result_disclosure(job):
+    """Delivery complete is not a claim that the research conclusion passed review."""
+    if job.get("status") != "complete":
+        return dict(resultState=None, resultNotice=None)
+    if job.get("reportExpired") or job.get("reportArchived") or job.get("deleteState"):
+        return dict(resultState="archived", resultNotice="研究已结束，正文已归档或不可读取。")
+    quality = job.get("qualityStatus")
+    if (
+        job.get("bodyProduced") is False
+        or quality in {"unavailable", "insufficient"}
+        or job.get("synthesisStatus") in {"unavailable", "insufficient_evidence"}
+    ):
+        return dict(
+            resultState="evidence_only",
+            resultNotice="研究已结束，但综合正文未达标，仅保留证据摘录供核对。",
+        )
+    if quality == "limited" or job.get("reviewStatus") in {
+        "needs_revision",
+        "needs_review",
+        "limited",
+    }:
+        return dict(
+            resultState="needs_revision",
+            resultNotice="正文已生成，但仍待修订，不能作为已通过复核的完整结论。",
+        )
+    if quality == "sufficient" and job.get("reviewStatus") == "approved":
+        return dict(resultState="ready", resultNotice="研究已完成，正文已通过复核。")
+    return dict(
+        resultState="quality_unverified",
+        resultNotice="研究已结束，成品质量尚未确认，请核对正文与证据边界。",
+    )
+
+
 def bound_quality(quality):
     # Retain status/counts/title; shed optional detail deterministically within the existing cap.
     for key in ("issues", "missingRequirements", "reasonCodes", "nextActions"):

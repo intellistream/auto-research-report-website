@@ -1,17 +1,19 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from research_workbench.app import _generation_storage_ready, create_app
+from research_workbench.app import create_app
 from research_workbench.archive_backup import RECOVERY_GENERATION_BLOCK
 from research_workbench.archive_contract import ARCHIVE_MIGRATION_PENDING, ArchiveMigrationRequired
 from research_workbench.auth import AuthConfig
 from research_workbench.config import WorkbenchConfig
+from research_workbench.generation import storage_ready
 
 
 def configuration(path, **extra):
@@ -60,7 +62,7 @@ def test_old_schema_app_refuses_before_auth_bootstrap_or_sqlite_changes(tmp_path
     data = tmp_path / "old"
     data.mkdir(mode=0o700)
     database = data / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript(
             "CREATE TABLE wb_research_meta(version INT);INSERT INTO wb_research_meta VALUES(2);CREATE TABLE wb_auth_members(user_id TEXT);INSERT INTO wb_auth_members VALUES('unchanged');"
         )
@@ -128,6 +130,6 @@ def test_generation_capacity_checks_both_database_and_external_artifact_volume(
         seen.append(path)
         return SimpleNamespace(free=5 if path == config.artifact_root else 100)
 
-    monkeypatch.setattr("research_workbench.app.shutil.disk_usage", usage)
-    assert not _generation_storage_ready(config)
+    monkeypatch.setattr("research_workbench.generation.shutil.disk_usage", usage)
+    assert not storage_ready(config)
     assert set(seen) == {config.data_dir, config.artifact_root}

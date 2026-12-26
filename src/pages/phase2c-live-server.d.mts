@@ -1,4 +1,3 @@
-export const agentStyles: string;
 export interface LiveFixture {
   origin: string; version: number; tableCount?: number; sqliteVersion?: string;
   studyId: string; reports: string[]; reportVersions: Record<string, string>;
@@ -12,6 +11,6 @@ export interface LiveServers {
 }
 export function resolvePythonExecutable(): string;
 export function startPhase2cLiveServer(nativeFetch: typeof fetch, options?: {
-  pythonExecutable?: string; version?: 3 | 4; tempRoot?: string; startupTimeoutMs?: number;
+  pythonExecutable?: string; version?: 3 | 4; tempRoot?: string; startupTimeoutMs?: number; webDir?: string;
 }): Promise<{ fixture: LiveFixture; root: string; close(): Promise<void> }>;
 export function startLiveServers(nativeFetch: typeof fetch): Promise<LiveServers>;
