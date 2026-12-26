@@ -90,6 +90,8 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
         await response.dispose();
       }
     }
+    await preview.goto(base + "/workloads/index.html");
+    assert(await preview.locator("#studio-loader").isVisible());
     await scriptsOff.close();
     const page = await browser.newPage();
     const errors = [], requests = [];
@@ -132,6 +134,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports") await checkArchiveIntent(page, requests);
+      if (path === "/topics") await checkTopicSelections(page);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
       // A guest can open a sign-in link without a second copy of the
       // source text, a private list read, or an annotation lookup.
@@ -203,6 +206,21 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
 
     await checkCommandSearch(browser, base);
   });
+
+async function checkTopicSelections(page) {
+  const descriptions = page.locator(".topic-directory-description");
+  assert.ok(await descriptions.count());
+  for (const description of await descriptions.all()) {
+    await description.scrollIntoViewIfNeeded();
+    await description.evaluate(node => {
+      getSelection().selectAllChildren(node);
+      node.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    await page.locator(".topic-quote-bar .quote-copy").waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "清除选文" }).click();
+    await page.locator(".topic-quote-bar").waitFor({ state: "detached" });
+  }
+}
 
 async function checkArchiveIntent(page, requests) {
   const reports = () => requests.filter(path => path.endsWith("/report.json"));
@@ -369,16 +387,43 @@ async function checkWorkloadNavigation(browser, base) {
     assert.equal(await factor.inputValue(), value);
   }
 
+  await page.goto(base + "/workloads/profiles/GSM8K");
+  await page.locator(".site-build button").first().waitFor();
+
+  for (const [fragment, path, content] of [
+    ["", "/workloads", ".wk-numbers a"],
+    ["#home", "/workloads", ".wk-numbers a"],
+    ["#catalog", "/workloads/catalog", "a[data-directory-item^='catalog/']"],
+  ]) {
+    dataRequests.length = 0;
+    await page.goto(base + "/workloads/index.html" + fragment, { waitUntil: "commit" });
+    await page.waitForURL(base + path);
+    await page.locator(content).first().waitFor();
+    await page.reload();
+    await page.locator(content).first().waitFor();
+    assert.equal(page.url(), base + path);
+    assert.equal(dataRequests.length, 0, fragment);
+  }
+
   // Legacy links can contain encoded path separators. A shared detail
   // must also survive a direct HTTP refresh under the canonical path.
-  await page.goto(base + "/#/workloads/instances/detail/catalog%2FA03%2Fmain%2Fquery-depth-1");
+  const detail = "instances/detail/catalog%2FA03%2Fmain%2Fquery-depth-1";
+  dataRequests.length = 0;
+  await page.goto(base + "/#/workloads/" + detail);
   await page.locator("#wl-panel .ex-file").waitFor({ state: "attached" });
   const canonical = page.url();
   assert.ok(canonical.startsWith(base + "/workloads/instances/detail/"));
+  const expectedShards = dataRequests.splice(0);
+  assert.ok(expectedShards.length > 0, "the canonical detail must request workload shards");
+  await page.goto(base + "/workloads/index.html#" + detail, { waitUntil: "commit" });
+  await page.waitForURL(canonical);
+  await page.locator("#wl-panel .ex-file").waitFor({ state: "attached" });
+  assert.deepEqual(dataRequests.slice().sort(), expectedShards.sort());
   assert.equal((await page.reload()).status(), 200);
   const panel = page.locator("#wl-panel");
   const file = panel.locator(".ex-file");
   await file.waitFor({ state: "attached" });
+  assert.equal(page.url(), canonical);
   await panel.locator("details.experiment-steps").evaluate(node => { node.open = true; });
   await panel.locator(".ex-mod").selectOption("pyramidkv-ascend-migration");
   const execution = panel.locator(".web-run");

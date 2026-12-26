@@ -52,6 +52,8 @@ it("returns the selected evidence and preserves public sample positions on parti
   assert.ok(Object.keys(selected).length < Object.keys(original).length);
   assert.deepEqual((profile.catalog.source_scope as typeof snapshot).rows[id], snapshot.source_scope.rows[id]);
   assert.equal((profile.catalog.source_screen as typeof snapshot).digest, snapshot.source_screen.digest);
+  const { views } = profile.catalog.length_pair as typeof snapshot.length_pair;
+  assert.ok(isDeepStrictEqual(views, snapshot.length_pair.views), "profile construction ranges");
   const ref = "F-LEN-01@2";
   const { catalog } = materialize(selectShards("library/" + ref).map(shard));
   const samples = (catalog.factor_guide as typeof snapshot).samples;
