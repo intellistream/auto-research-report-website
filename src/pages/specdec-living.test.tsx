@@ -29,7 +29,7 @@ describe("SpecDec novice-to-research reading contract", () => {
 
   it("resolves deep links from live evidence, including escaped identifiers", () => {
     const guide = render("/topics/speculative-decoding");
-    expect(guide).toContain("view=analysis");
+    for (const { id } of specDecProblems) expect(guide).toContain("view=analysis&amp;problem=" + id);
     expect(guide).not.toMatch(/view=(paper|report)/);
     const analysis = render("/topics/speculative-decoding?view=analysis");
     expect(analysis).toContain("view=evidence");
@@ -41,11 +41,13 @@ describe("SpecDec novice-to-research reading contract", () => {
       const detail = render("/topics/speculative-decoding?" + params);
       expect(detail).toContain("<dialog");
       expect(detail).toContain(card.href);
+      expect(render("/topics/speculative-decoding?" + new URLSearchParams({ card: card.id! }))).toContain("<dialog");
       expect(findSpecDecEntry("invalid", card.id!)?.card.id).toBe(card.id);
       const results = filterSpecDecProblems(kind, card.id!).flatMap(row => row.evidence);
       expect(results.some(item => item.id === card.id)).toBe(true);
       expect(results.every(item => item.kind === kind)).toBe(true);
     }
+    expect(new Set(filterSpecDecProblems("all", "＃７０１９１").flatMap(row => row.evidence.map(card => card.id)))).toEqual(new Set(["vllm#70191"]));
     expect(findSpecDecEntry(null, "missing")).toBeUndefined();
     expect(filterSpecDecProblems("all", "nonexistent-xyz987")).toHaveLength(0);
   });

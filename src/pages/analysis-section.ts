@@ -17,5 +17,6 @@ export function specDecSection(query: URLSearchParams) {
   const part = query.get("part");
   // Retired report/paper URLs resolve to active sections without exposing frozen readers.
   const legacyReport = view === "report" || (!view && (query.has("read") || part?.startsWith("survey-")));
-  return view === "analysis" ? "analysis" : view === "evidence" || legacyReport ? "evidence" : "guide";
+  if (view === "evidence" || legacyReport) return "evidence";
+  return view === "analysis" || (!view && (query.get("problem") || query.get("card"))) ? "analysis" : "guide";
 }

@@ -2,19 +2,25 @@ import SpecDecLayout from "./SpecDecLayout";
 import { ChapterSteps, EvidenceTypes, EvidenceCount } from "./AnalysisControls";
 import { SearchField } from "../shell/Controls";
 import { normalizeTerms } from "../navigation-terms";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { specDecProblems, specDecBaselineSources, specDecRelevance, type SpecDecEvidence, type SpecDecProblem } from "./specdec-analysis";
 import { AnalysisSelection } from "./AnalysisSelection";
 import { analysisPointer, specSections } from "./analysis-text";
 import "./aclgraph-analysis.css";
 import "./specdec-analysis.css";
+import { lockSpecDecViewport } from "./specdec-modal";
+import { specDecProblemLanes } from "./specdec-navigation";
 
 export type EvidenceFilter = "all" | "paper" | "pr";
 type Entry = { problem: SpecDecProblem; card: SpecDecEvidence };
 
 const analysisSections = specSections(specDecProblems);
-const allEntries: Entry[] = specDecProblems.flatMap(problem => problem.evidence.map(card => ({ problem, card })));
+// The reading order follows the visible paper shelf, then the engineering PR shelf.
+const allEntries: Entry[] = specDecProblems.flatMap(problem =>
+  (["paper", "pr"] as const).flatMap(kind =>
+    problem.evidence.filter(card => card.kind === kind).map(card => ({ problem, card }))));
+const problemIndex = new Map(specDecProblems.map((problem, index) => [problem.id, { problem, index }]));
 const cardId = (card: SpecDecEvidence) => card.id ?? card.href;
 
 export function findSpecDecEntry(problemId: string | null, id: string | null): Entry | undefined {
@@ -24,11 +30,15 @@ export function findSpecDecEntry(problemId: string | null, id: string | null): E
 }
 
 export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
-  const terms = normalizeTerms(query.trim()).split(/\s+/).filter(Boolean);
+  const normalized = query.normalize("NFKC").trim().toLowerCase();
+  const terms = normalizeTerms(normalized).split(/\s+/).filter(Boolean);
+  const exactPr = normalized.match(/^#?(\d+)$/)?.[1];
   return specDecProblems.map(problem => {
     const context = [problem.id, problem.title, problem.background, problem.limitations, problem.opportunity,
       ...(specDecBaselineSources[problem.id] ?? []).flatMap(source => [source.title, source.note])].join(" ");
-    const candidates = problem.evidence.filter(card => kind === "all" || card.kind === kind);
+    const candidates = problem.evidence.filter(card => (kind === "all" || card.kind === kind) &&
+      (!exactPr || (card.kind === "pr" && String(card.number) === exactPr)));
+    if (exactPr) return { problem, evidence: candidates, contextMatches: false };
     const contextText = normalizeTerms(context);
     const contextMatches = terms.every(term => contextText.includes(term));
     const searchable = candidates.map(card => ({
@@ -98,13 +108,28 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
   position: number; total: number;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const dismissFromBackdrop = useRef(false);
   useEffect(() => {
     const node = dialog.current;
-    if (node && !node.open) node.showModal();
-    return () => { if (node?.open) node.close(); };
+    if (!node) return;
+    const unlock = lockSpecDecViewport(node.ownerDocument);
+    try {
+      if (!node.open) node.showModal();
+    } catch (error) {
+      unlock();
+      throw error;
+    }
+    return () => {
+      try { if (node.open) node.close(); } finally { unlock(); }
+    };
   }, []);
   const { card, problem } = entry;
-  useEffect(() => { if (dialog.current) dialog.current.scrollTop = 0; }, [card.id, problem.id]);
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+    if (header.current) header.current.scrollTop = 0;
+  }, [card.id, problem.id]);
   const relevance = specDecRelevance[problem.id]?.[cardId(card)];
   const refs = card.evidenceRefs ?? [];
   const fields: [string, string][] = card.review ? [
@@ -112,25 +137,43 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
   ] : [["效果与限制", card.outcome]];
   if (card.platform) fields.push(["Ascend 适用性依据", card.platform.basis]);
   if (card.paperDetail) fields.push(["工程适用性", card.paperDetail.engineering]);
-  return <dialog ref={dialog} className="sd-evidence-dialog" aria-labelledby="sd-evidence-title"
+  return <dialog ref={dialog} className="sd-evidence-dialog" aria-labelledby="sd-evidence-title" aria-modal="true" data-selection-barrier
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const editable = Boolean(target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+      // The site's search shortcuts are registered on window. A topic modal
+      // consumes those shortcuts without changing the shared site shell.
+      if (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") ||
+        (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !editable)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const selection = dialog.current?.ownerDocument.getSelection();
+      const selectingText = selection && !selection.isCollapsed && selection.anchorNode &&
+        dialog.current?.contains(selection.anchorNode);
+      if (event.defaultPrevented || editable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || selectingText) return;
       if (event.key === "ArrowLeft" && previous) { event.preventDefault(); onSelect(previous); }
       if (event.key === "ArrowRight" && next) { event.preventDefault(); onSelect(next); }
     }}
-    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    onPointerDown={event => { dismissFromBackdrop.current = event.target === event.currentTarget; }}
+    onClick={event => {
+      if (dismissFromBackdrop.current && event.target === event.currentTarget) onClose();
+      dismissFromBackdrop.current = false;
+    }}>
     <div className="sd-dialog-inner">
-      <header className="sd-dialog-header">
+      <header className="sd-dialog-header" ref={header}>
         <div><p className="sd-dialog-context">{problem.title}</p><EvidenceMeta card={card}/><h2 id="sd-evidence-title">{displayTitle(card)}</h2>
           {card.kind === "pr" && card.fullTitle && <p className="acl-summary-orig" lang="en">{card.fullTitle}</p>}
           {card.authors?.length ? <p className="sd-card-authors">{card.authors.join("、")}</p> : null}
         </div>
         <button type="button" onClick={onClose} aria-label="关闭证据详情">关闭 ×</button>
       </header>
+      <div className="sd-dialog-body" ref={body} tabIndex={0} aria-label="证据正文">
       <p className="sd-dialog-summary">{card.summary}</p>
       {relevance && <p className="sd-card-relevance"><strong>与当前问题的关系：</strong>{relevance}</p>}
-      <div className="sd-card-detail">
+      <div className="sd-card-detail" key={cardId(card)}>
         <section className="acl-v2-section"><h3>1. 研究问题</h3>{card.paperDetail ? <dl className="acl-v2-field-grid">{[["场景", card.paperDetail.scenario], ["已有问题", card.problem], ["影响", card.paperDetail.impact]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd><p>{value}</p></dd></div>)}</dl> : <p>{card.problem}</p>}</section>
         <section className="acl-v2-section"><h3>2. 优化方法</h3><div className="acl-v2-key-idea"><strong>核心机制</strong><p>{card.method}</p></div>{card.paperDetail && <div className="acl-v2-design-list" aria-label="核心设计">{card.paperDetail.designs.map((design, index) => <div className="acl-v2-design-item" key={design.title}><span className="acl-badge acl-tone-indigo">Design {index + 1}</span><h4>{design.title}</h4><p>{design.mechanism}</p></div>)}</div>}</section>
         <section className="acl-v2-section"><h3>3. 效果与边界</h3>
@@ -151,6 +194,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
           <a href={card.href} target="_blank" rel="noreferrer">查看原始来源 ↗</a>
         </footer>
       </div>
+      </div>
       <nav className="sd-dialog-nav" aria-label="证据连续阅读">
         <div role="group" aria-label="阅读范围">
           <button type="button" aria-pressed={scope === "problem"} onClick={() => setScope("problem")}>当前问题</button>
@@ -169,9 +213,12 @@ export default function SpecDecAnalysis() {
   const [kind, setKind] = useState<EvidenceFilter>("all");
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"problem" | "all">("problem");
-  const rows = filterSpecDecProblems(kind, query);
+  const cardOpener = useRef<{ element: HTMLElement; problemId: string } | null>(null);
+  const rows = useMemo(() => filterSpecDecProblems(kind, query), [kind, query]);
+  const pendingJump = useRef<string | null>(null);
   const active = findSpecDecEntry(params.get("problem"), params.get("card"));
-  const problemId = active?.problem.id ?? params.get("problem");
+  const requestedProblem = params.get("problem");
+  const problemId = active?.problem.id ?? (requestedProblem && problemIndex.has(requestedProblem) ? requestedProblem : null);
   const unique = new Map(allEntries.map(entry => [cardId(entry.card), entry.card]));
   const cards = [...unique.values()];
   const paperCount = cards.filter(card => card.kind === "paper").length;
@@ -181,23 +228,43 @@ export default function SpecDecAnalysis() {
   const sequence = scope === "problem" && active ? allEntries.filter(entry => entry.problem.id === active.problem.id) : allEntries;
   const position = active ? sequence.findIndex(entry => entry.problem.id === active.problem.id && cardId(entry.card) === cardId(active.card)) : -1;
 
-  const opener = useRef<HTMLButtonElement | null>(null);
+  function revealProblem(id: string) {
+    const section = document.getElementById("sd-problem-" + id);
+    if (!section) return false;
+    section.scrollIntoView?.({ block: "start", behavior: "instant" });
+    document.getElementById("sd-heading-" + id)?.focus({ preventScroll: true });
+    return true;
+  }
+
   useEffect(() => {
-    if (active || !problemId) return;
-    const trigger = opener.current;
-    opener.current = null;
-    const target = trigger?.isConnected ? trigger : document.getElementById("sd-problem-" + problemId);
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: target === trigger ? "nearest" : "start", behavior: "instant" });
+    if (active) return;
+    const opener = cardOpener.current;
+    cardOpener.current = null;
+    pendingJump.current = null;
+    if (opener?.element.isConnected && opener.problemId === problemId) {
+      opener.element.focus({ preventScroll: true });
+      return;
+    }
+    if (problemId && !revealProblem(problemId)) {
+      pendingJump.current = problemId;
+      setKind("all");
+      setQuery("");
+    }
   }, [problemId, active]);
+
+  useEffect(() => {
+    if (!active && pendingJump.current === problemId && problemId && kind === "all" && !query) {
+      if (revealProblem(problemId)) pendingJump.current = null;
+    }
+  }, [active, problemId, kind, query]);
   function selectEntry(entry: Entry) {
     const next = new URLSearchParams(params);
     next.set("view", "analysis"); next.set("problem", entry.problem.id); next.set("card", cardId(entry.card));
     setParams(next, { replace: true });
   }
   function closeEntry() {
-    const next = new URLSearchParams(params); next.delete("card");
-    if (active) next.set("problem", opener.current?.dataset.problem ?? active.problem.id);
+    const next = new URLSearchParams(params); next.set("view", "analysis"); next.delete("card");
+    if (active) next.set("problem", cardOpener.current?.element.isConnected ? cardOpener.current.problemId : active.problem.id);
     setParams(next, { replace: true });
   }
   const [expanded, setExpanded] = useState(false);
@@ -214,10 +281,16 @@ export default function SpecDecAnalysis() {
   }, [kind, query, problemId]);
   function jump(problem: SpecDecProblem) {
     setExpanded(false);
+    if (!active && problemId === problem.id) {
+      if (!revealProblem(problem.id)) {
+        pendingJump.current = problem.id;
+        setKind("all"); setQuery("");
+      }
+      return;
+    }
     const next = new URLSearchParams(params);
     next.set("view", "analysis"); next.set("problem", problem.id); next.delete("card");
     setParams(next, { replace: true });
-    window.requestAnimationFrame(() => document.getElementById("sd-problem-" + problem.id)?.scrollIntoView({ block: "start" }));
   }
 
   return <AnalysisSelection topic="speculative-decoding" sections={analysisSections}><article className="specdec-analysis acl-analysis">
@@ -225,12 +298,18 @@ export default function SpecDecAnalysis() {
       <h2>推测解码的关键技术问题与进展</h2>
       <p className="sd-analysis-count">{specDecProblems.length} 个技术问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联{latestReview && <> · 最近复核 {latestReview}</>}</p>
     </header>
-    <details className="sd-scope"><summary>问题分布</summary>
-    <div className="sd-scope-map" aria-label="推测解码技术问题定位">
-      <div><strong>服务调度与运行模式</strong><span>动态预算 · 投机启停 · 容量与评测</span></div>
-      <div className="sd-scope-stages"><div><strong>Draft</strong><span>草稿训练 · 历史信息</span></div><span aria-hidden="true">→</span><div><strong>Verify</strong><span>候选树 · 采样正确性</span></div><span aria-hidden="true">→</span><div><strong>Commit</strong><span>KV · 递推状态</span></div></div>
-      <div><strong>设备与分布式执行</strong><span>关键路径 · 算子协同 · 多卡通信</span></div>
-    </div></details>
+    <details className="sd-scope"><summary>执行链路与研究问题</summary>
+    <nav className="sd-scope-map" aria-label="按执行环节找问题">
+      {specDecProblemLanes.map(lane => <div key={lane.id} className={lane.id === "serving" || lane.id === "execution" ? "sd-scope-lane sd-scope-wide" : "sd-scope-lane"}>
+        <div className="sd-lane-heading"><strong>{lane.name}</strong><span>{lane.detail}</span></div>
+        <div className="sd-lane-links">{lane.items.map(([id, label]) => {
+          const { problem, index } = problemIndex.get(id)!;
+          return <button key={id} type="button" aria-label={problem.title} aria-current={problemId === id ? "location" : undefined}
+            onClick={() => jump(problem)}><span>{String(index + 1).padStart(2, "0")}</span>{label}</button>;
+        })}</div>
+      </div>)}
+    </nav>
+    </details>
     <div className="problem-menu" onKeyDown={e => {
       if (e.key === "Escape") { setExpanded(false); e.currentTarget.querySelector("button")?.focus(); }
     }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false); }}>
@@ -245,8 +324,8 @@ export default function SpecDecAnalysis() {
     </div>
     <EvidenceCount problems={rows.length} resources={resources} />
     {rows.length === 0 && <button type="button" onClick={() => { setKind("all"); setQuery(""); }}>没有匹配结果，重置筛选</button>}
-    {rows.map(({ problem, evidence }) => <section key={problem.id} tabIndex={-1} id={"sd-problem-" + problem.id} className="sd-analysis-problem" aria-labelledby={"sd-heading-" + problem.id}>
-      <h2 id={"sd-heading-" + problem.id}><span>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")}</span> <span data-report-pointer={analysisPointer(specDecProblems.indexOf(problem))}>{problem.title}</span></h2>
+    {rows.map(({ problem, evidence }) => <section key={problem.id} id={"sd-problem-" + problem.id} className="sd-analysis-problem" aria-labelledby={"sd-heading-" + problem.id}>
+      <h2 id={"sd-heading-" + problem.id} tabIndex={-1}><span>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")}</span> <span data-report-pointer={analysisPointer(specDecProblems.indexOf(problem))}>{problem.title}</span></h2>
       <div className="sd-analysis-gap">{([["背景（痛点与场景）", problem.background], ["现有工作与进展", problem.limitations], ["研究机会", problem.opportunity]] as const).map(([title, body], index) =>
         <div key={title}><h3 data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index)}>{title}</h3>{body.split("\n\n").map((paragraph, i) => <p key={i} data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index, i)}>{referencedParagraph(paragraph, problem.evidence)}</p>)}</div>)}</div>
       <details className="sd-baselines" data-selection-barrier><summary>官方文档与公开实现（{specDecBaselineSources[problem.id]?.length ?? 0}）</summary>
@@ -257,7 +336,11 @@ export default function SpecDecAnalysis() {
         return group.length > 0 && <div key={value} className="sd-analysis-evidence">
           <h3>{value === "paper" ? "相关论文" : "社区工程 PR"} · {group.length}</h3>
           <div className="sd-analysis-cards">{group.map(card => <article key={cardId(card)} className="sd-evidence-card">
-            <button type="button" className={`acl-summary-card acl-summary-${card.kind}`} aria-haspopup="dialog" data-problem={problem.id} onClick={event => { opener.current = event.currentTarget; selectEntry({ problem, card }); }}>
+            <button type="button" className={`acl-summary-card acl-summary-${card.kind}`} aria-haspopup="dialog" onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              cardOpener.current = { element: event.currentTarget, problemId: problem.id };
+              selectEntry({ problem, card });
+            }}>
               <EvidenceMeta card={card}/><span className="acl-summary-title">{displayTitle(card)}</span>
               {card.kind === "pr" && card.fullTitle && <span className="acl-summary-orig" lang="en">{card.fullTitle}</span>}
               {card.authors?.length ? <span className="acl-summary-authors">{card.authors.slice(0, 3).join("、")}{card.authors.length > 3 ? " 等" : ""}</span> : null}

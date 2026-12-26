@@ -1798,17 +1798,17 @@ export const specDecEvidence = {
     "kind": "pr",
     "title": "vLLM #70191 · DP 同步后填充 DSpark 验证预算",
     "href": "https://github.com/vllm-project/vllm/pull/70191",
-    "status": "开放",
+    "status": "已合并",
     "summary": "在已选择 FULL graph 的容量内接纳更多既有草稿。",
     "problem": "DP 同步后选择的 FULL graph 容量可能高于 DSpark 预分配验证预算，已有候选被过度裁剪。",
     "method": "在保留原 dispatch graph descriptor 与 DP padded shape 的条件下，对符合要求的 rank 重新填充已调度草稿，受图容量及 sampler 上限约束。",
     "outcome": "两节点各8×H20 的 P/D：DeepSeek-V4.1-Flash-1017 c128 shared-prefix 输出+1.71%、P99 TPOT−16.27%；GLM-5.3-Flash 输出+11.8%、mean TPOT−10.4%。后者 P99 变化在基线波动内；不新增候选，也非通用动态 EP。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-12-01",
+    "checkedAt": "2026-12-16",
     "repository": "vllm-project/vllm",
     "number": 70191,
     "fullTitle": "[Perf][Spec Decode] Refill DSpark verification budget after DP sync",
-    "sourceRevision": "9a0c8b1c6e0c605523faaee777d30cffd0e4d574",
+    "sourceRevision": "d0d09f8a884ff79f43165217413aa1a4be0f1bb5",
     "evidenceRefs": [
       {
         "section": "Validation · Method and results",
@@ -1833,9 +1833,10 @@ export const specDecEvidence = {
       "limits": "GLM P99变化在基线波动内；不新增候选，非通用动态EP。"
     },
     "sourceReview": {
-      "date": "2026-12-01",
+      "date": "2026-12-16",
       "level": "PR正文、关键实现diff及验证条件核查"
-    }
+    },
+    "mergedAt": "2026-12-10T03:09:04Z"
   },
   "vllm#70653": {
     "kind": "pr",
@@ -5063,44 +5064,45 @@ export const specDecEvidence = {
     "kind": "pr",
     "title": "Ascend #24719 · 概率采样残差与累计质量精度",
     "href": "https://github.com/vllm-project/vllm-ascend/pull/24719",
-    "status": "开放",
+    "status": "已合并",
     "summary": "定位有限精度下的残差与累计概率边界。",
     "problem": "残差质量舍入为零时默认 token0；sum 与 cumsum 舍入差异可能使阈值超出最后一个累计区间。",
     "method": "修正 resample 零质量 fallback 与累计质量边界，增加确定性回归。",
-    "outcome": "作者在 950PR 上复现未修复版本 gap14/16/18/20 时 token0 为64/64；6个 Triton CPU interpreter 测试通过；开放修复；特定数值反例不等于完整随机分布等价证明。",
+    "outcome": "真实910C上使用Philox的两类边界反例修复，rejection_sample_v2 68/68通过。正残差B64 838.6→832.5μs（噪声内）；全零残差B64 841.1→1043.1μs。有限精度修复不等于完整分布等价证明。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-12-08",
+    "checkedAt": "2026-12-16",
     "repository": "vllm-project/vllm-ascend",
     "number": 24719,
     "fullTitle": "[Bugfix][DSpark] Fix probabilistic sampling and rejection resampling accuracy on NPU",
-    "sourceRevision": "07eee307de5d6d11e1402a28e0d5fe43f6a63ef3",
+    "sourceRevision": "3e21a312a6853eda44757cbc725600dd9346621d",
     "review": {
-      "result": "作者在 950PR 上复现未修复版本 gap14/16/18/20 时 token0 为64/64；6个 Triton CPU interpreter 测试通过。",
-      "conditions": "V129280、top_p0.95、temp1、B64，单独 rejection_sample sweep。",
-      "limits": "开放修复；特定数值反例不等于完整随机分布等价证明。"
+      "result": "真实NPU回归：categorical从越界/零质量结果恢复预期token；rejection_sample两反例[0,129024]→[54321,127018]，68/68通过。正残差路径无显著开销，全零残差B64增加202.0μs。",
+      "conditions": "Ascend 910C、真实Philox；reject V129280、K5，10次warmup+50次event迭代。",
+      "limits": "零残差fallback为冷路径，代价非零；特定数值反例不等于完整随机分布等价证明。"
     },
     "evidenceRefs": [
       {
         "section": "PR description · Validation",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24719",
-        "excerpt": "作者在 950PR 上复现未修复版本 gap14/16/18/20 时 token0 为64/64；6个 Triton CPU interpreter 测试通过；V129280、top_p0.95、temp1、B64，单独 rejection_sample sweep。",
+        "excerpt": "两条真实NPU边界测试修复，rejection_sample_v2 68/68通过；microbench对比正常、混合和全零残差。",
         "kind": "原文数据摘要"
       },
       {
-        "section": "关键实现 diff",
+        "section": "关键实现 diff · categorical_sample.py / resample.py",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24719/files",
-        "excerpt": "categorical_sample.py、resample.py 的零质量及阈值修复，真实 Philox 边界测试。",
+        "excerpt": "累计区间fallback选择正质量块；零残差时扫描目标logits取argmax，普通路径不执行该扫描；限制token边界。",
         "kind": "原文数据摘要"
       }
     ],
     "platform": {
-      "label": "Ascend 950PR 实测",
-      "basis": "V129280、top_p0.95、temp1、B64，单独 rejection_sample sweep。"
+      "label": "Ascend 910C 实测",
+      "basis": "真实Philox NPU算子回归及event microbenchmark。"
     },
     "sourceReview": {
-      "date": "2026-12-08",
+      "date": "2026-12-16",
       "level": "PR正文、关键实现diff及验证条件核查"
-    }
+    },
+    "mergedAt": "2026-12-11T15:28:06Z"
   },
   "paper:CurveK": {
     "kind": "paper",
@@ -5580,6 +5582,490 @@ export const specDecEvidence = {
     "sourceReview": {
       "date": "2026-12-08",
       "level": "§§3–6.5, Fig.7, App. A.2 Table 3, §8"
+    }
+  }
+,
+  "paper:LightSpec": {
+    "kind": "paper",
+    "title": "LightSpec",
+    "href": "https://arxiv.org/abs/2612.17465v1",
+    "summary": "将形状决策与候选绑定分离，减少动态投机准备的串行等待。",
+    "problem": "如果等当前草稿置信度到齐再选择验证形状，输入准备会进入 GPU 关键路径；仅遮住候选也不一定减少真实验证行。",
+    "method": "依据历史批次有效进度和画像分别选择本轮验证预算及下轮草稿深度；在设备执行期间准备形状，草稿结束后按前缀生存分数填充物理槽。",
+    "outcome": "图13中验证调用662→767次，物理验证行698256→346912，吞吐9.40→12.45 req/s；图10相对逐场景最优静态深度最高提升10.3%（Qwen3-8B/14B）。 草稿累计GPU时间8.10→9.57s，验证37.80→23.16s；不是整请求时延，也未单独隔离CPU规划或设备填充开销。固定块 DFlash 不会因减少验证行自动缩短草稿骨干。",
+    "locator": "§§3.2–3.4、4.1–4.2、4.6，图10、13",
+    "venue": "arXiv 2026",
+    "readDepth": "论文机制与实验",
+    "authors": [
+      "Junyi Chen",
+      "Shihao Bai",
+      "Zaijun Wang",
+      "Xintong Zhao",
+      "Chenzhi Hu",
+      "Huiyang Xu",
+      "Zhou Ting",
+      "Hengsheng Lun",
+      "Ruihao Gong",
+      "Shengzhong Liu",
+      "Fan Wu",
+      "Guihai Chen"
+    ],
+    "fullTitle": "LightSpec: Resilient Speculative Decoding for Scalable LLM Serving via Dynamic Scheduling",
+    "review": {
+      "result": "图13中验证调用662→767次，物理验证行698256→346912，吞吐9.40→12.45 req/s；图10相对逐场景最优静态深度最高提升10.3%（Qwen3-8B/14B）。",
+      "conditions": "LightLLM、H200、Qwen3-14B、ShareGPT、TP1、并发256、DFlash固定K7（图13）。图10的静态 oracle 在{1,3,7,11}中选择。",
+      "limits": "草稿累计GPU时间8.10→9.57s，验证37.80→23.16s；不是整请求时延，也未单独隔离CPU规划或设备填充开销。固定块 DFlash 不会因减少验证行自动缩短草稿骨干。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3.3–3.4",
+        "sourceUrl": "https://arxiv.org/html/2612.17465v1",
+        "excerpt": "将当轮验证容量与下一轮草稿配置分开；形状先于候选身份确定，具体运行时仍有同步边界。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.6，图13",
+        "sourceUrl": "https://arxiv.org/html/2612.17465v1",
+        "excerpt": "并发256固定DFlash K7，验证行下降50.3%，但调用次数增加；请求吞吐提高32.4%。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "LightLLM、H200、Qwen3-14B、ShareGPT、TP1、并发256、DFlash固定K7（图13）。图10的静态 oracle 在{1,3,7,11}中选择。",
+      "impact": "如果等当前草稿置信度到齐再选择验证形状，输入准备会进入 GPU 关键路径；仅遮住候选也不一定减少真实验证行。",
+      "designs": [
+        {
+          "title": "Budget",
+          "mechanism": "历史进度EMA与实测成本提前决定本轮验证物理形状及下轮候选供给。"
+        },
+        {
+          "title": "Fill",
+          "mechanism": "GPU按条件置信度的前缀乘积填槽和压紧；不等待当前候选来决定总形状。"
+        }
+      ],
+      "engineering": "适合与 DSpark、ForeSpark 及固定K强基线对照，分别核算预备、绑定、执行行数与端到端收益。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "§§3.2–3.4、4.1–4.2、4.6，图10、13"
+    }
+  },
+  "paper:BudgetSpec": {
+    "kind": "paper",
+    "title": "BudgetSpec",
+    "href": "https://arxiv.org/abs/2612.17739v1",
+    "summary": "按实际 Graph 档位估计验证成本，在采样前稀疏执行草稿投影。",
+    "problem": "DSpark 的加性成本模型忽略图档位跳变，而验证裁剪没有减少未使用候选的全词表投影。",
+    "method": "校准位置置信度并建模 Graph 执行档位；以全批预算选择前缀封闭的草稿位置，打包 LM Head 与 Markov 采样。首次省略位置采用与实际提议匹配的修正规则。",
+    "outcome": "并发64时保持位置校准与稠密草稿，graph-aware 比加性模型吞吐提高5.46%；再开启稀疏草稿提高1.62%，每输出token的LM Head物理行2.068→1.267（−38.72%）。 仍执行全块 backbone；并发32因缺少相应稀疏图而回退。正确性证明要求选择先于对应随机提议且使用匹配的条件分布，不能推广到任意事后筛选。",
+    "locator": "§§3.2–4、5.1、5.4–5.5、6，表5–6",
+    "venue": "arXiv 2026",
+    "readDepth": "论文机制与实验",
+    "authors": [
+      "Haoxuan Luo",
+      "Jameson Sandler",
+      "Ferdinando Fioretto"
+    ],
+    "fullTitle": "Reducing Verification and Drafting Costs in Lossless Speculative Decoding",
+    "review": {
+      "result": "并发64时保持位置校准与稠密草稿，graph-aware 比加性模型吞吐提高5.46%；再开启稀疏草稿提高1.62%，每输出token的LM Head物理行2.068→1.267（−38.72%）。",
+      "conditions": "SGLang 94602c9 加回移与改动，单A100 80GB、BF16、Qwen3-8B+DSpark Markov、D7，T=1、top-p=1，Open PerfectBlend，主实验最大上下文4096、输出256。",
+      "limits": "仍执行全块 backbone；并发32因缺少相应稀疏图而回退。正确性证明要求选择先于对应随机提议且使用匹配的条件分布，不能推广到任意事后筛选。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3.3、§4",
+        "sourceUrl": "https://arxiv.org/html/2612.17739v1",
+        "excerpt": "预算P=min(BD,B+K)，前缀闭合并在采样前决定；缺省末位使用相应点质量提议的纠正规则。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.5 表5–6",
+        "sourceUrl": "https://arxiv.org/html/2612.17739v1",
+        "excerpt": "实际投影行显著下降，而目标graph行/token几乎不变；稀疏执行仍有打包、图容量与回退边界。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "SGLang 94602c9 加回移与改动，单A100 80GB、BF16、Qwen3-8B+DSpark Markov、D7，T=1、top-p=1，Open PerfectBlend，主实验最大上下文4096、输出256。",
+      "impact": "DSpark 的加性成本模型忽略图档位跳变，而验证裁剪没有减少未使用候选的全词表投影。",
+      "designs": [
+        {
+          "title": "图档位成本",
+          "mechanism": "区分逻辑验证预算与填充后的真实CUDA Graph行数。"
+        },
+        {
+          "title": "采样前稀疏投影",
+          "mechanism": "在候选采样前按前缀选择位置，打包投影；保留Markov依赖及末位修正。"
+        }
+      ],
+      "engineering": "验证行、草稿骨干、投影与采样分别计时；需核对图覆盖及选择器代价。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "§§3.2–4、5.1、5.4–5.5、6，表5–6"
+    }
+  },
+  "paper:DFly2": {
+    "kind": "paper",
+    "title": "DFly2",
+    "href": "https://arxiv.org/abs/2611.34776v1",
+    "summary": "在原生稀疏目标模型中直接读取配对目标层的缓存与选集。",
+    "problem": "长上下文下目标已降低历史读取成本，独立草稿缓存构建、驻留和索引计算可能占据原本可省的成本；固定窗口又可能漏掉相关远距信息。",
+    "method": "复用目标配对层 KV 和已有稀疏索引，结合目标层初始化、锚点隐状态和块内逐位置纠正训练草稿。",
+    "outcome": "DS-V4.1-Flash在相同每用户解码速率下，相对DSpark的64K CodeSpan与SWE聚合吞吐提高62%和81%（图7）。表10长上下文接受长度：完整3.62、无目标top-k 2.76、自有缓存3.34。 需要目标缓存布局、索引语义及专用草稿训练配合。表10是接受长度消融，不是图7吞吐分解；非任意dense目标的通用插件。",
+    "locator": "§§3–5.4，图7、表4、10",
+    "venue": "arXiv 2026",
+    "readDepth": "论文机制与实验",
+    "authors": [
+      "Hong Liu",
+      "Rui Cen",
+      "Junhan Shi",
+      "Lin Niu",
+      "Runzhi Fan",
+      "Zhaojing Zhou",
+      "Haodi Lei",
+      "Jiebin Zhang",
+      "Saiyong Yang",
+      "Junqiang Zheng",
+      "Zhenghai Xue",
+      "Guanghua Yu",
+      "Jianchen Zhu"
+    ],
+    "fullTitle": "DFly2: Turbocharging Long-Context Speculative Decoding by Sharing the Target’s Sparsity",
+    "review": {
+      "result": "DS-V4.1-Flash在相同每用户解码速率下，相对DSpark的64K CodeSpan与SWE聚合吞吐提高62%和81%（图7）。表10长上下文接受长度：完整3.62、无目标top-k 2.76、自有缓存3.34。",
+      "conditions": "腾讯作者；H20，三个原生稀疏目标（DS-V4.1-Flash、GLM-5.3-Flash、Hy4 flash），同训练配方的三层MoE草稿；图7是DS-V4.1-Flash贪心服务曲线。",
+      "limits": "需要目标缓存布局、索引语义及专用草稿训练配合。表10是接受长度消融，不是图7吞吐分解；非任意dense目标的通用插件。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§4、§5.1",
+        "sourceUrl": "https://arxiv.org/html/2611.34776v1",
+        "excerpt": "仅训练草稿参数；配对层和读取位置随目标架构变化。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.3 图7；§5.4 表10",
+        "sourceUrl": "https://arxiv.org/html/2611.34776v1",
+        "excerpt": "匹配用户速度的聚合吞吐与接受长度消融采用不同口径。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "腾讯作者；H20，三个原生稀疏目标（DS-V4.1-Flash、GLM-5.3-Flash、Hy4 flash），同训练配方的三层MoE草稿；图7是DS-V4.1-Flash贪心服务曲线。",
+      "impact": "长上下文下目标已降低历史读取成本，独立草稿缓存构建、驻留和索引计算可能占据原本可省的成本；固定窗口又可能漏掉相关远距信息。",
+      "designs": [
+        {
+          "title": "缓存共享",
+          "mechanism": "配对目标层，草稿不再独立投影并维护整个历史缓存。"
+        },
+        {
+          "title": "稀疏选集共享",
+          "mechanism": "复用目标indexer选中的位置和需要的近窗，不再为历史额外计算索引。"
+        },
+        {
+          "title": "特征与训练",
+          "mechanism": "从目标权重初始化并注入锚点特征，使训练和部署读取相同语义的缓存及位置。"
+        }
+      ],
+      "engineering": "先区分历史缓存所有权与实际读集，再比较候选质量、prefill开销与在线服务曲线。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "§§3–5.4，图7、表4、10"
+    }
+  },
+  "paper:PivotDraft": {
+    "kind": "paper",
+    "title": "PivotDraft",
+    "href": "https://arxiv.org/abs/2612.18073v1",
+    "summary": "通过预测首树终点，在一次目标验证前创造新的候选路径。",
+    "problem": "固定预算下树的宽度与深度竞争；剪枝只能选择原有路径，无法补出叶子之后的候选。",
+    "method": "FP8代理读取已提交的目标BF16 KV，预测临时主干终点；并行草稿从该终点扩展子树，再以BF16目标一次验证。",
+    "outcome": "Qwen3-8B贪心、固定64行、共享KV不变，开启redraft后每次验证输出8.98→19.57、摊销时间48.23→73.70ms，端到端186.56→266.26 tok/s。 逐token一致对照的是同64行BF16串行参考，而非所有单行实现的位级等价；模型覆盖有限，额外代理及重草稿成本需计入。",
+    "locator": "§§3、4.4–4.5、6，表4及附录C",
+    "venue": "arXiv 2026",
+    "readDepth": "论文机制与实验",
+    "authors": [
+      "Lingxiao Fu",
+      "Tianci Meng",
+      "Wenji Wang",
+      "Haoyu Li",
+      "Xiaotong Ji",
+      "Rui Zhai",
+      "Ke Lu"
+    ],
+    "fullTitle": "PivotDraft: Redrafting Beyond the First Tree in Speculative Decoding",
+    "review": {
+      "result": "Qwen3-8B贪心、固定64行、共享KV不变，开启redraft后每次验证输出8.98→19.57、摊销时间48.23→73.70ms，端到端186.56→266.26 tok/s。",
+      "conditions": "单GPU逐条处理480个提示的配对消融；Qwen3-4B/8B、五任务，另有SGLang并发2–32实验。",
+      "limits": "逐token一致对照的是同64行BF16串行参考，而非所有单行实现的位级等价；模型覆盖有限，额外代理及重草稿成本需计入。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3",
+        "sourceUrl": "https://arxiv.org/html/2612.18073v1",
+        "excerpt": "代理预测终点，目标统一决定并提交验证路径。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.4、4.5",
+        "sourceUrl": "https://arxiv.org/html/2612.18073v1",
+        "excerpt": "共享KV固定下隔离redraft，报告实际进度与摊销轮时；一致性限定于同宽参考。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "单GPU逐条处理480个提示的配对消融；Qwen3-4B/8B、五任务，另有SGLang并发2–32实验。",
+      "impact": "固定预算下树的宽度与深度竞争；剪枝只能选择原有路径，无法补出叶子之后的候选。",
+      "designs": [
+        {
+          "title": "预览",
+          "mechanism": "FP8代理共享已确认的目标前缀KV，选择树内或树外的预测终点。"
+        },
+        {
+          "title": "重草稿",
+          "mechanism": "将新子树与初始主干和备选路径放入同一64行验证预算。"
+        }
+      ],
+      "engineering": "与同宽直接构树、动态剪枝和固定共享缓存的强对照比较，重点区分新增覆盖与构建代价。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "§§3、4.4–4.5、6，表4及附录C"
+    }
+  },
+  "vllm#69180": {
+    "kind": "pr",
+    "title": "vLLM #69180 · GDN ReplaySSM 验证与检查点物化",
+    "href": "https://github.com/vllm-project/vllm/pull/69180",
+    "status": "已合并",
+    "summary": "用检查点和增量记录代替逐候选完整递推状态。",
+    "problem": "混合模型验证每个草稿位置都保存完整GDN状态，额外写流量和状态块限制并发容量。",
+    "method": "保存checkpoint、增量d、归一化k及累积衰减G，按已接受前缀推进ring tracker；必要时flush checkpoint。按精度和batch选择不同verify kernel。",
+    "outcome": "FP32状态DFlash7吞吐提高1.3%–13.6%，8K KV token容量2.70×；MTP3为+0.5%–7.6%、1.85×。 FP32精度恢复与kernel选择有成本；DFlash7接受长度轻微变化。容量倍率不等于吞吐倍率，不证明Ascend收益。",
+    "locator": "PR 正文与关键实现 diff",
+    "checkedAt": "2026-12-16",
+    "repository": "vllm-project/vllm",
+    "number": 69180,
+    "fullTitle": "[Spec Decode][Mamba] GDN ReplaySSM for Qwen3.5/3.6 speculative decoding",
+    "mergedAt": "2026-12-12T02:11:54Z",
+    "sourceRevision": "d5deecac40cd61c09b600dfe2ac172c98e54b64a",
+    "review": {
+      "result": "FP32状态DFlash7吞吐提高1.3%–13.6%，8K KV token容量2.70×；MTP3为+0.5%–7.6%、1.85×。",
+      "conditions": "单H200、Qwen3.6-35B-A3B-FP8、并发1–128、prefix caching开启；对照同state dtype的main默认fused CUDA GDN kernel。",
+      "limits": "FP32精度恢复与kernel选择有成本；DFlash7接受长度轻微变化。容量倍率不等于吞吐倍率，不证明Ascend收益。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/69180",
+        "excerpt": "FP32状态DFlash7吞吐提高1.3%–13.6%，8K KV token容量2.70×；MTP3为+0.5%–7.6%、1.85×。 单H200、Qwen3.6-35B-A3B-FP8、并发1–128、prefix caching开启；对照同state dtype的main默认fused CUDA GDN kernel。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/model_executor/layers/mamba/ops/gdn_replayssm.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/69180/files",
+        "excerpt": "记录ring_start、num_committed；verify追加候选记录，flush只折叠已提交行；测试用随机接受轨迹对照FP64 recurrence与materialized prefix。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 实测",
+      "basis": "H200及B200 kernel对照；本卡Serving数据为单H200。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "PR正文、关键实现diff及验证条件核查"
+    }
+  },
+  "vllm-ascend#24619": {
+    "kind": "pr",
+    "title": "Ascend #24619 · KDA 分块并行验证",
+    "href": "https://github.com/vllm-project/vllm-ascend/pull/24619",
+    "status": "已合并",
+    "summary": "将检查点投影与分块求解映射到Cube，并复用提交记录。",
+    "problem": "短验证窗的递推执行受逐位置依赖限制；当有效请求-头对增多，存在并行投影和求解空间。",
+    "method": "打包BF16高低探针，Cube对检查点投影并以FP32解三角系统，生成既有Commit消费的记录；按实际batch与workspace选择chunked或recurrent。",
+    "outcome": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。 A3、BF16 KDA、MTP2–5、PCP1 下，batch × local_heads ≥ 128 且工作区足够只是启用条件。六词元窗口内，128 个请求与头的组合下，实际行长为 2 或 3 个词元时，Verify 延迟分别增加 36.9%–47.5% 和 1.7%–9.5%。完整窗口扫描中，部分 MTP2 形状的 Verify + Commit 也变慢，单轮延迟最多增加 4.25%。这些是算子测量；首轮含 JIT，整模型的达标吞吐不能直接换算成同并发算子加速比。",
+    "locator": "PR 正文与关键实现 diff",
+    "checkedAt": "2026-12-16",
+    "repository": "vllm-project/vllm-ascend",
+    "number": 24619,
+    "fullTitle": "[Performance][GLM-5.3-Flash] Add KDA RecoverSSM Chunked Verify on Atlas A3",
+    "mergedAt": "2026-12-11T00:34:56Z",
+    "sourceRevision": "14531e4d78974486463cc39d06a67a415f8c7c92",
+    "review": {
+      "result": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。",
+      "conditions": "单节点16 NPU TP4×DP4、GLM-5.3-Flash W8A8、MTP5、c110、4096/2048、共享前缀；两节点P/D为MTP3、相同长度且93.75%输入prefix命中。",
+      "limits": "A3、BF16 KDA、MTP2–5、PCP1 下，batch × local_heads ≥ 128 且工作区足够只是启用条件。六词元窗口内，128 个请求与头的组合下，实际行长为 2 或 3 个词元时，Verify 延迟分别增加 36.9%–47.5% 和 1.7%–9.5%。完整窗口扫描中，部分 MTP2 形状的 Verify + Commit 也变慢，单轮延迟最多增加 4.25%。这些是算子测量；首轮含 JIT，整模型的达标吞吐不能直接换算成同并发算子加速比。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619",
+        "excerpt": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。 单节点16 NPU TP4×DP4、GLM-5.3-Flash W8A8、MTP5、c110、4096/2048、共享前缀；两节点P/D为MTP3、相同长度且93.75%输入prefix命中。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Dispatch and actual row length in the six-token window",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619#dispatch-and-actual-row-length-in-the-six-token-window",
+        "excerpt": "128 个请求与头的组合下，6 个实际词元时 Verify 延迟下降 39.7%–41.2%，2 个和 3 个实际词元时反而上升。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Full-window Verify + Commit dispatch sweep on Atlas A3",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619#full-window-verify--commit-dispatch-sweep-on-atlas-a3",
+        "excerpt": "在 920 个满足条件的形状中，有 5 个 MTP2 形状至少一轮变慢，最大延迟增幅出现在 batch 17、8 个本地头。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/models/glm5next/kda.py; vllm_ascend/ops/triton/kda/chunked_verify.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619/files",
+        "excerpt": "dispatch tests覆盖硬件、MTP2–5、state dtype、PCP与128 request-head阈值；verify/commit NPU用FP64参考检查记录。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "platform": {
+      "label": "Ascend A3 实测",
+      "basis": "A2/A5/310P在该PR准入中fallback；不能迁移到910B2。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "PR正文、关键实现diff及验证条件核查"
+    }
+  },
+  "vllm-ascend#25839": {
+    "kind": "pr",
+    "title": "Ascend #25839 · DFlash2 设备侧长度与同步消除",
+    "href": "https://github.com/vllm-project/vllm-ascend/pull/25839",
+    "status": "已合并",
+    "summary": "根据实际目标及草稿后端能力移除逐轮D2H等待。",
+    "problem": "拒绝后草稿真实序列长度已经在NPU，但Qwen4Exp DFlash2仍复制computed-token count到CPU并等待，暴露调度空隙。",
+    "method": "扩展初始化期准入判断；A3 FA3重建tiling，A5 CANN FA在图内更新plan，统一检查runner及speculator的实际backend/builder配对。",
+    "outcome": "A5 TP4、并发1/8/32，作者报告吞吐132.42→170.11、534.01→702.14、1555.94→1769.47 tok/s；另一次完整GSM8K（1319题）得分1288→1279。 随机单轮对照不证明精度等价；P/D、context parallel、sparse offload、未知/混合backend继续CPU同步。A2无性能结论。",
+    "locator": "PR 正文与关键实现 diff",
+    "checkedAt": "2026-12-16",
+    "repository": "vllm-project/vllm-ascend",
+    "number": 25839,
+    "fullTitle": "[Performance][SpecDecode] Skip CPU length sync for DFlash2 on A3 and A5",
+    "mergedAt": "2026-12-15T12:40:44Z",
+    "sourceRevision": "5dbcc2b9ffdc3c5acca0fbf1af760ae02311c228",
+    "review": {
+      "result": "A5 TP4、并发1/8/32，作者报告吞吐132.42→170.11、534.01→702.14、1555.94→1769.47 tok/s；另一次完整GSM8K（1319题）得分1288→1279。",
+      "conditions": "四张Atlas A5，Qwen3.8 Flash Next W8A8+BF16 DFlash2、K3、FULL_DECODE_ONLY、随机草稿与普通目标验证、GSM8K、T1、同提示顺序且无请求seed。",
+      "limits": "随机单轮对照不证明精度等价；P/D、context parallel、sparse offload、未知/混合backend继续CPU同步。A2无性能结论。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/25839",
+        "excerpt": "A5 TP4、并发1/8/32，作者报告吞吐132.42→170.11、534.01→702.14、1555.94→1769.47 tok/s；另一次完整GSM8K（1319题）得分1288→1279。 四张Atlas A5，Qwen3.8 Flash Next W8A8+BF16 DFlash2、K3、FULL_DECODE_ONLY、随机草稿与普通目标验证、GSM8K、T1、同提示顺序且无请求seed。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/models/qwen4_exp/cpu_length_sync.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/25839/files",
+        "excerpt": "用runner与draft group的真实backend/builder allowlist；要求target QSA、draft使用统一FA后端并排除KV transfer。修改仅初始化策略。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "platform": {
+      "label": "Ascend A3/A5 路径",
+      "basis": "本卡性能数字来自A5 TP4，非910B2。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "PR正文、关键实现diff及验证条件核查"
+    }
+  },
+  "vllm-ascend#25736": {
+    "kind": "pr",
+    "title": "Ascend #25736 · MoE 草稿的跨 rank 跳过投票",
+    "href": "https://github.com/vllm-project/vllm-ascend/pull/25736",
+    "status": "已合并",
+    "summary": "局部K=0不能破坏共享EP collective的执行序列。",
+    "problem": "空闲rank独立跳过MoE草稿，而繁忙EP peer仍dispatch，造成collective失配和挂起。",
+    "method": "在MoE drafter、EP开启及DP>1配置下保留上游DP metadata reduction，使skip vote由组内共同决定，包含idle worker与无本地speculator的PP stage。",
+    "outcome": "修复后16K/c320及128K/c160均完成640/640请求；未修复的16K复现无法进入稳定窗口。 历史通过版本不是同源码A/B；只能确认hang恢复，未隔离完整metadata reduction的性能代价。",
+    "locator": "PR 正文与关键实现 diff",
+    "checkedAt": "2026-12-16",
+    "repository": "vllm-project/vllm-ascend",
+    "number": 25736,
+    "fullTitle": "[BugFix][MRV2] Keep MoE draft steps in sync across idle and active DP ranks",
+    "mergedAt": "2026-12-12T06:46:39Z",
+    "sourceRevision": "06d50af66fc2636e39edd751cfb45e5f3112c3d5",
+    "review": {
+      "result": "修复后16K/c320及128K/c160均完成640/640请求；未修复的16K复现无法进入稳定窗口。",
+      "conditions": "A5八卡、2P2D、TP2/instance、Qwen3.8-Flash-Next W4A8 C8、MTP3、AISBench纯解码共享前缀。",
+      "limits": "历史通过版本不是同源码A/B；只能确认hang恢复，未隔离完整metadata reduction的性能代价。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/25736",
+        "excerpt": "修复后16K/c320及128K/c160均完成640/640请求；未修复的16K复现无法进入稳定窗口。 A5八卡、2P2D、TP2/instance、Qwen3.8-Flash-Next W4A8 C8、MTP3、AISBench纯解码共享前缀。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/worker/v2/model_runner.py; vllm_ascend/utils.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/25736/files",
+        "excerpt": "execute_model向skip协调谓词传入includes_draft_vote=True；保留必要归约，不是所有DP均强制同步。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "platform": {
+      "label": "Ascend A5 实测",
+      "basis": "2P2D多实例MoE MTP。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "PR正文、关键实现diff及验证条件核查"
+    }
+  },
+  "vllm-ascend#24939": {
+    "kind": "pr",
+    "title": "Ascend #24939 · 稀疏缓存池与草稿分组",
+    "href": "https://github.com/vllm-project/vllm-ascend/pull/24939",
+    "status": "已合并",
+    "summary": "按实际分配字节和共享block stride重组草稿层。",
+    "problem": "HiSparse目标索引缓存与BF16草稿KV共同分组时，统一块步长可能使物理容量被浪费。",
+    "method": "固定目标分组，枚举草稿分组并最小化每请求估计设备字节，stride作次级目标；保持共享池、offset和索引对齐。",
+    "outcome": "A3 TP16 32K规划字节963.86→868.53MiB；A5 TP8 8K 909.89→787.97MiB。A5 c12、HiSparse保持开启，规划器开关纯decode 840.49→955.20tok/s，整批455.25→455.07s。 另A3/A5 128K单请求的HiSparse开关对照解码速度分别−30.85%/−24.73%，不是分组消融；容量、pure-decode与E2E须分开，数据集级准确率仍待验证。",
+    "locator": "PR 正文与关键实现 diff",
+    "checkedAt": "2026-12-16",
+    "repository": "vllm-project/vllm-ascend",
+    "number": 24939,
+    "fullTitle": "[Feature][HiSparse] Support GLM-5.3 with D-Spark",
+    "mergedAt": "2026-12-14T07:35:10Z",
+    "sourceRevision": "78aa3b9d7aff1f58d0ae0f629630b6763feff0ff",
+    "review": {
+      "result": "A3 TP16 32K规划字节963.86→868.53MiB；A5 TP8 8K 909.89→787.97MiB。A5 c12、HiSparse保持开启，规划器开关纯decode 840.49→955.20tok/s，整批455.25→455.07s。",
+      "conditions": "GLM-5.3 DSpark；规划对比均开启HiSparse与DSpark，3层分组改2+1；A5 c12为950DT、W4A4C8、128K输入/2560输出、K5，单批。",
+      "limits": "另A3/A5 128K单请求的HiSparse开关对照解码速度分别−30.85%/−24.73%，不是分组消融；容量、pure-decode与E2E须分开，数据集级准确率仍待验证。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24939",
+        "excerpt": "A3 TP16 32K规划字节963.86→868.53MiB；A5 TP8 8K 909.89→787.97MiB。A5 c12、HiSparse保持开启，规划器开关纯decode 840.49→955.20tok/s，整批455.25→455.07s。 GLM-5.3 DSpark；规划对比均开启HiSparse与DSpark，3层分组改2+1；A5 c12为950DT、W4A4C8、128K输入/2560输出、K5，单批。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/hisparse/dspark.py; vllm_ascend/core/kv_cache_config_builder.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24939/files",
+        "excerpt": "select_hisparse_groups_for_dspark保留非草稿组，比较_max_memory_usage_bytes_from_groups与_pool_bytes_per_block，并有明确布局/连接器准入。",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "platform": {
+      "label": "Ascend A3/A5 实测",
+      "basis": "真实权重功能与设备规划、单批性能对照。"
+    },
+    "sourceReview": {
+      "date": "2026-12-16",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   }
 } satisfies Record<string, SpecDecEvidence>;

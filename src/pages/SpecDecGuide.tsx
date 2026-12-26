@@ -2,6 +2,7 @@ import SpecDecLayout from "./SpecDecLayout";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { candidates, roundExample, estimateRound } from "./specdec-mechanism";
+import { specDecProblemLanes } from "./specdec-navigation";
 import "./specdec.css";
 import "./specdec-mechanism.css";
 
@@ -26,7 +27,7 @@ function GuideOverview() {
     ["specdec-structure-heading", "03", "草稿与候选结构"],
     ["specdec-cost-heading", "04", "收益和负收益"],
     ["specdec-runtime", "05", "真实 Serving 执行"],
-    ["specdec-research-heading", "06", "进入专题剖析"],
+    ["specdec-research-heading", "06", "从机制到研究问题"],
   ];
   return <header className="specdec-mech-section specdec-guide-overview">
     <h2>推测解码：先猜后验，少跑几次目标模型</h2>
@@ -65,12 +66,6 @@ function StartHere() {
 }
 
 
-const directions = [
-  { title: "草稿生成优化", question: "如何更快地生成更可靠的候选？", text: "对齐训练、并行草稿、自推测与检索分别改变候选质量、计算依赖或信息来源。", methods: "EAGLE-3 · DFlash · DSpark · LayerSkip · REST" },
-  { title: "验证优化", question: "哪些候选值得验证，如何确定输出？", text: "共享前缀计算、选择验证预算、改变接受与修正规则；随机验证仍受采样分布约束。", methods: "SpecInfer · EVICT · HybridSpec · Block Verification" },
-  { title: "状态与内存管理", question: "拒绝候选后，怎样正确而高效地继续？", text: "维护有效 KV 与递推状态，减少中间快照及草稿历史的存储和访问。", methods: "ReplaySSM · Twig · MagicDec · Windowed-MTP" },
-  { title: "系统级优化", question: "负载变化时，怎样分配和组织推测计算？", text: "动态长度、共享预算、流水重叠与解耦部署，需要结合实际后端和服务目标。", methods: "SpecDec++ · DSpark · ForeSpark · SmartSpec" },
-] as const;
 
 function RoundDemo() {
   const [accepted, setAccepted] = useState(1);
@@ -236,9 +231,10 @@ export default function SpecDecGuide() {
     <CostDemo/>
     <RuntimeGuide/>
     <section className="specdec-mech-section" aria-labelledby="specdec-research-heading">
-      <h2 id="specdec-research-heading">从零开始，如何阅读本专题？</h2>
-      <p>上面的执行过程引出四类优化问题。每类方法改变不同的计算、状态或调度环节；同一系统可能同时包含多个机制。</p>
-      <div className="specdec-mech-directions">{directions.map(item=><article key={item.title}><h3>{item.title}</h3><strong>{item.question}</strong><p>{item.text}</p><p className="specdec-mech-methods">{item.methods}</p></article>)}</div>
+      <h2 id="specdec-research-heading">从机制走向研究问题</h2>
+      <p>从草稿、验证和提交三个阶段出发，再观察外层的服务调度和执行基础设施。选择具体问题，即可阅读相关研究与工程证据。</p>
+      <div className="specdec-mech-directions">{specDecProblemLanes.map(item=><article key={item.id}><h3>{item.name}</h3><strong>{item.question}</strong><p>{item.guide}</p><p className="specdec-mech-methods">{item.methods}</p>
+        <div className="specdec-direction-links">{item.items.map(([id,label])=><Link key={id} to={{search:new URLSearchParams({view:"analysis",problem:id}).toString()}}>{label} ↗</Link>)}</div></article>)}</div>
       <div className="specdec-mech-reading"><Link to={{search:"view=analysis"}}>进入专题剖析 →</Link><Link to={{search:"view=evidence"}}>PR 与趋势 →</Link></div>
     </section>
     <footer className="specdec-mech-sources"><strong>官方文档、源码与开源项目</strong>{official.map(item=><a key={item.url} href={item.url} target="_blank" rel="noreferrer">{item.name} ↗</a>)}</footer>
