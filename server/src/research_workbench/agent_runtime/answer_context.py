@@ -40,6 +40,8 @@ def answer_system(policy=None):
     # Ordinary answers use Markdown. Keep the legacy structured instruction only
     # for independent tools and other entrances where policy is None.
     parts.append(MARKDOWN_INSTRUCTION)
+    if general and policy.guidance:
+        parts.append(f"给出科研方法建议时只提示一次：{guide.NOTICE}")
     parts.append(
         "Evidence entries use citationSourceId or citationSourceIds (note fields use fieldSources). "
         + PARAGRAPH_INSTRUCTION[PARAGRAPH_INSTRUCTION.index("Keep the original question") :]

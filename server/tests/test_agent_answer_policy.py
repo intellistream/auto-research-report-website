@@ -516,6 +516,60 @@ def test_current_sources_and_replay(offline, mixed):
         assert "".join(e["payload"].get("text", "") for e in frames(response.content)) == site.body
 
 
+@pytest.mark.parametrize("route", ["mixed", "selected", "unavailable"])
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_mixed_rows_stream_store_and_replay(files, mode, route, interrupted):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    selected = local.ready(files, text="延迟下降。吞吐不变。")
+    site = Offline(SimpleNamespace(runtime=files[3]))
+    site.scores = dict(A=int(route == "mixed"), B=1, C=0, D=0, E=0)
+    if route == "unavailable":
+        site.scores = SystemOneTransportError("transport_error", delivery_state="not_sent")
+
+    def answer(data):
+        ref = "{{cite:" + full.first_source(data) + "}}"
+        response = full.response(
+            f"延迟下降{ref}，吞吐不变{ref}。\n\n- 下降{ref}\n- 未知\n- BAD [S999]\n\n"
+            "建议先固定基线。 Check the baseline first."
+        )
+        if interrupted:
+            return httpx.Response(
+                200,
+                headers=response.headers,
+                content=response.content.replace(b'"stop"', b'"length"'),
+            )
+        return response
+
+    site.result = answer
+    try:
+        live, status, messages = full.ask(files, [selected], "论文结论是什么，如何复测？")
+        assert status["state"] == ("failed" if interrupted else "completed"), live.text
+        assert status["settlementState"] == "settled"
+        prompt = site.calls[-1][1][0]["content"]
+        assert "逐条对照本轮原文" in prompt and "继续回答可独立成立的建议" in prompt
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+
+        def text(response):
+            return "".join(e["payload"].get("text", "") for e in frames(response.content))
+
+        visible = text(live)
+        assert visible == text(replay)
+        assert "BAD" not in live.text + replay.text and "S999" not in visible
+        assert "未知（此项未附来源）" in visible and "尚无法核实" in visible
+        assert "建议先固定基线。 Check the baseline first." in visible
+        (saved,) = messages
+        assert (
+            saved["body"].endswith(visible)
+            and saved["body"].startswith("未完成草稿") == interrupted
+        )
+        (citation,) = saved["citations"]
+        assert citation["fileId"] == selected["fileId"]
+        assert visible.count("{{cite:" + citation["citationSourceId"] + "}}") == 3
+    finally:
+        files[0].portal.call(site.client.aclose)
+
+
 @pytest.mark.parametrize("catalog", [False, True])
 def test_mixed_advice_alone_cannot_hide_an_unanswered_fact(offline, catalog):
     site = offline

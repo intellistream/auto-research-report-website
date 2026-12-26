@@ -289,7 +289,7 @@ def test_truncated_markdown_keeps_checked_draft_without_publishing_bad_source(fi
         "| A | B |\n|---|---|\n| VALID {{cite:S1}} | UNSUPPORTED [S999] |",
     ],
 )
-def test_invalid_container_is_atomic_and_other_blocks_keep_repeated_sources(container):
+def test_invalid_unit_is_atomic_and_other_units_keep_repeated_sources(container):
     raw = "First {{cite:S1}}\n\n" + container + "\n\nLast {{cite:S1}}"
     decoder = MarkdownDecoder({"S1": {"resourceId": "a"}})
     chunks = []
@@ -299,7 +299,8 @@ def test_invalid_container_is_atomic_and_other_blocks_keep_repeated_sources(cont
     chunks += decoder.feed("", final=True)
     body = "".join(x["text"] for x in chunks)
     assert "First {{cite:S1}}" in body and "Last {{cite:S1}}" in body
-    assert "UNSUPPORTED" not in body and "VALID" not in body
+    assert "UNSUPPORTED" not in body
+    assert ("VALID" in body) == container.startswith("-")
     assert body.count("尚无法核实") == 1
     assert [c["citationSourceId"] for x in chunks for c in x["citations"]] == ["S1"]
 
@@ -344,3 +345,50 @@ def test_failed_draft_does_not_receive_a_completed_answer_missing_source_notice(
     body = "".join(x["text"] for x in chunks)
     assert "UNSUPPORTED" not in body and "[S999]" not in body
     assert body.count("尚无法核实") == 1 and NO_SOURCE_NOTICE not in body
+
+
+@pytest.mark.parametrize("size", [1, 7, 128])
+@pytest.mark.parametrize("draft", [False, True])
+@pytest.mark.parametrize("table", [False, True])
+def test_cited_rows_keep_their_binding_beside_missing_and_invalid_rows(size, draft, table):
+    header = "|结果|条件|\r\n|---|---|\r\n" if table else ""
+
+    def row(text):
+        return ("|" + text + "|A|" if table else "1. " + text) + "\r\n"
+
+    good = row("实测下降 {{cite:S1}}")
+    bad = row("BAD [S999]") + row("BAD {{cite:S999}}")
+    raw = header + good + row("论文提速 37%") + bad + row("节约 4 GiB [S1]") + good
+    decoder = MarkdownDecoder({"S1": {}}, require_sources=True)
+    chunks = []
+    for start in range(0, len(raw), size):
+        chunks.extend(decoder.feed(raw[start : start + size]))
+    chunks.extend(decoder.feed("", final=True, draft=draft))
+    body = "".join(c["text"] for c in chunks)
+    assert body.startswith(header + good) and body.endswith(good)
+    assert body.count("此项未附来源") == 2 and body.count("尚无法核实") == 2
+    assert "BAD" not in body and "S999" not in body
+    assert [c["citationSourceId"] for part in chunks for c in part["citations"]] == ["S1"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "建议先固定基线。",
+        "Check the baseline first.",
+        "通用说明：论文实测提速 37%。",
+        "论文声称节约 4 GiB。",
+    ],
+)
+def test_missing_citation_notice_does_not_classify_content(raw):
+    decoder = MarkdownDecoder({}, require_sources=True, missing_notice=NO_SOURCE_NOTICE)
+    parts = decoder.feed(raw, final=True)
+    assert "".join(p["text"] for p in parts) == raw + "\n\n" + NO_SOURCE_NOTICE
+
+
+def test_missing_row_does_not_open_a_literal_code_fence():
+    raw = "- A {{cite:S1}}\n- example\n\n  ```md\n  [S999]\n  ```\n- B {{cite:S2}}"
+    parts = MarkdownDecoder({"S1": {}, "S2": {}}, require_sources=True).feed(raw, final=True)
+    body = "".join(p["text"] for p in parts)
+    assert "  ```md\n  [S999]\n  ```\n- B {{cite:S2}}" in body
+    assert [c["citationSourceId"] for p in parts for c in p["citations"]] == ["S1", "S2"]
