@@ -19,6 +19,7 @@ import httpx
 import pytest
 import test_phase2b_fault_matrix_e2e as matrix
 from test_agent_auto_retrieval import auto_data
+from test_agent_memory_extraction import ordered_memory_io  # noqa: F401
 from test_agent_model_retrieval import stream_response
 from test_agent_public_search import configure, publication, write_publication  # noqa: F401
 from test_agent_runtime_and_sse import FakeSystemOne
@@ -952,10 +953,14 @@ def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monke
 
 
 @pytest.mark.parametrize("expired", [True, False])
-def test_legacy_optional_memory_respects_turn_timeout(worlds, monkeypatch, expired):
+def test_legacy_optional_memory_respects_turn_timeout(worlds, monkeypatch, expired, request):
     from test_agent_memory_extraction import Extractor
 
     monkeypatch.delenv("WORKBENCH_TURN_LOOP_MODE", raising=False)
+    # Only the non-expired case requires a provider attempt. Busy-store
+    # skipping is covered separately with the real contention policy.
+    if not expired:
+        request.getfixturevalue("ordered_memory_io")
     memory = Extractor(delay=0.02)
     world = worlds(agent_answer_generator=_settled_main_answer)
     world.runtime.memory_client = memory

@@ -5888,7 +5888,7 @@ export const specDecEvidence = {
     "summary": "将检查点投影与分块求解映射到Cube，并复用提交记录。",
     "problem": "短验证窗的递推执行受逐位置依赖限制；当有效请求-头对增多，存在并行投影和求解空间。",
     "method": "打包BF16高低探针，Cube对检查点投影并以FP32解三角系统，生成既有Commit消费的记录；按实际batch与workspace选择chunked或recurrent。",
-    "outcome": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。 A3、BF16 KDA、MTP2–5、PCP1，batch×local_heads≥128且workspace足够；第一轮含JIT，SLO结果不是同并发kernel加速。",
+    "outcome": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。 A3、BF16 KDA、MTP2–5、PCP1 下，batch × local_heads ≥ 128 且工作区足够只是启用条件。六词元窗口内，128 个请求与头的组合下，实际行长为 2 或 3 个词元时，Verify 延迟分别增加 36.9%–47.5% 和 1.7%–9.5%。完整窗口扫描中，部分 MTP2 形状的 Verify + Commit 也变慢，单轮延迟最多增加 4.25%。这些是算子测量；首轮含 JIT，整模型的达标吞吐不能直接换算成同并发算子加速比。",
     "locator": "PR 正文与关键实现 diff",
     "checkedAt": "2026-12-16",
     "repository": "vllm-project/vllm-ascend",
@@ -5899,13 +5899,25 @@ export const specDecEvidence = {
     "review": {
       "result": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。",
       "conditions": "单节点16 NPU TP4×DP4、GLM-5.3-Flash W8A8、MTP5、c110、4096/2048、共享前缀；两节点P/D为MTP3、相同长度且93.75%输入prefix命中。",
-      "limits": "A3、BF16 KDA、MTP2–5、PCP1，batch×local_heads≥128且workspace足够；第一轮含JIT，SLO结果不是同并发kernel加速。"
+      "limits": "A3、BF16 KDA、MTP2–5、PCP1 下，batch × local_heads ≥ 128 且工作区足够只是启用条件。六词元窗口内，128 个请求与头的组合下，实际行长为 2 或 3 个词元时，Verify 延迟分别增加 36.9%–47.5% 和 1.7%–9.5%。完整窗口扫描中，部分 MTP2 形状的 Verify + Commit 也变慢，单轮延迟最多增加 4.25%。这些是算子测量；首轮含 JIT，整模型的达标吞吐不能直接换算成同并发算子加速比。"
     },
     "evidenceRefs": [
       {
         "section": "Validation",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619",
         "excerpt": "单A3节点预热后吞吐4001→4298 tok/s、mean TPOT 23.88→22.33ms；另两节点P/D的P99 TPOT≤20ms双轮达标吞吐6781→7902 tok/s。 单节点16 NPU TP4×DP4、GLM-5.3-Flash W8A8、MTP5、c110、4096/2048、共享前缀；两节点P/D为MTP3、相同长度且93.75%输入prefix命中。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Dispatch and actual row length in the six-token window",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619#dispatch-and-actual-row-length-in-the-six-token-window",
+        "excerpt": "128 个请求与头的组合下，6 个实际词元时 Verify 延迟下降 39.7%–41.2%，2 个和 3 个实际词元时反而上升。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Full-window Verify + Commit dispatch sweep on Atlas A3",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/24619#full-window-verify--commit-dispatch-sweep-on-atlas-a3",
+        "excerpt": "在 920 个满足条件的形状中，有 5 个 MTP2 形状至少一轮变慢，最大延迟增幅出现在 batch 17、8 个本地头。",
         "kind": "原文数据摘要"
       },
       {
