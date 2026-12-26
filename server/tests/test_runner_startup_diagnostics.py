@@ -5,7 +5,7 @@ import importlib
 import os
 import re
 from pathlib import Path
-from types import FunctionType
+from types import FunctionType, ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -865,3 +865,65 @@ def test_inventory_and_formatter_failures_still_emit_and_flush(monkeypatch):
     runner._report_startup_exception(ValueError())
     assert "<untrusted>" in diagnostic(stream.write.call_args.args[0])
     stream.flush.assert_called_once()
+
+
+def test_dynamic_builtin_binding_is_not_trusted_before_cache_build(capsys):
+    import builtins
+
+    name = "CANARY_BUILTIN_EXC"
+    assert not hasattr(builtins, name)
+    error = type("CANARY_BUILTIN_CLASS", (ValueError,), {"__module__": "builtins"})
+    runner._startup_standard_types.cache_clear()
+    try:
+        setattr(builtins, name, error)
+        known = runner._startup_standard_types()
+        assert id(error) not in known
+        runner._report_startup_exception(error(*CANARIES))
+        output = capsys.readouterr()
+        assert "exceptions=<untrusted:ValueError>;" in diagnostic(output.err)
+        assert "CANARY" not in output.out + output.err
+    finally:
+        delattr(builtins, name)
+        runner._startup_standard_types.cache_clear()
+
+
+def test_extra_module_alias_cannot_supply_exception_or_code(tmp_path, capsys):
+    import sys
+
+    from research_workbench.agent_storage import revocation_log
+
+    key = "research_workbench.CANARY_EXTRA_MODULE"
+    assert key not in sys.modules
+    alias = ModuleType(key)
+    alias.__file__ = revocation_log.__file__
+    error = type("CANARY_ALIAS_CLASS", (ValueError,), {})
+    alias.RecoveryRequiredError = error
+    copied = revocation_log.require_no_pending_restore.__code__.replace()
+    assert copied == revocation_log.require_no_pending_restore.__code__
+    assert copied is not revocation_log.require_no_pending_restore.__code__
+    alias.require_no_pending_restore = FunctionType(copied, vars(revocation_log))
+    try:
+        sys.modules[key] = alias
+        known, codes = runner._startup_trusted_objects(runner._startup_package_files())
+        assert id(error) not in known
+        assert id(copied) not in codes
+        assert (
+            known[id(revocation_log.RecoveryRequiredError)][0]
+            is revocation_log.RecoveryRequiredError
+        )
+        original = revocation_log.require_no_pending_restore.__code__
+        assert codes[id(original)][0] is original
+        runner._report_startup_exception(error(*CANARIES))
+        output = capsys.readouterr()
+        assert "exceptions=<untrusted:ValueError>;" in diagnostic(output.err)
+        assert "CANARY" not in output.out + output.err
+
+        (tmp_path / "restore-pending.json").write_text("")
+        with pytest.raises(revocation_log.RecoveryRequiredError) as caught:
+            alias.require_no_pending_restore(tmp_path)
+        runner._report_startup_exception(caught.value)
+        line = diagnostic(capsys.readouterr().err)
+        assert re.search(r"research_workbench/agent_storage/revocation_log\.py:\d+", line)
+        assert ":require_no_pending_restore" not in line
+    finally:
+        del sys.modules[key]

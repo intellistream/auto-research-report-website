@@ -312,13 +312,96 @@ def _startup_mro(kind):
         return ()
 
 
+_STARTUP_BUILTIN_EXCEPTION_NAMES = (
+    "BaseException",
+    "Exception",
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "BaseExceptionGroup",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "BytesWarning",
+    "ChildProcessError",
+    "ConnectionAbortedError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "DeprecationWarning",
+    "EncodingWarning",
+    "EOFError",
+    "ExceptionGroup",
+    "FileExistsError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "FutureWarning",
+    "GeneratorExit",
+    "ImportError",
+    "ImportWarning",
+    "IndentationError",
+    "IndexError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyError",
+    "KeyboardInterrupt",
+    "LookupError",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NameError",
+    "NotADirectoryError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PendingDeprecationWarning",
+    "PermissionError",
+    "ProcessLookupError",
+    "PythonFinalizationError",
+    "RecursionError",
+    "ReferenceError",
+    "ResourceWarning",
+    "RuntimeError",
+    "RuntimeWarning",
+    "StopAsyncIteration",
+    "StopIteration",
+    "SyntaxError",
+    "SyntaxWarning",
+    "SystemError",
+    "SystemExit",
+    "TabError",
+    "TimeoutError",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
+    "UnicodeError",
+    "UnicodeTranslateError",
+    "UnicodeWarning",
+    "UserWarning",
+    "ValueError",
+    "Warning",
+    "ZeroDivisionError",
+    "EnvironmentError",
+    "IOError",
+    "WindowsError",
+)
+# Retain the original objects; later rebinding cannot enroll a replacement class.
+_STARTUP_BUILTIN_EXCEPTION_OBJECTS = tuple(
+    getattr(builtins, name, None) for name in _STARTUP_BUILTIN_EXCEPTION_NAMES
+)
+
+
 @lru_cache(maxsize=1)
 def _startup_standard_types():
     # Names come from fixed namespaces/bindings, never from exception metadata.
     known = {}
-    for name, kind in vars(builtins).items():
-        if any(base is BaseException for base in _startup_mro(kind)):
-            known.setdefault(id(kind), (kind, _startup_identifier(name)))
+    for name, original in zip(_STARTUP_BUILTIN_EXCEPTION_NAMES, _STARTUP_BUILTIN_EXCEPTION_OBJECTS):
+        kind = getattr(builtins, name, None)
+        if kind is original and isinstance(kind, type) and issubclass(kind, BaseException):
+            canonical = (
+                "OSError" if name in ("EnvironmentError", "IOError", "WindowsError") else name
+            )
+            known.setdefault(id(kind), (kind, canonical))
     modules = {
         "sqlite3": "Warning Error InterfaceError DatabaseError DataError OperationalError IntegrityError InternalError ProgrammingError NotSupportedError",
         "json": "JSONDecodeError",
@@ -374,8 +457,8 @@ def _startup_trusted_objects(files):
     known, codes = dict(_startup_standard_types()), {}
     pending = []
     # Only loaded modules whose file is already trusted may supply code objects.
-    for module in tuple(sys.modules.values())[:4096]:
-        if type(module) is not ModuleType:
+    for module_key, module in tuple(sys.modules.items())[:4096]:
+        if type(module_key) is not str or type(module) is not ModuleType:
             continue
         try:
             namespace = vars(module)
@@ -383,8 +466,10 @@ def _startup_trusted_objects(files):
             relative = files.get(filename) if type(filename) is str else None
             if relative is None:
                 continue
-            definitions, bindings = _startup_source_symbols(filename)
             module_name = relative[:-3].replace("/", ".").removesuffix(".__init__")
+            if module_key != module_name or sys.modules.get(module_name) is not module:
+                continue
+            definitions, bindings = _startup_source_symbols(filename)
             for name, is_class in tuple(bindings.items())[:512]:
                 value = namespace.get(name)
                 if is_class and any(base is BaseException for base in _startup_mro(value)):
