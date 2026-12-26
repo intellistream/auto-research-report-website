@@ -1294,7 +1294,6 @@ def build_answer_generator(client, *, allow_fallback=True):
                 catalog,
                 gap=evidence_gap(evidence.data, has_sources=bool(catalog)),
                 require_sources=policy.kind != GENERAL,
-                verify_blocks=policy.verify_blocks,
                 missing_notice=NO_SOURCE_NOTICE if policy.kind == HYBRID else None,
             )
         else:

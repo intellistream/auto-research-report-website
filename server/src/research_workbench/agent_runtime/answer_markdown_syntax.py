@@ -113,53 +113,32 @@ def citation_parser():
 PARSER = citation_parser()
 
 
-INDEPENDENT = re.compile(r"^(通用建议|通用说明|待验证假设|按题设计算)[：:]\s*\S")
-# Fallback routing has no positive classification. Preserve ordinary Markdown
-# there, but never silently release an unmarked measurement as a finding.
-MEASUREMENT = re.compile(
-    r"\d\s*(?:[%％倍]|(?:ms|us|μs|ns|seconds?|tokens?/s|requests?/s|tps|qps)\b)", re.I
-)
+def validation_units(tokens, offsets, start, end):
+    """Use top-level item/row boundaries only. Keep nested syntax within its parent."""
+    is_table = tokens[0].type == "table_open"
+    rows = [
+        i
+        for i, token in enumerate(tokens)
+        if (is_table and token.type == "tr_open" and token.map[0] > tokens[0].map[0])
+        or (token.type == "list_item_open" and token.level == 1)
+    ]
+    if not rows:
+        yield start, end, tokens, None
+        return
+    if is_table:
+        yield start, offsets[tokens[rows[0]].map[0]], tokens[: rows[0]], None
+    for i, index in enumerate(rows):
+        following = rows[i + 1] if i + 1 < len(rows) else len(tokens)
+        stop = end if following == len(tokens) else offsets[tokens[following].map[0]]
+        yield (
+            offsets[tokens[index].map[0]],
+            stop,
+            tokens[index:following],
+            "table" if is_table else "list",
+        )
 
 
-def unsupported_block(tokens, *, verify):
-    """Apply the citation rule within a paragraph, list item or table row.
-    Code and formula tokens are not prose. No interpretation of user prompts.
-    """
-    row = None
-    header = False
-    structural = tokens[0].type == "heading_open"
-    for item in tokens:
-        if item.type == "thead_open":
-            header = True
-        if item.type == "thead_close":
-            header = False
-        if header:
-            continue
-        if item.type == "tr_open":
-            row = []
-        elif item.type == "tr_close":
-            if row and _unsupported(row, verify):
-                return True
-            row = None
-        elif item.type == "inline":
-            children = item.children or []
-            if row is not None:
-                row.extend(children)
-            elif _unsupported(children, verify and not structural):
-                return True
-    return False
-
-
-def _unsupported(children, verify):
-    if any(t.type == "answer_source" and t.meta["explicit"] for t in children):
-        return False
-    text = "".join(t.content for t in children if t.type == "text").strip()
-    if not text or INDEPENDENT.match(text):
-        return False
-    return verify or bool(MEASUREMENT.search(text))
-
-
-def markdown_blocks(text, *, final=False, verify=False, evidence=False):
+def markdown_blocks(text, *, final=False):
     """Yield raw top-level blocks, parsed source requests and incomplete syntax."""
     tokens = PARSER.parse(text, dict(answer_final=final))
     starts = [i for i, token in enumerate(tokens) if token.level == 0 and token.map]
@@ -170,24 +149,27 @@ def markdown_blocks(text, *, final=False, verify=False, evidence=False):
         next_index = starts[position + 1] if position + 1 < len(starts) else len(tokens)
         start = offsets[token.map[0]]
         end = offsets[tokens[next_index].map[0]] if next_index < len(tokens) else len(text)
-        sources, pending = [], False
-        stack = list(tokens[index:next_index])
-        while stack:
-            item = stack.pop(0)
-            if item.type == "answer_source":
-                sources.append(item.meta)
-            if item.type == "answer_math" and item.meta.get("pending"):
-                pending = True
-            if item.children and item.type != "image":
-                stack[0:0] = item.children
-        # A later reference definition can turn an apparent source into a link
-        # label. Keep that block until the complete document resolves it.
-        deferred_link = bool(sources and "[" in text[start:end])
-        yield (
-            start,
-            end,
-            sources,
-            pending or (deferred_link and not final),
-            next_index == len(tokens),
-            (evidence or verify) and unsupported_block(tokens[index:next_index], verify=verify),
-        )
+        units = []
+        pending = False
+        for left, right, items, kind in validation_units(
+            tokens[index:next_index], offsets, start, end
+        ):
+            sources = []
+            stack = list(reversed(items))
+            while stack:
+                item = stack.pop()
+                if item.type == "answer_source":
+                    sources.append(item.meta)
+                if item.type == "answer_math" and item.meta.get("pending"):
+                    pending = True
+                if item.children and item.type != "image":
+                    stack.extend(reversed(item.children))
+            units.append((left, right, sources, kind))
+        # Buffer the entire container until its structure and any link
+        # definitions have settled, then validate siblings independently.
+        cited = any(sources for _, _, sources, _ in units)
+        deferred_link = cited and "[" in text[start:end] and not final
+        if pending or deferred_link or (next_index == len(tokens) and not final):
+            return
+        for left, right, sources, kind in units:
+            yield left, right, sources, kind, cited
