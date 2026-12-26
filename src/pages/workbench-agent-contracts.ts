@@ -148,7 +148,39 @@ export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
   reportId?: string; sectionId?: string; jsonPointer?: string;
   sourceType?: string; day?: string; url?: string; reportUrl?: string;
 }
+export interface RetrievalSourceState {
+  tool: string; label: string; status: "completed" | "disabled" | "skipped" | "timeout" | "unavailable";
+  matchCount?: number; truncated?: boolean; partialFailure?: true;
+  partialReason?: "skipped" | "timeout" | "unavailable"; partialPhase?: "assist" | "supplement";
+}
+
+// Project the same bounded fields from a live tool receipt and from history.
+// Nested hits, reader diagnostics and provider payloads are never status fields.
+export function retrievalStates(value: unknown): RetrievalSourceState[] | undefined {
+  if (!Array.isArray(value) || value.length > 4) return;
+  const states: RetrievalSourceState[] = [];
+  for (const item of value) {
+    if (!item || !["kb_decision_search", "public_daily_search", "note_lookup", "feedback_lookup"].includes(item.tool)
+      || typeof item.label !== "string" || !["completed", "disabled", "skipped", "timeout", "unavailable"].includes(item.status)) return;
+    const state: RetrievalSourceState = { tool: item.tool, label: item.label, status: item.status };
+    if (item.status === "completed") {
+      if (!Number.isSafeInteger(item.matchCount) || item.matchCount < 0) return;
+      state.matchCount = item.matchCount;
+      if (item.data?.truncated === true || item.truncated === true) state.truncated = true;
+    }
+    if (item.partialFailure === true) {
+      if (!["timeout", "skipped", "unavailable"].includes(item.partialReason) || !["assist", "supplement"].includes(item.partialPhase)) return;
+      state.partialFailure = true;
+      state.partialPhase = item.partialPhase;
+      state.partialReason = item.partialReason;
+    }
+    states.push(state);
+  }
+  return states;
+}
+
 export interface TurnEvidence {
+  sources?: RetrievalSourceState[];
   turnId: string; sessionId: string; status: "ready" | "unavailable" | "not_recorded";
   materialReadings?: string[];
   hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;

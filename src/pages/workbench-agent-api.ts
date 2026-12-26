@@ -6,7 +6,7 @@ import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
 import { parseStudy } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  isAnswerKind, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
+  retrievalStates, isAnswerKind, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
   type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
   type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
@@ -218,6 +218,11 @@ export class WorkbenchAgentApi extends WorkspaceClient {
       if (value.hits.length > 50 || (value.status !== "ready" && value.hits.length > 0) || value.hits.some(hit =>
         !agentObject(hit) || ["resourceId", "text", "sourceId", "sourcePath", "title"].some(key => typeof hit[key] !== "string")
         || typeof hit.sourceArchived !== "boolean" || !Number.isInteger(hit.level))) throw new Error("Invalid evidence hit");
+      if (value.sources !== undefined) {
+        const sources = retrievalStates(value.sources);
+        if (!sources || value.status !== "ready") throw new Error("Invalid source states");
+        return { ...value, sources } as unknown as TurnEvidence;
+      }
       return value as unknown as TurnEvidence;
     } });
   }

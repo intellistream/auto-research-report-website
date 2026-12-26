@@ -8,6 +8,8 @@ from time import monotonic
 
 STAGES = (
     "prepare_ms",
+    "queue_ms",
+    "drain_ms",
     "read_ms",
     "persist_ms",
     "match_count",
@@ -22,7 +24,9 @@ STAGES = (
 )
 
 
-def retrieval_sample(source, phase, reason, started, count, prepare, read, write):
+def retrieval_sample(
+    source, phase, reason, started, count, prepare, read, write, *, queue=0, drain=0
+):
     with suppress(Exception):
         logging.getLogger(__name__).info(
             "agent_stage",
@@ -34,6 +38,8 @@ def retrieval_sample(source, phase, reason, started, count, prepare, read, write
                 match_count=count,
                 prepare_ms=round(prepare, 3),
                 read_ms=round(read, 3),
+                queue_ms=round(queue, 3),
+                drain_ms=round(drain, 3),
                 persist_ms=round(write, 3),
             ),
         )

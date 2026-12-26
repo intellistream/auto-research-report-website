@@ -152,6 +152,10 @@ class Step:
     read_ms: float = 0
     prepare_ms: float = 0
     finished: float = 0
+    waiting_since: float | None = None
+    stopped_at: float | None = None
+    queue_ms: float = 0
+    drain_ms: float = 0
 
     def can_start(self):
         return self.lane.remaining > 0 and monotonic() < self.deadline
@@ -159,7 +163,14 @@ class Step:
     def prepared(self):
         self.prepare_ms = (monotonic() - self.began) * 1000
 
+    def stop(self):
+        """Close admission immediately. Keep leases until synchronous work exits."""
+        if self.stopped_at is None:
+            self.stopped_at = monotonic()
+
     def queued(self):
+        if self.waiting_since is None:
+            self.waiting_since = monotonic()
         self.started = False
         self.scope.reschedule(
             asyncio.get_running_loop().time() + max(0, self.deadline - monotonic())
@@ -186,7 +197,7 @@ class Step:
 
         def run(*args, **kwargs):
             started = monotonic()
-            if started >= self.deadline or self.lane.remaining <= 0:
+            if self.stopped_at is not None or started >= self.deadline or self.lane.remaining <= 0:
                 raise ReadFailure("skipped")
             # This callback is queued before the executor posts completion.
             loop.call_soon_threadsafe(self._arm, started)
@@ -239,12 +250,18 @@ class Step:
         finally:
             _source_timeout.reset(token)
             self.finished = self.finished or monotonic()
+            active_end = self.stopped_at if self.stopped_at is not None else self.finished
+            self.drain_ms = max(0, self.finished - active_end) * 1000
+            if self.waiting_since is not None:
+                self.queue_ms = (
+                    max(0, (self.start if self.started else active_end) - self.waiting_since) * 1000
+                )
             if not self.started:
-                self.prepare_ms = (self.finished - self.began) * 1000
+                self.prepare_ms = (active_end - self.began) * 1000
             if self.started:
                 elapsed = self.finished - self.start
                 self.lane.remaining -= elapsed
-                self.read_ms = elapsed * 1000
+                self.read_ms = max(0, active_end - self.start) * 1000
                 self.prepare_ms = (self.start - self.began) * 1000
 
     def persisted(self, data):
@@ -264,6 +281,8 @@ class Step:
             self.prepare_ms,
             self.read_ms,
             persist_seconds * 1000,
+            queue=self.queue_ms,
+            drain=self.drain_ms,
         )
 
 

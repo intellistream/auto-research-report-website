@@ -79,6 +79,18 @@ describe("real v1 tool event projection", () => {
     expect(JSON.stringify(state.activeTurn)).not.toContain("CANARY");
   });
 
+  it.each(["completed", "timeout", "skipped", "unavailable"])("keeps %s receipt fields without provider data", status => {
+    const lane = { tool: "public_daily_search", label: "公开资料", status, ...(status === "completed" ? { matchCount: 0 } : {}) };
+    let state = apply(start(), "tool.called", 1, { callId: "a", tool: "auto_retrieval", status: "started" });
+    state = apply(state, "tool.result", 2, { callId: "a", status: "completed", result: {
+      summary: "公开资料检索范围", sources: [{ ...lane, data: { raw: "CANARY" } }],
+    } });
+    const call = state.activeTurn?.toolCalls[0];
+    expect(call?.sources).toEqual([lane]);
+    expect(call?.resultSummary).toBe("公开资料检索范围");
+    expect(JSON.stringify(call)).not.toContain("CANARY");
+  });
+
   it("projects future execution tools through the existing envelope with fixed, safe copy", () => {
     // Synthetic future tool, not a claim that the frozen backend registers it.
     let state = apply(start(), "tool.called", 1, { callId: "range", tool: "PRIVATE_TOOL_CANARY", status: "started", arguments: { page: 3 } });

@@ -69,7 +69,11 @@ _source_timeout = ContextVar("source_timeout", default=None)
 
 
 async def _joined_read(function, *args, **kwargs):
-    """Never release a snapshot lease to an unobserved thread on cancellation."""
+    """Stop queued work and signal active readers, then join before releasing the lease.
+
+    The deadline closes admission. A synchronous reader that ignores its
+    signal can delay return, but cannot publish its late result.
+    """
     from contextlib import suppress
 
     step = current_read.get()
@@ -82,6 +86,8 @@ async def _joined_read(function, *args, **kwargs):
         await asyncio.wait((task,))
         return task.result()
     except asyncio.CancelledError:
+        if step is not None:
+            step.stop()
         if (stop := kwargs.get("cancelled")) is not None:
             stop.set()
         while not task.done():

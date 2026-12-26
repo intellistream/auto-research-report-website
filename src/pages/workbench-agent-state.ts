@@ -5,7 +5,7 @@ import { normalizeRequestedSkill, type ComposerSkill } from "./workbench-agent-s
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
-  AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
+  retrievalStates, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType, type CreateAgentTurnInput,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
@@ -93,6 +93,7 @@ export function validResearchQuery(query: string): boolean {
   return length >= 2 && length <= 120 && /[\p{L}\p{N}]/u.test(normalized) && !/\p{Cc}/u.test(normalized);
 }
 export interface AgentToolCallState {
+  sources?: RetrievalSourceState[];
   notePage?: NoteLookupPage; feedbackPage?: FeedbackLookupPage;
   callId: string; tool: AgentToolName; status: "started" | "pending_confirmation" | "completed";
   hits?: RetrievalTraceHit[]; sourceArchived?: boolean; confirmationHash?: string; argumentsDigest?: string;
@@ -525,6 +526,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
         return { ...call, status: payload.status,
           notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
           feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
+          sources: retrievalStates(payload.result.sources),
           hits: retrievalHits(payload.result) ?? call.hits,
           sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
           resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined };
@@ -684,7 +686,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         paragraphs: keepDraft ? next.activeTurn.paragraphs : undefined,
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
           && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
-          ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, resultSummary: undefined }))
+          ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, sources: undefined, resultSummary: undefined }))
           : [],
         ...(receipt?.referencesUnavailable ? { replayIncomplete: true } : {}),
       } };

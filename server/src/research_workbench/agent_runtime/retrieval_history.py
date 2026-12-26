@@ -53,6 +53,42 @@ def _provenance(service, db, turn_id, call_id, refs):
     return roots, retained
 
 
+def _source_states(output):
+    """Project only the status of each lane. Never replay its nested data here."""
+    from .auto_retrieval import LABELS
+
+    sources = output.get("sources")
+    if not isinstance(sources, list) or len(sources) > len(LABELS):
+        return None
+    states = []
+    for item in sources:
+        if not isinstance(item, dict) or item.get("tool") not in LABELS:
+            return None
+        status = item.get("status")
+        if status not in ("completed", "disabled", "timeout", "skipped", "unavailable"):
+            return None
+        state = dict(tool=item["tool"], label=LABELS[item["tool"]], status=status)
+        if status == "completed":
+            count = item.get("matchCount")
+            if type(count) is not int or count < 0:
+                return None
+            state["matchCount"] = count
+            if isinstance(item.get("data"), dict) and item["data"].get("truncated") is True:
+                state["truncated"] = True
+        if item.get("partialFailure") is True:
+            if item.get("partialReason") not in ("timeout", "skipped", "unavailable") or item.get(
+                "partialPhase"
+            ) not in ("supplement", "assist"):
+                return None
+            state.update(
+                partialFailure=True,
+                partialReason=item["partialReason"],
+                partialPhase=item["partialPhase"],
+            )
+        states.append(state)
+    return states
+
+
 def turn_sources(service, owner, turn_id):
     turn = service.turn_payload(owner, turn_id)
     session_id = turn["sessionId"]
@@ -82,7 +118,7 @@ def turn_sources(service, owner, turn_id):
                 # out reader; neither means the historical source was revoked.
                 if row["tool_name"] == "auto_retrieval" or output.get("routingMode"):
                     if isinstance(output.get("summary"), str):
-                        summary = (output["summary"], roots, retained, refs)
+                        summary = (output["summary"], _source_states(output), roots, retained, refs)
                     if row["tool_name"] == "auto_retrieval":
                         continue
                 if output.get("status") in {"skipped", "timeout", "disabled", "unavailable"}:
@@ -248,13 +284,15 @@ def turn_sources(service, owner, turn_id):
                 hit["cited"] = hit.get("resourceId") in attached
             hits.sort(key=lambda hit: not hit["cited"])
         if summary:
-            text, roots, retained, recorded_refs = summary
+            text, states, roots, retained, recorded_refs = summary
             try:
                 current, _ = service.journal.verify_sources(
                     owner, roots, retained_source_ids=retained, session_id=session_id, db=db
                 )
                 if set(current) == set(recorded_refs):
                     scope["summary"] = text
+                    if states is not None and (hits or not unavailable):
+                        scope["sources"] = states
             except AgentRuntimeError:
                 unavailable += 1
         result = service.skills.bounded_items(

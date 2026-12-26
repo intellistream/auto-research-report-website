@@ -207,8 +207,13 @@ async def context_work(
                 from ..blocking import drain_future
 
                 task = asyncio.get_running_loop().run_in_executor(None, copy_context().run, run)
+
+                def stop_reader():
+                    reader.stop()
+                    snapshot.thread_cancel_event.set()
+
                 try:
-                    result = await drain_future(task, on_cancel=snapshot.thread_cancel_event.set)
+                    result = await drain_future(task, on_cancel=stop_reader)
                 except asyncio.CancelledError:
                     if (
                         reader.scope.expired()
