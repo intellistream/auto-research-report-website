@@ -43,6 +43,7 @@ class Projection:
     source_type: str
     source_id: str
     limitations: tuple[str, ...] = ()
+    display_name: str | None = None
 
 
 class EvidenceResolver:
@@ -153,10 +154,12 @@ class EvidenceResolver:
         file_id = source["source_id"]
         if not allowed(db, file_id, study_id=project, control=control, owner=owner):
             raise fail(404, "not_found")
-        if not db.execute(
-            "SELECT 1 FROM local_file_versions WHERE file_id=? AND parse_version=?",
+        version = db.execute(
+            "SELECT f.filename FROM local_file_versions v JOIN local_files f ON f.file_id=v.file_id "
+            "WHERE v.file_id=? AND v.parse_version=? AND f.deleted_at IS NULL",
             (file_id, revision),
-        ).fetchone():
+        ).fetchone()
+        if version is None:
             raise fail(409, "version_conflict")
         if locator.parseVersion != revision:
             raise fail(409, "version_conflict")
@@ -179,7 +182,9 @@ class EvidenceResolver:
         elif locator.section is not None:
             # Section labels alone are not stable local-file coordinates.
             raise fail(422, "location_required")
-        return Projection("local_file", empty_identity(), locator, "local_file", file_id)
+        return Projection(
+            "local_file", empty_identity(), locator, "local_file", file_id, display_name=version[0]
+        )
 
     def _report(self, owner, control, source, revision, locator):
         if locator.locationId is not None or locator.parseVersion is not None:

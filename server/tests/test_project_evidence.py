@@ -516,6 +516,15 @@ def local_source(env):
 def test_local_versions_locations_scope_and_deleted_file(evidence, env):
     identity, body = local_source(env)
     item = pin(evidence, **body)
+    assert item["displayName"] == "a.pdf"
+    with env.kb.transaction(OWNER) as db:
+        raw = db.execute(
+            "SELECT projection_json FROM agent_project_evidence WHERE evidence_id=?", (item["id"],)
+        ).fetchone()[0]
+        assert "a.pdf" not in raw
+        db.execute("UPDATE local_files SET filename='renamed.pdf' WHERE file_id=?", (identity,))
+    assert call(evidence, "GET").json()["items"][0]["displayName"] == "renamed.pdf"
+    assert pin(evidence, **body)["displayName"] == "renamed.pdf"
     two = pin(evidence, second_project(env), **body)
     assert item["id"] != two["id"]
     assert (
@@ -695,3 +704,33 @@ def test_citation_ids_are_scoped_before_paging_and_do_not_bypass_revocation(evid
     target = pin(evidence, **source)
     file.write_bytes(b"{}")
     assert call(evidence, "GET", params={"evidenceIds": target["id"]}).json()["items"] == []
+
+
+def test_export_filename_is_scoped_to_selected_material_and_revision(evidence, env):
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.reader_text import export_names, readable_markdown
+
+    file_id, body = local_source(env)
+    pin_id = pin(evidence, **body)["id"]
+    artifact = SimpleNamespace(evidenceIds=[pin_id])
+    item = SimpleNamespace(
+        evidenceId=pin_id,
+        sourceKey=body["sourceKey"],
+        pinnedRevision=body["pinnedRevision"],
+        selected=True,
+    )
+    manifest = SimpleNamespace(materials=[item])
+    with env.kb.connection(OWNER) as db:
+        labels = export_names(db, manifest, artifact)
+        assert labels[pin_id] == labels[item.sourceKey] == "a.pdf"
+        assert (
+            readable_markdown(f"[材料:{pin_id} p.1] {file_id} {item.sourceKey}", labels)
+            == "[a.pdf p.1] a.pdf a.pdf"
+        )
+        item.pinnedRevision = "other"
+        assert "a.pdf" not in export_names(db, manifest, artifact).values()
+        item.selected = False
+        assert export_names(db, manifest, artifact) == {}
+    literal = "> evidenceCoverage\n`scannedPagesBySource`\n```json\ndirectoryTruncated\n```"
+    assert readable_markdown(literal, labels) == literal

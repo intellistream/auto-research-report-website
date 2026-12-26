@@ -192,14 +192,17 @@ def build_skill_run_router(
         parameters(request, {"format", "revision"})
         actor = await identity(request, member)
 
+        from .reader_text import export_names, readable_markdown
+
         def check():
-            with store.access(actor, rid) as (db, _, row, _):
+            with store.access(actor, rid) as (db, _, row, manifest):
                 cp = turns.guard(row)
-                _, text = turns.document(db, row, aid, revision, store.clock())
+                artifact, text = turns.document(db, row, aid, revision, store.clock())
                 if format == "pptx" and row["state"] != "completed":
                     raise fail(409, "pptx_requires_completed")
                 if format == "pptx":
                     paper_dossier.require_final(db, rid, aid, revision)
+                text = readable_markdown(text, export_names(db, manifest, artifact))
                 return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
 
         source = await asyncio.to_thread(check)

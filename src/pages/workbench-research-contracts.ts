@@ -32,7 +32,7 @@ export type MechanismMatrixEntry = { "judgmentId": string; "judgmentRevision": n
 
 export type PaperIdentity = { "arxivId": (string | null); "version": (number | null); "prKey": (string | null); "baseSha": (string | null); "headSha": (string | null); "checkedAt": (string | null); };
 
-export type ProjectEvidenceItem = { "id": string; "projectId": string; "sourceKey": string; "pinnedRevision": string; "kind": "local_file" | "daily" | "topic" | "arxiv" | "report_excerpt"; "paperIdentity": PaperIdentity; "locator": EvidenceLocator; "readDepth": "metadata" | "abstract" | "sections" | "full_text" | "visual_checked"; "evidenceLevel": (string | null); "conditions": Conditions; "limitations": Array<string>; "revision": number; };
+export type ProjectEvidenceItem = { "displayName"?: (string | null); "id": string; "projectId": string; "sourceKey": string; "pinnedRevision": string; "kind": "local_file" | "daily" | "topic" | "arxiv" | "report_excerpt"; "paperIdentity": PaperIdentity; "locator": EvidenceLocator; "readDepth": "metadata" | "abstract" | "sections" | "full_text" | "visual_checked"; "evidenceLevel": (string | null); "conditions": Conditions; "limitations": Array<string>; "revision": number; };
 
 export type ResearchReference = { "runId": string; "artifactId": string; "revision": number; "blockId": string; };
 
@@ -65,3 +65,19 @@ export type SnapshotRequiredData = { "snapshotPath": string; };
 export type SourceRevokedData = { "sourceKey": string; "reason": string; };
 
 export type WriteJudgment = { "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "readiness"?: "draft" | "ready"; "mechanismEntries"?: Array<JudgmentEvidenceRelation>; "confirmed"?: boolean; "memoryId"?: (string | null); "expectedRevision"?: (number | null); };
+
+export const skillFieldLabels = {
+  "evidenceCoverage": "证据覆盖范围",
+  "scannedPagesBySource": "各来源已扫描页码",
+  "directoryTruncated": "目录已截断",
+  "figuresAndTables": "图表目录",
+  "tableFragments": "表格片段",
+  "sourceGaps": "来源缺口",
+  "omittedFigures": "未列出的图表数",
+  "omittedSections": "未列出的章节数",
+  "omittedGaps": "未列出的缺口数",
+  "scannedSourceCount": "已扫描来源数",
+  "sourceKey": "来源",
+  "evidenceId": "材料编号",
+  "local_file": "本地文件"
+} as const;

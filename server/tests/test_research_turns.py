@@ -364,3 +364,34 @@ def test_turn_and_download_are_off_loop(runs, draft, monkeypatch):
     assert call(runs, "GET", export).content.startswith(b"PK")
     assert counts == dict(connect=0, execute=0, close=0)
     assert not any(name.split(".")[0] == "isage" for name in sys.modules)
+
+
+@pytest.mark.parametrize("skill", ["paper_reading", "review_diagnosis"])
+def test_export_reader_labels(runs, paper, enabled, go, monkeypatch, skill):
+    marker = "evidenceCoverage scannedPagesBySource directoryTruncated local_file:00000000-1111-4222-8333-444444444444"
+    import io
+    import zipfile
+
+    body = fx.nature.body
+    monkeypatch.setattr(fx.nature, "body", lambda key: body(key) + "\n\n" + marker)
+    fx.mock(go)
+    run = fx.start(runs, paper, skill=skill)
+    assert run["state"] == "completed", run["state"]
+    aid = run["artifacts"][-1]
+    path = f"/api/agent/skill-runs/{run['id']}/artifacts/{aid['id']}/export?revision={aid['revision']}&format="
+    for fmt in ("md", "pptx"):
+        res = call(runs, "GET", path + fmt)
+        assert res.status_code == 200, res.status_code
+        text = res.text if fmt == "md" else ""
+        if fmt == "pptx":
+            with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
+                text = " ".join(
+                    archive.read(n).decode()
+                    for n in archive.namelist()
+                    if n.startswith("ppt/slides/slide") and n.endswith(".xml")
+                )
+        assert not any(key in text for key in marker.split())
+        assert all(
+            word in text for word in ("证据覆盖范围", "各来源已扫描页码", "目录已截断", "本地文件")
+        )
+    assert go.model_calls == 0

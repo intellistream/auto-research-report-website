@@ -159,6 +159,8 @@ class EvidenceLocator(StrictContract):
 
 
 class ProjectEvidenceItem(StrictContract):
+    # Live response metadata only. Absent on stored pins and their manifest fingerprints.
+    displayName: ShortText | None = Field(default=None, exclude_if=lambda name: name is None)
     id: Id
     projectId: Id
     sourceKey: Id

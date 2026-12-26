@@ -58,3 +58,11 @@ describe("independent project evidence panel", () => {
     expect(screen.queryByRole("listitem")).toBeNull();
   });
 });
+
+it("shows the authorized filename and does not retain it when a pin loses metadata", () => {
+  const pin = { ...item, kind: "local_file" as const, sourceKey: "local_file:opaque", displayName: "实验数据.txt" };
+  const { rerender } = render(<WorkbenchProjectEvidencePanel {...props({ items: [pin] })}/>);
+  expect(screen.getByRole("listitem").textContent).toContain(pin.displayName);
+  rerender(<WorkbenchProjectEvidencePanel {...props({ items: [{ ...pin, displayName: undefined }] })}/>);
+  expect(screen.getByRole("listitem").textContent).not.toMatch(/实验数据|opaque/);
+});
