@@ -516,6 +516,15 @@ def local_source(env):
 def test_local_versions_locations_scope_and_deleted_file(evidence, env):
     identity, body = local_source(env)
     item = pin(evidence, **body)
+    assert item["displayName"] == "a.pdf"
+    with env.kb.transaction(OWNER) as db:
+        raw = db.execute(
+            "SELECT projection_json FROM agent_project_evidence WHERE evidence_id=?", (item["id"],)
+        ).fetchone()[0]
+        assert "a.pdf" not in raw
+        db.execute("UPDATE local_files SET filename='renamed.pdf' WHERE file_id=?", (identity,))
+    assert call(evidence, "GET").json()["items"][0]["displayName"] == "renamed.pdf"
+    assert pin(evidence, **body)["displayName"] == "renamed.pdf"
     two = pin(evidence, second_project(env), **body)
     assert item["id"] != two["id"]
     assert (
@@ -695,3 +704,88 @@ def test_citation_ids_are_scoped_before_paging_and_do_not_bypass_revocation(evid
     target = pin(evidence, **source)
     file.write_bytes(b"{}")
     assert call(evidence, "GET", params={"evidenceIds": target["id"]}).json()["items"] == []
+
+
+def test_export_filename_is_scoped_to_selected_material_and_revision(evidence, env):
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.reader_text import export_names, readable_markdown
+
+    file_id, body = local_source(env)
+    pin_id = pin(evidence, **body)["id"]
+    artifact = SimpleNamespace(evidenceIds=[pin_id])
+    item = SimpleNamespace(
+        evidenceId=pin_id,
+        sourceKey=body["sourceKey"],
+        pinnedRevision=body["pinnedRevision"],
+        selected=True,
+    )
+    manifest = SimpleNamespace(materials=[item])
+    with env.kb.connection(OWNER) as db:
+        labels = export_names(db, manifest, artifact)
+        assert labels[pin_id] == labels[item.sourceKey] == "a.pdf"
+        assert (
+            readable_markdown(f"[材料:{pin_id} p.1] {file_id} {item.sourceKey}", labels)
+            == "[材料:a.pdf p.1] a.pdf a.pdf"
+        )
+        item.pinnedRevision = "other"
+        assert "a.pdf" not in export_names(db, manifest, artifact).values()
+        item.selected = False
+        assert export_names(db, manifest, artifact) == {}
+    literal = "> evidenceCoverage\n`scannedPagesBySource`\n```json\ndirectoryTruncated\n```"
+    assert readable_markdown(literal, labels) == literal
+
+
+def test_skill_reader_preserves_markdown_structure():
+    import json
+    from pathlib import Path
+
+    from markdown_it import MarkdownIt
+
+    from research_workbench.agent_skills.reader_text import markdown_name, readable_markdown
+
+    cases = json.loads((Path(__file__).parent / "fixtures/skill_reader_cases.json").read_text())
+    names = dict.fromkeys(("local_file:a", "e1"), markdown_name("# 备注.pdf"))
+
+    assert markdown_name("---") == "－－－"
+    assert markdown_name("__a_b__.pdf") == "＿＿a_b＿＿.pdf"
+
+    def structure(raw):
+        blocks = MarkdownIt("commonmark").enable("table").parse(raw)
+        widths = []
+        for block in blocks:
+            if block.type == "tr_open":
+                widths.append(0)
+            elif block.type in ("td_open", "th_open"):
+                widths[-1] += 1
+        return (
+            sum(t.type == "heading_open" for t in blocks),
+            [c.attrGet("href") for t in blocks for c in t.children or () if c.type == "link_open"],
+            [c.content for t in blocks for c in t.children or () if c.type == "code_inline"],
+            widths,
+        )
+
+    def table_cells(raw):
+        rows = []
+        in_row = False
+        for block in MarkdownIt("commonmark").enable("table").parse(raw):
+            if block.type == "tr_open":
+                rows.append([])
+                in_row = True
+            elif block.type == "tr_close":
+                in_row = False
+            elif in_row and block.type == "inline":
+                rows[-1].append(
+                    "".join(
+                        child.content
+                        for child in block.children or ()
+                        if child.type in ("text", "code_inline", "image", "html_inline")
+                    )
+                )
+        return rows
+
+    for raw, expected in cases:
+        actual = readable_markdown(raw, names)
+        assert actual == expected
+        assert structure(actual) == structure(raw)
+        assert table_cells(actual) == table_cells(expected)

@@ -390,13 +390,14 @@ export function useWorkbenchNatureSkills(options: Options) {
       }),
     },
     renderEvidenceTools: () => projectId && <>
-      {visible.evidence.map(item => {
+      {visible.evidence.map((item, index) => {
         const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
         const {locationId,page}=item.locator;
-        const file = options.catalog.find(record=>record.fileId===fileId);
+        const file = options.catalog.find(record=>record.fileId===fileId && record.parseVersion===item.pinnedRevision);
         const selected = options.draft.references.find(ref => ref.evidenceId === item.id || (!!fileId && ref.fileId === fileId &&
           ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page)));
-        const label = (file?.filename ?? item.sourceKey) + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
+        const name = item.displayName || file?.filename || (fileId ? "本地文件 " + (index + 1) : item.sourceKey);
+        const label = name + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
         const reference: StructuredReferenceChip = fileId ? {
           id: locationId ? JSON.stringify([fileId, item.pinnedRevision, locationId])
             : page ? JSON.stringify([fileId, item.pinnedRevision, page]) : "local:" + fileId,

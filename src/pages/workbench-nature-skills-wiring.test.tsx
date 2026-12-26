@@ -89,7 +89,7 @@ beforeEach(() => {
       const items = requested ? evidence.filter(item => requested.includes(item.id)) : evidence;
       return json({ items: path.includes("/p1/") ? items : [], nextCursor: null });
     }
-    if (path.endsWith("/evidence") && method === "POST") { const item = { ...evidence[0], ...body, id: "new-evidence", kind: "local_file", projectId: "p1", revision: 1 }; evidence = [...evidence, item]; return json(item, 201); }
+    if (path.endsWith("/evidence") && method === "POST") { const item = { ...evidence[0], ...body, id: "new-evidence", kind: "local_file", projectId: "p1", revision: 1, displayName: "新资料.pdf" }; evidence = [...evidence, item]; return json(item, 201); }
     if (path.includes("/evidence/") && method === "DELETE") { evidence = evidence.filter(item => !path.endsWith(item.id)); return new Response(null, { status: 204 }); }
     if (path.endsWith("/judgments") && method === "GET") return json({ items: path.includes("/p1/") ? judgments : [], nextCursor: null });
     if (path.includes("/judgments/") && method === "PATCH") {
@@ -1208,24 +1208,24 @@ it("removes evidence with its revision and refreshes the sidebar count", async (
 });
 it("adds a pinned source through the basket and includes it in the next manifest", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  fireEvent.click(screen.getByText("加入项目证据"));
+  fireEvent.click(await screen.findByText("加入项目证据"));
   fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:new-pdf" } });
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-new" } });
   fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("4"));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /local_file:new-pdf/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /新资料.pdf/ }));
   await prepare(); const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
   expect(request.evidenceIds).toEqual(["new-evidence"]);
 });
 it("replaces a whole-file selection with its project page without passing the full file to the skill", async () => {
   await mount();
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  fireEvent.click(screen.getByText("加入项目证据"));
+  fireEvent.click(await screen.findByText("加入项目证据"));
   fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:private-pdf" } });
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-v1" } });
   fireEvent.change(screen.getByRole("spinbutton", { name: "原文页码（可选）" }), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /private-pdf.*第 2 页/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /新资料.pdf.*第 2 页/ }));
   await waitFor(() => expect(savedMaterials.s1).toEqual([expect.objectContaining({
     kind: "local_file", fileId: "private-pdf", parseVersion: "parse-v1", page: 2, evidenceId: "new-evidence",
   })]));
@@ -2479,7 +2479,7 @@ it.each(["pdf", "evidence", "readable-evidence"] as const)("continues the first 
   await checkedWorkspace("/research?project=p1", kind === "pdf");
   if (kind !== "pdf") {
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-    const pin = await screen.findByRole("checkbox", { name: kind === "evidence" ? /arxiv:/ : /local_file:/ });
+    const pin = await screen.findByRole("checkbox", { name: kind === "evidence" ? /arxiv:/ : /本地文件.*第 3 页/ });
     fireEvent.click(pin);
     await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s1"));
     await readyRecoveryButton("选择技能与引用");
@@ -2631,4 +2631,36 @@ it.each([401, 403, 503])("does not recover initial history under a rejected or u
   expect(reads).toBe(1);
   expect(posts("/research-materials/preview")).toHaveLength(0);
   expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it("keeps a project pin readable while the session catalog loads and rejects stale versions", async () => {
+  const fileId = "00000000-1111-4222-8333-444444444444";
+  const item = evidence.find(source => source.kind === "local_file")!;
+  evidence = [{ ...item, sourceKey: "local_file:" + fileId, pinnedRevision: "v1",
+    locator: { page: null, section: null, parseVersion: "v1", locationId: null } }];
+  const hook = materialHook();
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  const box = await screen.findByRole("checkbox");
+  const label = () => box.closest("label")?.textContent;
+  expect(label()).not.toContain(fileId);
+  const file = { fileId, filename: "paper.txt", parseVersion: "v1", phase: "complete" as const,
+    state: "ready" as const, error: null, coverage: { totalPages: 0 } };
+  hook.rerender({ ...hook.initial, catalog: [file] });
+  expect(label()).toContain(file.filename);
+  hook.rerender({ ...hook.initial, catalog: [{ ...file, parseVersion: "v2", filename: "other.txt" }] });
+  expect(label()).not.toMatch(/other\.txt|local_file:/);
+});
+
+it("restores readable labels without losing authorized page links on historical skill output", async () => {
+  const item = evidence.find(source => source.kind === "local_file")!;
+  item.displayName = "实验记录.pdf";
+  const artifact = directCitationHistory();
+  artifact.markdown += "\nevidenceCoverage scannedPagesBySource directoryTruncated local_file:private-pdf";
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  const body = document.querySelector(".wb-research-markdown")!;
+  await waitFor(() => expect(body.querySelectorAll("button.wb-citation")).toHaveLength(3));
+  expect(body.textContent).toContain("实验记录.pdf · p.3");
+  expect(body.textContent).toContain("各来源已扫描页码");
+  expect(body.textContent).not.toMatch(/local_file:|directoryTruncated|evidenceCoverage/);
 });

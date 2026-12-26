@@ -27,7 +27,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
   const evidenceDir = process.env.ITEM130_EVIDENCE_DIR ?? path.join(os.tmpdir(), "item130-panel-browser");
   const stamp = "2026-12-10T00:00:00Z";
   const session = { sessionId: "s1", studyId: "p1", title: "会话 p1", memoryMode: "confirm_first", createdAt: stamp };
-  const source = { ...researchArtifactsFixture.evidence[0], id: "paper", projectId: "p1", sourceKey: "local_file:paper", pinnedRevision: "v1" };
+  const source = { ...researchArtifactsFixture.evidence[0], id: "paper", projectId: "p1", sourceKey: "local_file:paper", pinnedRevision: "v1", kind:"local_file", displayName:"Sarathi-Serve.pdf" };
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf", page: 123 } };
   const markdown = ["# 正文首标题", "## 核心发现", "结果[材料:paper p.123]，重复[材料:paper p.123]。未知[材料:unknown p.123] [sid]。",
     "|" + Array.from({length:12}, (_, n) => "条件" + n).join("|") + "|", "|" + "---|".repeat(12),
@@ -131,6 +131,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       results.push({width,height,state,long,confirmation,metrics});
       // Reading starts without scrolling and wide tables scroll within their own frame.
       const citation = body.locator("button.wb-citation").first();
+      expect(await citation.textContent()).toContain("Sarathi-Serve.pdf");
       expect(await citation.evaluate(button => {
         const { left, top, width, height } = button.getBoundingClientRect();
         return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
@@ -191,7 +192,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       }
       if (confirmation) {
         await page.getByRole("tab",{name:"项目资料",exact:true}).click();
-        await page.getByRole("checkbox",{name:/local_file:paper/}).check();
+        await page.getByRole("checkbox",{name:/Sarathi-Serve\.pdf/}).check();
         if (width < 1280) await page.getByRole("button", {name:"关闭报告栏",exact:true}).click();
         const selectSkill = async () => {
           await page.getByRole("button",{name:"选择技能与引用",exact:true}).click();

@@ -129,11 +129,11 @@ class ProjectEvidenceStore(ProjectStore):
             )
             self.kb._bump(db)
         # Recheck immediately before returning, including an idempotent response.
-        self.resolver.resolve(
+        current = self.resolver.resolve(
             owner, project, db, control, item.sourceKey, item.pinnedRevision, item.locator
         )
         self._authorize(control, owner, epoch, session_hash, project, write=True)
-        return item
+        return item.model_copy(update={"displayName": current.display_name})
 
     def list(
         self,
@@ -205,7 +205,7 @@ class ProjectEvidenceStore(ProjectStore):
                             and identity.prKey != prKey
                         ):
                             continue
-                        self.resolver.resolve(
+                        current = self.resolver.resolve(
                             owner,
                             project,
                             db,
@@ -220,7 +220,7 @@ class ProjectEvidenceStore(ProjectStore):
                         if exc.status_code in {404, 409}:
                             continue
                         raise
-                    items.append(item)
+                    items.append(item.model_copy(update={"displayName": current.display_name}))
                     if len(items) > limit:
                         break
                 if len(rows) < 100 or len(items) > limit:

@@ -11,6 +11,7 @@ import {
 import type { SkillArtifactIndex, SkillArtifact, SkillRunView, SkillSseEnvelope } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
 
+import { materialNames, readerMarkdown } from "./workbench-skill-reader";
 import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
@@ -102,7 +103,7 @@ function RunHeading({ run, refresh, blocked }: { run: SkillRunView; refresh: Rea
   </>;
 }
 
-function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite"> & { artifact: SkillArtifact; run: SkillRunView }) {
+function ResearchTools({ artifact, text, run, feed, onQuote, onOriginal, canWrite }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite"> & { artifact: SkillArtifact; text: string; run: SkillRunView }) {
   const item = feed?.items.find(i => i.runId === artifact.runId);
   const [open, setOpen] = useState(false);
   const path = "/api/agent/skill-runs/" + encodeURIComponent(artifact.runId) + "/artifacts/" + encodeURIComponent(artifact.id) + "/export?revision=" + artifact.revision;
@@ -111,7 +112,7 @@ function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: P
     && (!item?.intent || item.accepted === artifact.id);
   return <>
     {complete && feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
-      <details onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && artifact.markdown.split(/\r?\n/).map((line, i) => line.trim() &&
+      <details onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && text.split(/\r?\n/).map((line, i) => line.trim() &&
         <button key={i} type="button" onClick={e => {
           e.currentTarget.closest("details")!.open = false;
           feed.select({ runId: artifact.runId, artifactId: artifact.id, revision: artifact.revision, blockId: "b" + (i+1) });
@@ -125,8 +126,10 @@ function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: P
   </>;
 }
 
-function ArtifactReader({ artifact, tools, selected, authorize, citations, onCitationEvidenceNeeded, renderMarkdown }: {
+function ArtifactReader({ artifact, text, display, tools, selected, authorize, citations, onCitationEvidenceNeeded, renderMarkdown }: {
   tools?: ReactNode;
+  text: string;
+  display: string;
   selected: boolean;
   authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
@@ -141,7 +144,7 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
   const [message, setMessage] = useState("");
   useLayoutEffect(() => {
     setSections(Array.from(body.current!.querySelectorAll<HTMLElement>("[data-section]")));
-  }, [artifact.markdown, renderMarkdown]);
+  }, [display, renderMarkdown]);
   const transfer = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
     setMessage("");
@@ -149,7 +152,7 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
       transfer.current?.abort();
       transfer.current = null;
     };
-  }, [artifact, selected]);
+  }, [artifact, selected, text]);
 
   async function requestTransfer(action: () => void) {
     if (!selected || transfer.current || document.visibilityState === "hidden" || body.current?.closest("[hidden]")) return;
@@ -175,13 +178,13 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
   }
   async function copy() {
     try {
-      await navigator.clipboard.writeText(artifact.markdown);
+      await navigator.clipboard.writeText(text);
       setMessage("已复制");
     } catch { setMessage("复制失败，请手动复制"); }
   }
   function download() {
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([artifact.markdown], { type: "text/markdown;charset=utf-8" }));
+    link.href = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
     link.download = artifact.kind + "-v" + artifact.revision + ".md";
     try { link.click(); } finally { URL.revokeObjectURL(link.href); }
   }
@@ -200,7 +203,7 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
       {message && <span role="status">{message}</span>}
     </div>
     <div ref={body} className="wb-research-markdown">{renderMarkdown && renderMarkdown !== renderSafeSkillMarkdown
-      ? renderMarkdown(artifact.markdown) : renderSafeSkillMarkdown(artifact.markdown, selected ? citations : undefined)}</div>
+      ? renderMarkdown(text) : renderSafeSkillMarkdown(display, selected ? citations : undefined)}</div>
   </>;
 }
 
@@ -677,6 +680,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             const anchors = new Map<string, { anchor: LocalFileAnchor; label: string; shortLabel: string }>();
             const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
               && item.sessionId === run.sessionId && item.state !== "revoked";
+            const names = materialNames(projectId, artifact.evidenceIds, evidence);
+            const text = readerMarkdown(artifact.markdown, names);
             if (authorized) {
               for (const source of evidence) {
                 if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id) || !source.sourceKey.startsWith("local_file:")) continue;
@@ -684,20 +689,21 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                   if (source.sourceKey !== "local_file:" + anchor.fileId || source.pinnedRevision !== anchor.parseVersion
                     || !anchor.locationId || anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
                   const page = anchor.location.page;
-                  const receipt = run.receipts.findIndex(r => r.evidenceId === source.id);
-                  const number = 1 + (receipt < 0 ? artifact.evidenceIds.indexOf(source.id) : receipt);
+                  const number = 1 + artifact.evidenceIds.indexOf(source.id);
                   for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
-                    anchor, shortLabel: "材料 " + number + " · p." + page, label: `材料 ${source.paperIdentity.arxivId ?? source.id} · 第 ${page} 页，查看原文`,
+                    anchor, shortLabel: (source.displayName || "材料 " + number) + " · p." + page, label: `${source.displayName || "材料 " + number} · 第 ${page} 页，查看原文`,
                   });
                 }
               }
             }
+            const display = selectedId === artifact.id && onOriginal && anchors.size
+              ? readerMarkdown(artifact.markdown, names, anchors) : text;
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {!unavailable && <p className="wb-draft-boundary" role="status" data-state={artifact.state}>{artifact.state === "partial" ? "阶段草稿 · 部分产出，尚非完整成稿" : "完整成稿"}</p>}
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
-                <ArtifactReader tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                <ArtifactReader text={text} display={display} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
                   citations={{ anchors, onOriginal }}
-                  onCitationEvidenceNeeded={authorized && !!item.anchors?.[artifact.id]?.length ? onCitationEvidenceNeeded : undefined}
+                  onCitationEvidenceNeeded={authorized && (!!item.anchors?.[artifact.id]?.length || /local_file:|\[材料[:：]/.test(artifact.markdown)) ? onCitationEvidenceNeeded : undefined}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
           })}
@@ -714,8 +720,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           <details className="wb-receipts"><summary>
             {run.receipts.map((receipt, i) => {
               const item = evidence.find(source => source.id === receipt.evidenceId);
-              return <span className="wb-chip" key={receipt.evidenceId} title={item?.paperIdentity.prKey || item?.sourceKey}>{item
-                ? <ResearchSource source={item.sourceKey} item={item} /> : `材料 ${i + 1}`}
+              return <span className="wb-chip" key={receipt.evidenceId} title={item?.displayName || item?.paperIdentity.prKey || (item?.kind === "local_file" ? undefined : item?.sourceKey)}>{item
+                ? <ResearchSource source={item.sourceKey} item={item} number={i + 1} /> : `材料 ${i + 1}`}
                 {receipt.status !== "consumed" && receiptLabels[receipt.status]}</span>;
             })}
             <span>过程与费用回执</span>

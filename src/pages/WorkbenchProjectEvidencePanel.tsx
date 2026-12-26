@@ -48,12 +48,12 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
     {loading && <LoadingSkeleton layout="inline" label="正在读取证据…" />}
     {(error || removeError) && <div role="alert"><p>{error || removeError}</p>{onRetry && <button type="button" onClick={onRetry}>重新读取</button>}</div>}
     {!loading && !error && !hasMore && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
-    <ul>{visible.map(item => <li key={item.id}>
-      <ResearchSource item={item} source={item.sourceKey} />
+    <ul>{visible.map((item, index) => <li key={item.id}>
+      <ResearchSource item={item} source={item.sourceKey} number={index + 1} />
       <p>{item.locator.page && `第 ${item.locator.page} 页 · `}{item.locator.section || "未指定章节"}</p>
       <div className="project-evidence-badges"><span>{depths[item.readDepth]}</span><span>{item.pinnedRevision.length > 12 ? "已固定版本" : item.pinnedRevision}</span></div>
       <EvidenceDetail item={item} />
-      {canWrite && <button type="button" disabled={loading || pending.includes(item.id) || removingIds.includes(item.id)} onClick={() => void remove(item)} aria-label={`移除 ${item.paperIdentity.prKey || item.paperIdentity.arxivId || item.sourceKey}`}>
+      {canWrite && <button type="button" disabled={loading || pending.includes(item.id) || removingIds.includes(item.id)} onClick={() => void remove(item)} aria-label={`移除 ${item.paperIdentity.prKey || item.paperIdentity.arxivId || item.displayName || (item.kind === "local_file" ? "本地文件 " + (index + 1) : item.sourceKey)}`}>
         {pending.includes(item.id) || removingIds.includes(item.id) ? "正在移除…" : "移除"}</button>}
     </li>)}</ul>
     {hasMore && onLoadMore && <button type="button" disabled={loading} onClick={onLoadMore}>加载更多</button>}

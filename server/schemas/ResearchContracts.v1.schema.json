@@ -1283,6 +1283,21 @@
         "conditions": {
           "$ref": "#/$defs/Conditions"
         },
+        "displayName": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Displayname"
+        },
         "evidenceLevel": {
           "anyOf": [
             {
