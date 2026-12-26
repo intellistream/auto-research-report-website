@@ -248,6 +248,39 @@ def runtime_environment(settings):
     return environment
 
 
+def _report_startup_exception(exc):
+    """Emit only exception types and code locations; never render exception values."""
+    try:
+        names, frames, seen = [], [], set()
+        package = Path(__file__).parent
+        while exc is not None and id(exc) not in seen and len(names) < 8:
+            seen.add(id(exc))
+            kind = type(exc)
+            names.append(f"{kind.__module__}.{kind.__qualname__}")
+            traceback = exc.__traceback__
+            while traceback is not None and len(frames) < 16:
+                code = traceback.tb_frame.f_code
+                path = Path(code.co_filename.replace("\\", "/"))
+                try:
+                    relative = path.relative_to(package)
+                except ValueError:
+                    relative = None
+                location = (
+                    f"research_workbench/{relative.as_posix()}"
+                    if relative is not None and ".." not in relative.parts
+                    else f"<external>:{path.name}"
+                )
+                frames.append(f"{location}:{traceback.tb_lineno}:{code.co_name}")
+                traceback = traceback.tb_next
+            exc = exc.__cause__ if exc.__cause__ is not None else exc.__context__
+        lines = ["Startup diagnostic: exceptions=" + " <- ".join(names)]
+        lines.extend("Startup diagnostic: frame=" + frame for frame in frames)
+        sys.stderr.write("\n".join(lines) + "\n")
+    except Exception:
+        # Diagnostics must not replace the original exit status, even if stderr fails.
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -299,7 +332,8 @@ def main(argv=None):
         ResearchConfig.from_env()
         if not args.check:
             require_archive_schema(config.database, website=True)
-    except (ValueError, OSError, ImportError):
+    except (ValueError, OSError, ImportError) as exc:
+        _report_startup_exception(exc)
         parser.exit(
             2,
             "Startup refused: verify private configuration, fixed origin, OAuth, engine and web artifact.\n",
@@ -336,7 +370,8 @@ def main(argv=None):
             timeout_keep_alive=5,
             timeout_graceful_shutdown=240,
         )
-    except Exception:
+    except Exception as exc:
+        _report_startup_exception(exc)
         parser.exit(2, "Workbench stopped; inspect safe event metadata and readiness checks.\n")
 
 
