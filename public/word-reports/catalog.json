@@ -1139,6 +1139,20 @@
           }
         }
       ]
+    },
+    "2026-12-25": {
+      "current": "39c847629225d3b2675ee7c8eece9e2415bbc48dd27e714cad346ba223842471",
+      "versions": [
+        {
+          "sha256": "39c847629225d3b2675ee7c8eece9e2415bbc48dd27e714cad346ba223842471",
+          "path": "2026-12-25/39c847629225d3b2675ee7c8eece9e2415bbc48dd27e714cad346ba223842471/report.json",
+          "counts": {
+            "upstream": 12,
+            "ascend": 7,
+            "papers": 8
+          }
+        }
+      ]
     }
   }
 }
