@@ -11,91 +11,72 @@ _FIELDS = {
     "层数": "layers",
     "layers": "layers",
     "hkv": "heads",
+    "h_kv": "heads",
     "kv头数": "heads",
     "kvheads": "heads",
     "d": "dim",
     "头维度": "dim",
     "headdim": "dim",
+    "d_head": "dim",
+    "head_dim": "dim",
     "t": "length",
     "s": "length",
     "序列长度": "length",
     "长度": "length",
     "seqlen": "length",
+    "seq_len": "length",
 }
-_SEP = re.compile(r"[\s,、。;:?!]+")
-_DTYPE = re.compile(r"(?:dtype\s*[:=]\s*)?(float16|float32|bf16|fp16|fp32|fp8|int8)")
-_NUMBER = r"[1-9][0-9]{0,8}"
-_FIELD = re.compile(r"([a-z一-龥]+)\s*[=:为]\s*(" + _NUMBER + r")(?:\s*tokens?)?")
-# Unrecognised prose (sources, measurements, other requests) belongs to the
-# ordinary model and evidence policy. Only consume a complete specification.
-_PROSE = re.compile(
-    r"请|仅|只|用|根据|给定|以下|这些|参数|按|估算|计算|求|单条|单个|序列|的|容量|大小|显存|占用|需要|多少|展示|给出|列出|算式|公式|和|单位|换算|结果|calculate|compute|size|in|bytes|mib|for|the|a|single|sequence"
-)
-_REPEAT = re.compile(
-    r"(?:请)?(?:继续(?:回答|计算)?|重试|重新回答|再算一次)(?:上一条|上一个问题|上次的问题)?(?:[,。 ]*(?:只|仅)?(?:根据|按|用)?(?:给定|上述|原有)参数计算(?:并(?:展示|给出|列出)(?:公式|算式)(?:和单位)?)?)?[。!?]*"
-)
-_CHANGE = re.compile(
-    r"(?:请)?(?:只)?(?:把|将)?(?:序列)?长度\s*(?:改成|换成|改为|=)\s*("
-    + _NUMBER
-    + r")(?:[，, ]*其[他它]不变呢?)?[。？?]*"
-)
+# This is a calculator input format, not a natural-language classifier.
+# Only accept a KV Cache header followed by five delimited, typed fields.
+_HEADER = re.compile(r"(?:kv[ _-]?cache|键值缓存)(?:\s*:\s*|\s+)", re.ASCII)
+_FIELD = re.compile(r"([a-z_一-龥]+)\s*[=:]\s*([1-9][0-9]{0,8})(?:\s*(tokens?))?")
+_DTYPE = re.compile(r"(?:dtype\s*[=:]\s*)?(" + "|".join(_WIDTH) + r")")
+_SEPARATOR = re.compile(r"(?:\s*[,、;]\s*|\s+)")
 
 
-def continuation(text: str) -> int | None:
-    """Zero repeats the last size. A positive value overrides sequence length."""
-    if len(text) > 256:
-        return None
-    text = unicodedata.normalize("NFKC", text.strip())
-    if _REPEAT.fullmatch(text):
-        return 0
-    change = _CHANGE.fullmatch(text)
-    return int(change[1]) if change else None
-
-
-def kv_size(query: str, length: int | None = None) -> str | None:
+def kv_size(query: str) -> str | None:
     if len(query) > 512:
         return None
-    text = unicodedata.normalize("NFKC", query).lower()
-    text, count = re.subn(r"kv[ _-]?cache|键值缓存", " ", text)
-    if count != 1:
+    text = (
+        unicodedata.normalize("NFC", query.strip())
+        .translate(str.maketrans("：，；＝", ":,;="))
+        .lower()
+    )
+    header = _HEADER.match(text)
+    if not header:
         return None
-    text = re.sub(r"\b(kv|head|seq)[ _-](heads|dim|len)\b", r"\1\2", text)
-    text = text.replace("h_kv", "hkv").replace("d_head", "headdim")
+    pos = header.end()
     values = {}
-    # Strip the presentation words only outside assignments.
-    pos = 0
-    while pos < len(text):
-        sep = _SEP.match(text, pos)
-        if sep:
-            pos = sep.end()
-            continue
-        field = _FIELD.match(text, pos)
-        if field and field[1] in _FIELDS:
-            name = _FIELDS[field[1]]
-            if name in values:
+    for index in range(5):
+        if index:
+            sep = _SEPARATOR.match(text, pos)
+            if not sep:
                 return None
-            values[name] = int(field[2])
-            pos = field.end()
-            continue
+            pos = sep.end()
         dtype = _DTYPE.match(text, pos)
         if dtype:
-            if "width" in values:
-                return None
-            values["width"] = _WIDTH[dtype[1]]
+            name, value = "width", _WIDTH[dtype[1]]
             pos = dtype.end()
-            continue
-        word = _PROSE.match(text, pos)
-        if not word:
+        else:
+            field = _FIELD.match(text, pos)
+            if not field:
+                return None
+            name = _FIELDS.get(field[1])
+            if not name or (field[3] and name != "length"):
+                return None
+            value = int(field[2])
+            pos = field.end()
+        if name in values:
             return None
-        pos = word.end()
-    if len(values) != 5:
+        values[name] = value
+    if pos != len(text):
         return None
     factors = [
         2,
         values["layers"],
         values["heads"],
         values["dim"],
-        length or values["length"],
+        values["length"],
         values["width"],
     ]
     size = prod(factors)
@@ -103,7 +84,7 @@ def kv_size(query: str, length: int | None = None) -> str | None:
         ctx.prec = 64
         mib = format(Decimal(size) / 1048576, "f")
     return (
-        "单条序列的 KV Cache（不含分配与对齐开销）\n\n"
+        "单条序列仅计 K/V 数据本体，不含 FP8 等量化的 scale、分配与对齐开销。\n\n"
         "K 和 V 各一份，按 2 × 层数 × KV 头数 × 头维度 × 序列长度 × 每个元素的字节数计算。\n\n"
         + " × ".join(map(str, factors))
         + f" = {size:,} bytes = {mib} MiB。"

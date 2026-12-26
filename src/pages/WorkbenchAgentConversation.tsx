@@ -95,7 +95,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
         <span role="status">{agentTurnErrorMessage(turn.errorCode || "internal_error")}</span>}
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
       <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
-      {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>重试</button>}
+      {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>{turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}</button>}
       {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
     </>}
     {(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") &&

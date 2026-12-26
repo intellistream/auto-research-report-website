@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ..agent_storage.optional_work import bounded_work
+from ..agent_storage.revocation_log import RevocationReplayError
 from ..blocking import drain_thread
 from .context_work import context_work
 from .ledger import AgentLedgerManager
@@ -152,8 +153,16 @@ async def notify_unified_failure(state, service):
                 if unified:
                     loop.unknown = loop.notified = True
                     loop.reason = "usage_unknown"
-    except (AgentRuntimeError, asyncio.CancelledError, sqlite3.Error, TimeoutError):
-        # Optional notification has its own transaction. Neither its write nor
+    except (
+        AgentRuntimeError,
+        asyncio.CancelledError,
+        sqlite3.Error,
+        TimeoutError,
+        RevocationReplayError,
+    ):
+        # Replay can wrap an interrupted optional SQLite read. Do not emit or
+        # retry on an unverified snapshot. Mandatory finalization reopens the
+        # stores outside the optional deadline. Neither this write nor
         # a failed authorization read can roll back mandatory failure storage.
         # Authorized status/history reads retain the pending settlement state.
         pass

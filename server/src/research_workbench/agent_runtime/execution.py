@@ -78,7 +78,7 @@ async def execute_turn(service, state):
             state.required_answer_data = {}
             state.answer_source_catalog = {}
             state.answer_progress = None
-            state.local_answer = state.recovered_query = None
+            state.local_answer = None
 
 
 async def _fail(host, state, code):
@@ -253,27 +253,20 @@ async def _retrieve(host, state, body):
         state.excluded_file_ids = state.material_scope["excluded"]
         if ordinary:
             await context.run_sync(check_selected_settings, content=False)
-            from .conversation_history import resume_question
-            from .parameter_math import continuation, kv_size
+            from .parameter_math import kv_size
+            from .turn_loop import UNKNOWN_MESSAGE
 
-            if not references and not state.material_scope["metadata"]:
+            # A fresh turn can follow several no-charge notices. Consult the
+            # ledger, independent of the text, history settings and draft state.
+            pending = await context.run_sync(answer_policy.session_has_pending_send, content=False)
+            local = UNKNOWN_MESSAGE if pending else None
+            if not pending and not references and not state.material_scope["metadata"]:
                 local = kv_size(query)
-                recovered = None
-                if continuation(query) is not None:
-                    local, recovered = await context.run_sync(
-                        lambda ctx: resume_question(ctx, query)
-                    )
-                if local:
-                    await context.run_sync(check_accounting, content=False)
-                    state.local_answer = local
-                    state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
-                    return SkillOutput()
-                if recovered:
-                    state.recovered_query = query = recovered
-                    # The previous input is budgeted in the new request. Do not replay the draft.
-                    state.material_scope["skip_history"] = True
-                    state.material_scope["quoted"] = any(c in query for c in ('"', "“", "「"))
-                    arguments = dict(arguments, query=query)
+            if local:
+                await context.run_sync(check_accounting, content=False)
+                state.local_answer = local
+                state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
+                return SkillOutput()
             state.answer_policy = await invoke_classification(
                 state, lambda: answer_policy.classify(context, query)
             )
@@ -421,7 +414,7 @@ async def _retrieve(host, state, body):
 
 
 async def _answer(host, state, body, evidence):
-    query, tool = getattr(state, "recovered_query", None) or body["message"], state.answer_tool
+    query, tool = body["message"], state.answer_tool
     progress = state.answer_progress
     pieces, paragraphs, saved_citations = (
         progress["pieces"],
