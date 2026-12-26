@@ -1146,6 +1146,16 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
     await expect(api.getSession(session.sessionId)).rejects.toMatchObject({ code: "invalid_response", status: 200 });
   });
+  it("restores only bounded source states and rejects malformed counts", async () => {
+    const source = { tool: "public_daily_search", label: "公开资料", status: "completed", matchCount: 0, truncated: true,
+      partialFailure: true, partialReason: "timeout", partialPhase: "supplement" };
+    const evidence = { turnId: TURN, sessionId: session.sessionId, status: "ready", hits: [] };
+    const fetcher = fetchMock().mockResolvedValueOnce(json({ ...evidence, sources: [{ ...source, raw: "CANARY" }] }))
+      .mockResolvedValueOnce(json({ ...evidence, sources: [{ ...source, matchCount: -1 }] }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.getTurnSources(TURN)).resolves.toEqual({ ...evidence, sources: [source] });
+    await expect(api.getTurnSources(TURN)).rejects.toMatchObject({ code: "invalid_response" });
+  });
   it("reads saved retrieval evidence and rejects a receipt for a different turn", async () => {
     const evidence = { turnId: TURN, sessionId: session.sessionId, status: "ready", hits: [] };
     const fetcher = fetchMock().mockResolvedValueOnce(json(evidence)).mockResolvedValueOnce(json({ ...evidence, turnId: "other-turn" }));

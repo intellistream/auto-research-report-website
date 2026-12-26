@@ -292,7 +292,11 @@ def test_early_terms_do_not_wait_for_slow_sibling(worlds, publication, mode, mon
 
     def scan(resolver, query, **kwargs):
         if query == "GPU":
-            assert wait_for_notes.wait(4)
+            # Use the real lane's cancellation signal rather than a second,
+            # shorter wall-clock deadline that races authorization on slow CI.
+            while not wait_for_notes.wait(0.025):
+                if kwargs["cancelled"].is_set():
+                    raise TimeoutError
             order.append("public original")
         return search_publications(resolver, query, **kwargs)
 
@@ -342,7 +346,43 @@ def test_unknown_tool_or_authorization_failure_stops_siblings(worlds, mode, monk
     assert not calls and not world.rows("SELECT * FROM wb_agent_calls")
 
 
-def test_inflight_exception_does_not_cover_another_call(worlds, monkeypatch):
+@pytest.fixture
+def ordered_notice_io(monkeypatch):
+    """Order storage only when asserting delivery of an optional live notice.
+
+    Leave admission, actual sends and cancellation concurrent. The busy-store
+    case must remain safe even when the notice cannot be appended.
+    """
+    from research_workbench.agent_runtime import sse
+
+    gate = asyncio.Lock()
+    notice, stream = execution.notify_unified_failure, sse.stream_work
+
+    async def notify(*args, **kwargs):
+        async with gate:
+            return await notice(*args, **kwargs)
+
+    async def read(*args, **kwargs):
+        async with gate:
+            return await stream(*args, **kwargs)
+
+    monkeypatch.setattr(execution, "notify_unified_failure", notify)
+    monkeypatch.setattr(sse, "stream_work", read)
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_inflight_exception_does_not_cover_another_call(worlds, monkeypatch, busy, request):
+    if busy:
+        emit = engine.AgentRuntimeService._emit_checked
+
+        def reject_notice(self, state, event_type, payload, *args, **kwargs):
+            if event_type == "message.delta" and payload.get("text") == unified.UNKNOWN_MESSAGE:
+                raise TimeoutError("revocation_lock_busy")
+            return emit(self, state, event_type, payload, *args, **kwargs)
+
+        monkeypatch.setattr(engine.AgentRuntimeService, "_emit_checked", reject_notice)
+    else:
+        request.getfixturevalue("ordered_notice_io")
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
     world = worlds()
     turn = world.reserve("GPU", tool="auto_retrieval")
@@ -373,11 +413,14 @@ def test_inflight_exception_does_not_cover_another_call(worlds, monkeypatch):
     try:
         response = world.request("GET", turn["eventsUrl"])
         assert unified.terminal(response) == "failed"
-        assert unified.UNKNOWN_MESSAGE in response.text and sends == [1]
-        assert cancelled.is_set()
-        assert (
-            len(world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))) == 2
-        )
+        assert (unified.UNKNOWN_MESSAGE in response.text) == (not busy)
+        assert sends == [1] and cancelled.is_set()
+        calls = world.rows("SELECT state FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
+        assert sorted(row["state"] for row in calls) == ["not_started", "sent_unknown"]
+        saved = world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()
+        assert saved["settlementState"] == "pending" and not saved.get("retryInput")
+        world.request("GET", turn["eventsUrl"])
+        assert sends == [1]
     finally:
         world.client.portal.call(client.aclose)
 
@@ -403,6 +446,8 @@ def test_retrieval_logging_is_closed(caplog):
             "timeout",
             "match_count",
             "read_ms",
+            "queue_ms",
+            "drain_ms",
             "prepare_ms",
             "persist_ms",
             "retrieval_started",
@@ -870,20 +915,25 @@ def test_slow_tool_receipt_overlaps_expansion_and_reserves_answer(
         world.client.portal.call(client.aclose)
 
 
-def test_unknown_expansion_is_not_replayed_and_late_receipt_allows_new_turn(worlds, mode):
+def test_unknown_expansion_is_not_replayed_and_late_receipt_allows_new_turn(
+    worlds, mode, ordered_notice_io
+):
     import httpx
 
     world = worlds()
-    seed_note(world)
+    # The original query must miss. Otherwise finishing the note lookup
+    # first can legitimately skip expansion and send the answer instead.
+    seed_note(world, text="KV Cache saves memory")
     sent = []
 
     def provider(request):
         planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
         sent.append("expand" if planning else "answer")
         if len(sent) == 1:
+            assert planning
             return httpx.Response(503, json={"error": "unavailable"})
         return stream_response(
-            '{"queries":["GPU"]}' if planning else unified.answer_payload(request)
+            '{"queries":["KV Cache"]}' if planning else unified.answer_payload(request)
         )
 
     client = unified.install_model(world, provider)
@@ -944,6 +994,8 @@ def test_cancel_during_sent_expansion_drains_without_retry(worlds, mode):
     try:
         result = world.client.portal.call(scenario)
         assert result == dict(status="cancelled", settlementState="pending")
+        saved = assert_terminal_history(world, turn, result)
+        assert "sources" not in saved and "summary" not in saved
         assert sends == [True]
         (call,) = world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
         assert call["state"] == "sent_unknown"
@@ -1126,3 +1178,216 @@ def test_unrelated_prepared_call_blocks_expansion_until_proven_unsent(worlds, mo
     assert unified.UNKNOWN_MESSAGE not in response.text
     assert world.ledger.turn(turn["turnId"])["actual_cost_nusd"] == 0
     assert unified.events(response)[-1]["payload"]["settlementState"] == "settled"
+
+
+def assert_terminal_history(world, turn, live):
+    path = f"/api/agent/turns/{turn['turnId']}"
+    status = world.request("GET", path).json()
+    assert (status["state"], status["settlementState"]) == (live["status"], live["settlementState"])
+    response = world.request("GET", path + "/sources")
+    assert response.status_code == 200
+    return response.json()
+
+
+@pytest.mark.parametrize("status", ["completed", "timeout", "unavailable", "skipped"])
+def test_public_provider_coverage_matches_history(worlds, mode, status):
+    world = worlds()
+    world.session = world.new_session(studyId=None)
+    seed_note(world)
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = lambda q: {
+        "results": [],
+        "coverage": {"status": "ready"}
+        if status == "completed"
+        else {"status": status, "message": "PRIVATE_PROVIDER_DETAILS"},
+    }
+    turn, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert unified.terminal(response) == "completed"
+    result = auto_data(response)
+    _, public, notes = result["sources"]
+    assert public["status"] == status
+    if status == "completed":
+        assert public["matchCount"] == 0
+    else:
+        assert "data" not in public and "matchCount" not in public
+    assert notes["status"] == "completed" and notes["matchCount"] > 0
+    saved = assert_terminal_history(world, turn, unified.events(response)[-1]["payload"])
+    assert saved["summary"] == result["summary"]
+    expected = []
+    for source in result["sources"]:
+        state = {k: v for k, v in source.items() if k != "data"}
+        if source.get("data", {}).get("truncated"):
+            state["truncated"] = True
+        expected.append(state)
+    assert saved["sources"] == expected
+    assert "PRIVATE_PROVIDER_DETAILS" not in response.text + str(saved)
+
+
+def test_report_revocation_terminates_round_and_hides_receipt(worlds, mode, monkeypatch):
+    world = worlds()
+    world.seed_evidence("GPU REVOKED_ORIGINAL")
+    original = skills.SkillRuntime.call
+    revoked = []
+
+    async def revoke(self, state, name, arguments):
+        output = await original(self, state, name, arguments)
+        if name == KB and not revoked:
+            assert output.source_refs
+            world.control.upsert_project_settings(
+                matrix.OWNER, world.study["id"], use_reports=False
+            )
+            revoked.append(True)
+        return output
+
+    monkeypatch.setattr(skills.SkillRuntime, "call", revoke)
+    turn, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert revoked
+    assert not any(
+        e["payload"].get("result", {}).get("mode") == "auto_retrieval"
+        for e in unified.events(response)
+    )
+
+    # Revocation closes SSE immediately. The last frame may still be a child
+    # tool, so compare the producer's actual terminal event after it drains.
+    async def join():
+        await asyncio.wait_for(asyncio.shield(world.runtime.states[turn["turnId"]].task), 10)
+
+    world.client.portal.call(join)
+    terminal = world.runtime.journal.page(matrix.OWNER, turn["turnId"], 0)[-1]
+    assert terminal["event_type"] == "turn.completed"
+    payload = json.loads(terminal["payload_json"])
+    assert payload["status"] in ("failed", "cancelled")
+    saved = assert_terminal_history(world, turn, payload)
+    assert not saved["hits"] and "REVOKED_ORIGINAL" not in str(saved)
+    assert "sources" not in saved and "summary" not in saved
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+@pytest.mark.parametrize("delay", [4, 11])
+def test_executor_queue_uses_round_deadline_not_source_read_budget(monkeypatch, delay):
+    now = [100.0]
+    monkeypatch.setattr(rr, "monotonic", lambda: now[0])
+    lane = rr.Lane(dict(tool=PUBLIC), 2)
+    called = []
+
+    def scan():
+        called.append(True)
+        now[0] += 1
+        return "page"
+
+    async def reader(context):
+        return await rr.read_source(skills._joined_read, scan)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        submit = loop.run_in_executor
+
+        def delayed(executor, callback, *args):
+            now[0] += delay
+            return submit(executor, callback, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", delayed)
+        ctx = SimpleNamespace(
+            runtime=SimpleNamespace(
+                public_daily_search=reader, kb_decision_search=None, note_lookup=None
+            )
+        )
+        step = rr.Step(lane, "original", 110.0, False)
+        token = rr.current_read.set(step)
+        try:
+            if delay < 10:
+                assert await step.run(reader, ctx, {}) == "page"
+                assert step.read_ms == 1000 and step.prepare_ms == delay * 1000
+                assert lane.remaining == 1
+            else:
+                with pytest.raises(rr.ReadFailure) as error:
+                    await step.run(reader, ctx, {})
+                assert error.value.status == "skipped"
+                assert not called and not step.started and lane.remaining == 2
+        finally:
+            rr.current_read.reset(token)
+
+    asyncio.run(run())
+
+
+def test_unknown_provider_coverage_cannot_authorize_synthesis(worlds, mode):
+    world = worlds()
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = lambda q: {
+        "results": [],
+        "coverage": {"status": "integrity_failed"},
+    }
+    calls = []
+    world.runtime.answer_generator = lambda **kwargs: calls.append("answer")
+    _, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert unified.terminal(response) == "failed"
+    assert not calls and not world.rows("SELECT * FROM wb_agent_calls")
+
+
+@pytest.mark.parametrize("cancel_in_queue", [False, True])
+def test_real_executor_stops_admission_and_joins_before_release(cancel_in_queue):
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        pool = ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(pool)
+        release = threading.Event()
+        stop = threading.Event()
+        started = asyncio.Event()
+        counts = []
+        if cancel_in_queue:
+            blocker = loop.run_in_executor(pool, release.wait, 10)
+
+        def scan(*, cancelled):
+            counts.append("start")
+            loop.call_soon_threadsafe(started.set)
+            try:
+                assert cancelled.wait(10)
+                assert release.wait(10)
+                return "late page"
+            finally:
+                counts.append("exit")
+
+        async def reader(context):
+            return await rr.read_source(skills._joined_read, scan, cancelled=stop)
+
+        ctx = SimpleNamespace(
+            runtime=SimpleNamespace(
+                public_daily_search=reader, kb_decision_search=None, note_lookup=None
+            )
+        )
+        step = rr.Step(rr.Lane(dict(tool=PUBLIC), 0.02), "original", rr.monotonic() + 10, False)
+        token = rr.current_read.set(step)
+        task = asyncio.create_task(step.run(reader, ctx, {}))
+        try:
+            async with asyncio.timeout(5):
+                if cancel_in_queue:
+                    while step.waiting_since is None:
+                        await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                    task.cancel()
+                else:
+                    await started.wait()
+                while not stop.is_set():
+                    await asyncio.sleep(0.001)
+                assert not task.done()
+                await asyncio.sleep(0.01)
+                release.set()
+                if cancel_in_queue:
+                    await blocker
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                    assert not counts and step.read_ms == 0
+                else:
+                    with pytest.raises(rr.ReadFailure) as exc:
+                        await task
+                    assert exc.value.status == "timeout"
+                    assert counts == ["start", "exit"] and step.read_ms > 0
+                assert step.queue_ms > 0 and step.drain_ms > 0
+                assert (await loop.run_in_executor(pool, lambda: "available")) == "available"
+        finally:
+            release.set()
+            rr.current_read.reset(token)
+
+    asyncio.run(run())

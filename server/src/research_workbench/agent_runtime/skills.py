@@ -69,9 +69,16 @@ _source_timeout = ContextVar("source_timeout", default=None)
 
 
 async def _joined_read(function, *args, **kwargs):
-    """Never release a snapshot lease to an unobserved thread on cancellation."""
+    """Stop queued work and signal active readers, then join before releasing the lease.
+
+    The deadline closes admission. A synchronous reader that ignores its
+    signal can delay return, but cannot publish its late result.
+    """
     from contextlib import suppress
 
+    step = current_read.get()
+    if step is not None and step.started and not step.finished:
+        function = step.dispatch(function)
     task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
         # wait() leaves the child alive on caller cancellation without creating
@@ -79,6 +86,8 @@ async def _joined_read(function, *args, **kwargs):
         await asyncio.wait((task,))
         return task.result()
     except asyncio.CancelledError:
+        if step is not None:
+            step.stop()
         if (stop := kwargs.get("cancelled")) is not None:
             stop.set()
         while not task.done():
@@ -1918,8 +1927,22 @@ class SkillRuntime:
                     raise ReadFailure("unavailable") from None
             if isinstance(rows, dict):
                 coverage = rows.get("coverage") or {}
-                if current_read.get() and coverage.get("status") == "unavailable":
-                    raise ReadFailure("unavailable")
+                status = coverage.get("status")
+                if current_read.get() is not None and status in (
+                    "unavailable",
+                    "timeout",
+                    "skipped",
+                ):
+                    # A declared outage is not a successful scan with zero hits.
+                    # Keep provider diagnostics and any unverified rows out of the journal.
+                    raise ReadFailure(status)
+                if current_read.get() is not None and status not in (
+                    None,
+                    "ready",
+                    "partial",
+                    "completed",
+                ):
+                    raise fail("tool_failed")
                 return await context.journal_write(
                     lambda ctx: ctx.runtime._daily_rows(ctx, query, rows)
                 )
