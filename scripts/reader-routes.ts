@@ -12,6 +12,7 @@ const routes: Record<string, string[]> = {
   "/group-mods": ["GroupMods"],
   "/workloads": ["WorkloadAnalysis"],
   workloadStudy: ["workloadStart", "WorkloadAnalysis", "studio"],
+  "/rsi-support": ["RsiSupport"],
   "/contributors": ["Contributors"],
   "/research": ["ResearchQuery", "WorkbenchAgentWorkspace"],
   conversation: ["WorkbenchAgentMessage"],

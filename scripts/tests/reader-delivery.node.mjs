@@ -46,6 +46,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
     const sections = {
+      "/rsi-support": "a[href='/reports#lookup']",
       "/contributors": ".contributor-card a",
       "/group-mods": ".gm-directory summary",
       "/group-mods?researchMod=bidkv": ".gm-profile",

@@ -33,7 +33,7 @@ def _input():
 def render(node, program, seed, read, *, guides=(), variants=()):
     pages = [
         {"path": path}
-        for path in ("/", "/reports", "/topics", "/group-mods", "/workloads", "/contributors")
+        for path in ("/", "/reports", "/topics", "/group-mods", "/workloads", "/rsi-support", "/contributors")
     ]
     # These finite, public entry points render the directory or initial
     # controls only. Inputs, imported reports and analyses stay in the browser.

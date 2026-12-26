@@ -1,4 +1,3 @@
-import { experts } from "./rsi-experts.json";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
@@ -37,6 +36,7 @@ describe("RSI technical topic", () => {
       ["框架自进化", ["engine-architecture", "live-state", "acceptance"]],
     ]);
     const guide = renderRoute(rsiPath);
+    expect(guide).toContain('href="/rsi-support"');
     const analysis = renderRoute(rsiAnalysisPath());
     expect(guide.match(/<h2[^>]*>(算子自进化|框架自进化)<\/h2>/g)).toHaveLength(2);
     expect(analysis).toContain('role="group" aria-label="算子自进化"');
@@ -121,28 +121,6 @@ describe("RSI technical topic", () => {
       const work = renderRoute(rsiAnalysisPath(problem, card));
       expect(work).toContain('role="dialog"');
       expect(work).toContain(`href="https://arxiv.org/pdf/${arxiv}"`);
-    }
-  });
-});
-
-describe("RSI Agent guide", () => {
-  it("links the guide, query tools and expert questions", () => {
-    expect(renderRoute(rsiPath)).toContain("/topics/rsi?view=agent");
-    const page = renderRoute(rsiPath + "?view=agent");
-    for (const hash of ["lookup", "mcp", "mcp-reference"]) expect(page).toContain("/reports#" + hash);
-    expect(page).toContain("/api/reader/lookup");
-    expect(page).toContain("Origin: https://workbench.sage.org.ai");
-    expect(renderRoute(rsiPath + "?view=agent&expert=unknown")).toEqual(page);
-    expect(new Set(experts.map(item => item.id)).size).toBe(experts.length);
-    for (const expert of experts) {
-      const selected = renderRoute(rsiPath + "?view=agent&expert=" + expert.id);
-      expect(selected).toContain(expert.when);
-      for (const entry of expert.entries) {
-        const url = new URL(entry.path, "https://workbench.sage.org.ai");
-        expect(url.pathname === "/topics/pipeline-reordering" || index.topics.some(topic => "/topics/" + topic.id === url.pathname)).toBe(true);
-        expect(url.searchParams.get("problem")).toBeTruthy();
-        expect(selected).toContain(entry.path.replaceAll("&", "&amp;"));
-      }
     }
   });
 });

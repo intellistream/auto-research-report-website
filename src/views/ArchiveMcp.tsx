@@ -168,7 +168,7 @@ export function ArchiveMcp({ open, hash, select, onKeyDown, trigger }: ReturnTyp
       <div role="tabpanel" id="mcp-view-2" aria-labelledby="mcp-tab-2" hidden={section !== 2}>
         {deep ? <ResearchReference /> : <Reference />}
       </div>
-      <Link className="mcp-rsi" to="/topics/rsi?view=agent">RSI Agent 如何使用日报与专题专家 →</Link>
+      <Link className="mcp-rsi" to="/rsi-support">RSI Support · 日报查询与专题专家 →</Link>
     </>}
   </div>;
 }

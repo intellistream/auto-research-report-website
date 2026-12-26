@@ -2,7 +2,6 @@ import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { findAclGraphCardById, type AclGraphProblem } from "./aclgraph-analysis";
-import RsiAgentGuide from "./RsiAgentGuide";
 import RsiGuide from "./RsiGuide";
 import TopicDetailLayout from "./TopicDetailLayout";
 import relatedMods from "virtual:topic-related-mods/rsi";
@@ -12,7 +11,6 @@ import { resolveRsiProblemId, rsiAnalysisPath, rsiPath, rsiProblemGroups, rsiPro
 const sections = [
   { id: "guide", label: "导引", search: "" },
   { id: "analysis", label: "专题剖析", search: "view=analysis" },
-  { id: "agent", label: "RSI Agent", search: "view=agent" },
 ] as const;
 
 const problemReferences: Readonly<Record<string, readonly [label: string, href: string][]>> = {
@@ -74,7 +72,7 @@ export { RsiTopicCard } from "./TopicDirectoryCards";
 
 export default function RsiTopic({ topic }: { topic: Topic }) {
   const [query, setQuery] = useSearchParams();
-  const section = sections.find(item => item.id === query.get("view"))?.id ?? "guide";
+  const section = query.get("view") === "analysis" ? "analysis" : "guide";
   const requestedProblem = query.get("problem");
   const card = query.get("card");
   const cardProblem = card ? findAclGraphCardById(card, rsiProblems)?.problem.id : undefined;
@@ -95,13 +93,16 @@ export default function RsiTopic({ topic }: { topic: Topic }) {
   return <TopicDetailLayout relatedMods={relatedMods}
     title={topic.title}
     subtitle={topic.description}
-    sections={sections.map(({ id, label, search }) => ({
-      label,
-      to: { pathname: rsiPath, search },
-      current: section === id ? "page" : undefined,
-    }))}
+    sections={[
+      ...sections.map(({ id, label, search }) => ({
+        label,
+        to: { pathname: rsiPath, search },
+        current: section === id ? "page" as const : undefined,
+      })),
+      { label: "RSI Support", to: "/rsi-support" },
+    ]}
   >
-    {section === "agent" ? <RsiAgentGuide /> : section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
+    {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
       problemGroups={rsiProblemGroups}
       copy={analysisCopy}
       problemLabels={{ count: "个问题", navigation: "研究问题导航", empty: "暂无专题剖析内容。" }}
