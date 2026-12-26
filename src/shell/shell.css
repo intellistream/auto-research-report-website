@@ -807,6 +807,10 @@
   .site-header-inner,.site-header-actions,.site-header .site-brand { gap:6px }
   .site-header-inner { padding-inline:10px }
 }
+/* Keep the mirror's full set of labels visible alongside search and account controls. */
+@media (min-width: 64em) and (max-width: 100em) {
+  .site-nav-desktop a:not(.nav-overflow) svg { display: none; }
+}
 @media (min-width: 64em) and (max-width: 87.99em) {
   .site-nav-desktop { display:flex; gap:2px }
   .site-nav-desktop a.nav-overflow,

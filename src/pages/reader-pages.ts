@@ -6,6 +6,7 @@ export const ArchivePage = lazyReader(() => import("../views/ArchivePage"));
 export const DailyReportReader = lazyReader(() => import("./DailyReportReader"));
 export const TopicDirectoryRoute = lazyReader(() => import("./TopicDirectoryRoute"));
 export const TopicLanding = lazyReader(() => import("./TopicLanding"));
+export const RsiSupport = lazyReader(() => import("./RsiSupport"));
 export const Contributors = lazyReader(() => import("./Contributors"));
 export const GroupMods = lazyReader(() => import("./GroupMods"));
 export const WorkloadAnalysis = lazyReader(() => import("./WorkloadAnalysis"));
@@ -21,5 +22,6 @@ export function prepareHydration(path: string, search = "") {
     return GroupMods.preload().then(module => id ? module?.preloadMod(id) : undefined);
   }
   if (path === "/workloads" || path.startsWith("/workloads/")) return WorkloadAnalysis.preload();
+  if (path === "/rsi-support") return RsiSupport.preload();
   if (path === "/contributors") return Contributors.preload();
 }

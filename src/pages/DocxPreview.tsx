@@ -12,7 +12,7 @@ import { loadTopicIndex, topicKey, topicLanding } from "./topic-index";
 import TopicSkeleton from "./TopicSkeleton";
 import { RoutePending } from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
-import { ArchivePage, Contributors, DailyReportReader, GroupMods, OverviewPage, TopicDirectoryRoute, TopicLanding, WorkloadAnalysis } from "./reader-pages";
+import { ArchivePage, Contributors, DailyReportReader, GroupMods, OverviewPage, RsiSupport, TopicDirectoryRoute, TopicLanding, WorkloadAnalysis } from "./reader-pages";
 import { Recovery } from "../shell/Controls";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
@@ -51,6 +51,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
   const interactive = useInteractive();
   const { pathname, search } = useLocation();
   const daily = useMatch("/reports/:day");
+  const rsiSupport = !!useMatch("/rsi-support");
   const archive = !!useMatch("/reports");
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
@@ -123,7 +124,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
   const day = requestedDay === "latest" ? days[0] : requestedDay;
   const title = sourceRoute ? "固定版本原文" : authRoute ? (pathname === "/login" ? "登录" : "注册")
     : feedbackRoute ? "内容反馈" : workloadRoute ? "负载分析" : groupRoute ? "组内 MOD"
-    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究助手" : overview ? "推理优化全景" : "研报";
+    : rsiSupport ? "RSI Support" : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究助手" : overview ? "推理优化全景" : "研报";
   const fallback = topicRoute ? <TopicSkeleton directory={topicDirectoryRoute} />
     : archive ? <ArchiveSkeleton />
     : daily ? <DailySkeleton day={day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined} days={days} />
@@ -140,6 +141,7 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
     if (feedbackRoute) return <ContentFeedback />;
     if (workloadRoute) return <Routes><Route path="/workloads/*" element={<WorkloadAnalysis />} /></Routes>;
     if (groupRoute) return <Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes>;
+    if (rsiSupport) return <RsiSupport />;
     if (pathname === "/contributors") return <Contributors />;
     if (workbenchRoute) return <ResearchQuery />;
     if (topicRoute) {

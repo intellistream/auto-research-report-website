@@ -46,6 +46,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
     const sections = {
+      "/rsi-support": "a[href='/reports#lookup']",
       "/contributors": ".contributor-card a",
       "/group-mods": ".gm-directory summary",
       "/group-mods?researchMod=bidkv": ".gm-profile",
@@ -133,6 +134,15 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(name => embedded.includes(name)), path);
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
+      if (path === "/rsi-support") {
+        const code = page.locator("main pre");
+        const curl = await code.textContent();
+        await page.getByRole("button", { name: "MCP", exact: true }).click();
+        const call = JSON.parse(await code.textContent());
+        assert.equal(call.name, "sage_lookup");
+        assert(curl.includes(JSON.stringify(call.arguments)));
+        assert(!requests.includes("/api/reader/lookup"), "reading examples must not start a query");
+      }
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/topics") await checkTopicSelections(page);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
@@ -389,6 +399,20 @@ async function checkWorkloadNavigation(browser, base) {
 
   await page.goto(base + "/workloads/profiles/GSM8K");
   await page.locator(".site-build button").first().waitFor();
+  const count = page.locator("#view-atlas .ds-summary strong").first();
+  await count.waitFor();
+  assert.match(await count.innerText(), /7,?473/);
+  const split = page.locator("#view-atlas .ds-view");
+  const testSplit = await split.locator("option").filter({ hasText: /test.*1,?319/ }).first().getAttribute("value");
+  assert.ok(testSplit);
+  await split.selectOption(testSplit);
+  assert.match(await count.innerText(), /1,?319/);
+
+  // A dataset without a construction pool still has a readable profile.
+  await page.goto(base + "/workloads/profiles/AGENTBENCH");
+  await page.locator("#view-atlas .at-head h1").filter({ hasText: "AGENTBENCH" }).waitFor();
+  assert.equal(await page.locator(".site-build").count(), 0);
+  assert.equal(await page.locator(".wk-research > .wk-box[role=alert]").count(), 0);
 
   for (const [fragment, path, content] of [
     ["", "/workloads", ".wk-numbers a"],

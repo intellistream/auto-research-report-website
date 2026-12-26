@@ -166,3 +166,4 @@
   .mcp-modes { grid-template-columns: minmax(0, 1fr); }
   .mcp-modes button > span { display: flex; }
 }
+.archive-mcp .mcp-rsi { display: inline-block; padding-top: 16px; }

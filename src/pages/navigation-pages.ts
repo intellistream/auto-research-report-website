@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import LoadingSkeleton, { RoutePending } from "../shell/LoadingSkeleton";
 import { lazyReader } from "./lazy-reader";
-import { ArchivePage, Contributors, GroupMods, OverviewPage, TopicDirectoryRoute, WorkloadAnalysis } from "./reader-pages";
+import { ArchivePage, Contributors, GroupMods, OverviewPage, RsiSupport, TopicDirectoryRoute, WorkloadAnalysis } from "./reader-pages";
 
 export const ResearchQuery = lazyReader(() => import("./ResearchQuery"),
   createElement(RoutePending, { label: "正在打开研究助手…" }));
@@ -11,7 +11,7 @@ export const AgentWorkspace = lazyReader(() => import("./WorkbenchAgentWorkspace
 const pages = new Map<string, { preload(): void }>([
   ["/", OverviewPage], ["/reports", ArchivePage], ["/topics", TopicDirectoryRoute],
   ["/workloads", WorkloadAnalysis], ["/group-mods", GroupMods],
-  ["/contributors", Contributors], ["/research", ResearchQuery],
+  ["/rsi-support", RsiSupport], ["/contributors", Contributors], ["/research", ResearchQuery],
 ]);
 
 export function preloadSection(path: string) {

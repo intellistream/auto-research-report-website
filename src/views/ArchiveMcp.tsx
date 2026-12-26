@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 import { BookOpenText, Check, Download, Search, X } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInteractive } from "../shell/useInteractive";
 import { CopyText } from "./McpCopy";
 import { LookupPreview } from "./LookupPreview";
@@ -168,6 +168,7 @@ export function ArchiveMcp({ open, hash, select, onKeyDown, trigger }: ReturnTyp
       <div role="tabpanel" id="mcp-view-2" aria-labelledby="mcp-tab-2" hidden={section !== 2}>
         {deep ? <ResearchReference /> : <Reference />}
       </div>
+      <Link className="mcp-rsi" to="/rsi-support">RSI Support · 日报查询与专题专家 →</Link>
     </>}
   </div>;
 }
