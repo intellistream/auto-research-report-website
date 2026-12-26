@@ -52,6 +52,7 @@ export function selectShards(route: string) {
     if (page === "profiles") {
       keys.add("config");
       keys.add("profiles");
+      keys.add("pools");
     } else {
       keys.add("history");
       if (page === "catalog") keys.add("research");

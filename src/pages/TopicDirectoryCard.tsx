@@ -29,9 +29,10 @@ export default function TopicDirectoryCard({
     preloadTopicReader(path, target.dataset.search);
     prefetchTopicIndex(path, target.dataset.search);
   }, [path]);
+  const displayTitle = navigationTerm(title);
   const intent = {
     ...useReaderIntent(preload),
-    state: { topicPath: path, topicTitle: title },
+    state: { topicPath: path, topicTitle: displayTitle },
   };
   const breakdown = repositories && Object.entries(repositoryLabels).map(([id, label], index) => ({
     id,
@@ -55,7 +56,7 @@ export default function TopicDirectoryCard({
         {summary && <span className="topic-meta">{summary}</span>}
       </div>
       <h2>
-        {path ? <Link to={path} data-directory-item={path} {...intent}>{workbench ? navigationTerm(title) : title} <ArrowRight size={16} aria-hidden="true" /></Link> : title}
+        {path ? <Link to={path} data-directory-item={path} {...intent}>{displayTitle} <ArrowRight size={16} aria-hidden="true" /></Link> : displayTitle}
       </h2>
       <div className="topic-directory-content">
         <p className="topic-directory-description">{description}</p>

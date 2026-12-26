@@ -292,7 +292,14 @@ class WorkbenchStaticFiles:
         )
         # The exact reviewed SPA routes map to a public shell, never a file
         # under /research. Unknown private paths still fail closed.
-        route = bool(self.reader and self.reader.csp and path and ROUTE.fullmatch(path))
+        # The legacy portal must read the bookmark fragment before the SPA starts.
+        route = bool(
+            self.reader
+            and self.reader.csp
+            and path
+            and path != "/workloads/index.html"
+            and ROUTE.fullmatch(path)
+        )
         if path is None or (is_forbidden_path(path) and not route):
             raise HTTPException(404)
         name = "index.html" if path == "/" or route else path.lstrip("/")
