@@ -1,14 +1,13 @@
 import { analysisLink, kvTopicPath, pairedScores } from "./kv-quantization-data";
 import { alignChoices, blockChoices } from "./kv-page-budget";
-import { kvMatcher, kvTerms, type KvConditions } from "./kv-search";
+import { kvMatcher, kvTerms, relaxedQueries, type KvConditions } from "./kv-search";
 import { batchAnchor } from "./kv-batch";
 import { a3Rows } from "./kv-a3";
 import { qfaCase } from "./kv-qfa";
-import { h100Anchor, h100Metrics, platformCases, qualityByBits } from "./kv-quantization-comparisons";
+import { h100Anchor, h100Metrics, platformCases } from "./kv-quantization-comparisons";
+import { bitWidths, matchQualityRows, qualityPair, qualityPairId, qualityTable, type Bits } from "./kv-quality";
 
-export const bitWidths = [2, 3, 4] as const;
 export const hbmAnchor = "kv-ascend-hbm";
-export type Bits = keyof typeof qualityByBits;
 export const platforms = [...new Set(platformCases.map(row => row.platform))];
 export const loads = [...new Set(platformCases.map(row => row.load))];
 export const platformMatches = (platform: string, load: string) => platformCases.filter(row =>
@@ -30,6 +29,7 @@ export function readGuideSelection(query: URLSearchParams) {
   const platform = platforms.find(value => value === query.get("platform")) ?? "";
   const load = loads.find(value => value === query.get("load")) ?? "";
   const bits = bitWidths.find(value => String(value) === query.get("bits")) ?? 3;
+  const pair = qualityPair(query.get("pair"))?.key;
   const mode = (Object.keys(errorModes) as ErrorMode[]).find(value => value === query.get("mode")) ?? "original";
   const matches = platformMatches(platform, load);
   const opened = matches.filter(row => query.getAll("case").includes(row.id)).map(row => row.id);
@@ -41,12 +41,12 @@ export function readGuideSelection(query: URLSearchParams) {
   const occupancy = rangeValue(query.get("used"), 1, 256, 1, 128);
   const block: number = blockChoices.find(n => String(n) === query.get("block")) ?? 128;
   const align: number = alignChoices.find(n => String(n) === query.get("align")) ?? 0;
-  return { platform, load, bits, mode, opened, matches, largest, split, tokens, path, step, occupancy, block, align };
+  return { platform, load, bits, pair, mode, opened, matches, largest, split, tokens, path, step, occupancy, block, align };
 }
 export type GuideSelection = ReturnType<typeof readGuideSelection>;
 export type ChangeSelection = (changes: Partial<Omit<GuideSelection, "matches">>, anchor: string) => void;
 
-export function guideParams({ bits, mode, platform, load, opened, largest, split, tokens, path, step, occupancy, block, align }: Partial<GuideSelection>) {
+export function guideParams({ bits, pair, mode, platform, load, opened, largest, split, tokens, path, step, occupancy, block, align }: Partial<GuideSelection>) {
   const params = new URLSearchParams();
   if (largest !== undefined && largest !== 8) params.set("largest", String(largest));
   if (split) params.set("group", "2");
@@ -57,6 +57,7 @@ export function guideParams({ bits, mode, platform, load, opened, largest, split
   if (block && block !== 128) params.set("block", String(block));
   if (align) params.set("align", String(align));
   if (bits && bits !== 3) params.set("bits", String(bits));
+  if (pair) params.set("pair", pair);
   if (mode && mode !== "original") params.set("mode", mode);
   if (platform) params.set("platform", platform);
   if (load) params.set("load", load);
@@ -91,6 +92,7 @@ type Experiment = {
   to: string;
   terms: string;
   id?: string;
+  qualityBits?: Bits;
   conditionsIndex: KvConditions;
 };
 
@@ -128,11 +130,12 @@ const experiments: Experiment[] = [
       row.metric.startsWith("分层选择") ? "分层 FP8" : ""].join(" "),
   })),
   ...bitWidths.map(bits => ({
+    qualityBits: bits,
     title: "KVQuant · " + bits + " 位缓存",
     detail: "LLaMA-7B · WikiText-2 独立评测困惑度 · 128K 只估算缓存容量",
     to: guideLink({ bits }, "kv-quality"),
     conditionsIndex: { formats: ["fp16", "int" + bits], estimatedLengths: ["128k"] },
-    terms: "PPL FP16 均匀整数 NormalFloat 异常值 困惑度与容量估算 " + Object.values(qualityByBits[bits]).join(" "),
+    terms: "PPL 困惑度与容量估算 " + qualityTable(bits).map(row => [row.method, row.size.toFixed(1), "GB", row.ppl].join(" ")).join(" "),
   })),
   {
     conditionsIndex: { formats: [], inputs: ["8k"] },
@@ -185,6 +188,10 @@ const platformCode = (platform: string) => platform.split(" ").at(-1) ?? "";
 
 export function experimentSearch({ platform, load }: Filters) {
   const query = [platformCode(platform), load].filter(Boolean).join(" ");
+  return experimentQuery(query);
+}
+
+export function experimentQuery(query: string) {
   const params = new URLSearchParams({ view: "analysis", panel: "materials" });
   if (query) params.set("q", query);
   params.set("kind", "experiment");
@@ -205,7 +212,16 @@ export function platformFilters(keyword: string) {
   return key || !keyword.trim() ? filters.get(key) : undefined;
 }
 
-export function findExperiments(keyword: string) {
+export function experimentAlternatives(keyword: string) {
+  return relaxedQueries(keyword).flatMap(({ removed, query }) => {
+    const count = findExperiments(query).length;
+    return count ? [{ removed, query, count, to: experimentQuery(query) }] : [];
+  });
+}
+
+type ExperimentResult = Experiment & { highlight?: string; comparison?: { to: string; label: string } };
+
+export function findExperiments(keyword: string): ExperimentResult[] {
   const input = keyword.normalize("NFKC").trim().toLowerCase();
   if (input.startsWith("#")) return [];
   const tokens = kvTerms(input);
@@ -220,9 +236,19 @@ export function findExperiments(keyword: string) {
     || m.key === "output" && tokens.includes("吞吐"));
   const scores = tokens.filter(term => /^\d+\/\d+$/.test(term));
   const match = kvMatcher(input);
-  const hits = experiments.filter(({ id, title, detail, terms, conditionsIndex }) =>
-    id === input || match([title, detail, terms].join(" "), conditionsIndex));
-  return hits.map(hit => {
+  const hits = experiments.flatMap(hit => {
+    if (hit.id !== input && !match([hit.title, hit.detail, hit.terms].join(" "), hit.conditionsIndex)) return [];
+    const rows = hit.qualityBits ? matchQualityRows(hit.qualityBits, tokens) : undefined;
+    return rows?.length === 0 ? [] : [{ hit, rows }];
+  });
+  return hits.map(({ hit, rows }) => {
+    if (rows?.length === 1 && rows[0].id !== "fp16") {
+      const row = rows[0];
+      return { ...hit, comparison: {
+        to: guideLink({ bits: hit.qualityBits, pair: "fp16." + row.id }, qualityPairId),
+        label: row.method + " 与 FP16 对照",
+      } };
+    }
     if (scores.length === 1 && hit.detail.includes(scores[0])) return { ...hit, highlight: scores[0] };
     if (metric && a3Case(hit.id)) return {
       ...hit, highlight: metric.name,

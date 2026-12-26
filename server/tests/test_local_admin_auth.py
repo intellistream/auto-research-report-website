@@ -8,6 +8,7 @@ import stat
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 
 import httpx
@@ -170,7 +171,7 @@ def test_login_cookies_csrf_members_and_session_rotation(local):
 
 @pytest.mark.parametrize(
     "condition",
-    ["wrong", "unknown", "credential_disabled", "member_disabled", "nonadmin", "github"],
+    ["wrong", "credential_disabled", "member_disabled", "nonadmin", "github"],
 )
 def test_uniform_failures_dummy_work_and_existing_session_preserved(local, monkeypatch, condition):
     service, store, _, client, receipt, output = local
@@ -199,13 +200,17 @@ def test_uniform_failures_dummy_work_and_existing_session_preserved(local, monke
         return False
 
     monkeypatch.setattr(passwords, "verify_password", verify)
-    response = login(client, "wrong", "unknown" if condition == "unknown" else "IntelliStream")
-    assert response.status_code == 401
-    assert response.json() == {
-        "detail": {"code": "invalid_credentials", "message": "用户名或密码错误。"}
-    }
+    # A caller must not be able to distinguish account states by the response.
+    unknown = login(client, "wrong", "unknown")
+    response = login(client, "wrong")
+    assert unknown.status_code == response.status_code == 401
+    assert not unknown.headers.get_list("set-cookie")
+    assert response.json() == unknown.json()
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_credentials" and detail["message"].strip()
+    assert set(detail) == {"code", "message"}
     assert response.headers["cache-control"] == "no-store" and response.headers["vary"] == "Cookie"
-    assert calls == [condition in {"unknown", "github"}]
+    assert calls == [True, condition == "github"]
     assert not response.headers.get_list("set-cookie")
     assert client.get("/api/session").status_code == 200
     assert audit_rows(store)[-1][3] == "invalid_credentials"
@@ -233,14 +238,15 @@ def test_dual_rate_limits_block_hashing_bound_audits_and_recover(local, monkeypa
 
     for i in range(3):
         assert send(i).status_code == 401
-    for i in range(100):
+    # Repeated denials must not repeat the password check or audit entry.
+    for i in range(2):
         response = send(i + 3)
         assert response.status_code == 429
         assert (
             int(response.headers["retry-after"]) > 0
             and response.headers["cache-control"] == "no-store"
         )
-        assert response.json()["detail"]["message"] == "请求过于频繁，请稍后重试。"
+        assert response.json()["detail"]["code"] == "rate_limited"
     assert len(calls) == 3
     assert sum(row[3] == "rate_limited" for row in audit_rows(store)) == 1
     now[0] += 301
@@ -491,7 +497,7 @@ def test_database_guards_are_read_only_and_temp_file_is_cleaned_on_transaction_f
         root = tmp_path / kind
         root.mkdir(mode=0o700)
         database = root / "workbench.sqlite3"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.executescript(
                 "CREATE TABLE jobs(id TEXT);"
                 if kind == "legacy"
@@ -511,14 +517,14 @@ def test_database_guards_are_read_only_and_temp_file_is_cleaned_on_transaction_f
     with pytest.raises(RuntimeError):
         manage_local_admin(tmp_path / "new", "IntelliStream", password_out=output)
     assert not output.exists() and not list(tmp_path.glob(".local-admin-*.tmp"))
-    with sqlite3.connect(tmp_path / "new/workbench.sqlite3") as connection:
+    with closing(sqlite3.connect(tmp_path / "new/workbench.sqlite3")) as connection, connection:
         assert connection.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("versions", [[0], [-1], [4], [1, 2], []])
 def test_unknown_auth_versions_never_mutate_database(tmp_path, versions):
     database = tmp_path / "future.sqlite3"
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE wb_auth_schema(version INTEGER)")
         connection.executemany("INSERT INTO wb_auth_schema VALUES(?)", [(v,) for v in versions])
     before = database.read_bytes()
@@ -642,7 +648,10 @@ def test_password_output_is_synced_before_transaction_and_atomically_replaced(
     def replace_output(source, destination, **kwargs):
         assert kwargs["src_dir_fd"] == kwargs["dst_dir_fd"]
         assert events[-1] == "file"
-        with sqlite3.connect(tmp_path / "site/workbench.sqlite3") as connection:
+        with (
+            closing(sqlite3.connect(tmp_path / "site/workbench.sqlite3")) as connection,
+            connection,
+        ):
             assert (
                 connection.execute("SELECT count(*) FROM wb_auth_local_credentials").fetchone()[0]
                 == 1

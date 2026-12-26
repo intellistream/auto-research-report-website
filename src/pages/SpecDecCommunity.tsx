@@ -1,3 +1,5 @@
+import SpecDecLayout from "./SpecDecLayout";
+import { SearchField } from "../shell/Controls";
 import { normalizeTerms } from "../navigation-terms";
 import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
@@ -25,7 +27,7 @@ export default function SpecDecCommunity({ topic }: { topic: Topic }) {
   const filtered = liveSpecDecEntries(topic, query);
   function search(value: string) {
     const next = new URLSearchParams({ view: "evidence" });
-    for (const key of ["repo", "label"]) {
+    for (const key of ["repo", "label", "day"]) {
       const current = query.get(key);
       if (current) next.set(key, current);
     }
@@ -35,12 +37,16 @@ export default function SpecDecCommunity({ topic }: { topic: Topic }) {
   return <section className="specdec-community specdec-week-library">
     <h2>PR 与趋势</h2>
     <div className="topic-filters specdec-week-search" role="search" aria-label="检索推测解码 PR">
-      <label>关键词<input type="search" value={query.get("q") ?? ""} placeholder="PR 编号、模型或机制" onChange={event => search(event.target.value)} /></label>
+      <SearchField caption="关键词" label="关键词" value={query.get("q") ?? ""} placeholder="PR 编号、模型或机制" onValue={search} />
       {day && <button type="button" onClick={() => selectDay(day)}>{day} ×</button>}
       {["q", "repo", "label", "day"].some(key => query.has(key)) &&
-        <button type="button" onClick={() => setQuery({ view: "evidence" }, { replace: true })}>清空筛选</button>}
+        <button type="button" onClick={() => setQuery({ view: "evidence" }, { replace: true })}>重置筛选</button>}
     </div>
     <EvidenceTimeline topic={{ ...topic, entries: filtered }} scrollable selectedDay={day} onSelectDay={selectDay} />
     <EvidenceList entries={rows} labels={topic.labels} />
   </section>;
+}
+
+export function SpecDecCommunityPage({ topic }: { topic: Topic }) {
+  return <SpecDecLayout><SpecDecCommunity topic={topic} /></SpecDecLayout>;
 }

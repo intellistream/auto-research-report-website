@@ -271,15 +271,14 @@ def test_fix2_resume_applies_current_cap_without_mutating_plan(
     assert go.model_calls == 0
 
 
-@pytest.mark.parametrize("skill", ["review_diagnosis", "problem_definition", "method_design"])
 @pytest.mark.parametrize(
-    "statement",
+    "skill,statement",
     [
-        "作者未开展消融实验。",
-        "消融实验缺失。",
-        "缺乏消融/负载评估。",
-        "No ablation experiments were provided.",
-        "Table 27: No workload is evaluated.",
+        ("review_diagnosis", "作者未开展消融实验。"),
+        ("problem_definition", "消融实验缺失。"),
+        ("method_design", "缺乏消融/负载评估。"),
+        ("review_diagnosis", "No ablation experiments were provided."),
+        ("method_design", "Table 27: No workload is evaluated."),
     ],
 )
 def test_fix2_absence_guard_uses_authorized_directory_locations(skill, statement):

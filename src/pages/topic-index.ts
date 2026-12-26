@@ -1,46 +1,63 @@
-import batch from "virtual:topic-index-batch";
+import { publicJson, publicResource } from "../features/reader/public-resource";
+import { publication } from "../features/reader/snapshot";
+import { queryReader } from "../features/reader/query";
 import type { TopicIndex } from "./TopicPages";
-import { canPrefetch, readJson } from "./report-preview-data";
+import { dedicatedCards } from "./topic-directory-model";
+import { specDecSection } from "./analysis-section";
+import { canPrefetch, readJson, reportAsset } from "./report-preview-data";
 
-async function readShard(id: string, signal: AbortSignal) {
-  const index = await readJson<TopicIndex>(`topic-index/${batch}/${id}.json`, signal);
-  if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)
-    || index.topics.length !== 1 || index.topics[0]?.id !== id) throw new Error("Invalid topic shard");
-  return index;
+export function topicKey(id: string) {
+  return (publication()?.seed.topicBatch ?? "") + "/" + id;
 }
 
-// Only the last directory intent can be consumed. Never prefetch the full fallback.
-let prepared: { id: string; controller: AbortController; request: Promise<TopicIndex>; timer: number } | undefined;
-
-function discard() {
-  if (!prepared) return;
-  window.clearTimeout(prepared.timer);
-  prepared.controller.abort();
-  prepared = undefined;
+export function topicLanding(id: string | undefined, search: string, server?: boolean) {
+  if (!server || !id) return false;
+  if (id === "pipeline-reordering") return true;
+  if (!dedicatedCards.has(id)) return false;
+  if (!search) return true;
+  const query = new URLSearchParams(search);
+  const view = query.get("view");
+  if (view === "analysis-source" || (view === "report" && query.has("version"))) return false;
+  // These guides and analyses use only the directory card. Their problem
+  // data ships with the analysis reader, so no topic shard is needed.
+  return id === "aclgraph" || id === "operator-optimization"
+    || (id === "speculative-decoding" && specDecSection(query) !== "evidence");
 }
 
-export function prefetchTopicIndex(path: string) {
+async function readShard(key: string, signal: AbortSignal) {
+  const [batch, id] = key.split("/");
+  const url = reportAsset(`topic-index/${batch}/${id}.json`);
+  return publicResource(url, signal, async signal => {
+    const index = await publicJson<TopicIndex>(url, signal);
+    if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)
+      || index.topics.length !== 1 || index.topics[0]?.id !== id) throw new Error("专题数据不匹配。");
+    return index;
+  }, 600_000);
+}
+
+let intent: AbortController | undefined;
+export function prefetchTopicIndex(path: string, search = "") {
   const id = /^\/topics\/([a-z0-9][a-z0-9-]*)\/?$/.exec(path)?.[1];
-  if (!batch || !id || id === "pipeline-reordering" || prepared?.id === id || !canPrefetch()) return;
-  discard();
-  const controller = new AbortController();
-  const request = readShard(id, controller.signal);
-  prepared = { id, controller, request, timer: window.setTimeout(discard, 15000) };
-  void request.catch(() => { if (prepared?.request === request) discard(); });
+  if (!publication()?.seed.topicBatch || !id || id === "pipeline-reordering" || !canPrefetch()
+      || topicLanding(id, search, publication()?.seed.server)) return;
+  intent?.abort();
+  intent = new AbortController();
+  void readShard(topicKey(id), intent.signal).catch(() => {});
 }
 
-export async function loadTopicIndex(id: string, signal: AbortSignal): Promise<TopicIndex> {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return { schemaVersion: 2, topics: [] };
+export async function loadTopicIndex(key: string, signal: AbortSignal): Promise<TopicIndex> {
+  if (!/^[0-9a-f]{64}\/[a-z0-9][a-z0-9-]*$/.test(key)) return { schemaVersion: 2, topics: [] };
   try {
-    if (prepared?.id !== id) return await readShard(id, signal);
-    const warm = prepared;
-    prepared = undefined;
-    window.clearTimeout(warm.timer);
-    signal.addEventListener("abort", () => warm.controller.abort(), { once: true });
-    return await warm.request;
+    return await readShard(key, signal);
   } catch (error) {
     if (signal.aborted) throw error;
-    // Older snapshots and independent live updates may not have this build's batch.
+    const current = publication()?.seed;
+    if (current?.server) {
+      const [batch, id] = key.split("/");
+      if (batch !== current.topicBatch) throw error;
+      return queryReader({ kind: "topic", id }, signal, current.key);
+    }
+    // Unversioned offline mirrors and older releases can lack split topics.
     return readJson<TopicIndex>("topics.json", signal);
   }
 }

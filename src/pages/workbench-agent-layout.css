@@ -22,10 +22,7 @@
 .wb-agent-workspace .wb-agent-sidebar-tools { flex: 0 0 auto; padding: 0 12px 12px; }
 .wb-agent-workspace .wb-agent-new-actions { display: flex; gap: 6px; margin-bottom: 12px; }
 .wb-agent-workspace .wb-agent-new-actions > .wb-agent-primary { flex: 1; justify-content: flex-start; }
-.wb-agent-workspace .wb-agent-search { display: flex; align-items: center; gap: 7px; height: 34px; border: 1px solid var(--border-default); border-radius: 7px; background: var(--bg-surface); color: var(--ink-tertiary, var(--ink-secondary)); padding: 0 10px; }
-.wb-agent-workspace .wb-agent-search input { min-height: 32px; padding: 0; border: 0; background: transparent; font-size: 12px; }
-.wb-agent-workspace .wb-agent-search:focus-within { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
-.wb-agent-workspace .wb-agent-search input:focus-visible { outline: 0; }
+ .wb-agent-sidebar-tools .search-field { margin-bottom: .5rem; }
 .wb-agent-workspace .wb-agent-sidebar-scroll { padding: 0 9px 12px; scrollbar-gutter: auto; }
 .wb-agent-workspace .wb-agent-group-title { margin: 16px 10px 6px; font-size: 12px; font-weight: 500; color: var(--ink-secondary); }
 .wb-agent-workspace .wb-agent-group-title:first-child { margin-top: 0; }
@@ -46,7 +43,7 @@
 .wb-agent-workspace .wb-agent-menu-anchor { position: absolute; right: 0; top: 0; }
 .wb-agent-workspace .wb-agent-more { width: 30px; opacity: 0; }
 .wb-agent-workspace :is(.wb-agent-project-heading, .wb-agent-session):is(:hover, :focus-within) .wb-agent-more { opacity: 1; }
-.wb-agent-workspace .wb-agent-menu { position: absolute; top: 100%; right: 0; z-index: 35; width: 218px; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
+.wb-agent-workspace .wb-agent-menu { position: fixed; inset: auto; margin: 0; z-index: 35; width: 218px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
 .wb-agent-workspace .wb-agent-menu button { display: flex; justify-content: flex-start; width: 100%; border: 0; background: transparent; color: var(--ink-primary); text-align: left; font-size: 13px; }
 .wb-agent-workspace .wb-agent-menu .wb-agent-danger { color: var(--status-warn-ink, #a33d32); border-top: 1px solid var(--border-default); border-radius: 0 0 5px 5px; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 8px; border: 0; background: transparent; color: var(--ink-secondary); font-size: 13px; }
@@ -179,9 +176,9 @@
 /* A skill is a run mode, not message content: it sits in the composer footer as
    a capsule so it never competes with the draft for width or height. */
 .wb-agent-workspace .wb-agent-composer-tools { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; }
-.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach) { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources) { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
   background: transparent; color: var(--ink-secondary); font-size: 17px; font-weight: 500; line-height: 1; }
-.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach):is(:hover,[aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
+.wb-agent-workspace :is(.wb-agent-composer-at, .wb-agent-attach, .wb-agent-composer-sources):is(:hover,[aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
 .wb-agent-workspace .wb-agent-skill-pill { display: inline-flex; align-items: center; height: 2.25rem; min-width: 0; max-width: 15rem; padding: 0 .25rem 0 .8rem;
   border: 1px solid var(--border-default); border-radius: 999px; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font-size: .8125rem; white-space: nowrap; }
 .wb-agent-workspace .wb-agent-skill-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -222,3 +219,21 @@
 
 .wb-agent-workspace .wb-agent-session[draggable="true"] { cursor: grab; }
 .wb-agent-workspace [data-drop-target="true"] { outline: 2px solid var(--brand-primary); outline-offset: -2px; border-radius: var(--radius-sm); background: var(--brand-soft); }
+
+.wb-agent-workspace .wb-agent-sidebar-tools { --field-size: max(34px, 2.125rem); }
+.wb-agent-workspace :is(.wb-agent-icon-button,.wb-agent-more,[role=menuitem]):focus-visible {
+  outline: 2px solid var(--brand-primary); outline-offset: -2px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .wb-agent-workspace .wb-agent-sidebar-tools { --field-size: max(44px, 2.75rem); }
+  .wb-agent-workspace :is(.wb-agent-icon-button, .wb-agent-more, .wb-agent-project-toggle, .wb-agent-send),
+  .wb-agent-dialog .wb-agent-icon-button { min-width: 44px; min-height: 44px; }
+  .wb-agent-workspace :is([role=menuitem], .wb-agent-new-actions > button, .wb-agent-sources-chip) { min-height: 44px; }
+  .wb-agent-workspace .wb-agent-new-actions { padding-right: 48px; }
+  .wb-agent-workspace .wb-agent-menu-anchor { width: 44px; }
+}
+@media (max-width: 760px) {
+  .wb-agent-workspace .wb-agent-heading .wb-agent-drawer-toggle,
+  .wb-agent-workspace .wb-agent-heading [aria-controls$="reader"] { display: none; }
+  .wb-agent-workspace .wb-agent-mobile-tabs { border-bottom: 1px solid var(--border-default); }
+}

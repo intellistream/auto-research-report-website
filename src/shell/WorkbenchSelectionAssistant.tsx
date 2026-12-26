@@ -1,8 +1,10 @@
-import ResearchAssistant from "./ResearchAssistant";
+import { AgentWorkspace as Workspace } from "../pages/navigation-pages";
+import ResearchAssistant, { Mascot } from "./ResearchAssistant";
 import LoadingSkeleton from "./LoadingSkeleton";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AgentSelectionProvider, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
+import { AgentSelectionProvider, SelectionExcerpts, selectionKey, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
+import { sessionActionsBlocked } from "../pages/workbench-session-access";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor, researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
@@ -10,12 +12,9 @@ import type { StructuredReferenceChip } from "../pages/workbench-agent-contracts
 import { ArrowUpRight, Quote, MoveDiagonal2, X } from "lucide-react";
 import { resizePanel, viewportSize, type Point, type Size } from "./assistant-position";
 import { useFloatingDrag } from "./useFloatingDrag";
-import "../pages/workbench.css";
-import "../pages/workbench-agent.css";
-import "../pages/workbench-agent-layout.css";
+import "../pages/workbench-base.css";
 import "./workbench-selection-assistant.css";
 
-const Workspace = lazy(() => import("../pages/WorkbenchAgentWorkspace"));
 const resizeKeys: Partial<Record<string, Point>> = {
   ArrowLeft: { x: -16, y: 0 }, ArrowRight: { x: 16, y: 0 },
   ArrowUp: { x: 0, y: -16 }, ArrowDown: { x: 0, y: 16 },
@@ -29,7 +28,8 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = state?.session ? `${state.session.member.user_id}:${state.session.member.authz_version}` : "anonymous";
   // Share authentication, but never the main reader's request cancellation scope.
-  const api = useMemo(() => new WorkbenchApi(), [identity]);
+  const pendingSessionCheck = state?.api?.pendingSessionCheck;
+  const api = useMemo(() => new WorkbenchApi(pendingSessionCheck), [identity, pendingSessionCheck]);
   useLayoutEffect(() => {
     if (state?.session) api.adoptSession(state.session);
     api.onSessionRejected = state?.notifyAuthRejected;
@@ -37,7 +37,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   useEffect(() => () => { api.clear(); api.onSessionRejected = undefined; }, [api]);
   const scope = `${identity}:${location.pathname}${location.search}`;
   const latestScope = useRef(scope); latestScope.current = scope;
-  const [panel, setPanel] = useState<{ scope: string; draft?: AgentSelectionDraft } | null>(null);
+  const [panel, setPanel] = useState<{ scope: string; draft?: AgentSelectionDraft; excerpts?: ReadonlyMap<string, string> } | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
@@ -54,8 +54,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     const bounds = anchor?.getBoundingClientRect();
     if (!bounds) return;
     const next = resizePanel(start, delta, bounds, { above: true, right: true }, viewportSize(), true);
-    // Keep the full workspace usable. CSS caps both dimensions to the viewport,
-    // including a window shrink after the user has chosen a larger size.
+    // CSS caps both dimensions if the viewport shrinks after resizing.
     setPanelSize({ width: Math.max(360, next.width), height: Math.max(400, next.height) });
   }
   const dragResize = useFloatingDrag(panelElement, changeSize);
@@ -74,7 +73,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     observer?.observe(element); window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [open]);
-  const available = !!state?.session?.authenticated && !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now();
+  const available = !sessionActionsBlocked(state);
   const close = () => { setReportOpen(false); setPanel(null); setSearch(""); trigger.current?.focus({ preventScroll: true }); };
   useEffect(() => {
     if (!open || state?.session) return;
@@ -96,7 +95,12 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     if (reference.studyId) setSearch(`?${new URLSearchParams({ project: reference.studyId })}`);
     setReportOpen(false);
     setQuoteExpanded(false);
-    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote,
+    const excerpts = new Map(panel?.scope === scope ? panel.excerpts : undefined);
+    if (reference.kind === "public_selection") {
+      const text = Array.from(quote.trim().replace(/\s+/g, " "));
+      excerpts.set(selectionKey(reference), text.length > 160 ? text.slice(0, 160).join("") + "…" : text.join(""));
+    }
+    setPanel({ scope, excerpts, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote,
       question: question ? selectionQuestion(question) : undefined } });
     return true;
   }
@@ -119,15 +123,23 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
             if (!delta || !bounds) return;
             event.preventDefault(); changeSize(bounds, delta);
           }} {...dragResize}><MoveDiagonal2 size={16} aria-hidden="true" /></button>
-        <header><strong>小马检索</strong>{reportChat && <button type="button" className="assistant-mode-link" onClick={() => setReportOpen(true)}>问研报</button>}<button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label="关闭 AI 检索" title="关闭"><X size={18} aria-hidden="true" /></button></header>
+        <header>
+          <strong><Mascot />小马 AI</strong>
+          {reportChat && <button type="button" className="assistant-mode-link" onClick={() => setReportOpen(true)}>问本页</button>}
+          <button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文"
+            aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available}
+            onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>
+          {state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close}
+            aria-label="打开研究助手" title="打开研究助手"><span>研究助手</span><ArrowUpRight size={16} aria-hidden="true" /></Link>}
+          <button className="wb-selection-assistant-close" type="button" onClick={close} aria-label="关闭 AI 检索" title="关闭"><X size={18} aria-hidden="true" /></button>
+        </header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>仅搜索你的资料。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
-          : <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载助手…" />}><Workspace key={identity} api={api} session={state.session} available={available}
+          : <SelectionExcerpts.Provider value={panel.excerpts}><Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载助手…" />}><Workspace key={identity} api={api} session={state.session} available={available}
             routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}
-            draftEditable={state.session.authenticated && !state.checking && !state.checkError}
             floating initialSelection={panel?.draft} selectionPreviewContainer={quoteContainer} researchSearch={search}
             onNavigate={path => { const next = new URL(path, "https://workbench.invalid"); if (next.searchParams.has("job")) { close(); navigate(path); } else setSearch(next.search); }}
             onArchives={() => { close(); navigate("/research/archives"); }} deletedReports={deleted} onReportDeleted={id => setDeleted(old => new Set([...old, id]))}
-            onClearMemory={state.onClearMemory} notifyAuthRejected={state.notifyAuthRejected} /></Suspense>}
+            onClearMemory={state.onClearMemory} notifyAuthRejected={state.notifyAuthRejected} /></Suspense></SelectionExcerpts.Provider>}
       </section>}
       {open && <aside id="wb-assistant-selection-quote" className="workbench wb-selection-quote-panel" aria-label="小马选文原文"
         style={quoteDocked ? { top: quoteLayout.top, bottom: "auto", right: quoteLayout.panelWidth + 12, width: quoteLayout.width, maxHeight: quoteLayout.height }
@@ -138,7 +150,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     </div>}
     {enabled && <ResearchAssistant hidden={hidden || !showLauncher} control={{
       trigger, expanded, open: reportOpen, launch, close,
-      label: reportChat ? "打开小马 AI" : "打开小马 AI 检索",
+      label: "打开小马 AI",
       switchMode: () => {
         setReportOpen(false);
         setPanel(current => current ?? { scope });

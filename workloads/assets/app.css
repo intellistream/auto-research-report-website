@@ -3351,6 +3351,49 @@ body{color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums}
 .rq-axis i{position:absolute;top:2px;bottom:2px;border-radius:2px}
 .request-view button{border:1px solid #adcac6;border-radius:7px;background:white;color:#10544e;padding:7px 11px;cursor:pointer}
 
+.atlas .dg-tools label{min-width:0}
+.atlas .dg-tools label:first-child{flex-grow:1.6}
+.atlas .dg-tools select,.atlas .dg-tools input,.library .at-tools select,.mod-direction{min-width:0;max-width:100%;width:100%;text-overflow:ellipsis}
+.dg-summary,.dg-main,.dg-foot,.dg-tags{display:flex;align-items:center;gap:10px}
+.dg-summary,.dg-foot{justify-content:space-between;flex-wrap:wrap}
+.dg-summary{font-weight:650;color:#465f80}
+.dg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
+.dg-card{padding:20px 21px;background:#fff;border:1px solid #dbe4f3;border-radius:16px;display:flex;flex-direction:column;min-width:0;box-shadow:0 3px 9px #1e489807}
+.dg-card:hover,.dg-card:focus-within{border-color:#9aafe5}
+.dg-main>span{display:grid;place-items:center;font-variant-numeric:tabular-nums;border-radius:9px;background:#eaf0ff;color:#2348ad;font-size:15px;font-weight:700;width:37px;height:37px;flex-shrink:0}
+.dg-grid .dg-main h2{margin:0;color:#152d50;line-height:1.45;font-size:18px}
+.dg-main b{margin-left:auto}
+.dg-card p{color:#435b7b;line-height:1.65;margin:12px 0}
+.dg-tags{flex-wrap:wrap;gap:6px;margin-bottom:18px}
+.dg-tags a{border-radius:6px;background:#f2f6fb;padding:5px 9px;color:#314f74;font-size:14px}
+.dg-foot{border-top:1px solid #e7ecf5;margin-top:auto;padding-top:11px;font-size:14px}
+.dg-question{border-top:1px solid #dae5f4;padding:12px 0;scroll-margin:130px}
+.dg-question summary{font-weight:650;font-size:17px;cursor:pointer;color:#18385e}
+.dg-question summary span{font-variant-numeric:tabular-nums;color:#335bc1;margin-right:7px}
+.dg-question[open]{padding-bottom:20px}
+.dg-question p{overflow-wrap:anywhere}
+.dg-uses{background:#f6f9ff;border-radius:12px;padding:8px 16px 14px}
+.dg-card a:focus-visible,.dg-question summary:focus-visible{outline:3px solid #087d80;outline-offset:3px}
+@media(max-width:720px){.atlas .dg-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.atlas .dg-tools label:first-child,.atlas .dg-tools label:last-child{grid-column:1/-1}.dg-card{padding:15px}.dg-question summary{font-size:16px}}
+
+.atlas .dg-filter{margin:0;color:#34557e}
+.dg-filter summary{padding:6px 0;cursor:pointer;font-weight:600}
+.dg-filter .at-tools{margin-top:12px}
+.dg-index .at-head{padding-block:20px}
+.dg-index .at-head h1{margin:6px 0}
+.dg-index .at-head p{margin:4px 0}
+.dg-index .dg-tools{margin:0}
+.atlas .dg-filter label{min-width:0}
+.atlas .dg-filter select{width:100%;text-overflow:ellipsis}
+@media(max-width:720px){
+  .dg-index .at-head nav,.dg-index .at-head>p{display:none}
+  .dg-index .at-head{padding:14px}
+  .dg-index .at-head h1{font-size:23px}
+  .dg-index .at-actions{margin-top:7px;gap:6px 12px}
+  .dg-index .at-head a[target]{font-size:13px}
+  .atlas .dg-filter label{flex-basis:100%}
+}
+
 /* Shared style for research pages, simulation, construction and saved runs. */
 :root{--navy:#152847;--ink:#192d4b;--muted:#536886;--dim:#536886;--forest:#244fc3;--forest-dark:#173e9c;--pine:#244fc3;--accent:#244fc3;--mint:#e7efff;--sage:#eaf1ff;--teal:#365dbc;--tint:#f1f5ff;--border:#d8e2f2;--line:#dce4f0;--paper:#f5f7fb;--shadow:0 3px 14px #17356a08}
 body{color:var(--ink);background:var(--paper)}
@@ -3805,3 +3848,12 @@ body .trial-panel button.trial-submit:focus-visible,body button.server-copy:focu
 .experiment-review>button{margin:14px 0}
 .mm-grid article>button{align-self:flex-start;border:1px solid #b5cbed!important;background:#f1f6ff!important;color:#12439c!important;border-radius:8px;padding:9px 13px;font-weight:650;margin:10px 0}
 .mm-grid article>button:hover{background:#dfeaff!important}
+.pk-screen,.pk-calc{display:grid;gap:8px;min-width:0;margin:10px 0;padding:14px;border-radius:12px;background:#f1f6ff;color:#173662;line-height:1.55;overflow-wrap:anywhere}
+.pk-screen{font-size:14px}
+.pk-screen b{color:#0f635c}
+.pk-screen progress,.pk-calc progress{display:block;accent-color:#14776a;width:100%;height:12px}
+.pk-calc label{display:grid;gap:5px;font-size:14px;font-weight:600;min-width:0}
+.pk-calc input,.pk-calc select{box-sizing:border-box;background:#fff;width:100%;min-width:0;color:#102c53;border:1px solid #91add1;border-radius:8px;padding:10px;font-size:15px}
+.pk-calc summary{cursor:pointer;color:#1747a5;font-weight:600}
+.pk-calc details a{display:inline-block;margin:4px 15px 5px 0}
+.pk-calc .pk-screen{margin:0;background:white}

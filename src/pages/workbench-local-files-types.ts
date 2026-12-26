@@ -1,10 +1,12 @@
+import { selectionPageCount, type StructuredReferenceChip } from "./workbench-agent-contracts";
+
 export type LocalFileUploadTarget = { sessionId: string; studyId?: never } | { studyId: string; sessionId?: never };
 export type LocalFileFormat = "pdf" | "txt" | "md" | "html";
 export type LocalFileContext = { sessionId: string; studyId?: never; manage?: never } | { studyId: string; sessionId?: never; manage?: never } | { manage: true; sessionId?: never; studyId?: never };
 export type LocalFileBinding = { bindingId: string; scope: "session" | "study" | "global"; sessionId?: string; studyId?: string };
 export type NewFileBinding = Omit<LocalFileBinding, "bindingId">;
 export type LocalFileLocation = { kind: "pdf"; page: number; bbox?: [number, number, number, number]; pageWidth?: number; pageHeight?: number; rotation?: number }
-  | { kind: "text"; lineStart?: number; lineEnd?: number; heading?: string; paragraph?: number; charStart?: number; charEnd?: number };
+  | { kind: "text"; lineStart?: number; lineEnd?: number; heading?: string; paragraph?: number; originalStart?: number; originalEnd?: number; charStart?: number; charEnd?: number };
 export interface LocalFileAnchor { selection?: { start: number; end: number }; textSelection?: { start: number; end: number }; fileId: string; parseVersion: string; locationId: string; location?: LocalFileLocation; representation?: "native" | "ocr" | "visual_description"; aiReviewed?: boolean; }
 export interface LocalFileIssue { code?: string; category?: string; message: string; retryable?: boolean; page?: number; bbox?: number[]; }
 export interface LocalFileCoverage { totalPages: number; usablePages: number[]; missing: (number | LocalFileIssue)[]; issues: LocalFileIssue[]; }
@@ -17,11 +19,33 @@ export interface LocalFileRecord {
 export interface LocalFileReaderMetadata {
   fileId: string; filename: string; format: LocalFileFormat; byteLength: number; parseVersion: string | null; totalPages: number;
 }
+export interface FileTransfer { id: string; file: File; key: string; state: "waiting" | "checking" | "uploading" | "failed" | "uploaded"; referenceSession?: string; batchId?: string; record?: LocalFileRecord; loaded: number; total: number; error?: string; target: LocalFileUploadTarget; }
+export type ComposerFile = Pick<LocalFileRecord, "fileId" | "filename" | "state" | "phase" | "parseVersion" | "error"> & {
+  coverage: { totalPages: number; usableCount?: number };
+};
+
+export function parseComposerFiles(value: unknown): ComposerFile[] {
+  if (!Array.isArray(value) || value.length > 100) throw new Error("Invalid attachments");
+  const seen = new Set<string>();
+  for (const file of value) {
+    if (!file || typeof file.fileId !== "string" || !file.fileId || seen.has(file.fileId)
+      || typeof file.filename !== "string" || !file.filename
+      || !["ready", "processing", "failed"].includes(file.state)
+      || !["queued", "parsing", "complete", "failed"].includes(file.phase)
+      || !(file.parseVersion === null || typeof file.parseVersion === "string" && file.parseVersion)
+      || !Number.isSafeInteger(file.coverage?.totalPages) || file.coverage.totalPages < 0
+      || (file.coverage.usableCount !== undefined && (!Number.isSafeInteger(file.coverage.usableCount) || file.coverage.usableCount < 0))
+      || (file.error != null && typeof file.error.message !== "string")) throw new Error("Invalid attachment");
+    seen.add(file.fileId);
+  }
+  return value;
+}
+
 export interface LocalFileLimits { singleFileBytes: Record<LocalFileFormat, number>; accountBytes: number; accountFiles: number; }
 export interface LocalFileQuota { limits: LocalFileLimits; usage: { bytes: number; files: number }; remaining: { bytes: number; files: number }; }
 export interface LocalFileList { files: LocalFileRecord[]; total: number; limit: number; offset: number; }
 export interface LocalFileSegment extends LocalFileAnchor { text: string; title?: string; nodeId?: string; }
-export interface LocalFileContent { fileId: string; parseVersion: string; segments: LocalFileSegment[]; coverage: LocalFileCoverage; total: number; limit?: number; offset?: number; }
+export interface LocalFileContent { fileId: string; parseVersion: string; segments: LocalFileSegment[]; page?: number; coverage?: LocalFileCoverage; total: number; limit?: number; offset?: number; }
 export interface LocalFileNoteTarget {
   fileId: string; parseVersion: string; locationId: string; sessionId?: string; selection?: { start: number; end: number }; textSelection?: { start: number; end: number }; title?: string;
   reportId?: never; reportVersion?: never; sectionId?: never; dailyReportId?: never; anchor?: never; url?: never; canonicalArxivId?: never; selectors?: never;
@@ -35,4 +59,6 @@ export function fileBytes(bytes: number): string {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MiB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${bytes} B`;
 }
 
-export function fileHasPublishedContent(file: LocalFileRecord): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
+export function fileHasPublishedContent(file: ComposerFile): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
+
+export function fileReference(file: ComposerFile): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }

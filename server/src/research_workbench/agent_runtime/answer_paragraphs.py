@@ -15,18 +15,16 @@ PARAGRAPH_INSTRUCTION = (
     "When selection is present, they contain only bounded local excerpts: state this limit, use "
     "selectedSegments/totalSegments/coveredPages, and never claim to have read the entire document. "
     "Other evidence remains subject to its recorded scope. "
-    "Each selected file provides name, version and positionKind once. Its ordered segments are "
-    "[sourceID,position,representation,aiReviewed,exactText]. PDF positions are "
-    "[page,bbox,charStart?,charEnd?,extra?]; text positions are "
-    "[lineStart,lineEnd,paragraph,charStart,charEnd,heading?,extra?]. Missing trailing values "
-    "are omitted. Unusual positions remain objects. PDF pages give "
-    "[page,width,height,rotation] once; bboxes use those original page units. "
-    "Coverage reasons are [code,category]; gaps are [reasonIndex,parentRegion,precisePositions]. "
-    "Coverage issues are [reasonIndex,position], and regions list original visual areas. "
-    "Gaps may cover only part of an otherwise usable page. native is original text; ocr is "
-    "transcription and visual_description is an AI description, never a verbatim original. "
-    "aiReviewed=false remains unreviewed. File/position UUIDs stay server-side; use the supplied "
-    "short sourceID to cite its exact version and location. Never infer an ID from row numbers."
+    "Each selected file provides name, version, positionKind and common quality once. "
+    "Its ordered segments are [sourceID,position,exactText], with PDF position [page] "
+    "and text position [lineStart,lineEnd]. quality gives representation and aiReviewed; "
+    "qualityOverrides rows are [sourceID,representation,aiReviewed] for exceptions. "
+    "Coverage gaps give kind, reason, category, count, pages and line ranges. They identify "
+    "unreadable or unreviewed regions, not evidence of absence. native is original text; "
+    "ocr is transcription and visual_description is an AI description, never a verbatim "
+    "original. aiReviewed=false remains unreviewed. Full geometry, character offsets, "
+    "diagnostics and file/position UUIDs stay server-side; use the supplied short sourceID "
+    "to cite its exact version and location. Never infer an ID from row numbers."
 )
 
 
@@ -234,3 +232,145 @@ def restore_paragraphs(metadata, body, citations):
     if paragraphs and "\n\n".join(p["text"] for p in paragraphs) != body:
         return None
     return paragraphs
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+class PolicyDecoder:
+    """Only release whole paragraphs with their validated, request-local citations.
+
+    Keep consuming the supplier stream on malformed output so the final billing
+    receipt is still processed. Never enter the legacy plain-text decoder.
+    """
+
+    def __init__(self, policy, catalog, gap):
+        self.policy = policy
+        self.catalog = catalog
+        self.gap = gap
+        self.decoder = json.JSONDecoder(object_pairs_hook=_unique_fields)
+        self.buffer = ""
+        self.started = False
+        self.index = 0
+        self.needs_comma = False
+        self.reported_gap = False
+        self.has_citation = False
+        self.has_general = False
+        self.mixed_advice = False
+        self.pending_general = []
+
+    def _emit(self, text, sources=()):
+        value = dict(
+            text=text,
+            paragraphIndex=self.index,
+            citations=[dict(self.catalog[key]) for key in dict.fromkeys(sources)],
+        )
+        self.index += 1
+        return value
+
+    def _gap(self):
+        if self.reported_gap:
+            return []
+        self.reported_gap = True
+        return [self._emit(self.gap)]
+
+    def _paragraph(self, value):
+        from .answer_policy import GENERAL, HYBRID
+        from .research_guidance import NOTICE
+
+        if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+            return self._gap()
+        text = value["text"].replace(NOTICE, "").strip()
+        ids = value.get("sources")
+        if not isinstance(ids, list) or any(
+            type(i) is not str or i not in self.catalog for i in ids
+        ):
+            return self._gap()
+        if value.get("kind") == "gap" or text.startswith("尚无法核实"):
+            return self._gap()
+        if not text or re.search(r"[\ud800-\udfff]", text):
+            return []
+
+        # The generator must positively identify standalone general content.
+        # An empty source list alone never grants permission to publish text.
+        if "kind" in value:
+            if (
+                value.keys() != {"kind", "text", "sources"}
+                or value["kind"] != "general"
+                or self.policy.kind not in (GENERAL, HYBRID)
+                or ids
+            ):
+                return self._gap()
+            # In hybrid mode this is a declaration about the WHOLE answer.
+            # Never stream it before a later factual paragraph can contradict it.
+            if self.policy.kind == HYBRID:
+                self.pending_general.append(text)
+                return []
+            self.has_general = True
+            return [self._emit(text)]
+        if self.policy.kind == GENERAL or value.keys() != {"text", "sources"}:
+            return self._gap()
+
+        # These are fixed paragraph labels in the mixed answer protocol.
+        if re.match(r"^(通用建议|待验证假设)[：:]\s*\S", text):
+            if ids or self.policy.kind != HYBRID:
+                return self._gap()
+            self.mixed_advice = True
+            prefix = [] if self.catalog else self._gap()
+            return [*prefix, self._emit(text)]
+        if not ids:
+            return self._gap()
+        self.has_citation = True
+        return [self._emit(text, ids)]
+
+    def _finish(self):
+        from .research_guidance import NOTICE
+
+        if self.pending_general:
+            if self.index:
+                # A citation, mixed suggestion, or gap disqualifies every candidate.
+                return self._gap()
+            return [self._emit(text) for text in (*self.pending_general, NOTICE)]
+        if self.has_general:
+            return [self._emit(NOTICE)]
+        if self.mixed_advice and not self.has_citation:
+            return self._gap()
+        return []
+
+    def feed(self, text, *, final=False):
+        from .sse import fail
+
+        self.buffer += text
+        if not self.started:
+            prefix = re.match(r'\s*\{\s*"paragraphs"\s*:\s*\[', self.buffer)
+            if prefix:
+                self.started = True
+                self.buffer = self.buffer[prefix.end() :]
+        result = []
+        while self.started:
+            self.buffer = self.buffer.lstrip()
+            if not self.buffer or self.buffer.startswith("]"):
+                break
+            start = 0
+            if self.needs_comma:
+                comma = re.match(r",\s*", self.buffer)
+                if not comma:
+                    break
+                start = comma.end()
+            try:
+                value, end = self.decoder.raw_decode(self.buffer, start)
+            except (ValueError, RecursionError):
+                break
+            self.buffer = self.buffer[end:]
+            self.needs_comma = True
+            result.extend(self._paragraph(value))
+        if final:
+            if not self.started or not re.fullmatch(r"\s*\]\s*\}\s*", self.buffer):
+                if self.started or self.buffer.strip():
+                    raise fail("answer_invalid_response")
+            result.extend(self._finish())
+        return result

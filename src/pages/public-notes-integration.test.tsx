@@ -4,21 +4,22 @@ import {loadPublicNotes} from "./public-notes-load";
 import {findPublicSelectionSegments,findPublicSelectionRange} from "./public-selection-range";
 import {encodePublicAnchor,resolvePublicSelection,sourceIdentity} from "./public-content-source";
 describe("integrated public notes",()=>{
+  const scope = { dailyReportId: "topic:article@" + "b".repeat(64) };
   it("loads later pages so drawer and marker coverage share the same boundary",async()=>{
     const listItems=vi.fn().mockResolvedValueOnce({items:[{externalNoteId:"one"}],hasMore:true,nextCursor:"next"}).mockResolvedValueOnce({items:[{externalNoteId:"two"}],hasMore:false});
-    const result=await loadPublicNotes({listItems});
+    const result=await loadPublicNotes({listItems}, scope);
     expect(result.items.map(x=>x.externalNoteId)).toEqual(["one","two"]);
-    expect(listItems.mock.calls[1][0].cursor).toBe("next"); expect(result.truncated).toBe(false);
+    expect(listItems.mock.calls[1][0]).toMatchObject({...scope, cursor: "next"}); expect(result.truncated).toBe(false);
   });
   it("does not issue later pages after cancellation",async()=>{
     const abort=new AbortController();
     const listItems=vi.fn().mockImplementation(async()=>{abort.abort();return {items:[],hasMore:true,nextCursor:"next"};});
-    await expect(loadPublicNotes({listItems},abort.signal)).rejects.toHaveProperty("name","AbortError");
+    await expect(loadPublicNotes({listItems}, scope,abort.signal)).rejects.toHaveProperty("name","AbortError");
     expect(listItems).toHaveBeenCalledTimes(1);
   });
   it("reports bounded or repeated pagination as incomplete",async()=>{
     const listItems=vi.fn().mockResolvedValue({items:[],hasMore:true,nextCursor:"repeat"});
-    expect((await loadPublicNotes({listItems})).truncated).toBe(true);expect(listItems).toHaveBeenCalledTimes(2);
+    expect((await loadPublicNotes({listItems}, scope)).truncated).toBe(true);expect(listItems).toHaveBeenCalledTimes(2);
   });
   it("splits a code-point selection across paragraphs and rejects changed original text",()=>{
     const source={kind:"topic" as const,id:"example",version:"a".repeat(64)};

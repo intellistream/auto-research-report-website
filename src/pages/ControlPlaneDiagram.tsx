@@ -1,6 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MoveHorizontal } from "lucide-react";
 
+export function DiagramKey({ x, y, fill, label }: { x: number; y: number; fill: string; label: string }) {
+  return <g transform={`translate(${x} ${y})`}>
+    <rect y="-10" width="11" height="11" rx="2" fill={fill} />
+    <text x="17" className="cp-small">{label}</text>
+  </g>;
+}
+
 export default function ControlPlaneDiagram({ label, children }: { label: string; children: ReactNode }) {
   const viewport = useRef<HTMLDivElement>(null);
   const hintId = useId();

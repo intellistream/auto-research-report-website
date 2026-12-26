@@ -1,0 +1,196 @@
+{
+  "card_binding_fields": [
+    "card_id",
+    "work_id",
+    "source_type",
+    "chapter",
+    "source_links"
+  ],
+  "card_fields": [
+    "card_id",
+    "work_id",
+    "source_type",
+    "content"
+  ],
+  "compatibility": "0.4 remains a separate read/legacy-export path; 0.5 never falls back to body parsing",
+  "content_authority": [
+    "structured",
+    "supplements",
+    "source_links"
+  ],
+  "credentialLeakCount": 0,
+  "decision": [
+    "keep",
+    "rescue",
+    "drop"
+  ],
+  "derived_view": {
+    "field": "paragraphs",
+    "part_fields": [
+      "text",
+      "href?"
+    ],
+    "read_only": true,
+    "source_line": "来源：（[label](href)；...）",
+    "type": "Part[][]"
+  },
+  "diagram_verification": "Reviewed numbers + immutable SVG template + pinned resvg-py 0.5.0, explicit font hashes, no system fonts, exact RGBA pixels",
+  "drop_fields": [
+    "decision",
+    "card_id",
+    "work_id",
+    "basis",
+    "reason"
+  ],
+  "edit_schema_version": "daily-edit/1",
+  "empty_diagram_contract": "All six artifacts remain present: empty numbered slots on the unchanged master SVG/PNG",
+  "entry_fields": [
+    "number",
+    "card"
+  ],
+  "forbidden": [
+    "body",
+    "optimization",
+    "effects_and_limits",
+    "unknown keys",
+    "duplicate JSON keys",
+    "CR/LF/U+2028/U+2029 in single-paragraph fields",
+    "handwritten role prefixes in structured fields"
+  ],
+  "frozen_content_fields": [
+    "chapter",
+    "title_zh",
+    "presentation",
+    "structured",
+    "supplements",
+    "source_links",
+    "diagram_nodes",
+    "paragraphs(read-only)"
+  ],
+  "frozen_content_path": "chapters[].groups[].entries[].card.content",
+  "frozen_content_required": [
+    "supplements",
+    "paragraphs"
+  ],
+  "frozen_required_policy": "All serialization-schema required keys and native JSON types are checked before defaults/coercion; paragraphs are never filled on read",
+  "legacy_adapter_mapping": {
+    "effects_and_limits": "effect_and_boundary",
+    "optimization": "method",
+    "problem": "problem"
+  },
+  "manifest_approval": {
+    "human_signoff_required": true,
+    "publication_ready": false
+  },
+  "manifest_artifacts": [
+    "report.json",
+    "report.md",
+    "report.docx",
+    "numbers.json",
+    "flow.svg",
+    "flow.png"
+  ],
+  "manifest_report_digest": "report_json_sha256",
+  "manifest_schema_version": "daily-report-run/0.1",
+  "original_formats": [
+    "daily-report-input/0.2",
+    "daily-report/0.4"
+  ],
+  "presentation": [
+    "main",
+    "brief"
+  ],
+  "render_order": [
+    "supplements(position=before, array order)",
+    "problem",
+    "method",
+    "effect_and_boundary",
+    "supplements(position=after, array order)",
+    "source_links(array order)"
+  ],
+  "report_schema_version": "daily-report/0.5",
+  "retained_required_fields": [
+    "decision",
+    "card_id",
+    "work_id",
+    "title_zh",
+    "presentation",
+    "source_links",
+    "structured",
+    "basis"
+  ],
+  "review_record_fields": [
+    "reviewer",
+    "note"
+  ],
+  "role_prefixes": {
+    "effect_and_boundary": "效果与边界：",
+    "method": "优化方法：",
+    "problem": "问题："
+  },
+  "runtime_semantic_rules": [
+    "Single-paragraph fields need a visible base character; whitespace, controls, format characters, variation selectors and isolated marks do not count",
+    "Leading role headings are forbidden, including list markers, paired brackets without a colon and invisible/variation-selector disguises; prose is never rewritten",
+    "JSON day is a native ISO YYYY-MM-DD string, never a timestamp",
+    "paragraphs are an exact read-only projection of structured/supplements/source_links with closed text/href parts",
+    "Identity, source bindings, editorial/body agreement, ordered numbering and diagram positions are cross-field invariants",
+    "Final review-only manifest covers all six artifacts, strict native rendering types and independently checked Word visibility/diagram pixels"
+  ],
+  "shard_binding_fields": [
+    "shard_id",
+    "cards"
+  ],
+  "source_link_fields": [
+    "label",
+    "url"
+  ],
+  "source_type": [
+    "ascend",
+    "upstream",
+    "paper"
+  ],
+  "structured_fields": [
+    "problem",
+    "method",
+    "effect_and_boundary"
+  ],
+  "supplement_fields": [
+    "kind",
+    "text",
+    "position"
+  ],
+  "supplement_kind": [
+    "paper_title",
+    "authors",
+    "affiliations",
+    "attribution_note",
+    "beginner_guide",
+    "experiment_setup"
+  ],
+  "supplement_position": [
+    "before",
+    "after"
+  ],
+  "top_level_edit_fields": [
+    "schema_version",
+    "day",
+    "original_sha256",
+    "source_version",
+    "shard_manifest",
+    "shard_id",
+    "review_records",
+    "entries"
+  ],
+  "top_level_report_fields": [
+    "schema_version",
+    "day",
+    "synthetic",
+    "coverage_notice",
+    "reader_notes",
+    "summary",
+    "chapters",
+    "numbers",
+    "diagram_numbers",
+    "editorial"
+  ]
+}

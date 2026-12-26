@@ -24,7 +24,7 @@ export function EvidenceTimeline({ topic, report, scrollable = false, selectedDa
     <svg viewBox={`0 0 ${chartWidth} 185`} style={scrollable ? { minWidth: chartWidth } : undefined} role={onSelectDay ? "group" : "img"} aria-label={report
       ? "按日报收录日统计的专题 PR 证据数量，区分已综合和待研究"
       : "按日报收录日统计的专题去重 PR 数量"}>
-      <line x1="25" y1="145" x2={chartWidth - 15} y2="145" stroke="#dbe5df" />
+      <line x1="25" y1="145" x2={chartWidth - 15} y2="145" stroke="var(--border-default)" />
       {rows.map((row, index) => {
         const total = row.synthesized + row.pending;
         const height = total / maximum * 130;
@@ -41,7 +41,7 @@ export function EvidenceTimeline({ topic, report, scrollable = false, selectedDa
           <title>{description}</title>
           {onSelectDay && <rect x={x - cell * .18} y={10} width={cell} height={165}
             fill={row.day === selectedDay ? "var(--brand-soft)" : "transparent"} />}
-          <rect x={x} y={145 - height} width={cell * .64} height={height} rx="2" fill="#e0e9e2" />
+          <rect x={x} y={145 - height} width={cell * .64} height={height} rx="2" fill="var(--border-strong)" />
           <rect x={x} y={145 - reviewed} width={cell * .64} height={reviewed} rx="2" fill="var(--brand-primary)" />
           {(scrollable || index === 0 || index === rows.length - 1 || index % Math.max(1, Math.ceil(rows.length / 6)) === 0) &&
             <text x={x + cell * .32} y="165" textAnchor="middle" fill="var(--ink-secondary)" fontSize="10">{scrollable && multiYear ? row.day : row.day.slice(5)}</text>}

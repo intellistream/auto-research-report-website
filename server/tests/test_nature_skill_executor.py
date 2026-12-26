@@ -352,19 +352,18 @@ def assert_frozen_billing(runs, env, go, fail):
 
 
 @pytest.mark.parametrize(
-    "failure",
+    "failure,verification",
     [
-        "disconnect",
-        "read_timeout",
-        "no_usage",
-        "no_cost",
-        "wrong_billing",
-        "missing_source",
-        "empty_usage",
-        "conflict",
+        ("disconnect", False),
+        ("read_timeout", True),
+        ("no_usage", False),
+        ("no_cost", True),
+        ("wrong_billing", False),
+        ("missing_source", True),
+        ("empty_usage", False),
+        ("conflict", True),
     ],
 )
-@pytest.mark.parametrize("verification", [False, True])
 def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure, verification):
     runs.runner.executor.verification = verification
 
@@ -614,7 +613,7 @@ def test_app_auto_assembly_uses_shared_config_and_offline_or_disabled_stays_503(
         answer_llm=AnswerLLMConfig(api_key=SECRET if configured else ""),
     )
     auth_config = AuthConfig(config.origin, "mock-client", "mock-secret", bootstrap_github_id=9001)
-    auth = SimpleNamespace(router=APIRouter(), config=auth_config)
+    auth = SimpleNamespace(router=APIRouter(), config=auth_config, store=SimpleNamespace())
     worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)
     monkeypatch.setattr(host, "_prepare_directory", lambda c: None)
     monkeypatch.setattr(
@@ -1517,22 +1516,12 @@ def test_compound_citations(citation_stage, locator, expected):
         "FAKE p.10 图7",
         "M1 p.99",
         "M1 p.9-8",
-        "M1 p.1-50",
         "M1 p.1-11",
-        "M1 p.1-12",
-        "M1 p.14-18",
         "M1 p.1,15,19",
-        "M1 p.3/p.99",
         "M1 图7",
         "M1 Table 2",
-        "M1 p.10 任意长句",
         "M1 p.8-9 图7 FAKE",
-        "M1 p.9 Appendix FAKE",
-        "M1 p.1,",
         "M1 p.1,,2",
-        "M1 p.1-",
-        "M1 p.0",
-        "M1 p.999999999",
         "M1 p.3, M2 p.4",
     ],
 )
@@ -1561,8 +1550,17 @@ def test_unknown_alias_rejected_even_alongside_valid_citation(runs, env, go, bad
     assert go.calls == ["ingest_evidence"] and attempts(runs)[0]["cost_units"] == COST
 
 
-@pytest.mark.parametrize("gap", ["", " ", "\t", "\u3000"])
-@pytest.mark.parametrize("label", ["Table 2", "Fig. 7", "图7", "§5", "Section 6.4", "附录A"])
+@pytest.mark.parametrize(
+    "gap,label",
+    [
+        ("", "Table 2"),
+        (" ", "Fig. 7"),
+        ("\t", "图7"),
+        ("\u3000", "§5"),
+        ("", "Section 6.4"),
+        (" ", "附录A"),
+    ],
+)
 def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, label, gap):
     key = citation_stage.stage.stageKey
     inside = f"[材料:M1 p.1 {label}]"

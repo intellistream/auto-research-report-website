@@ -1,5 +1,6 @@
 """PR88 storage safety contracts: real SQLite/files, controlled clocks and no model calls."""
 
+import errno
 import hashlib
 import io
 import json
@@ -7,6 +8,7 @@ import os
 import sqlite3
 import sys
 import tracemalloc
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -118,7 +120,7 @@ def test_p0_restore_recovers_unavailable_formats_and_report(tmp_path):
         clock=lambda: info["now"],
     )
     database = target / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         entries = conn.execute("SELECT storage_key FROM wb_research_artifacts").fetchall()
         conn.execute("UPDATE wb_research_artifacts SET state='unavailable'")
         conn.execute("UPDATE wb_research_reports SET content_state='unavailable'")
@@ -134,7 +136,7 @@ def test_p0_restore_recovers_unavailable_formats_and_report(tmp_path):
         clock=lambda: info["now"],
     )
     assert result["filesRecoveredFromBackup"] == len(entries)
-    with sqlite3.connect(restored / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(restored / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT DISTINCT state FROM wb_research_artifacts").fetchall() == [
             ("ready",)
         ]
@@ -160,7 +162,7 @@ def test_p0_retirement_requires_exact_format_hash_coverage(tmp_path, change):
 
     old = backup()
     database = target / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         report, key = conn.execute(
             "SELECT report_id,storage_key FROM wb_research_artifacts WHERE format='pdf'"
         ).fetchone()
@@ -322,7 +324,7 @@ def test_p1_journal_recovery_cli_and_no_instruction_drop(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("column", ["report_json", "html", "pdf"])
 def test_p1_migration_rejects_unexportable_legacy_blobs(tmp_path, column):
     database, root, journal, info = candidate(tmp_path)
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute(
             f"UPDATE wb_research_jobs SET {column}=? WHERE id=?",
             (b"unexported", info["ids"]["failed"]["job"]),
@@ -356,13 +358,13 @@ def test_p1_finalize_only_updates_verified_export_ids(tmp_path, monkeypatch):
 def test_p1_finalize_refuses_new_unexported_payload(tmp_path):
     database, root, journal, info = candidate(tmp_path)
     stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute(
             "UPDATE wb_research_jobs SET pdf=? WHERE id=?", (b"lost", info["ids"]["failed"]["job"])
         )
     with pytest.raises(ValueError):
         finalize_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         assert (
             conn.execute(
                 "SELECT count(*) FROM wb_research_jobs WHERE report_json IS NOT NULL"
@@ -596,6 +598,47 @@ def test_p1_hot_reads_single_pass_strict_and_head_no_payload(env, monkeypatch):
     assert len(snapshots) == 2
 
 
+def test_transient_snapshot_error_does_not_retire_artifact(env, monkeypatch):
+    from research_workbench.research import files
+
+    study = env.study()
+    job = env.job(study)
+    raw = env.finish(job)
+    env.store.files._verified.clear()
+
+    def out_of_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "temporary storage full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.tempfile, "TemporaryFile", out_of_space)
+        with pytest.raises(ResearchError, match="artifact_unavailable"):
+            env.store.open_artifact("A", job["id"], "html", study_id=study["id"])
+    stream, _ = env.store.open_artifact("A", job["id"], "html", study_id=study["id"])
+    with stream:
+        assert stream.read() == raw["html"]
+
+
+def test_cold_pdf_range_verifies_bytes_outside_window(env):
+    study = env.study()
+    job = env.job(study)
+    raw = env.finish(job)["pdf"]
+    make, _ = website(env)
+    url = f"/api/research/studies/{study['id']}/jobs/{job['id']}/report.pdf"
+    path = (
+        env.store.files.root
+        / rows(env, "SELECT storage_key FROM wb_research_artifacts WHERE format='pdf'")[0][
+            "storage_key"
+        ]
+    )
+    with make() as client:
+        env.store.files._verified.clear()
+        for _ in range(2):
+            response = client.get(url, headers={"Range": "bytes=1-3"})
+            assert response.status_code == 206 and response.content == raw[1:4]
+        path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        assert client.get(url, headers={"Range": "bytes=1-3"}).status_code == 503
+
+
 def test_p1_etag_range_privacy_and_authorization_precedence(env):
     study = env.study()
     job = env.job(study)
@@ -606,6 +649,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
         full = client.get(url)
         etag = full.headers["etag"]
         for tag in (etag, "W/" + etag, "*", '"irrelevant", ' + etag):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"If-None-Match": tag})
             assert response.status_code == 304 and response.content == b""
             assert response.headers["cache-control"] == "no-store"
@@ -614,6 +658,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
             ("bytes=3-", 3, len(raw) - 1),
             ("bytes=-4", len(raw) - 4, len(raw) - 1),
         ):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"Range": header})
             assert response.status_code == 206
             assert response.content == raw[start : end + 1]
@@ -622,6 +667,7 @@ def test_p1_etag_range_privacy_and_authorization_precedence(env):
             assert response.headers["accept-ranges"] == "bytes" and response.headers["etag"] == etag
             assert response.headers["cache-control"] == "no-store"
         for header in (f"bytes={len(raw)}-", "bytes=9-2", "bytes=-0"):
+            env.store.files._verified.clear()
             response = client.get(url, headers={"Range": header})
             assert (
                 response.status_code == 416

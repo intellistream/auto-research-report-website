@@ -1,26 +1,12 @@
 import { ModTopics } from "./ModTopics";
 import { Link } from "react-router-dom";
-import { BookOpen, CheckCircle2, CircleHelp, FileSearch, FlaskConical, GitBranch, Layers, ShieldCheck } from "lucide-react";
+import { BookOpen, CheckCircle2, FileSearch, FlaskConical, GitBranch, Layers, ShieldCheck } from "lucide-react";
 import type { Bundle, Mod, Question, Relation, Source } from "./types";
 import { groupHref, kindLabels, relationLabels, featuredRelation, comparisonSelection, isResearchQuestion, sourceIdentity, uniqueQuestions } from "./selectors";
-import { publicUrl } from "./data";
+import { Badge, Empty, External } from "./ModElements";
 import { inferenceStageNames, modStageView, sourcePhaseLabels, stageMappingVersion } from "./stages";
 import { stageDistribution } from "./selectors";
 
-export function External({href,children}:{href:string;children:React.ReactNode}) {
- const url=publicUrl(href);return url?<a href={url} target="_blank" rel="noopener noreferrer">{children}</a>:<span>{children}</span>;
-}
-export function PyramidKvMmluEvidence() {
- return <section className="gm-mod-questions">
-    <h2>MMLU-Pro · 短输入未触发 PyramidKV 压缩</h2>
-    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，这项配置只对超过 4,096 token 的提示生效。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
-    <p>该配对用于核对未触发条件。单题答案变化的原因尚未确定。</p>
-    <a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201/contract.json">负载版本与运行契约</a>
-    {" · "}<a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201">公开配对实测</a>
-    {" · "}<a className="gm-back" href="https://github.com/intellistream/llm-workload-mod-evidence/blob/0542b5783dc53e765e655606d65ce9302795b707/docs/evidence/pyramidkv-mmlu-pro-rc2.md">研究记录（需仓库权限）</a>
-   </section>;
-}
-export function Badge({children,tone=""}:{children:React.ReactNode;tone?:string}){return <span className={"gm-badge "+tone}>{children}</span>;}
 export function CommunityIdentity({source,compact=false}:{source:Source;compact?:boolean}) {
  const status=source.kind==="pr"?(source.version.merged?"已合入":source.version.state==="closed"?"已关闭，未合入":source.version.draft?"草稿，未合入":source.version.state==="open"?"开放，未合入":"合入状态未记录"):String(source.version.edition||"固定论文版本");
  return <div className="gm-community-identity">
@@ -200,5 +186,4 @@ export function History({bundle,modId}:{bundle:Bundle;modId?:string}) {
 
  </div>;
 }
-export function Empty({children}:{children:React.ReactNode}){return <div className="gm-empty"><CircleHelp size={23} aria-hidden/><p>{children}</p></div>;}
 export const sectionIcons={overview:Layers,compare:BookOpen,questions:FlaskConical,history:CheckCircle2};

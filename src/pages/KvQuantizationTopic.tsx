@@ -4,6 +4,8 @@ import { ArrowDown } from "lucide-react";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import TopicCardLink, { TopicReadingLink, useReadingReturn } from "./TopicCardLink";
 import KvEvidenceReview, { opportunityNavigation, reviewAnchor } from "./KvEvidenceReview";
+import { qualityPairId } from "./kv-quality";
+import KvGuideNav from "./KvGuideNav";
 import KvShareLink from "./KvShareLink";
 import KvQualityEvidence from "./KvQualityEvidence";
 import KvA3Evidence from "./KvA3Evidence";
@@ -19,22 +21,15 @@ import { a3Case, findExperiments, hbmAnchor, inputSizes, guideLink, guideParams,
 import KvQuantizationExample, { KvCalibration } from "./KvQuantizationExample";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/kv-quantization";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
-import { experimentScope, KvMethodComparison, KvPlatformComparison } from "./KvQuantizationComparisons";
+import { experimentRecovery, experimentScope, KvMethodComparison, KvPlatformComparison } from "./KvQuantizationComparisons";
 import { analysisLink, kvTopicPath as path, kiviWindowSources, kvAscendBenchmark, kvFp8Benchmark, kvQuantizationProblems, kvQueryFusionBenchmark } from "./kv-quantization-data";
 import "./kv-quantization.css";
 import "./kv-reading.css";
 import "./kv-lab.css";
 
-const guideSteps = [
-  { id: "kv-cache-purpose", label: "缓存存什么" },
-  { id: "kv-quantize-value", label: "一个数怎么量化" },
-  { id: "kv-size-latency", label: "省多少，快多少" },
-  { id: cacheReadingId, label: "读回来怎么算" },
-  { id: "kv-methods", label: "量化方法对比" },
-  { id: "kv-platforms", label: "硬件与负载" },
-] as const;
 const { min: minInputTokens, max: maxInputTokens } = inputSizes;
 type GuideProps = { selection: GuideSelection; change: ChangeSelection };
 const inputExamples = [
@@ -348,14 +343,37 @@ function DecodeLatencyFigure({ series, selectedX }: { series: ReturnType<typeof 
   </figure>;
 }
 
-function QuantizationComparison({ selection, change }: GuideProps) {
-  const { tokens: inputTokens } = selection;
+function lengthEstimate(inputTokens: number) {
   const size = cacheSize(inputTokens);
   const series = fittedIntervals(inputTokens);
   const [bf16, fp8] = series;
   const difference = Math.round((fp8.latency - bf16.latency) * 100);
   const interval = difference === 0 ? "两者接近" :
     (difference > 0 ? "增加 " : "缩短 ") + (Math.abs(difference) / 100).toFixed(2) + " ms";
+  return { size, series, interval, saved: cacheSizeLabel(size.bf16GiB - size.fp8GiB) };
+}
+
+function LengthExamples({ selection }: Pick<GuideProps, "selection">) {
+  return <figure className="kv-first-example" aria-label="输入长度与生成间隔">
+    <figcaption>同样把 K/V 减半，下一步要等多久？</figcaption>
+    <p>单张 H100 · Llama-3.1-8B · 并发 1 · 输出 128 个 token · BF16 换 FP8</p>
+    <div className="kv-length-links">
+      {inputExamples.map(({ label, tokens }) => {
+        const { interval, saved } = lengthEstimate(tokens);
+        return <TopicReadingLink key={tokens} to={guideLink({ ...selection, tokens }, "kv-size-latency")}>
+          <strong>{label} · {tokens.toLocaleString("zh-CN")} token <ArrowDown size={15} aria-hidden="true" /></strong>
+          <span>缓存少占 <b>{saved}</b></span>
+          <span>生成间隔<b>{interval}</b></span>
+        </TopicReadingLink>;
+      })}
+    </div>
+    <p>只估算输入的 K/V 数据量。生成间隔是按 <a href={kvFp8Benchmark.url} target="_blank" rel="noreferrer">vLLM 图 2</a> 拟合的相邻两个输出 token 之间的时间，不含首字等待。</p>
+  </figure>;
+}
+
+function QuantizationComparison({ selection, change }: GuideProps) {
+  const { tokens: inputTokens } = selection;
+  const { size, series, interval, saved } = lengthEstimate(inputTokens);
   const setInputTokens = (tokens: number) => change({ tokens }, "kv-size-latency");
   const length = inputTokens.toLocaleString("zh-CN");
   return <>
@@ -371,7 +389,7 @@ function QuantizationComparison({ selection, change }: GuideProps) {
           onClick={() => setInputTokens(tokens)}>{label} · {tokens / 1000}K</button>)}
       </div>
       <div className="kv-size-delta" role="status" aria-atomic="true">
-        <span>K/V 估算 <strong>少占 {cacheSizeLabel(size.bf16GiB - size.fp8GiB)}</strong></span>
+        <span>K/V 估算 <strong>少占 {saved}</strong></span>
         <span>间隔拟合 <strong>{interval}</strong></span>
       </div>
       <KvShareLink to={guideLink(selection, "kv-size-latency")} label="复制长度对照" />
@@ -408,7 +426,7 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
   return <article className="kv-quant-guide" aria-label="KV Cache 量化导引">
     <div className="kv-start">
       <details className="kv-scenarios">
-        <summary>我的场景适合 KV 量化吗？<span>按现象找答案</span></summary>
+        <summary>按现象找答案</summary>
         <nav className="kv-reading-grid" aria-label="按现象找答案">
           {scenarios(selection).map(([symptom, next, to]) => <TopicReadingLink key={symptom} to={to}>
             <strong>{symptom}</strong><span>{next} →</span>
@@ -420,15 +438,13 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
         <KvShareLink to={guideLink(selection, hash.slice(1))} label="复制当前演示" />
       </div>
     </div>
-    <nav className="kv-guide-nav" aria-label="导引章节">
-      {guideSteps.map(step => <Link key={step.id} to={guideLink(selection, step.id)}>
-        {step.label}<ArrowDown size={15} aria-hidden="true" />
-      </Link>)}
-    </nav>
+    <KvGuideNav selection={selection} />
     <section aria-labelledby="kv-cache-purpose">
-      <h2 id="kv-cache-purpose" tabIndex={-1}>模型生成下一个 token 时，要再读一遍哪些数据？</h2>
-      <p>让模型给一篇长文写摘要。模型先把文档切成一段段文本单元（token）。读到每个位置时，注意力层都会算出两组数。键（K）帮助判断这个位置有多相关，值（V）提供这个位置的信息。</p>
-      <p>写摘要时，模型每生成一个 token，就用当前的查询（Q）和历史的 K 匹配，再按相关程度汇总 V。把 K 和 V 缓存起来，就能省去反复计算它们的工作。文档越长，全注意力层要保存和读取的数据就越多。</p>
+      <h2 id="kv-cache-purpose" tabIndex={-1}>写摘要时，为什么要存 K 和 V？</h2>
+      <p>模型把长文切成小段，每段叫一个 token。写摘要时，它要反复查找前文。每个位置都缓存两组数，<strong>键（K）用来找位置，值（V）用来取信息。</strong>这两组数合起来就是 KV 缓存。</p>
+      <p>文章越长，缓存越大。<strong>KV 量化</strong>让每个数占更少的位，代价是读回来时可能有误差。省下的空间很容易估算，生成速度还取决于读取和计算各花多长时间。</p>
+      <LengthExamples selection={selection} />
+      <p>比如要写出会议时间，模型用当前的查询（Q）和各位置的 K 匹配，再按匹配程度汇总 V。生成下一个 token 时，前面算过的 K 和 V 还能继续用。</p>
       <figure className="kv-quant-figure">
         <figcaption>从输入文档到逐 token 生成</figcaption>
         <ol className="kv-quant-flow">
@@ -551,10 +567,20 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
       editing.current = false;
       return;
     }
-    if (restoreReading(location, cardId) || cardId || query.has("panel")) return;
+    if (restoreReading(location, cardId) || cardId) return;
+    if (query.has("panel")) {
+      // A preset or recovery link disappears when its results arrive. Move
+      // focus on a deliberate jump, never while typing or going Back.
+      if (navigationType === "PUSH" && query.get("kind") === "experiment" && location.state?.fromTopicReading) {
+        const results = document.querySelector<HTMLElement>(".kv-topic .acl-experiment-results summary");
+        results?.focus({ preventScroll: true });
+        results?.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+      return;
+    }
     const target = focusId.startsWith("kv-") && document.getElementById(focusId);
     if (target) {
-      if (target instanceof HTMLDetailsElement && focusId === hbmAnchor) target.open = true;
+      if (target instanceof HTMLDetailsElement && (focusId === hbmAnchor || focusId === qualityPairId)) target.open = true;
       const heading = target.matches("details") ? target.querySelector("summary") ?? target : target;
       const metricRow = heading.matches(".kv-h100-service tr");
       const reveal = () => heading.scrollIntoView({ block: metricRow ? "center" : "start" });
@@ -574,10 +600,10 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     if (canonical !== query.toString()) navigate({ search: canonical, hash: location.hash }, { replace: true, state: location.state });
   }, [canonical, query, navigate, location.hash, location.state]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     className="kv-topic"
     title={topic.title}
-    subtitle="从缓存字节数到输出质量、注意力执行与推理服务表现"
+    subtitle="把缓存里的数从 16 位缩到 8 位，写长文摘要能省多少显存、快多少？"
     navLabel="KV Cache 量化专题分区"
     sections={sections.map(({ id, label, search }) => ({
       label,
@@ -596,6 +622,6 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
         对照 {problem.papers.length + problem.prs.length} 份材料和原文 <ArrowDown size={14} aria-hidden="true" />
       </Link>}
       opportunityNavigation={opportunityNavigation} renderRelatedEvidence={RelatedEvidence}
-      renderExperimentScope={experimentScope} />}
+      renderExperimentScope={experimentScope} renderExperimentRecovery={experimentRecovery} />}
   </TopicDetailLayout>;
 }

@@ -211,30 +211,105 @@ reading and versioned location/note routes remain available.
 
 ### Explicit file context and paragraph sources (#174)
 
-An explicit `local_file` selection snapshots a published parse version. The answer
-request receives every available position, in selection and original ordinal order,
-including OCR and visual descriptions. File text bypasses lexical routing, search
-pagination and evidence compaction. Merely binding a file to a scope does not select
-it. Other selected reports/notes keep their existing switches and selection rules;
-a valid explicit file can answer with all four corpus switches disabled.
+The authenticated `GET` and `PATCH /api/agent/sessions/{id}/materials` routes store
+per-conversation pointers and pinned ranges in the owner's private database.
+The patch body contains `studyId`, `add` and `remove`. In an ordinary automatic
+turn, omitting `references` snapshots the saved selection at admission. A supplied
+list replaces it for that turn, including `[]` to clear it. Persist changes with
+PATCH. Removing a pointer preserves the original and its retrieval permissions.
+`excludedFileIds` suppresses those files and derived evidence for this turn.
+A filename in the prompt cannot authorize a file. The model receives the
+original question along with selected material and authorized search hits.
 
-The existing metered answer adapter asks for ordered paragraphs and IDs from the
-source catalog in the actual request. It does not attach the candidate citation
-list by default. Invalid/unknown IDs are ignored; live revocation still denies the
-answer. Plain supplier text remains readable with no inferred sources. Text deltas
-contain no JSON framing. New `message.delta` and `citation.attached` events carry
-optional zero-based `paragraphIndex`; the first delta of a subsequent paragraph
-includes two newlines for old clients. A paragraph deduplicates source identities,
-while the same source may be attached to several paragraphs.
+The file manager saves uploads without selecting them. Chat uploads also carry
+`referenceSessionId` so that parsing can publish the selection back to the
+originating conversation. Retry checks `GET /api/agent/local-files/upload-receipt`
+with the same upload target and idempotency key before resending bytes.
+Replaying an upload rechecks access and cannot recreate a removed binding.
+Keep a pre-upgrade backup and the revocation log. Earlier recovery tools may
+reject backups containing `agent_session_materials` even if the earlier server
+can open the upgraded database. Use a compatible verifier for those backups.
 
-New message DTOs have optional `paragraphs: [{text, citations}]`; `body` joins those
-texts with two newlines. Old messages are not assigned guessed paragraph sources.
-Durable metadata stores answer character boundaries and verified attachments, not
-another copy of file text. Hot/cold reads recheck the original source dependencies.
-Missing citations never remove the body permissions. Interruptions preserve already
-displayed, still-authorized paragraphs and keep the existing failed/cancelled and
-settled/pending accounting states. Full selected-file text is cleared from the
-in-memory turn at the end of execution.
+Ordinary queries prefer complete selected originals, using the actual encoded
+request and the authorized history retained for this turn. History consumes its
+measured wire cost rather than a fixed reserve. System instructions, the original
+question, source catalogs, retrieval status, JSON escaping and the existing output
+reserve all count toward the unchanged request and token limits.
+
+Model-visible file rows contain a source number, page or line range, and exact
+original text. Filename, parse version and common recognition quality are shared;
+quality exceptions and unreadable/unreviewed ranges remain explicit. Persistent
+file/version/location identities, geometry, character offsets and full diagnostics
+stay in owner storage and are restored when a numbered citation is validated.
+Retrieved file leaves use the same compact metadata during trial and final assembly.
+
+If complete selected originals do not fit, the existing owner keyword index remains
+open over the entire authorized range, including selected leaves not yet sent.
+Literal index hits, physical page/heading groups, adjacent text and dispersed
+coverage order excerpts; question wording does not select pages or infer intent.
+Files and other candidate sources contribute in turn, with small later candidates
+still considered after an oversized leaf. Preflight retains the full immutable
+input; final assembly recomputes the selection with actual retrieval and live
+history, and records only the exact sent locations in `selectedFileVersions`.
+`preparedFileVersions` describes preparation separately.
+
+Optional keyword expansion may run alongside original searches when selected
+originals still exceed the budget. It supplies search terms only and keeps the
+existing time, fee and paid-call reserve for the answer. An unavailable supplement
+does not discard original hits. General Jev routing still answers directly; factual
+and hybrid routing retains the knowledge-base, public-material and note lanes.
+An ordinary page or segment selection, including an inherited selection, fixes
+the priority excerpt in `selectedFiles`. With an independent live file grant,
+normal keyword search can return other matching segments on that page, other
+pages of the same file and other authorized files. Each hit keeps its own
+version and location for citations and never changes the saved selection.
+Project evidence locators and explicit range reads retain their exact bounds.
+Corpus switches, exclusions, versions, live revocation and the send fence still
+apply. Standalone skills remain available. No autonomous reading or post-answer
+recheck is enabled.
+
+Ordinary automatic Q&A keeps the original 45-second preparation ceiling,
+including classification, expansion and retrieval. After retrieval its deadline
+moves to 120 seconds from the original turn start. A shorter host deadline still
+wins. Single model calls retain their own timeout (45 seconds by default for the
+answer stream, including active streaming). Explicit skills and other entry
+points retain their 45-second ceiling.
+
+Ordinary automatic Q&A uses the `markdown-citations-v1` body protocol. The actual
+answer prompt requests natural Markdown without a JSON response mode, paragraph
+types, or mandatory citations. Only an explicit `{{cite:S156}}` token can request
+an inline citation. The server binds IDs to the exact authorized catalog of this
+answer and checks complete top-level Markdown blocks before delivery. A block
+containing an unknown prose `{{cite:ID}}` or bare `[S999]` is withheld and replaced
+with one explicit evidence gap before SSE, formal storage and replay. Other
+accepted blocks retain their original Markdown and verified attachments. Factual
+answers with no active binding receive an evidence-gap notice. Hybrid answers
+without an active binding receive only a neutral missing-citation notice; general
+advice is not classified as an unsupported factual claim. The server does not classify prose, infer semantic support or insert sources. A successful
+render is not a factual or semantic verification of the answer.
+
+`message.delta` and message DTOs carry optional `answerFormat`; attachments carry
+`citationSourceId`. Their existing `paragraphIndex=0` transport/storage envelope is
+retained for draft recovery and older consumers; it is not a model paragraph
+protocol. The new frontend parses one complete Markdown document and replaces
+explicit tokens only in prose text nodes. Code, formulas, real links such as
+`[S999](https://example.org/)`, escaped/entity text and JSON code examples retain
+literal meaning. Bare source-syntax examples must be escaped or placed in those
+protected contexts; valid bare catalog IDs remain ordinary text. Usable sources
+are numbered by first appearance within each answer; repeats reuse the number
+and every occurrence opens the original target. Existing unavailable stored
+bindings have a non-link unavailable label. Streaming waits for complete blocks;
+possible reference-link labels wait for later definitions before validation.
+
+Independent tool entrances retain their existing structured protocols. Previously
+saved answers retain their paragraph boundaries and original attachments; their
+IDs are never resolved against the latest turn. Hot/cold reads recheck the original
+source dependencies. Missing citations never remove body permission checks.
+Interruptions preserve already displayed, still-authorized content and the
+existing failed/cancelled and settled/pending accounting states. No format repair,
+additional model pass or paid automatic retry is introduced. Full selected-file
+text is cleared from memory at the end of execution. Contract and offline checks:
+[ordinary answer Markdown v1](../docs/contracts/ordinary-answer-markdown-v1.md).
 
 `WORKBENCH_ANSWER_LLM_MAX_REQUEST_BYTES` (default 131072) and
 `WORKBENCH_ANSWER_LLM_CONTEXT_WINDOW_TOKENS` (default 128000) bound requests.
@@ -251,10 +326,10 @@ error mapping is 413. Actual billable usage always comes from the supplier recei
 unknown delivery stays pending and is never implicitly resent.
 
 
-### Compact full-file model input and invalid retrieval links
+### Compact selected-file model input and invalid retrieval links
 
-Explicit files still supply every published position and exact text in the same
-answer request. The internal model input now uses request-local `F1`/`S1` labels;
+The answer request includes exact text and positions for the passages read.
+The internal model input uses request-local `F1`/`S1` labels;
 full file/version/location identities and precise citation receipts stay on the
 server. Each file supplies `name`, `version`, `positionKind`, and one page table
 `[page,width,height,rotation]`. Ordered `segments` are
@@ -265,7 +340,7 @@ values are omitted; unfamiliar position objects/fields remain lossless.
 
 Each segment declares its source ID directly, so its file identity and geometry
 are not repeated in `sourceCatalog`. The catalog still covers other actual
-materials. Existing paragraph output, history and reader citation objects are
+materials. Existing tool paragraph output, historical replies and reader citation objects are
 unchanged: the server validates the model's short ID and restores the complete
 versioned source object. This internal input format is not a frontend API.
 
@@ -283,3 +358,32 @@ schemes, credential URLs and other links rejected by the existing public-link
 policy drop that item; other valid results remain available. An empty accepted
 list retains the existing no-results behavior. This filtering catches only link
 validation errors, preserving authorization, provider and billing failures.
+
+
+## Workspace JSON operations
+
+The authenticated session index, session mutations and project settings declare
+their wire models in `agent_runtime/http_contracts.py`. Bind a model and a stable
+operation ID on the FastAPI route. Keep the bounded decoder for request bodies,
+the last owner and source checks for reads, and the React client's account-aware
+transport. Private queries encode their declared projection on a worker.
+
+Run `PYTHONPATH=server/src python server/scripts/export_research_contracts.py`
+from the repository root. It exports the registered JSON operations offline to
+`server/schemas/Workspace.openapi.json` and builds the typed TypeScript client.
+The backend contract tests repeat this without credentials or a running service
+and reject stale files. The production documentation endpoint stays disabled.
+
+Use the independent event, upload, document and turn recovery codecs for their
+respective streams. They enforce size, sequencing and identity checks beyond
+the JSON object shapes.
+
+## Private workload build
+
+Run the normal reviewed backend release command on a trusted build host. In addition to uv, the host needs Python 3.12, Git with noninteractive read access to the private research repository, and access to GitHub, the configured Python package index and the pinned Hugging Face files. No repository credentials are passed to the HTTP worker. Do not build unreviewed branches with production credentials.
+
+The normal build prepares a private `workload-runtime/` next to the server wheel. This directory includes the isolated worker environment, pinned dependencies, verified source slices, tokenizer and two offline probes. It must stay outside the static site, public CI artifacts and version control. The public Website workflow automatically selects code-only mode (also available locally as `--code-only`) for isolated wheel tests. That artifact alone is not a private deployment.
+
+Keep the entire private output together on the same OS, architecture and Python 3.12 layout with the same system interpreter path. Install from the final wheel path using pip in a fresh environment. The application discovers its companion next to the installed wheel's recorded file URL, under the environment prefix, or under a sibling `backend-release` directory. Preserve ownership for the service account and deny writes to other users. Keep /api/workloads/v1 on a single worker. No additional port or Studio service is needed.
+
+Run the usual research-workbench --check with the private site config before traffic cutover. Missing dependencies, source access failures or mismatched probes block the build or startup. Retain the previous complete release for rollback. The two probes build 6 mixed requests and 32 registered requests, without contacting any model. Never promote public CI output as a substitute for a private release.

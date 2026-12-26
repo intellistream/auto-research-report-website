@@ -11,11 +11,12 @@ import { contractExample } from "./KvBudgetTradeoff";
 import { reviews, reviewAnchor } from "./KvEvidenceReview";
 import { analysisLink, kvQuantizationProblems } from "./kv-quantization-data";
 import { a3Rows } from "./kv-a3";
+import { qualityChoices, qualityPair, qualityPairId } from "./kv-quality";
 import { kvMatcher } from "./kv-search";
 import { qfaCache, qfaRows } from "./kv-qfa";
 import { vectorLoads, vectorRate, vectorRuns } from "./kv-vector-loads";
 import { alignChoices, blockChoices, pageBudget } from "./kv-page-budget";
-import { experimentSearch, findExperiments, guideLink, loads, platformFilters, platforms, readGuideSelection } from "./kv-experiments";
+import { experimentAlternatives, experimentSearch, findExperiments, guideLink, loads, platformFilters, platforms, readGuideSelection } from "./kv-experiments";
 import { baselineRun, batchCases, breakEvenTokens, int8Run } from "./kv-batch";
 import { matchPageRange, pageBlocks } from "./public-page-dom";
 
@@ -548,7 +549,7 @@ describe("KV demonstration link", () => {
     expect(published.some(block => block.text === "15.18")).toBe(true);
     guide.unmount();
     for (const setting of ["tokens=66000", "group=2&largest=0.7", "mode=both", "block=16&used=243&align=64",
-      "mode=k&largest=1.3&tokens=6000&block=64&used=129&bits=4&group=2&path=tile"]) {
+      "pair=atom4.out3", "mode=k&largest=1.3&tokens=6000&block=64&used=129&bits=4&group=2&path=tile"]) {
       const selection = view("?" + setting);
       const current = pageBlocks(document.querySelector(".kv-quant-guide")!);
       const i = current.findIndex(block => block.text.includes("QFA"));
@@ -1153,5 +1154,151 @@ describe("Reading an observation and checking its source", () => {
     view(link.search + link.hash);
     expect(details().open).toBe(true);
     expect(details().textContent).toContain("漏采");
+  });
+});
+
+describe("KV reading and same-model comparisons", () => {
+  it("opens either input in the length calculator without disturbing other controls", () => {
+    view("?bits=2&mode=v");
+    const examples = document.querySelectorAll<HTMLAnchorElement>(".kv-length-links a");
+    expect(examples.length).toBe(2);
+    for (const [i, tokens] of [4000, 64000].entries()) {
+      const url = new URL(examples[i].href);
+      expect(url.hash).toBe("#kv-size-latency");
+      expect(readGuideSelection(url.searchParams)).toMatchObject({ tokens, bits: 2, mode: "v" });
+      fireEvent.click(examples[i]);
+      expect(document.activeElement?.id).toBe("kv-size-latency");
+      const delta = document.querySelector(".kv-size-delta")!.textContent!;
+      for (const value of i === 0 ? ["250 MiB", "增加 0.06 ms"] : ["3.91 GiB", "缩短 1.14 ms"]) {
+        expect(examples[i].textContent).toContain(value);
+        expect(delta).toContain(value);
+      }
+      fireEvent.click(screen.getByText("后退"));
+      expect(document.activeElement).toBe(examples[i]);
+    }
+  });
+
+  it("preserves the current settings from the compact chapter picker and on Back", () => {
+    view("?tokens=66000&pair=kv4.out3#kv-quality-pair");
+    const nav = screen.getByRole("navigation", { name: "导引章节" });
+    const select = within(nav).getByRole("combobox");
+    const steps = [...nav.querySelectorAll<HTMLAnchorElement>(".kv-step-links a")];
+    expect([...select.querySelectorAll("option")].map(item => "#" + item.value)).toEqual(steps.map(link => link.hash));
+    fireEvent.change(select, { target: { value: "kv-platforms" } });
+    expect(screen.getByTestId("url").textContent).toBe("?tokens=66000&pair=kv4.out3#kv-platforms");
+    expect(document.activeElement?.id).toBe("kv-platforms");
+    fireEvent.click(screen.getByText("后退"));
+    expect(document.activeElement).toBe(document.querySelector("#kv-quality-pair summary"));
+  });
+
+  it("only accepts two known, ordered rows from the same published table", () => {
+    expect(new Set(qualityChoices.map(item => item.id)).size).toBe(19);
+    for (const first of qualityChoices) for (const second of qualityChoices) {
+      const key = first.id + "." + second.id;
+      expect(qualityPair(key)).toEqual({ first, second, key });
+      const query = new URLSearchParams({ pair: key });
+      expect(guideLink(readGuideSelection(query), qualityPairId)).toBe(base + "?pair=" + key + "#" + qualityPairId);
+    }
+    for (const pair of ["", "kv4", "kv2.out5", "bogus.fp16", "kv3..kv4", "__proto__.kv2", "kv4.out3.nf2"]) {
+      expect(readGuideSelection(new URLSearchParams({ pair })).pair).toBeUndefined();
+    }
+  });
+
+  it("keeps direction, equal values, precision and units when comparing any two rows", () => {
+    view("?bits=2&pair=kv4.out3#kv-quality-pair");
+    const box = document.querySelector<HTMLDetailsElement>("#kv-quality-pair")!;
+    expect(box.open).toBe(true);
+    const delta = () => box.querySelector(".kv-pair-delta")!.textContent;
+    const [first, second] = within(box).getAllByRole("combobox");
+    const choose = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+    expect(delta()).toContain("少占 2.7 GB");
+    expect(delta()).toContain("升高 0.03");
+    const swap = within(box).getByRole("button", { name: /交换/ });
+    fireEvent.click(swap);
+    expect(delta()).toContain("多占 2.7 GB");
+    expect(delta()).toContain("降低 0.03");
+    expect(screen.getByTestId("url").textContent).toBe("?bits=2&pair=out3.kv4#kv-quality-pair");
+    choose(first, "flex4");
+    choose(second, "out4");
+    expect(delta()).toContain("缓存估算相同");
+    expect(delta()).toContain("降低 0.04");
+    choose(first, "int2");
+    choose(second, "nf2");
+    expect(delta()).toContain("8,569");
+    choose(first, "nf2");
+    expect(swap.hasAttribute("disabled")).toBe(true);
+    expect(delta()).not.toMatch(/[0-9]/);
+    expect(screen.getByRole("button", { name: "2 位" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("binds capacity and perplexity to their own columns even in a multi-number query", () => {
+    for (const row of qualityChoices.slice(1)) {
+      const query = row.id.slice(-1) + " 位 " + row.method;
+      const capacity = row.size.toFixed(1);
+      const ppl = row.ppl.toLocaleString("en");
+      const expected = "fp16." + row.id;
+      for (const values of [capacity + " GB PPL " + ppl, ppl + " PPL " + capacity + "GB"]) {
+        expect(findExperiments(query + " " + values)[0]?.comparison?.to).toContain(expected);
+      }
+      expect(urls(query + " " + ppl + " GB PPL " + capacity)).toEqual([]);
+    }
+    expect(urls("FlexGen 困惑度：11.09，9.1 GB")).toEqual(urls("FlexGen 2 位"));
+    expect(urls("ATOM PPL 16.6 5.77 GB")).toEqual([]);
+    expect(experimentAlternatives("FlexGen 9.1 GB PPL 37.37").map(item => item.query)).toEqual(["FlexGen 9.1 GB"]);
+  });
+
+  it("makes the two source baselines searchable in the three matching widths", () => {
+    expect(urls("ATOM 3 位")).toEqual(urls("KVQuant 3 位"));
+    expect(urls("FlexGen 11.09")).toEqual(urls("KVQuant 2 位"));
+    expect(urls("FlexGen 9.84")).toEqual([]); // FlexGen-2bit on LLaMA-13B, adjacent to 7B in Table 1.
+    expect(urls("FlexGen 37.37")).toEqual([]);
+    expect(urls("ATOM 11.09")).toEqual([]);
+    expect(findExperiments("FlexGen 11.09")[0].comparison?.to).toBe(base + "?bits=2&pair=fp16.flex2#kv-quality-pair");
+    expect(findExperiments("ATOM 37.37")[0].comparison?.to).toContain("fp16.atom2");
+    expect(urls("FlexGen 11.09 GB")).toEqual([]);
+    expect(urls("FlexGen 4 位")).toEqual(urls("KVQuant 4 位"));
+    expect(urls("ATOM 输入128K")).toEqual([]);
+  });
+});
+
+describe("Experiment query recovery", () => {
+  it("keeps the empty query until a separate link is opened and restores it on Back", () => {
+    const initial = "?view=analysis&panel=materials&q=910B2+%E5%B9%B6%E5%8F%91+8+TTFT&kind=experiment";
+    view(initial);
+    expect(document.querySelector(".acl-experiment-results")).toBeNull();
+    const options = screen.getByRole("navigation", { name: "放宽一项条件后检索实验" });
+    const links = within(options).getAllByRole("link");
+    expect(links).toHaveLength(3);
+    const link = within(options).getByRole("link", { name: /910B2 TTFT/ });
+    expect(screen.getByTestId("url").textContent).toBe(initial);
+    fireEvent.click(link);
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("910B2 TTFT");
+    expect(document.activeElement).toBe(document.querySelector(".acl-experiment-results summary"));
+    expect(document.querySelectorAll(".acl-experiment-results li")).toHaveLength(1);
+    fireEvent.click(screen.getByText("后退"));
+    expect(screen.getByTestId("url").textContent).toBe(initial);
+    expect(document.activeElement?.textContent).toBe(link.textContent);
+  });
+
+  it("preserves units and roles for paired lengths, request counts, prefix settings and scores", () => {
+    for (const [input, wanted] of [
+      ["A3 128K/1K 并发 164", "A3 输入 128K 输出 1K"],
+      ["H100 150 个请求 输出 128", "H100 150请求"],
+      ["A3 16K 共享前缀 90%", "A3 共享前缀90%"],
+      ["GSM8K BF16 194/200 并发9", "GSM8K BF16:194/200"],
+    ]) {
+      const options = experimentAlternatives(input);
+      expect(options.map(o => o.query), input).toContain(wanted);
+      for (const { query, count, to } of options) {
+        const url = new URL(to, "https://example.org/");
+        expect(url.searchParams.get("q")).toBe(query);
+        expect(url.searchParams.get("kind")).toBe("experiment");
+        expect(count).toBeGreaterThan(0);
+        expect(count).toBe(urls(query).length);
+      }
+    }
+    for (const query of ["", "#693 TTFT", "X".repeat(130) + " A3", "https://example.org H100", "KV unknown", "H100"]) {
+      expect(experimentAlternatives(query)).toEqual([]);
+    }
   });
 });

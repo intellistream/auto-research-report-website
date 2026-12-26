@@ -1,3 +1,4 @@
+import SpecDecLayout from "./SpecDecLayout";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { candidates, roundExample, estimateRound } from "./specdec-mechanism";
@@ -242,4 +243,8 @@ export default function SpecDecGuide() {
     </section>
     <footer className="specdec-mech-sources"><strong>官方文档、源码与开源项目</strong>{official.map(item=><a key={item.url} href={item.url} target="_blank" rel="noreferrer">{item.name} ↗</a>)}</footer>
   </article>;
+}
+
+export function SpecDecGuidePage() {
+  return <SpecDecLayout><SpecDecGuide /></SpecDecLayout>;
 }

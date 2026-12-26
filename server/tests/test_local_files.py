@@ -26,22 +26,9 @@ SAMPLE = (
 @pytest.fixture
 def files(env):
     app, runtime = harness.app_for(env)
-    # Keep the actual runtime authentication closure rather than an upload bypass.
-    from research_workbench.agent_runtime.api import build_agent_runtime_router
-
-    runtime_router = build_agent_runtime_router(
-        member_dependency=lambda: env.members[OWNER],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
-        auth_config=AuthConfig(harness.ORIGIN),
-    )
     router = build_local_files_router(
-        runtime_router=runtime_router,
+        access=runtime.access,
         member_dependency=lambda: env.members[OWNER],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
         tree_cache=runtime.tree_cache,
     )
     app.include_router(router)
@@ -51,7 +38,6 @@ def files(env):
     with TestClient(app, base_url=harness.ORIGIN, headers=harness.headers(env)) as client:
         yield client, router.service, LocalFileWorker(router.service), runtime, session
         client.portal.call(runtime.aclose)
-        client.portal.call(runtime_router.service.aclose)
 
 
 def upload(files, text=SAMPLE, filename="sample.txt", **options):
@@ -116,6 +102,13 @@ def test_upload_parse_locations_range_and_scope(files, env):
     assert result.status_code == 200, result.text
     segment = result.json()["segments"][-1]
     assert segment["location"]["lineStart"] == 3
+    assert (
+        client.get(
+            f"/api/agent/local-files/{identity}/content",
+            params=dict(sessionId=a, parseVersion=version, page=1),
+        ).status_code
+        == 400
+    )
     assert "12 ms" in segment["text"] and segment["representation"] == "native"
     assert (
         client.get(
@@ -148,6 +141,75 @@ def test_upload_parse_locations_range_and_scope(files, env):
     assert error.value.status_code == 404
 
 
+def test_session_includes_only_current_visible_attachment_summaries(files, env):
+    client, service, _, _, session = files
+    other = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+    file = ready(files)
+    fid = file["fileId"]
+
+    def catalog(sid):
+        detail = client.get(f"/api/agent/sessions/{sid}")
+        assert detail.status_code == 200, detail.text
+        loaded = detail.json()["composerFiles"]
+        refresh = client.get("/api/agent/local-files", params=dict(view="composer", sessionId=sid))
+        assert refresh.status_code == 200
+        assert refresh.json()["files"] == loaded
+        return loaded
+
+    assert not catalog(other)
+    visible = catalog(session)
+    assert len(visible) == 1 and visible[0]["fileId"] == fid
+    assert not {"bindings", "sha256", "text"} & visible[0].keys()
+    assert not {"missing", "issues", "usablePages"} & visible[0]["coverage"].keys()
+    grant = service.bind(OWNER, fid, dict(scope="study", studyId=env.studies[OWNER]))
+    assert catalog(other) == visible
+    binding = next(b for b in grant["file"]["bindings"] if b["scope"] == "study")
+    service.unbind(OWNER, fid, binding["bindingId"])
+    assert not catalog(other)
+    assert catalog(session) == visible
+    service.delete(OWNER, fid)
+    assert not catalog(session)
+    for params in (dict(view="composer"), dict(view="composer", sessionId=session, offset=0)):
+        assert client.get("/api/agent/local-files", params=params).status_code == 400
+
+
+def test_file_listing_reads_a_bounded_number_of_batches(files, env):
+    _, service, _, _, session = files
+    study = env.studies[OWNER]
+
+    def listing(count):
+        statements = []
+        with env.kb.connection(OWNER) as db, env.control.connection() as control:
+            db.set_trace_callback(statements.append)
+            control.set_trace_callback(statements.append)
+            try:
+                page = service.list(OWNER, session_id=session, limit=100)
+            finally:
+                db.set_trace_callback(None)
+                control.set_trace_callback(None)
+        assert page["total"] == len(page["files"]) == count
+        assert all(len(f["bindings"]) == 2 for f in page["files"])
+        return sum(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+
+    def insert(n):
+        with env.kb.transaction(OWNER) as db:
+            for i in range(n):
+                fid = str(uuid4())
+                db.execute(
+                    """INSERT INTO local_files(file_id,filename,format,byte_length,sha256,
+                        state,phase,created_at,updated_at) VALUES(?,?,'txt',1,?,'processing','queued',?,?)""",
+                    (fid, f"{fid}.txt", fid, i, i),
+                )
+                service._bind(db, fid, "session", session)
+                service._bind(db, fid, "study", study)
+
+    insert(1)
+    single = listing(1)
+    insert(99)
+    assert single > 0
+    assert listing(100) <= single + 1
+
+
 def test_duplicate_idempotency_and_zero_binding_quota(files):
     file = ready(files)
     identity = file["fileId"]
@@ -157,6 +219,16 @@ def test_duplicate_idempotency_and_zero_binding_quota(files):
     assert files[1].usage(OWNER)["usage"]["files"] == 1
     key = str(uuid4())
     one = upload(files, text="another distinct paragraph with verified text", key=key)
+
+    def receipt(upload_key):
+        return files[0].get(
+            "/api/agent/local-files/upload-receipt",
+            params={"sessionId": files[-1]},
+            headers={"Idempotency-Key": upload_key},
+        )
+
+    assert receipt(str(uuid4())).json() == {"file": None}
+    assert receipt(key).json()["file"]["fileId"] == one.json()["file"]["fileId"]
     repeat = upload(files, text="another distinct paragraph with verified text", key=key)
     assert one.status_code == repeat.status_code == 202
     assert one.json()["file"]["fileId"] == repeat.json()["file"]["fileId"]
@@ -362,6 +434,17 @@ def test_file_notes_quote_selection_export_and_delete(files, env):
         and hidden.json()["highlightText"] == ""
         and hidden.json()["noteMarkdown"] == ""
     )
+
+    def page(file_id, session=None):
+        params = {"fileId": file_id, "limit": 1}
+        if session:
+            params["sessionId"] = session
+        return client.get("/api/notes/v1/items", params=params).json()["items"]
+
+    assert not page(str(uuid4()), a)
+    assert page(file["fileId"], a) == [read.json()]
+    assert page(file["fileId"], b) == [hidden.json()]
+    assert page(file["fileId"]) == [read.json()]
     current = env.control.get_member_authz(OWNER)
     # Existing external export path skips file-dependent notes entirely.
     assert (
@@ -373,6 +456,7 @@ def test_file_notes_quote_selection_export_and_delete(files, env):
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["sourceState"] == "deleted" and deleted.json()["highlightText"] == ""
     assert deleted.json()["noteMarkdown"] == "my annotation"
+    assert page(file["fileId"]) == [deleted.json()]
     with env.kb.connection(OWNER) as db:
         assert not db.execute(
             "SELECT 1 FROM kb_nodes n JOIN highlight_notes h ON h.note_id=n.note_id WHERE h.external_note_id='local-file-note' AND n.retention_class='source_excerpt'"
@@ -420,32 +504,21 @@ def test_admin_limits_authorization_and_new_limits_visible(files, env):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from research_workbench.agent_runtime.api import build_agent_runtime_router
-
     settings = json.loads(json.dumps(DEFAULT_LIMITS))
     settings["singleFileBytes"]["txt"] = 42
     denied = files[0].request("PUT", "/api/admin/local-files/limits", json=settings)
     assert denied.status_code == 403
     app = FastAPI()
-    runtime = build_agent_runtime_router(
-        member_dependency=lambda: env.members[ADMIN],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
-        auth_config=AuthConfig(harness.ORIGIN),
-    )
+    from research_workbench.agent_runtime.access import AgentAccess
+
     local = build_local_files_router(
-        runtime_router=runtime,
+        access=AgentAccess(env.ledger, AuthConfig(harness.ORIGIN)),
         member_dependency=lambda: env.members[ADMIN],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
     )
     app.include_router(local)
     with TestClient(app, base_url=harness.ORIGIN, headers=harness.headers(env, ADMIN)) as client:
         saved = client.put("/api/admin/local-files/limits", json=settings)
         assert saved.status_code == 200, saved.text
-        client.portal.call(runtime.service.aclose)
     assert (
         files[0].get("/api/agent/local-files/limits").json()["limits"]["singleFileBytes"]["txt"]
         == 42
@@ -1238,3 +1311,40 @@ def test_selected_note_and_local_document_are_both_evidence(files, env):
         "turn.completed" in events and "Alpha 12 ms" in events and "UniqueNoteMarker" in events
     ), events[-1500:]
     assert "MUST_NOT_RETRIEVE" not in events
+
+
+def test_session_materials_survive_upload_reopen_and_clear_independently(files, env):
+    client, service, worker, _, session = files
+    path = f"/api/agent/sessions/{session}/materials"
+    other = env.kb.create_session(OWNER)
+    plain = ready(files)
+    assert client.get(path).json()["references"] == []
+    result = upload(
+        files,
+        text="A separate body with scoped data",
+        filename="test.txt",
+        target=dict(sessionId=session, referenceSessionId=session),
+    )
+    assert result.status_code == 202, result.text
+    assert client.get(path).json()["pending"]
+    assert worker.run_once()
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    (ref,) = response.json()["references"]
+    assert ref["fileId"] == result.json()["file"]["fileId"] and ref["parseVersion"]
+    assert client.get(f"/api/agent/sessions/{other}/materials").json()["references"] == []
+    add = dict(
+        id="new",
+        label="untrusted",
+        kind="local_file",
+        fileId=plain["fileId"],
+        parseVersion=plain["parseVersion"],
+    )
+    body = dict(studyId=None, add=[add], remove=[ref["id"]])
+    saved = client.patch(path, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["references"] == [dict(add, label=plain["filename"])]
+    assert client.get(path).json() == saved.json()
+    assert client.patch(f"/api/agent/sessions/{other}/materials", json=body).status_code >= 400
+    assert client.patch(path, json=dict(body, add=[], remove=["new"])).json()["references"] == []
+    assert service.detail(OWNER, plain["fileId"])["file"]["state"] == "ready"

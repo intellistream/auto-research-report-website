@@ -1,225 +1,16 @@
+import { agentObject, agentPathId, agentQuery } from "./workbench-agent-http";
+import { WorkspaceClient, type CreateSession, type WorkspacePage, type WorkspaceQuery } from "./workbench-workspace-client";
+export type { WorkspacePage, WorkspaceQuery } from "./workbench-workspace-client";
+import { parseComposerFiles } from "./workbench-local-files-types";
 import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
-import { WorkbenchApi } from "./workbench-api";
+import { parseStudy } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  isAnswerKind, AgentApiError, createAgentAuthProvider, isAgentAbortError,
-  type AgentClientAuthProvider, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
-  type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput, type MemoryMode,
+  isAnswerKind, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
+  type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
   type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
 } from "./workbench-agent-contracts";
-
-export interface AgentClientOptions {
-  fetchImpl?: typeof fetch; onAuthLost?: (error: AgentApiError) => void;
-  errorBodyTimeoutMs?: number;
-  sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
-  xhrFactory?: () => XMLHttpRequest;
-}
-export function agentPathId(value: string): string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$/.test(value)) {
-    throw new AgentApiError("Invalid resource identifier.", "invalid_request", 400, { dispatched: false });
-  }
-  return encodeURIComponent(value);
-}
-export function agentIdempotencyKey(value: string): string {
-  if (typeof value !== "string" || !/^[\x21-\x7e]{1,128}$/.test(value)) {
-    throw new AgentApiError("Invalid idempotency key.", "invalid_request", 400, { dispatched: false });
-  }
-  return value;
-}
-export function agentQuery(params: Record<string, string | number | boolean | null | undefined>): string {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null) query.set(key, String(value));
-  return query.size ? `?${query}` : "";
-}
-export function agentObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-}
-export function agentAbortError(): DOMException { return new DOMException("Aborted", "AbortError"); }
-export function agentAbortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", abort);
-    const abort = () => { cleanup(); reject(agentAbortError()); };
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-  });
-}
-export function resolveAgentAuth(auth: WorkbenchApi | AgentClientAuthProvider): AgentClientAuthProvider {
-  return auth instanceof WorkbenchApi ? createAgentAuthProvider(auth) : auth;
-}
-/** Decode either backend error envelope without losing status or diagnostic IDs. */
-export function parseAgentApiError(response: Response, body: unknown, options: { dispatched?: boolean; write?: boolean } = {}): AgentApiError {
-  const envelope = agentObject(body) ? body : {};
-  const detail = agentObject(envelope.error) ? envelope.error : agentObject(envelope.detail) ? envelope.detail : {};
-  const code = typeof detail.code === "string" ? detail.code : response.status === 401 ? "unauthenticated" : response.status === 403 ? "forbidden" : "request_failed";
-  const retryHeader = response.headers.get("Retry-After");
-  let retryAfterSeconds = typeof detail.retryAfterSeconds === "number" ? detail.retryAfterSeconds : undefined;
-  if (retryHeader !== null) {
-    const seconds = /^\d+(?:\.\d+)?$/.test(retryHeader.trim()) ? Number(retryHeader) : (Date.parse(retryHeader) - Date.now()) / 1000;
-    if (Number.isFinite(seconds)) retryAfterSeconds = Math.max(0, Math.ceil(seconds));
-  }
-  if (retryAfterSeconds !== undefined && (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds < 0)) retryAfterSeconds = undefined;
-  return new AgentApiError(code === "local_file_context_too_large" ? "所选内容超出本轮可处理范围，请缩小页码或问题范围；如勾选了多份文件，可适当减少选中文件。" : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
-    ...options, retryAfterSeconds,
-    retryable: typeof detail.retryable === "boolean" ? detail.retryable : undefined,
-    requestId: typeof detail.requestId === "string" ? detail.requestId : response.headers.get("X-Request-ID") ?? undefined,
-    traceId: typeof detail.traceId === "string" ? detail.traceId : response.headers.get("X-Trace-ID") ?? undefined,
-    details: detail,
-  });
-}
-
-/** Error bodies are optional diagnostics; an auth failure must always finish. */
-export async function readAgentAuthErrorBody(response: Response, signal: AbortSignal, options: AgentClientOptions): Promise<{ body?: unknown; timedOut: boolean }> {
-  const timer = new AbortController();
-  const abortTimer = () => timer.abort();
-  signal.addEventListener("abort", abortTimer, { once: true });
-  const milliseconds = Number.isFinite(options.errorBodyTimeoutMs)
-    ? Math.max(0, options.errorBodyTimeoutMs!) : 1000;
-  const sleep = options.sleep ?? ((ms: number, timeoutSignal?: AbortSignal) => new Promise<void>((resolve, reject) => {
-    const cleanup = () => timeoutSignal?.removeEventListener("abort", abort);
-    const timeout = setTimeout(() => { cleanup(); resolve(); }, ms);
-    const abort = () => { clearTimeout(timeout); cleanup(); reject(agentAbortError()); };
-    timeoutSignal?.addEventListener("abort", abort, { once: true });
-    if (timeoutSignal?.aborted) abort();
-  }));
-  try {
-    return await agentAbortable(Promise.race([
-      response.json().then(body => ({ body, timedOut: false }), () => ({ timedOut: false })),
-      sleep(milliseconds, timer.signal).then(() => ({ timedOut: true })),
-    ]), signal);
-  } finally {
-    timer.abort();
-    signal.removeEventListener("abort", abortTimer);
-    // Fetch abort closes a locked JSON reader; cancel also covers unlocked bodies.
-    if (response.body && !response.body.locked) void response.body.cancel().catch(() => undefined);
-  }
-}
-
-interface RequestOptions<T> {
-  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal;
-  idempotencyKey?: string; headers?: Record<string, string>; parse?: (value: unknown) => T;
-  rawBody?: Blob; responseType?: "blob" | "none" | "nullable-json"; priority?: "auto" | "low"; onUploadProgress?: (loaded: number, total: number) => void;
-}
-/** Shared in-memory transport for the three private SDKs. It never retries writes. */
-export class AgentHttpClient {
-  protected readonly auth: AgentClientAuthProvider;
-  protected readonly fetchImpl: typeof fetch;
-  private readonly controllers = new Set<AbortController>();
-  private generation = 0;
-  constructor(auth: WorkbenchApi | AgentClientAuthProvider, private readonly options: AgentClientOptions = {}) {
-    this.auth = resolveAgentAuth(auth);
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  }
-  cancelPending(): void {
-    this.generation++;
-    for (const controller of this.controllers) controller.abort();
-    this.controllers.clear();
-  }
-  clear(): void { this.cancelPending(); }
-  private uploadRequest(path: string, init: RequestInit, progress: (loaded: number, total: number) => void): Promise<Response> {
-    return new Promise((resolve, reject) => {
-      const xhr = this.options.xhrFactory?.() ?? new XMLHttpRequest(), signal = init.signal;
-      const abort = () => { xhr.abort(); reject(agentAbortError()); };
-      const cleanup = () => signal?.removeEventListener("abort", abort);
-      xhr.open(init.method || "POST", path); xhr.withCredentials = true; xhr.responseType = "arraybuffer";
-      for (const [key, value] of Object.entries(init.headers || {})) xhr.setRequestHeader(key, String(value));
-      xhr.upload.onprogress = event => { if (!signal?.aborted) progress(event.loaded, event.lengthComputable ? event.total : (init.body as Blob).size); };
-      xhr.onerror = () => { cleanup(); reject(new TypeError("Upload connection failed")); };
-      xhr.onabort = () => { cleanup(); reject(agentAbortError()); };
-      xhr.onload = () => {
-        cleanup();
-        // XHR follows redirects; reject a redirected upload instead of accepting an HTML login page.
-        if (xhr.responseURL && xhr.responseURL !== new URL(path, location.origin).href) { reject(new TypeError("Upload redirected")); return; }
-        resolve(new Response(xhr.response, { status: xhr.status, headers: Object.fromEntries(xhr.getAllResponseHeaders().trim().split(/[\r\n]+/).filter(Boolean).map(line => {
-          const colon = line.indexOf(":"); return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
-        })) }));
-      };
-      signal?.addEventListener("abort", abort, { once: true });
-      if (signal?.aborted) abort(); else xhr.send(init.body as Blob);
-    });
-  }
-
-  protected async request<T>(path: string, options: RequestOptions<T> = {}): Promise<T> {
-    if (!/^\/api\/(?:agent\/|notes\/|admin\/local-files\/)/.test(path) || /[\u0000-\u001f\u007f\\#]/.test(path)) {
-      throw new AgentApiError("Invalid request path.", "invalid_request", 400, { dispatched: false });
-    }
-    const method = options.method ?? "GET", write = method !== "GET" && method !== "HEAD";
-    const generation = this.generation, epoch = this.auth.currentAuthEpoch?.(), csrf = this.auth.getCsrfToken();
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    this.controllers.add(controller);
-    if (options.signal?.aborted) abort(); else options.signal?.addEventListener("abort", abort, { once: true });
-    const check = () => {
-      if (controller.signal.aborted || generation !== this.generation || epoch !== this.auth.currentAuthEpoch?.()
-        || csrf !== this.auth.getCsrfToken()) { controller.abort(); throw agentAbortError(); }
-    };
-    let dispatched = false;
-    try {
-      check();
-      if (write && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
-      const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
-      if (write) headers["X-CSRF-Token"] = csrf;
-      if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
-      let body: string | Blob | undefined = options.rawBody;
-      if (options.body !== undefined) {
-        try { body = JSON.stringify(options.body); }
-        catch { throw new AgentApiError("Invalid request body.", "invalid_request", 400, { dispatched: false, write }); }
-        headers["Content-Type"] = "application/json";
-      }
-      check();
-      dispatched = true;
-      const init = { method, headers, body, signal: controller.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
-      const response = await agentAbortable(options.onUploadProgress && options.rawBody
-        ? this.uploadRequest(path, init, options.onUploadProgress) : this.fetchImpl(path, init), controller.signal);
-      check();
-      if (response.status === 204) return undefined as T;
-      if (response.status === 401 || response.status === 403) {
-        const { body, timedOut } = await readAgentAuthErrorBody(response, controller.signal, this.options);
-        check();
-        const error = parseAgentApiError(response, body, { dispatched, write });
-        // A completed Viewer denial retains its existing contract. An unclosed
-        // auth response cannot keep private state and an open request alive.
-        throw timedOut ? new AgentApiError(error.message, error.code, error.status, { ...error, authLost: true }) : error;
-      }
-      if (response.ok && options.responseType === "none") return undefined as T;
-      if (response.ok && options.responseType === "blob") {
-        const blob = await agentAbortable(response.blob(), controller.signal); check(); return blob as T;
-      }
-      let data: unknown;
-      try { data = await agentAbortable(response.json(), controller.signal); }
-      catch {
-        check();
-        if (!response.ok) throw parseAgentApiError(response, undefined, { dispatched, write });
-        throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
-      }
-      check();
-      if (!response.ok) throw parseAgentApiError(response, data, { dispatched, write });
-      try {
-        if (!agentObject(data) && !(options.responseType === "nullable-json" && data === null)) throw new Error("Expected object");
-        return options.parse ? options.parse(data) : data as T;
-      } catch (cause) {
-        if (cause instanceof AgentApiError) throw cause;
-        throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
-      }
-    } catch (failure) {
-      check();
-      if (isAgentAbortError(failure)) throw failure;
-      const error = failure instanceof AgentApiError ? failure
-        : new AgentApiError("Unable to reach the server.", "network_error", 0, { dispatched, write });
-      if (error.authLost) {
-        this.cancelPending();
-        try { this.auth.onAuthLost?.(error); }
-        finally { if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
-      }
-      throw error;
-    } finally {
-      options.signal?.removeEventListener("abort", abort);
-      this.controllers.delete(controller);
-    }
-  }
-}
 
 function stringIds(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 100 || value.some(id => typeof id !== "string" || !id)) throw new Error("Invalid excluded file IDs");
@@ -233,12 +24,14 @@ function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
   if (!Array.isArray(value)) throw new Error("Invalid turn references");
   return value.map(ref => {
     if (!agentObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string"
-      || !["report", "section", "note", "daily_report", "public_selection", "local_file"].includes(String(ref.kind))) throw new Error("Invalid reference");
+      || !["report", "section", "note", "daily_report", "public_selection", "local_file", "project"].includes(String(ref.kind))) throw new Error("Invalid reference");
     const chip: Record<string, string> = { id: ref.id, label: ref.label, kind: String(ref.kind) };
-    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion"]) {
+    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion", "locationId", "noteVersion", "dailyVersion", "evidenceId", "pinnedRevision"]) {
       if (ref[key] !== undefined) chip[key] = requiredString(ref[key]);
     }
-    return chip as unknown as StructuredReferenceChip;
+    if (ref.page !== undefined && (!Number.isSafeInteger(ref.page) || Number(ref.page) < 1 || Number(ref.page) > 1_000_000))
+      throw new Error("Invalid reference page");
+    return { ...chip, ...(ref.page !== undefined ? { page: ref.page } : {}), ...(ref.unavailable === true ? {unavailable:true} : {}) } as unknown as StructuredReferenceChip;
   });
 }
 /** Only the public recovery DTO crosses into UI state, never runtime metadata. */
@@ -279,12 +72,26 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
     })() } : {}), references, ...(value.excludedFileIds !== undefined ? { excludedFileIds: stringIds(value.excludedFileIds) } : {}), referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
 }
 /** Current runtime rows contain UNIX seconds and source_refs_json; Pass 2 DTOs use camelCase. */
-export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
-  if (!agentObject(value) || !Array.isArray(value.messages)) throw new Error("Invalid session");
+function parseSession(value: unknown, expectedSessionId?: string): AgentSession {
+  if (!agentObject(value)) throw new Error("Invalid session");
   const sessionId = requiredString(value.sessionId);
   if ((expectedSessionId !== undefined && sessionId !== expectedSessionId) || typeof value.title !== "string"
     || (value.studyId !== null && typeof value.studyId !== "string")
-    || !["confirm_first", "auto_commit_with_undo"].includes(String(value.memoryMode))) throw new Error("Invalid session");
+    || (value.memoryMode !== "confirm_first" && value.memoryMode !== "auto_commit_with_undo")) throw new Error("Invalid session");
+  return value as unknown as AgentSession;
+}
+function parseWorkspace(value: unknown): WorkspacePage {
+  if (!agentObject(value) || !Array.isArray(value.projects) || !Array.isArray(value.sessions)
+    || !(value.nextCursor === null || (typeof value.nextCursor === "string" && value.nextCursor.length > 0)))
+    throw new Error("Invalid workspace page");
+  const projects = value.projects.map(parseStudy), sessions = value.sessions.map(row => parseSession(row));
+  if (new Set(projects.map(p => p.id)).size !== projects.length
+    || new Set(sessions.map(s => s.sessionId)).size !== sessions.length) throw new Error("Duplicate workspace identity");
+  return { projects, sessions, nextCursor: value.nextCursor };
+}
+export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
+  if (!agentObject(value) || !Array.isArray(value.messages)) throw new Error("Invalid session");
+  const { sessionId } = parseSession(value, expectedSessionId);
   const messages = value.messages.map((row): AgentMessage => {
     if (!agentObject(row)) throw new Error("Invalid message");
     const messageId = requiredString(row.messageId ?? row.message_id);
@@ -296,6 +103,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
     const stamp = row.createdAt ?? row.created_at;
     const createdAt = typeof stamp === "number" ? new Date(stamp * 1000).toISOString() : requiredString(stamp);
     if (!Number.isFinite(Date.parse(createdAt))) throw new Error("Invalid timestamp");
+    if (row.answerFormat !== undefined && row.answerFormat !== "markdown-citations-v1") throw new Error("Invalid answer format");
     if (row.answerKind !== undefined && !isAnswerKind(row.answerKind)) throw new Error("Invalid answer kind");
     const redacted = row.sourceRedacted ?? row.source_redacted;
     if (redacted !== undefined && typeof redacted !== "boolean") throw new Error("Invalid redaction");
@@ -312,6 +120,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
       requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(!redacted && row.role === "assistant" && row.answerKind ? { answerKind: row.answerKind } : {}),
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
+      ...(!redacted && row.role === "assistant" && row.answerFormat === "markdown-citations-v1" ? { answerFormat: row.answerFormat } : {}),
       ...(consistent ? { paragraphs } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && typeof row.citationNotice === "string" ? { citationNotice: row.citationNotice } : {}),
@@ -321,11 +130,23 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
   if (value.turns !== undefined && !Array.isArray(value.turns)) throw new Error("Invalid turns");
   const turns = (value.turns ?? []) as unknown[];
   if (value.turnsNextCursor != null && typeof value.turnsNextCursor !== "string") throw new Error("Invalid turns cursor");
-  return { ...value, messages, turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
+  return { ...value, messages, ...(value.composerFiles === undefined ? {} : { composerFiles: parseComposerFiles(value.composerFiles) }), turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
 }
 
 export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
-export class WorkbenchAgentApi extends AgentHttpClient {
+export class WorkbenchAgentApi extends WorkspaceClient {
+  workspace(query: WorkspaceQuery = {}, signal?: AbortSignal): Promise<WorkspacePage> {
+    const options = { signal, parse: parseWorkspace };
+    return Object.keys(query).length ? this.queryWorkspaceRequest(query, options) : this.getWorkspaceRequest(options);
+  }
+  materials(sessionId: string, signal: AbortSignal, change?: { studyId: string | null; add: StructuredReferenceChip[]; remove: string[] }) {
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/materials`, {
+      signal, ...(change ? { method: "PATCH", body: change } : {}), parse: value => {
+        if (!agentObject(value) || typeof value.pending !== "boolean" || !(value.studyId === null || typeof value.studyId === "string")) throw new Error("Invalid materials");
+        return { references: normalizeTurnReferences(value.references), pending: value.pending, studyId: value.studyId };
+      }
+    });
+  }
   getReportOrigin(projectId: string, jobId: string, signal?: AbortSignal): Promise<ResearchReportOrigin | null> {
     return this.request(`/api/agent/projects/${agentPathId(projectId)}/jobs/${agentPathId(jobId)}/origin`, { signal, parse: value => {
       if (!agentObject(value)) throw new Error("Invalid report origin");
@@ -337,10 +158,10 @@ export class WorkbenchAgentApi extends AgentHttpClient {
     } });
   }
   listSessions(params: { studyId?: string | null; standaloneOnly?: boolean; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<AgentSessionListPage> {
-    return this.request(`/api/agent/sessions${agentQuery(params)}`, { signal });
+    return this.listSessionsRequest(params, { signal });
   }
-  createSession(input: { title?: string; studyId?: string | null; memoryMode?: MemoryMode; consentVersion?: string | null; reuseEmpty?: boolean }, signal?: AbortSignal): Promise<AgentSession> {
-    return this.request("/api/agent/sessions", { method: "POST", body: input, signal });
+  createSession(input: CreateSession, signal?: AbortSignal): Promise<AgentSession> {
+    return this.createSessionRequest(input, { signal, parse: value => parseSession(value) });
   }
   getSession(sessionId: string, signal?: AbortSignal, params: { turnsLimit?: number; turnsCursor?: string } = {}): Promise<AgentSessionDetail> {
     if (params.turnsLimit !== undefined && (!Number.isSafeInteger(params.turnsLimit) || params.turnsLimit < 1)) {
@@ -350,21 +171,32 @@ export class WorkbenchAgentApi extends AgentHttpClient {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}${query}`, { signal, parse: value => normalizeAgentSessionDetail(value, sessionId) });
   }
   renameSession(sessionId: string, title: string, signal?: AbortSignal): Promise<AgentSession> {
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { method: "PATCH", body: { title }, signal });
+    return this.renameSessionRequest(sessionId, { title }, { signal, parse: value => parseSession(value, sessionId) });
   }
   moveSession(sessionId: string, studyId: string | null, signal?: AbortSignal, expectedStudyId?: string | null): Promise<AgentSession> {
     const target = studyId === null ? null : agentPathId(studyId);
     const expected = expectedStudyId == null ? expectedStudyId : agentPathId(expectedStudyId);
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/project`, {
-      method: "PATCH", body: { studyId: target, ...(expected !== undefined ? { expectedStudyId: expected } : {}) },
+    const body = { studyId: target, ...(expected !== undefined ? { expectedStudyId: expected } : {}) };
+    return this.moveSessionRequest(sessionId, body, {
       signal, parse: value => {
-        if (!agentObject(value) || value.sessionId !== sessionId || value.studyId !== studyId) throw new Error("Invalid moved session");
-        return value as unknown as AgentSession;
+        const session = parseSession(value, sessionId);
+        if (session.studyId !== studyId) throw new Error("Invalid moved session");
+        return session;
       },
     });
   }
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
-    await this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { method: "DELETE", signal });
+    await this.deleteSessionRequest(sessionId, { signal });
+  }
+  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<{ session: AgentSession; turn: AgentTurn }> {
+    return this.request("/api/agent/turns", {
+      method: "POST", body: { ...input, studyId }, ...options, parse: value => {
+        if (!agentObject(value)) throw new Error("Invalid conversation receipt");
+        const session = parseSession(value.session);
+        if (session.studyId !== studyId || session.archivedAt != null) throw new Error("Conversation scope changed");
+        return { session, turn: normalizeAgentTurn(value.turn, session.sessionId) };
+      },
+    });
   }
   createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<AgentTurn> {
     // These tools resolve report IDs from the chips. Omitting arguments makes the
@@ -380,6 +212,8 @@ export class WorkbenchAgentApi extends AgentHttpClient {
   getTurnSources(turnId: string, signal?: AbortSignal): Promise<TurnEvidence> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}/sources`, { signal, parse: value => {
       if (!agentObject(value) || value.turnId !== turnId || typeof value.sessionId !== "string" || !Array.isArray(value.hits)
+        || (value.summary !== undefined && typeof value.summary !== "string")
+        || (value.materialReadings !== undefined && (!Array.isArray(value.materialReadings) || value.materialReadings.some(item => typeof item !== "string")))
         || !["ready", "unavailable", "not_recorded"].includes(String(value.status))) throw new Error("Invalid turn evidence");
       if (value.hits.length > 50 || (value.status !== "ready" && value.hits.length > 0) || value.hits.some(hit =>
         !agentObject(hit) || ["resourceId", "text", "sourceId", "sourcePath", "title"].some(key => typeof hit[key] !== "string")
@@ -392,10 +226,10 @@ export class WorkbenchAgentApi extends AgentHttpClient {
   }
   getUsage(signal?: AbortSignal): Promise<AgentUsageSummary> { return this.request("/api/agent/usage", { signal }); }
   getProjectSettings(studyId: string, signal?: AbortSignal): Promise<ProjectKnowledgeSettings> {
-    return this.request(`/api/agent/projects/${agentPathId(studyId)}/settings`, { signal });
+    return this.getProjectSettingsRequest(studyId, { signal });
   }
   updateProjectSettings(studyId: string, patch: Partial<ProjectKnowledgeSettings>, signal?: AbortSignal): Promise<ProjectKnowledgeSettings> {
-    return this.request(`/api/agent/projects/${agentPathId(studyId)}/settings`, { method: "PATCH", body: patch, signal });
+    return this.updateProjectSettingsRequest(studyId, patch, { signal });
   }
   createResearchDraft(sessionId: string, input: { projectId: string; query: string; days?: ResearchDays; turnId?: string; callId?: string }, signal?: AbortSignal): Promise<ResearchCard> {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/research-drafts`, { method: "POST", body: input, signal });

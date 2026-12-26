@@ -1,14 +1,21 @@
 """Start the private same-origin workbench with an explicit private configuration."""
 
 import argparse
+import ast
+import builtins
+import importlib
 import json
 import logging.config
 import os
+import re
 import stat
 import sys
+from functools import lru_cache
 from pathlib import Path
+from types import CodeType, FunctionType, ModuleType
 
 CONFIG_KEYS = {
+    "WORKBENCH_HTTP_SCHEDULING",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -198,6 +205,10 @@ def load_configuration(path):
         )
     ):
         raise ValueError("unsupported configuration")
+    from research_workbench.scheduling import MODES
+
+    if config.get("WORKBENCH_HTTP_SCHEDULING", "default") not in MODES:
+        raise ValueError("unsupported HTTP scheduling mode")
     mode = config.get("WORKBENCH_GENNOVA_9470_MODE", "off")
     if mode not in {"off", "primary"}:
         raise ValueError("invalid_gennova_mode")
@@ -243,6 +254,398 @@ def runtime_environment(settings):
     return environment
 
 
+def _startup_identifier(value):
+    if (
+        type(value) is str
+        and len(value) <= 96
+        and re.fullmatch(
+            r"(?:[A-Za-z_][A-Za-z0-9_]*|<module>|<lambda>|<locals>)"
+            r"(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|<module>|<lambda>|<locals>))*",
+            value,
+        )
+    ):
+        return value
+    return "<invalid>"
+
+
+def _startup_scan_package_files():
+    """Scan only our known package, once; unknown traceback paths are never opened."""
+    package = Path(__file__).parent
+    root = package.resolve(strict=True)
+    roots = {root}
+    if package.is_absolute() and ".." not in package.parts:
+        roots.add(package)
+    files = {}
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [
+            name
+            for name in dirs
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+            and not (Path(directory) / name).is_symlink()
+        ]
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.py", name):
+                continue
+            path = Path(directory) / name
+            if not stat.S_ISREG(path.stat(follow_symlinks=False).st_mode):
+                continue
+            relative = path.relative_to(root)
+            if len(relative.as_posix()) <= 160:
+                for alias in roots:
+                    files[str(alias / relative)] = "research_workbench/" + relative.as_posix()
+    return files
+
+
+@lru_cache(maxsize=1)
+def _startup_package_files():
+    try:
+        return _startup_scan_package_files()
+    except BaseException:
+        return {}
+
+
+def _startup_mro(kind):
+    try:
+        mro = type.__getattribute__(kind, "__mro__")
+        return mro[:128] if type(mro) is tuple else ()
+    except BaseException:
+        return ()
+
+
+_STARTUP_BUILTIN_EXCEPTION_NAMES = (
+    "BaseException",
+    "Exception",
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "BaseExceptionGroup",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "BytesWarning",
+    "ChildProcessError",
+    "ConnectionAbortedError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "DeprecationWarning",
+    "EncodingWarning",
+    "EOFError",
+    "ExceptionGroup",
+    "FileExistsError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "FutureWarning",
+    "GeneratorExit",
+    "ImportError",
+    "ImportWarning",
+    "IndentationError",
+    "IndexError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyError",
+    "KeyboardInterrupt",
+    "LookupError",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NameError",
+    "NotADirectoryError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PendingDeprecationWarning",
+    "PermissionError",
+    "ProcessLookupError",
+    "PythonFinalizationError",
+    "RecursionError",
+    "ReferenceError",
+    "ResourceWarning",
+    "RuntimeError",
+    "RuntimeWarning",
+    "StopAsyncIteration",
+    "StopIteration",
+    "SyntaxError",
+    "SyntaxWarning",
+    "SystemError",
+    "SystemExit",
+    "TabError",
+    "TimeoutError",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
+    "UnicodeError",
+    "UnicodeTranslateError",
+    "UnicodeWarning",
+    "UserWarning",
+    "ValueError",
+    "Warning",
+    "ZeroDivisionError",
+    "EnvironmentError",
+    "IOError",
+    "WindowsError",
+    "_IncompleteInputError",
+)
+# Retain the original objects; later rebinding cannot enroll a replacement class.
+_STARTUP_BUILTIN_EXCEPTION_OBJECTS = tuple(
+    getattr(builtins, name, None) for name in _STARTUP_BUILTIN_EXCEPTION_NAMES
+)
+
+
+@lru_cache(maxsize=1)
+def _startup_standard_types():
+    # Names come from fixed namespaces/bindings, never from exception metadata.
+    known = {}
+    for name, original in zip(_STARTUP_BUILTIN_EXCEPTION_NAMES, _STARTUP_BUILTIN_EXCEPTION_OBJECTS):
+        kind = getattr(builtins, name, None)
+        if kind is original and isinstance(kind, type) and issubclass(kind, BaseException):
+            canonical = (
+                "OSError" if name in ("EnvironmentError", "IOError", "WindowsError") else name
+            )
+            known.setdefault(id(kind), (kind, canonical))
+    modules = {
+        "sqlite3": "Warning Error InterfaceError DatabaseError DataError OperationalError IntegrityError InternalError ProgrammingError NotSupportedError",
+        "json": "JSONDecodeError",
+        "ssl": "SSLError SSLZeroReturnError SSLWantReadError SSLWantWriteError SSLSyscallError SSLEOFError SSLCertVerificationError CertificateError",
+        "socket": "error timeout herror gaierror _GiveupOnSendfile",
+        "asyncio": "CancelledError InvalidStateError IncompleteReadError LimitOverrunError QueueEmpty QueueFull BrokenBarrierError SendfileNotAvailableError QueueShutDown",
+        "tomllib": "TOMLDecodeError",
+        "configparser": "Error NoSectionError DuplicateSectionError DuplicateOptionError NoOptionError InterpolationError InterpolationMissingOptionError InterpolationSyntaxError InterpolationDepthError ParsingError MissingSectionHeaderError MultilineContinuationError UnnamedSectionDisabledError InvalidWriteError",
+        "http.client": "HTTPException NotConnected InvalidURL UnknownProtocol UnknownTransferEncoding UnimplementedFileMode IncompleteRead ImproperConnectionState CannotSendRequest CannotSendHeader ResponseNotReady BadStatusLine LineTooLong RemoteDisconnected",
+        "urllib.error": "URLError HTTPError ContentTooShortError",
+        "subprocess": "SubprocessError CalledProcessError TimeoutExpired",
+        "re": "error PatternError",
+        "zipfile": "BadZipFile LargeZipFile BadZipfile",
+        "tarfile": "TarError ExtractError ReadError CompressionError StreamError HeaderError EmptyHeaderError TruncatedHeaderError EOFHeaderError InvalidHeaderError SubsequentHeaderError FilterError AbsolutePathError OutsideDestinationError SpecialFileError AbsoluteLinkError LinkOutsideDestinationError LinkFallbackError",
+    }
+    for module_name, names in modules.items():
+        try:
+            namespace = vars(importlib.import_module(module_name))
+            for name in names.split():
+                kind = namespace.get(name)
+                if any(base is BaseException for base in _startup_mro(kind)):
+                    known.setdefault(id(kind), (kind, module_name + "." + name))
+        except BaseException:
+            continue
+    return known
+
+
+@lru_cache(maxsize=1024)
+def _startup_source_symbols(filename):
+    try:
+        tree = ast.parse(Path(filename).read_bytes())
+        definitions = {}
+        for node in ast.walk(tree):
+            if type(node) in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda):
+                name = "<lambda>" if type(node) is ast.Lambda else node.name
+                if _startup_identifier(name) != "<invalid>":
+                    line = min(
+                        [node.lineno] + [d.lineno for d in getattr(node, "decorator_list", ())]
+                    )
+                    definitions[line, name] = name
+        bindings = {
+            node.name: type(node) is ast.ClassDef
+            for node in tree.body
+            if type(node) in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            and _startup_identifier(node.name) != "<invalid>"
+        }
+        return definitions, bindings
+    except BaseException:
+        return {}, {}
+
+
+def _startup_trusted_objects(files):
+    known, codes = dict(_startup_standard_types()), {}
+    pending = []
+    # Only loaded modules whose file is already trusted may supply code objects.
+    for module_key, module in tuple(sys.modules.items())[:4096]:
+        if type(module_key) is not str or type(module) is not ModuleType:
+            continue
+        try:
+            namespace = vars(module)
+            filename = namespace.get("__file__")
+            relative = files.get(filename) if type(filename) is str else None
+            if relative is None:
+                continue
+            module_name = relative[:-3].replace("/", ".").removesuffix(".__init__")
+            if module_key != module_name or sys.modules.get(module_name) is not module:
+                continue
+            definitions, bindings = _startup_source_symbols(filename)
+            for name, is_class in tuple(bindings.items())[:512]:
+                value = namespace.get(name)
+                if is_class and any(base is BaseException for base in _startup_mro(value)):
+                    known[id(value)] = (value, module_name + "." + name)
+                pending.append(value)
+        except BaseException:
+            continue
+    seen = set()
+    while pending and len(seen) < 32768:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        try:
+            kind = type(value)
+            if kind is FunctionType:
+                pending.append(value.__code__)
+                pending.append(vars(value).get("__wrapped__"))
+            elif kind is type(_startup_source_symbols):
+                pending.append(vars(value).get("__wrapped__"))
+            elif kind is CodeType:
+                filename, name = value.co_filename, value.co_name
+                relative = files.get(filename) if type(filename) is str else None
+                if relative is not None and type(name) is str:
+                    definitions, _ = _startup_source_symbols(filename)
+                    fixed = definitions.get((value.co_firstlineno, name))
+                    if fixed is not None:
+                        codes[id(value)] = (value, relative, fixed)
+                    pending.extend(c for c in value.co_consts[:256] if type(c) is CodeType)
+            elif any(base is type for base in _startup_mro(kind)):
+                pending.extend(tuple(type.__getattribute__(value, "__dict__").values())[:512])
+            elif kind is staticmethod or kind is classmethod:
+                pending.append(value.__func__)
+            elif kind is property:
+                pending.extend((value.fget, value.fset, value.fdel))
+        except BaseException:
+            continue
+    return known, codes
+
+
+def _startup_exception_name(kind, known):
+    # id keys plus an identity check avoid invoking hostile metaclass hash/equality.
+    entry = known.get(id(kind))
+    if entry is not None and entry[0] is kind:
+        return entry[1]
+    for base in _startup_mro(kind)[1:]:
+        entry = known.get(id(base))
+        if entry is not None and entry[0] is base:
+            return "<untrusted:" + entry[1] + ">"
+    return "<untrusted>"
+
+
+def _startup_bounded_items(items, budget, truncated):
+    selected, size = [], 0
+    for item in items:
+        cost = len(item) + bool(selected)  # All accepted fields are ASCII.
+        if size + cost <= budget:
+            selected.append(item)
+            size += cost
+        else:
+            truncated.add("bytes")
+    return ",".join(selected)
+
+
+def _report_startup_exception(exc):
+    """Emit a bounded metadata-only line; isolate even hostile diagnostic hooks."""
+    line = "Startup diagnostic: exceptions=<untrusted>; frames=; truncated=metadata\n"
+    try:
+        try:
+            files = _startup_package_files()
+        except BaseException:
+            files = {}
+        try:
+            known, codes = _startup_trusted_objects(files)
+        except BaseException:
+            known, codes = _startup_standard_types(), {}
+        pending, seen, nodes, truncated = [exc], set(), [], set()
+        while pending and len(nodes) < 16:
+            error = pending.pop()
+            if id(error) in seen:
+                truncated.add("repeated")
+                continue
+            seen.add(id(error))
+            kind = type(error)
+            try:
+                name = _startup_exception_name(kind, known)
+            except BaseException:
+                name = "<untrusted>"
+                truncated.add("metadata")
+            children = []
+            for descriptor in (BaseException.__cause__, BaseException.__context__):
+                try:
+                    child = descriptor.__get__(error)
+                except BaseException:
+                    truncated.add("metadata")
+                    continue
+                if child is not None and all(child is not prior for prior in children):
+                    children.append(child)
+            try:
+                if any(base is BaseExceptionGroup for base in _startup_mro(kind)):
+                    members = BaseExceptionGroup.exceptions.__get__(error)
+                    children.extend(members[:8])
+                    if len(members) > 8:
+                        truncated.add("branches")
+            except BaseException:
+                truncated.add("metadata")
+            if len(children) > 8:
+                truncated.add("branches")
+            children = children[:8]
+            nodes.append((error, name, not children))
+            pending.extend(reversed(children))
+        if pending:
+            truncated.add("nodes")
+
+        frames = []
+        for error, _, leaf in nodes:
+            internal, external = [], []
+            try:
+                traceback = BaseException.__traceback__.__get__(error)
+            except BaseException:
+                truncated.add("metadata")
+                continue
+            for _ in range(128):
+                if traceback is None:
+                    break
+                try:
+                    code = traceback.tb_frame.f_code
+                    filename = code.co_filename
+                    relative = files.get(filename) if type(filename) is str else None
+                    if relative is None:
+                        external.append(f"<external>:{traceback.tb_lineno}")
+                    else:
+                        location = f"{relative}:{traceback.tb_lineno}"
+                        entry = codes.get(id(code))
+                        if entry is not None and entry[0] is code and entry[1] == relative:
+                            location += ":" + entry[2]
+                        internal.append(location)
+                    traceback = traceback.tb_next
+                except BaseException:
+                    truncated.add("metadata")
+                    break
+            if traceback is not None:
+                truncated.add("traceback")
+            # First keep each leaf's innermost package frame, then deeper callers.
+            frames.extend((0 if leaf else 1, i, f) for i, f in enumerate(reversed(internal)))
+            frames.extend((2, i, f) for i, f in enumerate(reversed(external)))
+        frames.sort(key=lambda frame: frame[:2])
+        if len(frames) > 16:
+            truncated.add("frames")
+        locations = _startup_bounded_items([f[2] for f in frames[:16]], 1100, truncated)
+        # Keep leaf types first as well, so long outer metadata cannot hide them.
+        names = _startup_bounded_items(
+            [name for _, name, _ in sorted(nodes, key=lambda node: not node[2])],
+            768,
+            truncated,
+        )
+        candidate = (
+            f"Startup diagnostic: exceptions={names}; frames={locations}; "
+            f"truncated={','.join(sorted(truncated)) or 'none'}\n"
+        )
+        if len(candidate.encode("ascii")) > 2048:
+            line = "Startup diagnostic: truncated=bytes\n"
+        elif all(32 <= ord(character) < 127 for character in candidate[:-1]):
+            line = candidate
+    except BaseException:
+        # Even a failed formatter leaves a fixed diagnostic to write and flush.
+        pass
+    try:
+        stream = sys.stderr
+        stream.write(line)
+        stream.flush()
+    except BaseException:
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -260,6 +663,7 @@ def main(argv=None):
             settings["WORKBENCH_CHAT_SOCKET"] = (
                 read_private_file(chat_socket_file, max_bytes=256).decode("utf-8").strip()
             )
+        scheduling = settings.pop("WORKBENCH_HTTP_SCHEDULING", "default")
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -269,9 +673,18 @@ def main(argv=None):
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
-        WorkbenchStaticFiles(config.web_dir)
-        if config.reports_dir is not None:
-            validate_reports_dir_preflight(config.reports_dir)
+        from research_workbench.workload_release import activate
+
+        activate(config)
+        # A running server seals the web tree in create_app and adopts the
+        # verified snapshot on lifespan entry, before opening private writers.
+        if args.check:
+            static = WorkbenchStaticFiles.for_server(config)
+            if config.reports_dir is not None:
+                validate_reports_dir_preflight(
+                    config.reports_dir,
+                    prepare_reader=static.reader.prepare if static.reader else None,
+                )
         from research_workbench.archive_contract import (
             ARCHIVE_MIGRATION_PENDING,
             require_archive_schema,
@@ -284,7 +697,8 @@ def main(argv=None):
         ResearchConfig.from_env()
         if not args.check:
             require_archive_schema(config.database, website=True)
-    except (ValueError, OSError, ImportError):
+    except (ValueError, OSError, ImportError) as exc:
+        _report_startup_exception(exc)
         parser.exit(
             2,
             "Startup refused: verify private configuration, fixed origin, OAuth, engine and web artifact.\n",
@@ -310,7 +724,7 @@ def main(argv=None):
         from research_workbench.app import create_app
 
         uvicorn.run(
-            create_app(config=config, auth_config=auth),
+            create_app(config=config, auth_config=auth, http_scheduling=scheduling),
             host="127.0.0.1",
             port=args.port,
             workers=1,
@@ -321,7 +735,8 @@ def main(argv=None):
             timeout_keep_alive=5,
             timeout_graceful_shutdown=240,
         )
-    except Exception:
+    except Exception as exc:
+        _report_startup_exception(exc)
         parser.exit(2, "Workbench stopped; inspect safe event metadata and readiness checks.\n")
 
 

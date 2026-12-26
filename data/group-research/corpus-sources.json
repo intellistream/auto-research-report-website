@@ -24,6 +24,7 @@
     "indexLoader": "src/pages/DocxPreview.tsx",
     "indexRequest": "topics.json",
     "staticJson": [
+      "server/src/research_workbench/comment_emoji.json",
       "src/inference-stages.json",
       "data/group-research/inference-stage-mapping.v1.json",
       "data/group-research/research-atlas.v1.json",
@@ -40,6 +41,13 @@
     "globs": []
   },
   "topicSources": [
+    {
+      "id": "comment-reactions",
+      "path": "server/src/research_workbench/comment_emoji.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "The reader uses these Unicode emoji and labels only for the comment picker. They contribute no community PR observations."
+    },
     {
       "id": "inference-stage-labels",
       "path": "src/inference-stages.json",

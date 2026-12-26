@@ -135,10 +135,10 @@ export default function WorkbenchAdmin({ api, available, readOnly = false }: { a
   }
   function refresh() { setRevision((value) => value + 1); setUploadRevision((value) => value + 1); }
   const moreButton = (label: string) => <button disabled={!available || moreBusy || loading} onClick={() => void more()}>{moreBusy ? "正在加载…" : label}</button>;
-  return <section className="wb-card wb-admin"><h2>工作台管理</h2>{readOnly && <Notice>只读验收账号：可以浏览授权数据，不能修改成员、笔记或反馈，也不能启动生成任务。</Notice>}<p className="wb-muted">管理成员资格、生成上限和运行状态，并只读查看研究记录与未删除的报告存档。</p>
+  return <section className="wb-card wb-admin">{readOnly && <Notice>只读验收账号：可以浏览授权数据，不能修改成员、笔记或反馈，也不能启动生成任务。</Notice>}
     <nav className="wb-tabs" aria-label="管理分类">{(Object.keys(titles) as Tab[]).map((key) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{titles[key]}</button>)}</nav>
     {tab !== "research" && tab !== "audit" && <div className="wb-section-heading"><h3>{titles[tab]}</h3><div className="wb-admin-tools">
-      {tab === "usage" && <label className="wb-admin-date">统计日期<input type="date" value={usageDay} onChange={(event) => setUsageDay(event.target.value)} /><span>北京时间</span></label>}
+      {tab === "usage" && <label className="wb-admin-date">统计日期<input className="site-field" type="date" value={usageDay} onChange={(event) => setUsageDay(event.target.value)} /><span>北京时间</span></label>}
       {tab === "queue" && readAt.queue && <small className="wb-muted">读取于 {listDateText(readAt.queue)}</small>}
       {tab === "members" && <button type="button" aria-expanded={showUploadSettings} aria-controls="wb-default-upload-settings" onClick={() => setShowUploadSettings((value) => !value)}>默认上传设置</button>}
       <button disabled={!available || loading || uploadLoading || defaultsBusy} onClick={refresh}>刷新</button></div></div>}

@@ -82,8 +82,8 @@ def failed(
     return row
 
 
-def many_turns(env, runtime, count=123):
-    """One transaction seeds tied timestamps without spending quota on 123 API writes."""
+def many_turns(env, runtime, count=101):
+    """One transaction seeds tied timestamps without spending quota on individual API writes."""
     first = failed(env, runtime, state="cancelled", code="cancelled")
     template = env.ledger.turn(first["turn_id"])
     columns = list(template)
@@ -128,16 +128,25 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
         assert single.status_code == 200
         assert set(single.json()) == TURN_FIELDS and "turns" not in single.json()
         detail = client.get(f"/api/agent/sessions/{session}").json()
-        assert len(detail["turns"]) == 50 and detail["turnsNextCursor"]
+        assert 0 < len(detail["turns"]) < 50 and detail["turnsNextCursor"]
+        first_size = len(detail["turns"])
+        assert len(detail["messages"]) == len(detail["turns"])
+        assert detail["messageCount"] == len(identities)
+        messages = list(detail["messages"])
         seen, cursor = list(detail["turns"]), detail["turnsNextCursor"]
         while cursor:
             page = client.get(
                 f"/api/agent/sessions/{session}", params={"turns_cursor": cursor}
             ).json()
             assert 0 < len(page["turns"]) <= 50
+            if page["turnsNextCursor"]:
+                assert len(page["turns"]) > first_size
+            assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
+            messages.extend(page["messages"])
             seen.extend(page["turns"])
             cursor = page["turnsNextCursor"]
-        assert len(seen) == len({turn["turnId"] for turn in seen}) == 123
+        assert len(seen) == len({turn["turnId"] for turn in seen}) == len(identities)
+        assert len(messages) == len({m["messageId"] for m in messages}) == len(identities)
         assert {turn["turnId"] for turn in seen} == set(identities)
         assert [(turn["createdAt"], turn["turnId"]) for turn in seen] == sorted(
             [(turn["createdAt"], turn["turnId"]) for turn in seen], reverse=True
@@ -158,7 +167,7 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
 
 @pytest.mark.parametrize("limit", [1, 50, 100])
 def test_old_active_turn_is_pinned_on_first_page_without_losing_history(env, runtime, limit):
-    session, identities = many_turns(env, runtime)
+    session, identities = many_turns(env, runtime, count=limit + 3)
     active = identities[0]
     with env.kb.transaction(OWNER) as db:
         db.execute(
@@ -181,7 +190,7 @@ def test_old_active_turn_is_pinned_on_first_page_without_losing_history(env, run
         page = runtime.session_detail(OWNER, session, turns_cursor=cursor, turns_limit=100)
         seen.extend(turn["turnId"] for turn in page["turns"])
         cursor = page["turnsNextCursor"]
-    assert len(seen) == len(set(seen)) == 123
+    assert len(seen) == len(set(seen)) == len(identities)
     assert set(seen) == set(identities)
 
 
@@ -490,16 +499,20 @@ def test_valid_section_reference_keeps_original_version_and_safe_retry(published
 
 
 @pytest.mark.parametrize(
-    "tool,key",
+    "tool,key,fault",
     [
-        ("decompose_report", "reportId"),
-        ("decompose_report", "resourceId"),
-        ("report_section_reader", "resourceId"),
-        ("compare_reports", "reportIds"),
-        ("compare_reports", "resourceIds"),
+        ("decompose_report", "reportId", None),
+        ("decompose_report", "resourceId", None),
+        ("report_section_reader", "resourceId", None),
+        ("compare_reports", "reportIds", None),
+        ("compare_reports", "resourceIds", None),
+        ("decompose_report", "reportId", "version"),
+        ("decompose_report", "resourceId", "deleted"),
+        ("report_section_reader", "resourceId", "owner"),
+        ("compare_reports", "reportIds", "archived"),
+        ("compare_reports", "resourceIds", "legacy"),
     ],
 )
-@pytest.mark.parametrize("fault", [None, "version", "deleted", "owner", "archived", "legacy"])
 def test_direct_report_arguments_pin_original_versions_after_unstarted_timeout(
     published_env, tool, key, fault
 ):
@@ -700,7 +713,7 @@ def test_final_serialization_rechecks_concurrent_revocation(
     chip["label"] = "late-private-reference"
     turn = failed_published(env, [chip])
     runtime = env.runtime
-    name = "turn_payload" if boundary == "turn" else "session_detail"
+    name = "turn_payload" if boundary == "turn" else "history_candidate"
     original = getattr(runtime, name)
     fired = False
 
@@ -815,6 +828,41 @@ def test_pending_completion_is_not_settled_by_a_read(env, runtime, monkeypatch):
         assert runtime.journal.metadata(db, row["turn_id"])["completionPending"] is True
 
 
+def test_detail_rechecks_session_membership_and_message_erasure(env, runtime):
+    session, _ = many_turns(env, runtime, count=5)
+    page = runtime.session_detail(OWNER, session, turns_limit=2)
+    first, second = page["messages"]
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+            ("message:" + first["messageId"], env.clock()),
+        )
+    runtime.revalidate_session_detail(OWNER, page)
+    assert first["sourceRedacted"] and not first["body"]
+    assert not second["sourceRedacted"] and second["body"]
+    with env.kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_turns WHERE turn_id=?", (second["turnId"],))
+    with pytest.raises(AgentRuntimeError, match="not_found"):
+        runtime.revalidate_session_detail(OWNER, page)
+
+
+def test_detail_cannot_cross_project_or_archive_transitions(env, runtime):
+    session, _ = many_turns(env, runtime, count=2)
+    detail = runtime.session_detail(OWNER, session)
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, dict(detail, studyId=str(uuid4())))
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 500, inactive_seconds=0) == 1
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, detail)
+    detail, page = runtime.history_candidate(OWNER, session)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=?", ("f" * 64, session)
+        )
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, detail, initial_page=page)
+
+
 def test_missing_revoked_user_message_cannot_fall_back_to_metadata(env, runtime):
     row = failed(env, runtime)
     with env.kb.transaction(OWNER) as db:
@@ -848,7 +896,7 @@ def test_final_retry_check_does_not_invent_options_after_request_erasure(env, ru
 
 
 @pytest.mark.parametrize("kind", ["note", "daily_report"])
-@pytest.mark.parametrize("fault", ["valid", "blocked", "foreign_study"])
+@pytest.mark.parametrize("fault", ["valid", "blocked", "foreign_study", "wrong_version"])
 def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
     if kind == "note":
         source = harness.add_report(env)
@@ -872,6 +920,9 @@ def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
             id="reference", kind=kind, label="private reference label", dailyReportId=source
         )
     chip["studyId"] = env.studies[OTHER] if fault == "foreign_study" else env.studies[OWNER]
+    version_key = "noteVersion" if kind == "note" else "dailyVersion"
+    if fault == "wrong_version":
+        chip[version_key] = "2"
     row = failed(env, runtime, body=dict(message="Question", references=[chip]))
     if fault == "blocked":
         with env.kb.transaction(OWNER) as db:
@@ -879,8 +930,13 @@ def test_nonreport_references_are_also_reauthorized(env, runtime, kind, fault):
     payload = runtime.turn_payload(OWNER, row["turn_id"])
     assert payload["referencesUnavailable"] is (fault != "valid")
     assert payload["retryable"] is (fault == "valid")
-    assert payload["references"] == ([chip] if fault == "valid" else [])
-    if fault != "valid":
+    if fault == "valid":
+        pinned = {**chip, version_key: "1"}
+        assert payload["references"] == [pinned]
+        assert payload["retryInput"]["references"] == [pinned]
+    else:
+        assert payload["references"] == []
+        assert payload["retryInput"] is None
         assert "private reference label" not in json.dumps(payload)
 
 
@@ -922,14 +978,17 @@ def test_legacy_private_turn_without_accounting_is_pending(env, runtime):
 
 
 def test_cold_turn_pagination_remains_bounded_and_stable(env, runtime):
-    session, identities = many_turns(env, runtime)
+    session, identities = many_turns(env, runtime, count=53)
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 100, inactive_seconds=0) == 1
     first = runtime.session_detail(OWNER, session)
     assert len(first["turns"]) == 50
     second = runtime.session_detail(
         OWNER, session, turns_limit=1000, turns_cursor=first["turnsNextCursor"]
     )
-    assert len(second["turns"]) == 73 and second["turnsNextCursor"] is None
+    assert len(second["turns"]) == 3 and second["turnsNextCursor"] is None
+    assert first["messageCount"] == second["messageCount"] == len(identities)
+    for page in (first, second):
+        assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
     assert {turn["turnId"] for turn in first["turns"] + second["turns"]} == set(identities)
     assert all(
         not turn["retryable"] and turn["retryInput"] is None

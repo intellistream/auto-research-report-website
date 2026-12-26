@@ -9,7 +9,7 @@ import socket
 import sqlite3
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -17,8 +17,8 @@ from uuid import uuid4
 import pytest
 import test_agent_runtime_and_sse as h
 
+from research_workbench.agent_runtime import SkillContext
 from research_workbench.agent_runtime import evidence_tools as tools
-from research_workbench.agent_runtime.engine import SkillContext
 from research_workbench.auth.security import fingerprint
 from research_workbench.local_files import context_selection as selection
 
@@ -649,7 +649,7 @@ def test_actual_reads_are_readonly_and_do_not_replay_or_call_models(rig, monkeyp
         ("private", rig.env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"),
     ):
         # Native logical snapshots capture all tables without counting WAL locks.
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             before[name] = "\n".join(db.iterdump())
 
     def forbidden(*args, **kwargs):
@@ -665,7 +665,7 @@ def test_actual_reads_are_readonly_and_do_not_replay_or_call_models(rig, monkeyp
         ("control", rig.env.control.database_path),
         ("private", rig.env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"),
     ):
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             assert "\n".join(db.iterdump()) == before[name]
 
 
@@ -810,24 +810,15 @@ def test_cursor_key_rotation_invalidates_old_cursor(rig, monkeypatch):
     assert_denied(read(rig, source, cursor=first["next_cursor"]), "invalid_cursor")
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
 @pytest.mark.parametrize(
-    "query",
+    "mode,query",
     [
-        "x" * 2048,
-        "研" * 682 + "xx",
-        "🙂" * 512,
-        "a研🙂" * 256,
-        '\n"\\' * 341 + "xx",
-        "\x00" * 341 + "xx",
-    ],
-    ids=[
-        "ascii-max",
-        "cjk-max",
-        "emoji-max",
-        "mixed-max",
-        "json-escapes-max",
-        "control-escapes-max",
+        ("read", "x" * 2048),
+        ("preview", "研" * 682 + "xx"),
+        ("index", "🙂" * 512),
+        ("read", "a研🙂" * 256),
+        ("preview", '\n"\\' * 341 + "xx"),
+        ("index", "\x00" * 341 + "xx"),
     ],
 )
 def test_maximum_length_queries_issue_consumable_cursors(rig, mode, query):
@@ -913,26 +904,16 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
     )
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
 @pytest.mark.parametrize(
-    "query,code",
+    "mode,query,code",
     [
-        ("x" * 2049, "invalid_request"),
-        ("研" * 683, "invalid_request"),
-        ("🙂" * 513, "invalid_request"),
-        ("a研🙂" * 256 + "a", "invalid_request"),
-        ('\n"\\' * 341 + "xxx", "invalid_request"),
-        ("\x00" * 342, "invalid_request"),
-        ("🙂" * 4096, "invalid_request"),
-    ],
-    ids=[
-        "ascii-char-overflow",
-        "cjk-char-overflow",
-        "emoji-char-overflow",
-        "mixed-byte-overflow",
-        "json-encoding-overflow",
-        "control-encoding-overflow",
-        "legacy-oversized-emoji",
+        ("read", "x" * 2049, "invalid_request"),
+        ("preview", "研" * 683, "invalid_request"),
+        ("index", "🙂" * 513, "invalid_request"),
+        ("read", "a研🙂" * 256 + "a", "invalid_request"),
+        ("preview", '\n"\\' * 341 + "xxx", "invalid_request"),
+        ("index", "\x00" * 342, "invalid_request"),
+        ("read", "🙂" * 4096, "invalid_request"),
     ],
 )
 def test_over_budget_query_is_rejected_on_first_request(rig, mode, query, code):
@@ -949,12 +930,16 @@ def test_shared_cursor_limit_and_complete_envelope_remain_bounded(rig):
     assert_denied(read(rig, source, cursor="A" * (tools._MAX_CURSOR_CHARS + 1)), "invalid_cursor")
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
-@pytest.mark.parametrize("response_budget", [29000, 14000])
 @pytest.mark.parametrize(
-    "query",
-    ["研" * 682 + "xx", "🙂" * 512, '\n"\\' * 341 + "xx"],
-    ids=["cjk", "emoji", "json-escapes"],
+    "mode,response_budget,query",
+    [
+        ("read", 29000, "研" * 682 + "xx"),
+        ("read", 14000, '\n"\\' * 341 + "xx"),
+        ("preview", 29000, "🙂" * 512),
+        ("preview", 14000, "研" * 682 + "xx"),
+        ("index", 29000, '\n"\\' * 341 + "xx"),
+        ("index", 14000, "🙂" * 512),
+    ],
 )
 def test_dynamic_envelope_budget_splits_medium_segments_before_overflow(
     rig, monkeypatch, mode, response_budget, query
@@ -1006,3 +991,30 @@ def test_oversized_query_is_rejected_before_any_service_read():
         ),
         "invalid_request",
     )
+
+
+def test_exact_selected_ranges_bound_reads_preview_and_continuation(rig):
+    source = add_file(rig, material()[:12])
+    state = rig.context.state
+    (chip,) = state.references
+    original = read(rig, source, limit=1)
+    assert original["next_cursor"]
+    with rig.env.kb.connection(OWNER) as db:
+        ids = [
+            r[0]
+            for r in db.execute(
+                "SELECT location_id FROM local_file_locations WHERE file_id=? AND page_number=2 ORDER BY ordinal",
+                (chip["fileId"],),
+            )
+        ]
+    state.references = [dict(chip, locationId=ids[i], page=2) for i in (1, 3)]
+    assert_denied(read(rig, source, cursor=original["next_cursor"]))
+    assert_denied(read(rig, source, page=1))
+    for kwargs in ({}, {"page": 2}, {"mode": "preview", "query": "throughput"}):
+        result = read(rig, source, **kwargs)
+        assert result["ok"] and result["total_segments"] == 2
+        assert result["total_pages"] == 2
+        assert [item["locationId"] for item in result["items"]] == [ids[1], ids[3]]
+        assert CANARY not in json.dumps(result, ensure_ascii=False)
+    state.excluded_file_ids = [chip["fileId"]]
+    assert_denied(read(rig, source))

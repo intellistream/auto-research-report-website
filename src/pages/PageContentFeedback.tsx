@@ -1,9 +1,9 @@
-import LoadingSkeleton from "../shell/LoadingSkeleton";
-import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
-import PublicNotesDrawer from "./PublicNotesDrawer";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { usePublication } from "../features/reader/snapshot";
+import { queryReader } from "../features/reader/query";
+import { publicJson, publicResource } from "../features/reader/public-resource";
+import { lazy, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLocation, useParams, useSearchParams } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { workbenchLoginEntry } from "./workbench-api";
 import {
@@ -12,10 +12,7 @@ import {
   sourceIdentity,
   type PublicSelection,
 } from "./public-content-source";
-import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
-import PublicContentSelection from "./PublicContentSelection";
 import {
-  byteHash,
   graphicFingerprint,
   feedbackGraphicAt,
   matchPageRange,
@@ -23,78 +20,20 @@ import {
   publicPageRoot,
   publicPageRoute,
   usesReportSelection,
-  type PageDocument,
   type RenderedBlock,
 } from "./public-page-dom";
 import "./content-feedback.css";
-import { publicPinnedBlocks } from "./public-reader-notes";
 
-const base = import.meta.env.BASE_URL + "feedback-pages/";
+import type { PageNotesDocument } from "./PublicPageNotes";
+import { AnnotationBoundary, WorkbenchTopicSelection } from "./ReaderAnnotations";
+import { base, loadDocument, pointer, projection } from "./public-page-document";
+
+// Keep selection capture and keyboard navigation live without transferring
+// the notes editor, local file tools and submission controls on every page.
+const PublicPageNotes = lazy(() => import("./PublicPageNotes"));
+const PublicContentSelection = lazy(() => import("./PublicContentSelection"));
 const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
 const mirrorLogin = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-const digest = /^[a-f0-9]{64}$/;
-const pointer = (i: number) => "/blocks/" + i;
-const projection = (doc: PageDocument) => new Map(publicPinnedBlocks(doc).map(({ block, index }) => [pointer(index), block.text]));
-async function loadDocument(version: string, signal: AbortSignal) {
-  if (!digest.test(version)) throw Error("原文版本无效。");
-  const r = await fetch(base + "documents/" + version + ".json", { signal });
-  if (!r.ok) throw Error("该版本的原文暂不可用。");
-  const bytes = await r.arrayBuffer();
-  if ((await byteHash(bytes)) !== version) throw Error("该版本的原文核验失败。");
-  return JSON.parse(new TextDecoder().decode(bytes)) as PageDocument;
-}
-
-export function PinnedPublicPage() {
-  const { id } = useParams(),
-    [params] = useSearchParams(),
-    version = params.get("version") ?? "";
-  const [noteSelection,setNoteSelection]=useState<PublicSelection|null>(null);
-  const [requestedNotes,setRequestedNotes]=useState<string[]|null>(null);
-  const [result, setResult] = useState<{ version: string; doc?: PageDocument }>();
-  useEffect(() => {
-    const c = new AbortController();
-    loadDocument(version, c.signal)
-      .then((doc) => {
-        if (!c.signal.aborted) setResult({ version, doc });
-      })
-      .catch(() => {
-        if (!c.signal.aborted) setResult({ version });
-      });
-    return () => c.abort();
-  }, [version]);
-  const doc = result?.version === version && result.doc?.page === id ? result.doc : undefined;
-  const blocks = useMemo(() => (doc ? projection(doc) : new Map<string, string>()), [doc]);
-  if (!doc) return result?.version === version
-    ? <p role="status">该版本的页面原文暂不可用。</p>
-    : <LoadingSkeleton label="正在读取固定版本原文…" layout="page" />;
-  return (
-    <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
-      <article className="feedback-card page-feedback-source">
-        <h1>{doc.title}</h1>
-        {publicPinnedBlocks(doc).map(({ block: b, index: i }) => (
-          <div key={i}>
-            {b.context && b.context !== doc.blocks[i - 1]?.context && <h3>{b.context}</h3>}
-            {b.imageUrl && /^https?:\/\//.test(b.imageUrl) && (
-              <a href={b.imageUrl} target="_blank" rel="noreferrer">
-                外链图片原地址
-              </a>
-            )}
-            {b.media && digest.test(b.media) && (
-              <img
-                className="feedback-figure"
-                alt={b.text}
-                src={base + "media/" + b.media + ".png"}
-                loading="lazy"
-              />
-            )}
-            <p data-report-pointer={pointer(i)}>{b.text}</p>
-          </div>
-        ))}
-      </article>
-      <PublicNotesDrawer source={{kind:"page",id:doc.page,version}} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)} requestedNotes={requestedNotes} onRequestedNotesHandled={()=>setRequestedNotes(null)} />
-    </PublicContentSelection>
-  );
-}
 
 function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: boolean) {
   let textNode = node,
@@ -123,9 +62,10 @@ const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(6
 const emptyBlocks = new Map<string, string>();
 type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
+  const publication = usePublication();
   const location = useLocation();
-  // The archive is a dynamic index, not a versioned reading surface.
-  const route = /^\/reports\/*$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
+  // Keep native text selection on the overview and archive, including filtered views.
+  const route = /^\/(?:reports\/*)?$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
   const reader = workbench && /^\/(?:topics|reports)(?:[/?]|$)/.test(route ?? "");
   const state = useWorkbenchSession();
   const owner = state?.session?.member.user_id;
@@ -154,36 +94,33 @@ export function PageContentFeedback() {
     let activeRange = "";
     let completedRange = "";
     cancelCapture.current = () => { ++generation; window.clearTimeout(timer); activeRange = ""; completedRange = ""; };
-    let pending: Promise<{ version: string; doc: PageDocument }> | undefined;
-    let pendingRoute = "";
-    function published(root: Element) {
+    async function versionFor(root: Element) {
       const daily = root.querySelector<HTMLElement>("[data-feedback-day][data-feedback-version]")?.dataset;
       const key = daily ? "/reports/" + daily.feedbackDay + "?version=" + daily.feedbackVersion : route!;
-      if (key !== pendingRoute) {
-        pending = undefined;
-        pendingRoute = key;
-      }
-      return (pending ??= (async () => {
-        const r = await fetch(base + "index.json", { signal: controller.signal, cache: "no-cache" });
-        if (!r.ok) throw Error("反馈原文目录暂不可用，请稍后重试。");
-        const index = (await r.json()) as Record<string, string>;
-        if (!Object.hasOwn(index, key)) throw Error("此页面状态尚无可核验的公开版本。");
-        const version = index[key];
-        return { version, doc: await loadDocument(version, controller.signal) };
-      })().catch((e) => {
-        pending = undefined;
-        throw e;
-      }));
+      const signal = controller.signal;
+      const version = publication
+        ? (await queryReader({ kind: "page", route: key }, signal, publication.seed.key)).version
+        : (await publicResource<Record<string, string>>(base + "index.json", signal, s => publicJson(base + "index.json", s, "no-cache")))[key];
+      if (!version || !/^[a-f0-9]{64}$/.test(version)) throw Error("此页面状态尚无可核验的公开版本。");
+      return version;
+    }
+    async function published(root: Element) {
+      const version = await versionFor(root);
+      return { version, doc: await loadDocument(version, controller.signal) };
     }
     // Reuse the adapter's verified publication; restore notes without requiring a new selection.
     const preload=requestAnimationFrame(()=>{
       const root=publicPageRoot();
       // DailyReportReader owns the versioned notes and comments. Its lazy fallback
       // has no report pointers yet, so DOM detection alone can mount a second tab.
-      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
-        void published(root).then(({doc,version})=>{
-          if(!controller.signal.aborted) {
-            setNotePage({source:{kind:"page",id:doc.page,version},doc,container:root,route,owner});
+      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-reader-tools=native],[data-report-pointer]")){
+        // Guests only need a return-to-page sign-in link. Defer the body
+        // and its byte verification until a selection needs coordinates.
+        void versionFor(root).then(async version => {
+          const doc = owner ? await loadDocument(version, controller.signal) : undefined;
+          if (!controller.signal.aborted) {
+            const content = doc ? {source: {kind:"page" as const, id:doc.page, version}, doc} : undefined;
+            setNotePage({content, container:root, route, owner, version});
             setHost(root.matches("dialog,[role=dialog]") ? root : document.body);
           }
         }).catch(()=>{/* Capture keeps the existing, actionable publication error message. */});
@@ -262,8 +199,8 @@ export function PageContentFeedback() {
         if (controller.signal.aborted || generation !== serial) return;
         const source = { kind: "page" as const, id: doc.page, version };
         const blocks = projection(doc);
-        if (reader && route && root instanceof HTMLElement && !root.querySelector('[data-report-pointer]'))
-          setNotePage({source,doc,container:root,route,owner});
+        if (reader && owner && route && root instanceof HTMLElement && !root.querySelector('[data-reader-tools=native],[data-report-pointer]'))
+          setNotePage({content: {source, doc}, version, container:root, route, owner});
         const heading = doc.blocks.findIndex((b) => b.text.trim() === doc.title);
         if (heading >= 0) {
           const title = doc.blocks[heading].text;
@@ -366,23 +303,26 @@ export function PageContentFeedback() {
         setLocating(undefined);
       }
     }
-    function focusImages() {
-      const root = publicPageRoot();
-      if (!root) return;
-      for (const image of root.querySelectorAll("img, svg[role=img], figure svg, canvas")) {
-        if (
-          image.closest("button,a,[data-page-feedback],[data-selection-ignore=true],[aria-hidden=true]") ||
-          image.hasAttribute("tabindex")
-        )
-          continue;
-        image.setAttribute("tabindex", "0");
-        image.setAttribute("aria-keyshortcuts", "Enter");
-        image.setAttribute("data-feedback-focusable", "");
-      }
+    const graphics = "img, svg[role=img], figure svg, canvas";
+    function makeFocusable(image: Element) {
+      if (image.hasAttribute("tabindex") ||
+        image.closest("button,a,[data-page-feedback],[data-selection-ignore=true],[aria-hidden=true]")) return;
+      image.setAttribute("tabindex", "0");
+      image.setAttribute("aria-keyshortcuts", "Enter");
+      image.setAttribute("data-feedback-focusable", "");
     }
-    focusImages();
+    function focusImages(root: Element) {
+      if (root.matches(graphics)) makeFocusable(root);
+      root.querySelectorAll(graphics).forEach(makeFocusable);
+    }
     const main = document.getElementById("main-content");
-    const observer = new MutationObserver(focusImages);
+    if (main) focusImages(main);
+    // Streaming and changing a filter must not rescan the full article.
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node instanceof Element && node.isConnected) focusImages(node);
+      }
+    });
     if (main) observer.observe(main, { childList: true, subtree: true });
     function change() {
       window.clearTimeout(timer);
@@ -428,19 +368,24 @@ export function PageContentFeedback() {
       document.removeEventListener("click", click, true);
       document.removeEventListener("keydown", keyboard, true);
     };
-  }, [reader, route, owner, location.key, state?.onClearMemory]);
-  const notes=notePage?.route===route && notePage.owner===owner ? <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)}/> : null;
-  if (!host) return notes;
+  }, [publication, reader, route, owner, location.key, state?.onClearMemory]);
+  const notes = notePage?.route === route && notePage.owner === owner ? (
+    <AnnotationBoundary key={route}>
+      <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={() => setNoteSelection(null)} />
+    </AnnotationBoundary>
+  ) : null;
+  if (!host || !(candidate || pageChoice || locating || notice)) return notes;
   const selected = candidate ?? pageChoice;
   const container = selected?.container ?? publicPageRoot();
   if (!(container instanceof HTMLElement)) return notes;
   return <>{notes}
+    <AnnotationBoundary pending={<span role="status" className="site-toast" data-selection-ignore="true">正在核对选文…</span>}>
     {locating && <WorkbenchTopicSelection range={locating} selection={null} message={notice}
       onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
       onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
     {createPortal(<PublicContentSelection
-    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
-    source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
+    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-reader-tools=native],[data-report-pointer]') ? setNoteSelection : undefined}
+    source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.content?.source ?? emptySource : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,
       range: candidate?.cardRange,
@@ -452,5 +397,7 @@ export function PageContentFeedback() {
         setCandidate(pageChoice); setPageChoice(undefined); setNotice("");
       }}>改为反馈整页（引用页面标题）</button> : undefined,
     }}
-  >{null}</PublicContentSelection>, host)}</>;
+  >{null}</PublicContentSelection>, host)}
+    </AnnotationBoundary>
+  </>;
 }

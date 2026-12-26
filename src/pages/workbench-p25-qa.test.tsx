@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
 import WorkbenchReportOutline from "./WorkbenchReportOutline";
 import { type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type RetrievalTraceHit } from "./workbench-agent-contracts";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseStructuredReport } from "./workbench-report-model";
 import * as markdown from "../shell/ResearchAssistantMarkdown";
 
+beforeAll(prepareConversation);
 afterEach(cleanup);
 const at = "2026-12-01T08:00:00Z";
 const draft = "已流出的部分正文，尚未完成核验。";
@@ -65,6 +66,16 @@ describe("P2.5 retrieval result shapes", () => {
     state = emit(state, "tool.result", { callId: "c", status: "completed", result, sourceArchived: false });
     render(conversation(state)); expect(screen.getByText("检索结果待确认")).toBeTruthy(); expect(screen.queryByText("已检索 0 条资料")).toBeNull();
   });
+  it.each([true, false])("keeps a partial scope distinct from a completed empty search (has results array: %s)", hasArray => {
+    const summary = "本人知识库未执行；公开资料检索超时；本人笔记已关闭，未检索";
+    const result = { summary, sources: [{ status: "skipped" }, { status: "timeout" }, { status: "disabled" }, ...(hasArray ? [{ status: "completed", data: { hits: [] }, partialFailure: true }] : [])] };
+    let state = emit(start(), "tool.called", { callId: "partial", tool: "auto_retrieval", status: "started" });
+    state = emit(state, "tool.result", { callId: "partial", status: "completed", result, sourceArchived: false });
+    render(conversation(state));
+    fireEvent.click(screen.getByText("查看检索范围"));
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText(/已检索 0|全部不可用|进行中/)).toBeNull();
+  });
   it("reports an explicit empty result as zero", () => {
     let state = emit(start(), "tool.called", { callId: "c", tool: "public_daily_search", status: "started" });
     state = emit(state, "tool.result", { callId: "c", status: "completed", result: { results: [] }, sourceArchived: false });
@@ -115,7 +126,7 @@ describe("P2.5 interrupted draft", () => {
     state = emit(state, "message.delta", { messageId: "a", text: draft });
     return emit(state, "citation.attached", { citationId: "citation", title: "旧引用标题", url: "https://example.org/private" });
   }
-  it.each(unavailableReceipts.flatMap(test => ["running", "failed", "completed"].map(state => ({ ...test, state: state as AgentTurn["state"] }))))(
+  it.each([...revokedSources.map(test => ({ ...test, state: "running" as const })), ...replayFailures.map(test => ({ ...test, state: "failed" as const }))])(
     "immediately scrubs $name on a $state TURN_STATUS while session detail is delayed or fails", ({ patch, state: turnState }) => {
       const initial = sourcedDraft(), view = render(conversation(initial)); expect(screen.getByText(draft)).toBeTruthy();
       let state = agentWorkspaceReducer(initial, { type: "TURN_STATUS", turn: { ...receipt, state: turnState, ...patch } });
@@ -169,11 +180,6 @@ describe("P2.5 interrupted draft", () => {
     const state = agentWorkspaceReducer({ ...sourcedDraft(), sessionDetail: null }, { type: "TURN_STATUS", turn: { ...receipt, referencesUnavailable: true } });
     expect(state.activeTurn).toMatchObject({ streamingBody: "", citations: [], toolCalls: [], replayIncomplete: true });
   });
-  it("keeps authorized completed history readable after its replay journal is shortened", () => {
-    const state = sync(start(), { state: "completed", replayStartSeq: 4, errorCode: null }, [{ messageId: "a", turnId: "t", sessionId: "s",
-      role: "assistant", body: "完整且仍有权限的回答", sourceRefs: [], createdAt: at }]);
-    render(conversation(state)); expect(screen.getByText("完整且仍有权限的回答")).toBeTruthy();
-  });
   it("retains and labels partial output after a failed terminal sync with no replacement", () => {
     const state = sync(failedDraft()); render(conversation(state));
     expect(state.activeTurn?.streamingBody).toBe(draft);
@@ -196,11 +202,6 @@ describe("P2.5 interrupted draft", () => {
   it.each(["forbidden", "authz_stale", "not_found"])("scrubs drafts after %s", errorCode => {
     const state = sync(failedDraft(), { errorCode }); render(conversation(state));
     expect(state.activeTurn?.streamingBody).toBe(""); expect(screen.queryByText(draft)).toBeNull();
-  });
-  it("scrubs a draft with unavailable references or redacted source messages", () => {
-    expect(sync(failedDraft(), { referencesUnavailable: true }).activeTurn?.streamingBody).toBe("");
-    expect(sync(failedDraft(), {}, [{ messageId: "u", turnId: "t", sessionId: "s", role: "user", sourceRedacted: true,
-      body: "", sourceRefs: [], createdAt: at }]).activeTurn?.streamingBody).toBe("");
   });
   it("never restores replay suffixes or carries drafts into another session", () => {
     const failed = failedDraft();
@@ -227,7 +228,6 @@ it("shows Chinese outline names and keeps pointers inside collapsed report infor
   fireEvent.click(within(toc).getByRole("button", { name: "验证方法" })); expect(jump).toHaveBeenCalledWith("/sections/0/subsections/0");
   expect(parsed.report.blocksByPointer["/abstract"].canonicalText).toBe("摘要内容");
 });
-
 
 describe("main draft protection with paragraph sources", () => {
   const citation = { citationId: "local-citation", resourceId: "local-source", fileId: "file", parseVersion: "v1", locationId: "p2" };

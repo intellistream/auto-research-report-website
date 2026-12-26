@@ -1434,40 +1434,27 @@ def _materialize(records, reservation, max_result_bytes):
         raise
 
 
-def _read_archive(
-    kb_store,
-    owner,
-    key,
-    expected_sha,
-    *,
-    max_compressed_bytes,
-    max_decompressed_bytes,
-    max_line_bytes,
-):
-    """Compatibility for runtime callers of the old private list API.
+@contextmanager
+def locked_archive(kb_store, owner, key, expected_sha):
+    """Read one pinned archive for an owner already holding the cold lock.
 
-    New storage rewrites use _iter_archive directly. Legacy callers may already
-    hold an owner/cold lock, so budget acquisition here must never wait.
+    Denial propagation needs raw structured references, before read-time
+    redaction. Never wait for budget while holding the lock.
     """
-    _limits(max_compressed_bytes, max_decompressed_bytes, max_line_bytes, 0)
-    scratch = _scratch_bytes(max_line_bytes, max_decompressed_bytes)
-    reservation = _COLD_BUDGET.acquire(scratch + _MAX_DECOMPRESSED_BYTES, 0)
+    lease = _COLD_BUDGET.acquire(_scratch_bytes(_MAX_LINE_BYTES, _MAX_DECOMPRESSED_BYTES), 0)
     try:
         with _iter_archive(
             kb_store,
             owner,
             key,
             expected_sha,
-            max_compressed_bytes=max_compressed_bytes,
-            max_decompressed_bytes=max_decompressed_bytes,
-            max_line_bytes=max_line_bytes,
+            max_compressed_bytes=_MAX_COMPRESSED_BYTES,
+            max_decompressed_bytes=_MAX_DECOMPRESSED_BYTES,
+            max_line_bytes=_MAX_LINE_BYTES,
         ) as records:
-            result = _materialize(records, reservation, _MAX_DECOMPRESSED_BYTES)
-        reservation.shrink(result._decoded_bytes)
-        return result
-    except BaseException:
-        reservation.release()
-        raise
+            yield records
+    finally:
+        lease.release()
 
 
 def _bounded_rows(db, table, where, params):

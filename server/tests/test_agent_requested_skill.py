@@ -10,7 +10,7 @@ import pytest
 import test_agent_runtime_and_sse as harness
 import test_agent_turn_recovery as recovery
 
-from research_workbench.agent_runtime.engine import SkillSpec
+from research_workbench.agent_runtime import SkillSpec
 from research_workbench.agent_storage.cold_retention import (
     archive_inactive_sessions,
     load_cold_session,
@@ -42,9 +42,19 @@ def reserve(env, *, skill=None, session=None):
     )
 
 
-@pytest.mark.parametrize("skill", [None, *SKILLS])
+# The route test below exercises the entire allowlist. Persistence only
+# distinguishes an explicit request from an implicit tool selection.
 @pytest.mark.parametrize(
-    "state", ["prepared", "running", "completed", "failed", "cancelled", "timeout"]
+    "skill,state",
+    [
+        (None, "completed"),
+        ("note_lookup", "prepared"),
+        ("note_lookup", "running"),
+        ("note_lookup", "completed"),
+        ("note_lookup", "failed"),
+        ("note_lookup", "cancelled"),
+        ("note_lookup", "timeout"),
+    ],
 )
 def test_skill_survives_all_states_and_service_restart(env, runtime, skill, state):
     row = reserve(env, skill=skill)
@@ -167,10 +177,20 @@ def test_missing_or_malformed_request_cannot_invent_a_skill(env, runtime, stored
     assert runtime.session_detail(OWNER, row["session_id"])["messages"][0]["requestedSkill"] is None
 
 
-@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize(
-    "request_state",
-    ["intact", "erased", "missing", "unreadable", "malformed", "nonobject", "unlisted", "partial"],
+    "state,request_state",
+    [
+        ("completed", "intact"),
+        ("failed", "intact"),
+        ("cancelled", "intact"),
+        ("completed", "erased"),
+        ("failed", "missing"),
+        ("cancelled", "unreadable"),
+        ("completed", "malformed"),
+        ("failed", "nonobject"),
+        ("completed", "unlisted"),
+        ("cancelled", "partial"),
+    ],
 )
 def test_final_skill_check_reloads_current_request(env, runtime, state, request_state):
     row = reserve(env, skill="note_lookup")
@@ -270,7 +290,7 @@ def test_selected_skill_is_not_visible_to_another_owner_or_admin(env, runtime, o
         asyncio.run(api.aclose())
 
 
-def test_old_message_retains_skill_outside_turn_page_and_in_cold_archive(env, runtime):
+def test_older_page_retains_skill_across_archival(env, runtime):
     row = recovery.failed(
         env, runtime, body=dict(message="Old skill", tool="note_lookup", arguments={})
     )
@@ -282,12 +302,20 @@ def test_old_message_retains_skill_outside_turn_page_and_in_cold_archive(env, ru
         )
     detail = runtime.session_detail(OWNER, row["session_id"], turns_limit=1)
     assert detail["turns"][0]["turnId"] != row["turn_id"]
+    assert all(m["turnId"] != row["turn_id"] for m in detail["messages"])
+    detail = runtime.session_detail(
+        OWNER, row["session_id"], turns_cursor=detail["turnsNextCursor"]
+    )
     assert (
         next(m for m in detail["messages"] if m["turnId"] == row["turn_id"])["requestedSkill"]
         == "note_lookup"
     )
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
     archived = runtime.session_detail(OWNER, row["session_id"], turns_limit=1)
+    assert all(m["turnId"] != row["turn_id"] for m in archived["messages"])
+    archived = runtime.session_detail(
+        OWNER, row["session_id"], turns_cursor=archived["turnsNextCursor"]
+    )
     assert (
         next(m for m in archived["messages"] if m["turnId"] == row["turn_id"])["requestedSkill"]
         == "note_lookup"

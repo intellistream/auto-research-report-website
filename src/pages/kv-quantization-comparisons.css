@@ -47,13 +47,100 @@
 .kv-quality tbody tr:first-child .kv-size-track { --kv-series-color: var(--ink-secondary); }
 .kv-quality p[role="status"] { font-weight: 650; color: var(--ink-primary); }
 
+.kv-quality-pair { min-width: 0; }
+.kv-quality-pair summary { font-weight: 650; }
+.kv-pair-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: .65rem 1.2rem;
+  margin-block: .75rem;
+}
+.kv-pair-picker label { display: grid; gap: .25rem; min-width: 0; font-size: .9rem; }
+.kv-pair-picker select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.kv-pair-full-name { display: none; }
+/* WebKit sizes the native menu from its longest option, even at width:100%.
+   Keep the selected text inside the control and a 44 px target at every zoom. */
+.kv-quant-guide :is(.kv-step-picker, .kv-pair-picker) select {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  appearance: none;
+  padding-inline-end: 30px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-size: 5px 5px;
+  background-position: calc(100% - 16px) center, calc(100% - 11px) center;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  .kv-quant-guide :is(.kv-step-picker, .kv-pair-picker) select { appearance: auto; background-image: none; }
+}
+@container kv-numbers (width < 15rem) {
+  .kv-pair-full-name { display: block; }
+}
+.kv-pair-picker span, .kv-pair-delta { font-variant-numeric: tabular-nums; }
+.kv-quant-guide .kv-pair-delta {
+  display: flex;
+  gap: .1rem 1rem;
+  flex-wrap: wrap;
+  padding: .6rem .8rem;
+  border-radius: var(--radius-sm);
+  color: var(--ink-primary);
+  background: var(--brand-soft);
+}
+.kv-pair-delta strong { color: var(--brand-primary); }
+.kv-quality-pair button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: .9rem;
+  color: var(--brand-primary);
+  background: transparent;
+  cursor: pointer;
+}
+.kv-quality-pair button:disabled { color: var(--ink-secondary); cursor: default; }
+.kv-quality-pair :is(summary, button, .kv-pair-picker select) { min-height: 44px; align-content: center; }
 .kv-case-tools, .kv-case-count { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; }
 .kv-topic .kv-scope-note { margin: 0; color: var(--ink-secondary); font-size: .87rem; line-height: 1.65; }
+.kv-query-examples, .kv-query-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .65rem;
+}
+.kv-query-examples a, .kv-query-alternatives a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: .35rem .65rem;
+  font-size: .86rem;
+  color: var(--brand-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.kv-query-alternatives a {
+  flex: 1 1 14rem;
+  flex-direction: column;
+  align-items: start;
+  text-align: start;
+}
+.kv-query-alternatives span { color: var(--ink-secondary); }
+.kv-topic .acl-analysis-empty:has(.kv-query-alternatives) { padding: 1rem; margin-top: .85rem; text-align: start; }
+.kv-topic :is(.kv-query-examples, .kv-query-alternatives) a:is(:hover, :focus-visible) {
+  background: var(--brand-soft);
+  border-color: var(--border-accent);
+}
 .kv-case-list .kv-scope-note { padding: .4rem clamp(.75rem, 2vw, 1.15rem) .85rem; }
 .kv-scope-note a { text-underline-offset: .18rem; font-weight: 650; }
 .kv-case-tools { padding: 0.95rem 1.15rem; font-size: 0.9rem; }
 .kv-case-tools label { display: flex; align-items: center; gap: 0.55rem; font-weight: 600; }
-.kv-case-tools select {
+.kv-case-tools select, .kv-pair-picker select {
   padding: 0.4rem 0.5rem;
   font: inherit;
   border: 1px solid var(--border-default);

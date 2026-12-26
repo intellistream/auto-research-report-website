@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChapterSteps, EvidenceTypes, EvidenceCount } from "./AnalysisControls";
+import { SearchField } from "../shell/Controls";
 import { AnalysisSelection, type AnalysisTopic } from "./AnalysisSelection";
 import { analysisPointer, graphSections } from "./analysis-text";
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronRight, Search } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ASSESSMENT_BADGES,
@@ -132,6 +134,7 @@ export default function AclGraphAnalysis({
   keepReadingHistory = false,
   searchExperiments,
   renderExperimentScope,
+  renderExperimentRecovery,
   materialMatcher,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
@@ -157,7 +160,8 @@ export default function AclGraphAnalysis({
   keepReadingHistory?: boolean;
   materialMatcher?: (keyword: string) => (text: string) => boolean;
   searchExperiments?: (keyword: string) => readonly ExperimentHit[];
-  renderExperimentScope?: (keyword: string) => ReactNode;
+  renderExperimentScope?: (keyword: string, onlyExperiments: boolean) => ReactNode;
+  renderExperimentRecovery?: (keyword: string) => ReactNode;
 }) {
   const problems = useMemo(() => problemGroups ? problemGroups.flatMap(group => group.problems) : ungroupedProblems, [problemGroups, ungroupedProblems]);
   const labels: ProblemLabels = {
@@ -229,6 +233,11 @@ export default function AclGraphAnalysis({
     if (paginateProblems || !problemParam || !problems.some(problem => problem.id === problemParam)) return;
     setActiveProblemId(problemParam);
     if (cardParam) return;
+    if (cardOpener.current?.isConnected) {
+      cardOpener.current.focus({ preventScroll: true });
+      cardOpener.current = null;
+      return;
+    }
     if (document.getElementById(`problem-${problemParam}`)) {
       scrollToProblem(problemParam);
     } else {
@@ -292,6 +301,10 @@ export default function AclGraphAnalysis({
     params.set("view", "analysis");
     params.delete("card");
     if (isMaterialSearch) params.delete("problem");
+    else if (!paginateProblems && cardOpener.current) {
+      const problem = cardOpener.current.closest(".acl-problem-section")?.id;
+      if (problem) params.set("problem", problem.slice("problem-".length));
+    }
     setQuery(params, { replace: true });
   }
 
@@ -366,15 +379,11 @@ export default function AclGraphAnalysis({
     return topic ? analysisPointer(problems.indexOf(problem), group, paragraph) : undefined;
   }
 
-  const typeFilters = <div className="acl-filter-types" role="group" aria-label={isMaterialSearch ? "结果的材料类型" : "卡片类型筛选"}>
-    {([
-      ["all", isMaterialSearch ? "全部类型" : `全部 (${stats.totalCards})`],
-      ["paper", isMaterialSearch ? "论文" : `仅看论文 (${stats.papers})`],
-      ["pr", isMaterialSearch ? "工程 PR" : `仅看 PR (${stats.prs})`],
-    ] as const).map(([filter, label]) => <button key={filter} type="button" aria-pressed={kindFilter === filter} onClick={() => changeKind(filter)}>{label}</button>)}
+  const typeFilters = <EvidenceTypes value={kindFilter} onValue={changeKind}
+    label={isMaterialSearch ? "结果的材料类型" : "卡片类型筛选"}>
     {isMaterialSearch && searchExperiments && <button type="button" aria-pressed={kindFilter === "experiment"}
       onClick={() => changeKind("experiment")}>实验</button>}
-  </div>;
+  </EvidenceTypes>;
   const CardGroupHeading = isMaterialSearch || problemGroups ? "h4" : "h3";
 
   const QuestionHeading = problemGroups ? "h3" : "h2";
@@ -389,7 +398,7 @@ export default function AclGraphAnalysis({
         aria-labelledby={`acl-problem-heading-${problem.id}`}
       >
         {isMaterialSearch ? <h3 id={`acl-problem-heading-${problem.id}`} className="acl-problem-result-heading">
-          <Link to={problemLink(problem)}>问题 {formatProblemNumber(problem.index)} · {problem.shortTitle} <ArrowUpRight size={16} aria-hidden="true" /></Link>
+          <Link to={problemLink(problem)}>问题 {formatProblemNumber(problem.index)} · {problem.shortTitle} <ArrowRight size={16} aria-hidden="true" /></Link>
         </h3> : <header className="acl-problem-header">
           <div className="acl-problem-meta">
             {!problemGroups && <><strong className="acl-problem-number">{renderCaseIndex ? "案例" : "问题"} {formatProblemNumber(problem.index)}</strong>
@@ -450,6 +459,7 @@ export default function AclGraphAnalysis({
             <div className="acl-card-grid">{prs.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} generalTopic={generalTopic} />)}</div>
           </div>}
         </div>}
+        {!paginateProblems && <ChapterSteps items={filteredProblems.map(row => row.problem)} current={problem} onJump={jumpToProblem} />}
       </section>;
   }
 
@@ -478,7 +488,7 @@ export default function AclGraphAnalysis({
         <span>{stats.prs} 条工程 PR {generalTopic
           ? repositoryCounts.length > 0 && <small>{repositoryCounts.map(([repository, count], index) => <span key={repository}>{index > 0 ? " · " : ""}{formatRepositoryLabel(repository)} {count}</span>)}</small>
           : <small>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</small>}</span>
-        <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
+
       </div>
     </header>}
 
@@ -515,22 +525,22 @@ export default function AclGraphAnalysis({
 
     {(!paginateProblems || isMaterialSearch) && <div className="acl-filter-bar">
       {!isMaterialSearch && typeFilters}
-      <div className="acl-filter-search">
-        <Search size={16} aria-hidden="true" />
-        <input type="search" id={isMaterialSearch ? "acl-material-search-input" : undefined}
-          aria-label={isMaterialSearch && searchExperiments ? searchTitle : "筛选论文或 PR 卡片"}
-          placeholder={!isMaterialSearch ? "搜索问题、论文、PR 编号、方法或关键词…"
-            : searchExperiments ? "输入标题、PR 编号、硬件或实验条件" : "输入论文标题、PR 编号或关键词"}
-          value={keyword} onChange={event => changeKeyword(event.target.value)} />
-        {keyword && <button type="button" aria-label="清空卡片搜索" onClick={() => changeKeyword("")}><X size={15} aria-hidden="true" /></button>}
-      </div>
+      <SearchField id={isMaterialSearch ? "acl-material-search-input" : undefined}
+        label={isMaterialSearch && searchExperiments ? searchTitle : "筛选论文或 PR 卡片"} clearLabel="清空卡片搜索"
+        placeholder={!isMaterialSearch ? "搜索问题、论文、PR 编号、方法或关键词…"
+          : searchExperiments ? "输入标题、PR 编号、硬件或实验条件" : "输入论文标题、PR 编号或关键词"}
+        value={keyword} onValue={changeKeyword} />
     </div>}
+    {(!paginateProblems || showMaterialResults) && kindFilter !== "experiment" && <EvidenceCount
+      problems={filteredProblems.length} resources={filteredProblems.flatMap(({ papers, prs }) => [
+        ...papers.map(paper => paper.arxivId || paper.url || paper.id), ...prs.map(pr => pr.prId),
+      ])} />}
     {(kindFilter === "all" || kindFilter === "paper") && keyword.trim() && renderPaperMatches?.(keyword)}
     {showMaterialResults && <div className="acl-material-results-toolbar">
       <p role="status">{resultLabel}</p>
       {typeFilters}
     </div>}
-    {showMaterialResults && includeExperiments && renderExperimentScope?.(keyword)}
+    {showMaterialResults && includeExperiments && renderExperimentScope?.(keyword, kindFilter === "experiment")}
     {experiments.length > 0 && <details className="acl-experiment-results" key={kindFilter + ":" + keyword}
       open={kindFilter === "experiment" || !!keyword.trim()}>
       <summary data-selection-ignore="true">实验对照 · {experiments.length} 项</summary>
@@ -558,6 +568,7 @@ export default function AclGraphAnalysis({
       : isProblemOverview || (isMaterialSearch && !showMaterialResults) || (!filteredProblems.length && experiments.length > 0) ? null
       : filteredProblems.length === 0 ? <div className="acl-analysis-empty" role="status">
         <p>{searchExperiments && includeExperiments ? "没有匹配的结果，可换一个模型、硬件或评测名称。" : "当前筛选条件下没有匹配的论文或 PR 卡片"}</p>
+        {isMaterialSearch && includeExperiments && renderExperimentRecovery?.(keyword)}
         {!isMaterialSearch && <button type="button" onClick={resetFilters}>重置筛选</button>}
       </div> : (problemGroups ? problemGroups.map(group => {
         const rows = filteredProblems.filter(({ problem }) => group.problems.includes(problem));

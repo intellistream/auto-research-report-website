@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import * as sessionModule from "./WorkbenchSession";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
@@ -23,7 +23,27 @@ afterEach(() => {
   rectangles.forEach((key, i) => { if (original[i]) Object.defineProperty(Range.prototype, key, original[i]!); else Reflect.deleteProperty(Range.prototype, key); });
 });
 
+it.each(["/", "/?day=2026-12-22", "/reports/"])("leaves native selection alone on %s", path => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  render(<MemoryRouter initialEntries={[path]}>
+    <main id="main-content"><p>推理优化全景</p></main><PageContentFeedback />
+  </MemoryRouter>);
+  const text = screen.getByText("推理优化全景");
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  window.getSelection()?.addRange(range);
+  fireEvent.pointerUp(text);
+  fireEvent(document, new Event("selectionchange"));
+  expect(window.getSelection()?.toString()).toBe("推理优化全景");
+  expect(document.documentElement.hasAttribute("data-page-feedback-enabled")).toBe(false);
+  expect(screen.queryByText("正在核对选文…")).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("captures topic DOM text against a hashed snapshot and hands only fixed coordinates to AI", async () => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   // jsdom ArrayBuffers belong to a different realm; retain real SHA256 validation.
   vi.stubGlobal("crypto", {randomUUID: () => webcrypto.randomUUID(), subtle: {
     digest: (algorithm: string, bytes: ArrayBuffer) => webcrypto.subtle.digest(algorithm, Buffer.from(bytes)),
@@ -62,8 +82,14 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   const panel = screen.getByRole("complementary", {name: "专题选文"});
   // Native pointerup and the delayed selectionchange may describe the same range.
   // Reprocessing it must not collapse the shared panel or reset its actions.
-  fireEvent.pointerUp(paragraph);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    fireEvent.pointerUp(paragraph);
+    fireEvent(document, new Event("selectionchange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  } finally {
+    vi.useRealTimers();
+  }
   expect(screen.getByRole("complementary", {name: "专题选文"})).toBe(panel);
   expect(openSelection).not.toHaveBeenCalled();
   fireEvent.click(within(panel).getByRole("button", {name: "问 AI"}));

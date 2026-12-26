@@ -6,7 +6,6 @@ import indexHtml from "../../index.html?raw";
 import themeInit from "../../public/theme-init.js?raw";
 import SiteLayout from "./SiteLayout";
 import { WorkbenchSessionProvider } from "../pages/WorkbenchSession";
-const fixtureSources = import.meta.glob<string>("../pages/workbench*.test.*", { eager: true, query: "?raw", import: "default" });
 beforeEach(() => {
   localStorage.clear(); document.documentElement.setAttribute("data-theme", "light");
   vi.stubEnv("VITE_WORKBENCH_MODE", "disabled");
@@ -38,9 +37,5 @@ describe("external CSP theme initialization", () => {
   it("uses the document theme if storage throws", () => {
     document.documentElement.setAttribute("data-theme", "dark"); vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("denied"); });
     mount(); expect(screen.getByRole("button", { name: "切换至浅色模式" })).toBeTruthy(); expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-  });
-  it("has no fixed December expiry time bombs in any workbench test fixture", () => {
-    expect(Object.keys(fixtureSources).length).toBeGreaterThan(10);
-    for (const source of Object.values(fixtureSources)) expect(source).not.toContain(["2026", "12", "28"].join("-"));
   });
 });

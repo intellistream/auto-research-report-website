@@ -1,9 +1,10 @@
 """Manifest creation, explicit confirmation and readback."""
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import field_validator
 from starlette.concurrency import run_in_threadpool
 
+from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
 from ..project_evidence.api import EvidenceRoute, parameters
 from ..project_evidence.resolver import EvidenceResolver
@@ -13,6 +14,7 @@ from ..research_contracts import (
     MaterialManifestView,
     ResumeSkillRun,
 )
+from ..service_router import ServiceRouter
 from .library_preview import PreviewRequest, preview_library
 from .material_manifest import MaterialManifestStore
 
@@ -31,23 +33,14 @@ class ConfirmManifest(ResumeSkillRun):
 
 def build_material_manifest_router(
     *,
-    runtime_router,
+    access: AgentAccess,
+    resolver: EvidenceResolver,
     member_dependency,
-    research_store,
-    public_resolver=None,
-    clock,
     packet_config=None,
-):
-    resolver = EvidenceResolver(
-        runtime_router.service.kb_store,
-        research_store,
-        public_resolver=public_resolver,
-        clock=clock,
-    )
-    service = MaterialManifestStore(runtime_router, research_store, resolver, clock=clock)
+) -> ServiceRouter[MaterialManifestStore]:
+    service = MaterialManifestStore(access, resolver)
     service.packet_config = packet_config
-    router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
-    router.service = service
+    router = ServiceRouter(service, prefix="/api/agent", route_class=EvidenceRoute)
 
     @router.post("/sessions/{sessionId}/research-materials/preview", status_code=201)
     async def preview(sessionId: str, request: Request, member=Depends(member_dependency)):
@@ -63,7 +56,7 @@ def build_material_manifest_router(
         response_model=MaterialManifestView,
     )
     async def create(sessionId: str, request: Request, member=Depends(member_dependency)):
-        await run_in_threadpool(service.authenticate, request, member, write=True)
+        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
         parameters(request, set())
         raw = await strict_body(
             request,
@@ -71,7 +64,7 @@ def build_material_manifest_router(
             set(CreateMaterialManifest.model_fields),
         )
         body = CreateMaterialManifest.model_validate(raw)
-        return await run_in_threadpool(service.create, request, member, sessionId, body)
+        return await run_in_threadpool(service.create, actor, sessionId, body)
 
     @router.post(
         "/sessions/{sessionId}/material-manifests/{manifestId}/confirm",

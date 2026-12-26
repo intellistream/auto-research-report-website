@@ -8,7 +8,8 @@ import { AgentApiError, isAgentAbortError, isAgentAuthLoss, type NotesClientLike
   type PrivateNoteUpsertEvent, type ReportPanelTab, type ReportNoteTarget, type ResearchDays, type StructuredReferenceChip,
   type WorkbenchReportPanelAgentProps } from "./workbench-agent-contracts";
 import { parseStructuredReportJsonText, type StructuredReportDocument } from "./workbench-report-model";
-import { ancestorJsonPointers, buildReportTargetPayload, decodeReportSelectionAnchor, encodeReportSelectionAnchor, type CapturedReportSelection, type HighlightColor } from "./WorkbenchReportSelection";
+import { decodeReportSelectionAnchor, encodeReportSelectionAnchor, type HighlightColor } from "./workbench-text-anchors";
+import { ancestorJsonPointers, buildReportTargetPayload, type CapturedReportSelection } from "./WorkbenchReportSelection";
 import { useAgentSelection } from "./AgentSelectionContext";
 import { type ReportSectionActionTarget } from "./WorkbenchStructuredReport";
 import WorkbenchReportOutline, { type ReportOutlineFilters } from "./WorkbenchReportOutline";

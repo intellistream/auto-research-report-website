@@ -44,6 +44,8 @@ function normalize(value: string) {
     .replace(/(?:平均)?(?:每个)?后续(?:每个)?\s*(?:token|词元)\s*(?:的)?(?:平均)?(?:生成)?(?:用时|时间|耗时|延迟|时延)|后续耗时/g, "tpot")
     .replace(/相邻(?:两个)?(?:输出)?\s*(?:token|词元)\s*(?:之间的)?(?:时间|间隔)|生成间隔/g, "itl")
     .replace(/吞吐量/g, "吞吐")
+    .replace(/(?:\bppl|困惑度)\s*[:=为是]?\s*(?=\d)/g, " ppl ")
+    .replace(/(\d)\s*(?:ppl\b|困惑度)/g, "$1 ppl ")
     .replace(/第\s*99\s*百分位|p\s+99\b/g, "p99")
     .replace(/kv[\s_-]*cache\b/g, "kv")
     .replace(/(\d+)\s*(?:-?bits?\b|位)/g, "$1位")
@@ -53,7 +55,17 @@ function normalize(value: string) {
 }
 
 const splitTerms = (text: string) => text.split(/[\s,、;·()]+/).filter(Boolean);
-export const kvTerms = (keyword: string) => splitTerms(normalize(keyword));
+
+// Attach each quantity to its own column before selecting an evidence row
+// or offering to drop a condition. Reserve "9.1 GB" first in "11.09 PPL 9.1 GB".
+function measuredFields(input: string) {
+  return normalize(input)
+    .replace(/\b(\d+(?:\.\d+)?)\s*gb\b/g, "$1gb")
+    .replace(/\bppl\s+(\d+(?:\.\d+)?)(?![\w.位%/])/g, "$1ppl")
+    .replace(/\b(\d+(?:\.\d+)?)\s+ppl\b/g, "$1ppl");
+}
+
+export const kvTerms = (keyword: string) => splitTerms(measuredFields(keyword));
 
 const kvFormat = /^(?:c8|int[2348]|fp[48]|bf16|fp16|mxfp8|nvfp4)$/;
 const cardCounts: Record<string, string> = { 单: "1", 一: "1", 双: "2", 两: "2", 二: "2", 四: "4", 八: "8" };
@@ -85,6 +97,28 @@ function conditionTerms(normalized: string) {
     .replace(/(?:^|[\s,、;·(])(\d+)\s*(?:(?:个|条|次)?请求(?!数|\/)|requests?\b)/g, " $1请求 ")
     .replace(/(?:^|[\s,、;·(])题数\s*[:=为是]?\s*(\d+)\b/g, " $1题 ")
     .replace(/(\d+)\s*题/g, " $1题 "));
+}
+
+// A relaxed search is a separate, explicit query. Never orphan a number
+// from its field ("输入 16K", "并发 8", "90% 共享前缀", or a labelled score).
+export function relaxedQueries(keyword: string) {
+  if (!keyword.trim() || keyword.length > 120 || /[#＃]|https?:\/\//i.test(keyword)) return [];
+  const fields = conditionTerms(measuredFields(keyword));
+  if (fields.length < 2 || fields.length > 6) return [];
+  const display = (s: string) => s.replace(/^(?:[ahb]\d+|910b2|gsm8k|ttft|tpot|itl|p99|bf16|fp\d+|int\d+)\b/i, word => word.toUpperCase())
+    .replace(/(\d)k\b/g, "$1K").replace(/^(输入|输出|并发上限|并发|在途)(?=\d)/, "$1 ")
+    .replace(/^(\d+(?:\.\d+)?)gb$/, "$1 GB").replace(/^(\d+(?:\.\d+)?)ppl$/, "PPL $1")
+    .replace(/^flexgen$/, "FlexGen").replace(/^atom$/, "ATOM").replace(/^kvquant$/, "KVQuant");
+  return fields.flatMap((term, i) => {
+    if (fields.indexOf(term) !== i) return [];
+    const retained = fields.filter((_, j) => i !== j);
+    if (retained.every(t => ["kv", "kv缓存", "缓存"].includes(t))) return [];
+    const query = retained.map(display).join(" ");
+    // Some aliases expand into multiple words. Replaying a displayed query
+    // must keep exactly the remaining field/value pairs.
+    if (conditionTerms(measuredFields(query)).join(" ") !== retained.join(" ")) return [];
+    return [{ removed: display(term), query }];
+  });
 }
 
 export function kvMatcher(keyword: string) {

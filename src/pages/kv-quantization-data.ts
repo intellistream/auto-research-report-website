@@ -146,8 +146,8 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         },
         evidenceRefs: [
           evidence("KVQuant-method", "§3.1–3.4 · 表示方法（第 4–5 页）", kvquantPdf + "#page=4", "将粒度、RoPE 位置、权重敏感度码本和异常值存储一起设计。"),
-          evidence("KVQuant-bits", "表 1、§4.1 · 同模型横向对照", kvquantPdf + "#page=7", "比较 LLaMA-7B 的 2、3、4 位均匀整数、NormalFloat、KVQuant 及另存 1% 异常值的版本。", "3 位等容量三组 PPL：10.87、7.33、5.87"),
-          evidence("KVQuant-size", "表 1 · 困惑度与缓存估算", kvquantPdf + "#page=7", "LLaMA-7B 的两行对照。", "WikiText-2 PPL：5.68 → 5.75", "128K 估算缓存：64.0 → 13.3 GB"),
+          evidence("KVQuant-bits", "表 1、§4.1 · 同模型横向对照", kvquantPdf + "#page=7", "LLaMA-7B 的 2、3、4 位结果含均匀整数、NormalFloat、ATOM、FlexGen 和两个 KVQuant 版本。ATOM 与 FlexGen 的 2、3 位结果为作者扩展，表注与 §4.1 对两者分组大小的对应关系写法相反，按方法名核对。", "3 位等容量三组 PPL：10.87、7.33、5.87"),
+          evidence("KVQuant-size", "表 1 · 困惑度与缓存估算", kvquantPdf + "#page=7", "对照 LLaMA-7B 浮点基线与另存 1% 异常值的 3 位 KVQuant。普通 4 位 KVQuant 的估算容量为 16.0 GB，困惑度为 5.72。", "WikiText-2 PPL：5.68 → 5.75", "128K 估算缓存：64.0 → 13.3 GB"),
         ],
       },
     ],

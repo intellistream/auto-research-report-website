@@ -1,15 +1,13 @@
 """The private workbench entry. Legacy anonymous routes are never mounted."""
 
 import asyncio
-import inspect
 import logging
 import math
 import os
-import shutil
 import sqlite3
 import stat
 import threading
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import asynccontextmanager, closing
 from datetime import datetime
 from time import monotonic, time
 from uuid import uuid4
@@ -20,21 +18,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException
 
 from .admin import audit_page, with_member_logins
-from .agent_runtime.workers import (
-    ColdRetentionScheduler,
-    NotesPullSupervisor,
-    NotesPullSyncProtocol,
-    UnstartedTurnReconciler,
-    build_notes_pull_runner,
-    build_notes_secret_resolver,
-    default_quota_seeder,
-    lifecycle_call,
-    optional_attribute,
-    safe_health,
-    seed_default_quotas,
-    writer_metrics_snapshot,
-)
-from .agent_storage.control_schema import ControlSchemaError
+from .agent_backend import AgentOptions, start_workspace
+from .agent_runtime.workers import NotesPullSyncProtocol, safe_health, writer_metrics_snapshot
 from .archive_backup import RECOVERY_GENERATION_BLOCK
 from .archive_contract import (
     ARCHIVE_MIGRATION_PENDING,
@@ -42,17 +27,18 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .assistant_chat import chat_router
+from .blocking import drain_thread
 from .build_provenance import read_build_commit
 from .config import WorkbenchConfig, authentication_config
-from .feedback_api import build_feedback_router
-from .feedback_store import FeedbackStore
-from .public_content_source import PublicSourceResolver
+from .generation import generation_ready
+from .lifespan import WorkbenchLifetime
 from .report_release import LiveReportsManager
 from .runtime import InstanceLock
 from .security import RequestBoundary, StaticCacheToken, error_response
 from .site_budget import SiteBudget
 from .site_budget_api import SiteBudgetBoundary
-from .web import WorkbenchStaticFiles
+from .web import WorkbenchStaticFiles, negotiate_encoding
+from .workload_receipts import build_workload_router
 
 LOG = logging.getLogger(__name__)
 BACKEND_SOURCE_COMMIT = read_build_commit()
@@ -80,8 +66,8 @@ class _BoundaryFastAPI(FastAPI):
 async def _live_reports_loop(manager, interval):
     while True:
         await asyncio.sleep(interval)
-        if manager.needs_reload():
-            await asyncio.to_thread(manager.reload_if_changed)
+        # Even checking the pointer uses a directory FD and a filesystem stat.
+        await drain_thread(manager.reload_if_changed)
 
 
 def _prepare_directory(config):
@@ -172,8 +158,6 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
     )
     research.site_budget = SiteBudget(auth_store, config.site_budget, clock=clock)
     require_archive_schema(config.database, website=True)
-    research.prune()
-    research.process_artifact_operations(limit=20)
     client = engine_client if engine_client is not None else EngineClient(config.engine)
     factory = dispatcher_factory or RemoteDispatcher
     worker = factory(research, client, clock=clock)
@@ -208,59 +192,11 @@ async def _maintenance_loop(application, config, store, clock):
     while True:
         await asyncio.sleep(300)
         try:
-            await asyncio.to_thread(_maintenance, config, store, clock)
+            await drain_thread(_maintenance, config, store, clock)
             application.state.maintenance_failed = False
         except Exception as exc:
             application.state.maintenance_failed = True
             LOG.error("Workbench maintenance failed (%s)", type(exc).__name__)
-
-
-async def _agent_outbox_loop(config, worker, interval):
-    def tick():
-        if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
-            worker.enqueue_expired_reports()
-            worker.run_once()
-
-    worker.set_running(True)
-    try:
-        while True:
-            # Cancelling to_thread alone leaves its SQLite work running. Drain the
-            # bounded batch before lifespan closes the owner-private connection pool.
-            task = asyncio.create_task(asyncio.to_thread(tick))
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                try:
-                    await task
-                except Exception as exc:
-                    LOG.error(
-                        "Agent outbox failed (%s)",
-                        type(exc).__name__,
-                        extra={"error_code": exc.code}
-                        if isinstance(exc, ControlSchemaError)
-                        else {},
-                    )
-                raise
-            except Exception as exc:
-                worker.record_failure()
-                LOG.error(
-                    "Agent outbox failed (%s)",
-                    type(exc).__name__,
-                    extra={"error_code": exc.code} if isinstance(exc, ControlSchemaError) else {},
-                )
-            await asyncio.sleep(interval)
-    finally:
-        worker.set_running(False)
-
-
-def _generation_storage_ready(config):
-    try:
-        return all(
-            shutil.disk_usage(path).free >= config.minimum_free_bytes
-            for path in (config.data_dir, config.artifact_root)
-        )
-    except OSError:
-        return False
 
 
 def create_app(
@@ -283,15 +219,12 @@ def create_app(
     notes_pull_sync_runner: NotesPullSyncProtocol | None = None,
     agent_cold_retention_interval_seconds=None,
     agent_tree_cache=None,
+    http_scheduling="default",
 ):
     """Constructor injection is for controlled tests; no fake-identity environment mode exists."""
     from .auth import AuthSecurityMiddleware, require_admin
-    from .auth.service import require_agent_member
 
     config = config or WorkbenchConfig.from_env()
-    gennova_options = (
-        {"gennova_9470": config.gennova_9470} if config.gennova_9470.mode == "primary" else {}
-    )
     auth_config = auth_config or authentication_config(config)
     if agent_heartbeat_seconds is None:
         agent_heartbeat_seconds = config.agent.heartbeat_seconds
@@ -303,7 +236,7 @@ def create_app(
         raise ValueError(
             "auth must use the configured workbench origin and real session implementation"
         )
-    if live_reports_poll_interval <= 0:
+    if not math.isfinite(live_reports_poll_interval) or live_reports_poll_interval <= 0:
         raise ValueError("live reports polling interval must be positive")
     if (
         type(agent_outbox_poll_interval) not in (int, float)
@@ -312,28 +245,34 @@ def create_app(
     ):
         raise ValueError("agent outbox polling interval must be positive and finite")
     static_token = StaticCacheToken()
-    live_reports = None
+    options = AgentOptions(
+        heartbeat_seconds=agent_heartbeat_seconds,
+        disconnect_grace_seconds=agent_disconnect_grace_seconds,
+        outbox_interval=agent_outbox_poll_interval,
+        systemone_client=agent_systemone_client,
+        answer_generator=agent_answer_generator,
+        skill_registry=agent_skill_registry,
+        stage_executor=agent_skill_stage_executor,
+        secret_resolver=integration_secret_resolver,
+        notes_pull=notes_pull_sync_runner,
+        cold_interval=agent_cold_retention_interval_seconds,
+        tree_cache=agent_tree_cache,
+    )
     static = (
-        WorkbenchStaticFiles(config.web_dir, cache_token=static_token)
+        WorkbenchStaticFiles.for_server(config, cache_token=static_token)
         if config.web_dir is not None
         else None
     )
 
-    def generation_ready():
-        worker = getattr(application.state, "research_worker", None)
-        return (
-            not config.maintenance
-            and not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-            and not getattr(application.state, "maintenance_failed", False)
-            and worker is not None
-            and worker.ready()
-            and _generation_storage_ready(config)
+    def ready_for_generation():
+        return generation_ready(
+            application.state, getattr(application.state, "research_worker", None)
         )
 
     @asynccontextmanager
     async def lifespan(application):
-        nonlocal live_reports
         from .agent_runtime.interactive_adapter import ExecutorConfig
+        from .scheduling import configure_http_workers
 
         executor = ExecutorConfig.from_env()
         if executor.executor == "sage" and not (
@@ -343,9 +282,23 @@ def create_app(
             and os.access(executor.python, os.X_OK)
         ):
             raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
-        application.state.chat_executor = executor.executor
-        application.state.interactive = None
-        with InstanceLock(config.data_dir):
+        async with WorkbenchLifetime(application) as life:
+            worker_initializer = configure_http_workers(http_scheduling)
+            # The first verified lease is the one we serve. Acquire it before
+            # initializing private stores and drain it even on startup failure.
+            reports = None
+            if config.reports_dir is not None:
+                reports = LiveReportsManager(
+                    config.reports_dir,
+                    prepare_reader=static.reader.prepare if static and static.reader else None,
+                )
+                life.close_in_thread(reports.close)
+                await drain_thread(reports.initialize)
+                if static is not None:
+                    static.live_reports = reports
+                    life.callback(setattr, static, "live_reports", None)
+            life.expose(live_reports=reports)
+            life.enter_context(InstanceLock(config.data_dir))
             _prepare_directory(config)
             auth, store, worker, research = _services(
                 config,
@@ -355,426 +308,71 @@ def create_app(
                 dispatcher_factory,
                 clock,
             )
+            life.close_in_thread(worker.stop)
             descriptor = os.open(
                 config.data_dir / ".workbench-initialized",
                 os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
                 0o600,
             )
             os.close(descriptor)
-            application.state.site_budget = store.site_budget
-            application.state.workbench_auth = auth
-            application.state.research_store = store
-            application.state.research_worker = worker
-            # A repeated controlled lifespan must not accumulate stale feature routes.
-            application.router.routes = list(base_routes)
+            # A partially mounted application must be safe to start again. Keep the
+            # original route objects and release the closures over private stores.
+            life.callback(setattr, application.router, "routes", list(base_routes))
+            life.expose(
+                chat_executor=executor.executor,
+                interactive=None,
+                site_budget=store.site_budget,
+                workbench_auth=auth,
+                research_store=store,
+                research_worker=worker,
+                maintenance_failed=False,
+            )
             application.include_router(auth.router)
             application.include_router(research.router)
-            kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
-            cold_scheduler = pull_runner = unstarted_reconciler = feedback_scheduler = None
-            local_files_task = local_files_worker = None
-            owned_clients = []
-            application.state.v4 = False
-            application.state.feedback_scheduler = None
-            application.state.notes_pull_sync_runner = None
-            application.state.agent_cold_retention = None
-            application.state.agent_outbox_task = None
-            application.state.agent_unstarted_reconciler = None
-            application.state.skill_runs = None
-            try:
-                # The archive gate above verifies both legacy and workspace v4.
-                # Detection itself is read-only; startup never upgrades a v3 DB.
-                with closing(
-                    sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)
-                ) as connection:
-                    v4 = connection.execute(
-                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
-                    ).fetchone() == ("4",)
-                application.state.v4 = v4
-                if v4 and config.agent.enabled:
-                    from .agent_notes import build_agent_notes_router
-                    from .agent_runtime import build_agent_runtime_router
-                    from .agent_runtime.public_daily import PublishedDailySearch
-                    from .agent_runtime.sse import configure_lifecycle_logging
-                    from .agent_skills import (
-                        AgentOutboxWorker,
-                        ResearchSkillBridge,
-                        build_agent_skills_router,
-                    )
-                    from .agent_storage import ControlPlaneStore, UserKBStore
+            application.include_router(build_workload_router(config))
+            # Validate pending purges once before starting any consumer.
+            _maintenance(config, store, clock)
+            with closing(
+                sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)
+            ) as connection:
+                v4 = connection.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+                ).fetchone() == ("4",)
+            life.expose(v4=v4)
 
-                    configure_lifecycle_logging()
-                    control_options, kb_options = dict(clock=clock), dict(clock=clock)
-                    for store_type, options in (
-                        (ControlPlaneStore, control_options),
-                        (UserKBStore, kb_options),
-                    ):
-                        parameters = inspect.signature(store_type).parameters
-                        if "revocation_dir" in parameters or any(
-                            item.kind == item.VAR_KEYWORD for item in parameters.values()
-                        ):
-                            options["revocation_dir"] = config.revocation_dir
-                    control_store = ControlPlaneStore(config.database, **control_options)
-                    control_store.site_budget = application.state.site_budget
-                    kb_store = UserKBStore(config.data_dir, **kb_options)
-                    if (
-                        config.agent.seed_default_quotas
-                        and not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-                    ):
-                        seed_default_agent_quotas = default_quota_seeder()
-                        if seed_default_agent_quotas is not None:
-                            seed_default_agent_quotas(
-                                config.database, config.agent.quota_defaults(), clock=clock
-                            )
-                        else:
-                            seed_default_quotas(
-                                control_store, defaults=config.agent.quota_defaults(), clock=clock
-                            )
-                    decision_client = agent_systemone_client
-                    answer_generator = agent_answer_generator
-                    if decision_client is None and config.systemone.configured:
-                        from .retrieval.systemone_client import AsyncSystemOneDecisionClient
+            if v4 and config.agent.enabled:
+                from .agent_storage import replay_index
 
-                        decision_client = AsyncSystemOneDecisionClient(
-                            config.systemone.api_key.value, config=config.systemone.client_config()
-                        )
-                        owned_clients.append(decision_client)
-                    if answer_generator is None and config.answer_llm.configured:
-                        from .agent_runtime.answer_llm import (
-                            build_answer_generator,
-                            build_configured_answer_client,
-                        )
-
-                        answer_client = build_configured_answer_client(
-                            config.answer_llm, **gennova_options
-                        )
-                        owned_clients.append(answer_client)
-                        answer_generator = build_answer_generator(answer_client)
-                    resolver = integration_secret_resolver
-                    if resolver is None and config.notes.configured:
-                        resolver = build_notes_secret_resolver(config.notes)
-                    from .retrieval.tree_cache import KBTreeCache
-
-                    tree_cache = (
-                        agent_tree_cache
-                        if agent_tree_cache is not None
-                        else KBTreeCache(
-                            max_bytes=config.agent.tree_cache_max_bytes,
-                            max_entries=config.agent.tree_cache_max_entries,
-                        )
-                    )
-                    application.state.agent_tree_cache = tree_cache
-                    shared = dict(
-                        member_dependency=require_agent_member,
-                        control_store=control_store,
-                        kb_store=kb_store,
-                        research_store=store,
-                        auth_config=auth_config,
-                        clock=clock,
-                    )
-                    skills_router = build_agent_skills_router(
-                        **shared, readiness_check=generation_ready
-                    )
-                    # Bridges are stateless: both use the same canonical private
-                    # drafts. Runtime keyword arguments and callId match directly.
-                    skills_bridge = ResearchSkillBridge(control_store, kb_store, store, clock=clock)
-                    from .agent_runtime.memory_extraction import create_client
-
-                    memory_client = create_client(
-                        config.answer_llm,
-                        config.memory_extraction,
-                        **gennova_options,
-                    )
-                    if memory_client is not None:
-                        owned_clients.append(memory_client)
-                    runtime_router = build_agent_runtime_router(
-                        **shared,
-                        systemone_client=decision_client,
-                        answer_generator=answer_generator,
-                        memory_config=config.memory_extraction,
-                        memory_client=memory_client,
-                        tree_cache=tree_cache,
-                        public_daily_provider=PublishedDailySearch(static)
-                        if static is not None
-                        else None,
-                        skill_registry=agent_skill_registry,
-                        research_draft_creator=skills_bridge.create_draft,
-                        heartbeat_seconds=agent_heartbeat_seconds,
-                        disconnect_grace_seconds=agent_disconnect_grace_seconds,
-                    )
-                    if executor.executor == "sage":
-                        from .agent_runtime.interactive import InteractiveRuntime
-
-                        application.state.interactive = InteractiveRuntime(
-                            runtime_router.service, executor
-                        )
-                        store.interactive = application.state.interactive
-                        auth.store.interactive = application.state.interactive
-                    runtime_router.service.revocation_dir = config.revocation_dir
-                    notes_router = build_agent_notes_router(
-                        **shared, integration_secret_resolver=resolver
-                    )
-                    notes_router.service.public_source_resolver = PublicSourceResolver(
-                        static, live_manager=lambda: live_reports
-                    )
-                    runtime_router.service.public_source_resolver = (
-                        notes_router.service.public_source_resolver
-                    )
-                    runtime_router.service.feedback_store = FeedbackStore(
-                        config.data_dir, config.revocation_dir
-                    )
-                    from dataclasses import replace
-
-                    from .agent_runtime.answer_llm import build_configured_answer_client
-                    from .feedback_ai import FeedbackAI
-
-                    feedback_client = None
-                    if config.answer_llm.configured:
-                        feedback_client = build_configured_answer_client(
-                            replace(config.answer_llm, max_tokens=4096), **gennova_options
-                        )
-                        owned_clients.append(feedback_client)
-                    feedback_ai = FeedbackAI(
-                        runtime_router.service.feedback_store,
-                        notes_router.service.public_source_resolver,
-                        feedback_client,
-                        application.state.site_budget,
-                    )
-                    from .feedback_scheduler import FeedbackScheduler
-
-                    feedback_scheduler = FeedbackScheduler(
-                        config,
-                        feedback_ai,
-                        runtime_router.service,
-                        auth.config,
-                        clock=clock,
-                        blocked=lambda: getattr(application.state, "maintenance_failed", False),
-                    )
-                    application.state.feedback_scheduler = feedback_scheduler
-                    feedback_scheduler.start()
-                    feedback_router = build_feedback_router(
-                        runtime_router.service.feedback_store,
-                        notes_router.service.public_source_resolver,
-                        config.feedback_reviewer_ids,
-                        ai=feedback_ai,
-                    )
-                    from .local_files.api import build_local_files_router
-                    from .local_files.worker import LocalFileWorker
-
-                    local_files_router = build_local_files_router(
-                        runtime_router=runtime_router,
-                        member_dependency=require_agent_member,
-                        control_store=control_store,
-                        kb_store=kb_store,
-                        clock=clock,
-                        tree_cache=tree_cache,
-                    )
-                    local_files_worker = LocalFileWorker(
-                        local_files_router.service,
-                        concurrency=config.local_files.concurrency,
-                        timeout=config.local_files.timeout_seconds,
-                        options=config.local_files.parser_options(),
-                    )
-                    local_files_worker.maintenance = config.maintenance
-                    application.state.local_files_service = local_files_router.service
-                    application.state.local_files_worker = local_files_worker
-                    application.include_router(local_files_router)
-                    from .project_evidence import build_project_evidence_router
-
-                    application.include_router(
-                        build_project_evidence_router(
-                            runtime_router=runtime_router,
-                            member_dependency=require_agent_member,
-                            research_store=store,
-                            public_resolver=notes_router.service.public_source_resolver,
-                            clock=clock,
-                        )
-                    )
-                    from .project_judgments import build_project_judgments_router
-
-                    application.include_router(
-                        build_project_judgments_router(
-                            runtime_router=runtime_router,
-                            member_dependency=require_agent_member,
-                            research_store=store,
-                            public_resolver=notes_router.service.public_source_resolver,
-                            clock=clock,
-                        )
-                    )
-                    from .agent_skills.material_manifest_api import build_material_manifest_router
-
-                    application.include_router(
-                        build_material_manifest_router(
-                            packet_config=getattr(
-                                agent_skill_stage_executor, "config", config.answer_llm
-                            ),
-                            runtime_router=runtime_router,
-                            member_dependency=require_agent_member,
-                            research_store=store,
-                            public_resolver=notes_router.service.public_source_resolver,
-                            clock=clock,
-                        )
-                    )
-                    from .agent_skills.skill_run_api import build_skill_run_router
-
-                    skill_runs_router = build_skill_run_router(
-                        runtime_router=runtime_router,
-                        member_dependency=require_agent_member,
-                        research_store=store,
-                        public_resolver=notes_router.service.public_source_resolver,
-                        clock=clock,
-                        executor=None
-                        if agent_skill_stage_executor is False
-                        else agent_skill_stage_executor,
-                    )
-                    if agent_skill_stage_executor is None and config.answer_llm.configured:
-                        from .agent_skills.nature_skill_executor import NatureSkillExecutor
-
-                        skill_runs_router.runner.executor = NatureSkillExecutor(
-                            skill_runs_router.service,
-                            config.answer_llm,
-                            **gennova_options,
-                        )
-                    application.state.skill_runs = skill_runs_router
-                    application.include_router(skill_runs_router)
-                    await asyncio.to_thread(local_files_worker.recover, startup=True)
-                    local_files_task = asyncio.create_task(local_files_worker.loop())
-                    outbox = AgentOutboxWorker(
-                        control_store,
-                        kb_store,
-                        store,
-                        clock=clock,
-                        max_retries=config.agent.outbox_max_retries,
-                    )
-                    application.state.control_store = control_store
-                    application.state.user_kb_store = kb_store
-                    application.state.agent_runtime = runtime_router.service
-                    application.state.agent_skills = skills_bridge
-                    application.state.agent_outbox_worker = outbox
-                    for router in (skills_router, runtime_router, notes_router, feedback_router):
-                        application.include_router(router)
-                    outbox_task = asyncio.create_task(
-                        _agent_outbox_loop(config, outbox, agent_outbox_poll_interval)
-                    )
-                    application.state.agent_outbox_task = outbox_task
-                    unstarted_reconciler = UnstartedTurnReconciler(runtime_router.service.ledger)
-                    application.state.agent_unstarted_reconciler = unstarted_reconciler
-                    unstarted_reconciler.start()
-                    cold_scheduler = ColdRetentionScheduler(
-                        config,
-                        kb_store,
-                        clock=clock,
-                        interval_seconds=agent_cold_retention_interval_seconds,
-                    )
-                    application.state.agent_cold_retention = cold_scheduler
-                    cold_scheduler.start()
-                    pull_runner = notes_pull_sync_runner
-                    if pull_runner is None and config.notes.pull_enabled:
-                        pull_runner = build_notes_pull_runner(
-                            config.notes,
-                            control_store,
-                            kb_store,
-                            resolver,
-                            notes_service=getattr(notes_router, "service", None),
-                            clock=clock,
-                        )
-                    if pull_runner is not None:
-                        pull_runner = NotesPullSupervisor(pull_runner, config, clock=clock)
-                        application.state.notes_pull_sync_runner = pull_runner
-                        await lifecycle_call(pull_runner, "start")
-                if config.feedback_cycle.enabled and feedback_scheduler is None:
-                    raise ValueError("Feedback automation requires an initialized v4 agent backend")
-                if static is not None:
-                    application.mount("/", static, name="workbench-static")
-                _maintenance(config, store, clock)
-                application.state.maintenance_failed = False
-                if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
-                    worker.start()
-                maintenance_task = asyncio.create_task(
-                    _maintenance_loop(application, config, store, clock)
+                life.enter_context(replay_index.installed(config))
+                await start_workspace(
+                    application,
+                    life,
+                    config,
+                    options,
+                    auth=auth,
+                    store=store,
+                    clock=clock,
+                    executor=executor,
+                    static=static,
+                    worker_initializer=worker_initializer,
                 )
-                if config.reports_dir is not None:
-                    live_reports = LiveReportsManager(config.reports_dir)
-                    if static is not None:
-                        static.live_reports = live_reports
-                    await asyncio.to_thread(live_reports.reload_if_changed)
-                    reports_task = asyncio.create_task(
-                        _live_reports_loop(live_reports, live_reports_poll_interval)
+            elif config.feedback_cycle.enabled:
+                raise ValueError("Feedback automation requires an initialized v4 agent backend")
+
+            if static is not None:
+                if static.reader is not None:
+                    from .reader_delivery import reader_router
+
+                    application.include_router(
+                        reader_router(static.publication, negotiate_encoding)
                     )
-                yield
-            finally:
-                if feedback_scheduler is not None:
-                    await feedback_scheduler.stop()
-                if local_files_worker is not None:
-                    local_files_worker.stop()
-                if local_files_task is not None:
-                    local_files_task.cancel()
-                    with suppress(asyncio.CancelledError, Exception):
-                        await local_files_task
-                if reports_task is not None:
-                    reports_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await reports_task
-                if live_reports is not None:
-                    await asyncio.to_thread(live_reports.close)
-                if pull_runner is not None:
-                    try:
-                        await lifecycle_call(pull_runner, "stop")
-                    except Exception:
-                        LOG.error("notes_pull_failed")
-                if cold_scheduler is not None:
-                    try:
-                        await cold_scheduler.stop()
-                    except Exception:
-                        LOG.error("cold_retention_failed")
-                if unstarted_reconciler is not None:
-                    try:
-                        await unstarted_reconciler.stop()
-                    except Exception:
-                        LOG.error("unstarted_reconciliation_failed")
-                for task in (maintenance_task, outbox_task):
-                    if task is not None:
-                        task.cancel()
-                        with suppress(asyncio.CancelledError, Exception):
-                            await task
-                if application.state.interactive is not None:
-                    await application.state.interactive.aclose()
-                    application.state.interactive = None
-                if runtime_router is not None:
-                    try:
-                        await runtime_router.service.aclose()
-                    except Exception:
-                        LOG.error("agent_worker_failed")
-                cache = getattr(application.state, "agent_tree_cache", None)
-                if cache is not None:
-                    cache.close()
-                for client in reversed(owned_clients):
-                    try:
-                        await client.aclose()
-                    except Exception:
-                        LOG.error("agent_worker_failed")
-                if kb_store is not None:
-                    await asyncio.to_thread(kb_store.pool.close_all)
-                await asyncio.to_thread(worker.stop)
-                application.state.workbench_auth = None
-                application.state.research_worker = None
-                application.state.research_store = None
-                for name in (
-                    "local_files_service",
-                    "local_files_worker",
-                    "control_store",
-                    "user_kb_store",
-                    "agent_runtime",
-                    "agent_skills",
-                    "skill_runs",
-                    "agent_outbox_worker",
-                    "agent_outbox_task",
-                    "agent_cold_retention",
-                    "agent_unstarted_reconciler",
-                    "feedback_scheduler",
-                    "notes_pull_sync_runner",
-                    "agent_tree_cache",
-                ):
-                    setattr(application.state, name, None)
+                application.mount("/", static, name="workbench-static")
+            if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
+                worker.start()
+            life.task(_maintenance_loop(application, config, store, clock))
+            if reports is not None:
+                life.task(_live_reports_loop(reports, live_reports_poll_interval))
+            yield
 
     application = _BoundaryFastAPI(
         boundary_config=config,
@@ -843,6 +441,7 @@ def create_app(
             result["backendSourceCommit"] = BACKEND_SOURCE_COMMIT
         if static is not None:
             result["webSourceCommit"] = static.source_commit
+        live_reports = getattr(application.state, "live_reports", None)
         if live_reports is not None:
             result["liveReports"] = live_reports.summary()
         return result
@@ -936,26 +535,21 @@ def create_app(
         return True
 
     @application.get("/readyz")
-    async def ready():
-        if not generation_ready() or not await asyncio.to_thread(control_readiness):
+    def ready():
+        if not ready_for_generation() or not control_readiness():
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         result = {"status": "ready", "service": "private-research-workbench"}
         if getattr(application.state, "v4", False):
-            recovery_ready = optional_attribute(
-                "research_workbench.agent_storage.revocation_log",
-                "recovery_ready",
-                legacy_modules=("research_workbench.agent_storage",),
+            from .agent_storage.revocation_log import recovery_ready
+
+            status = recovery_ready(
+                config.data_dir,
+                revocation_dir=config.revocation_dir,
+                artifact_root=config.artifact_root,
             )
-            if recovery_ready is not None:
-                status = await asyncio.to_thread(
-                    recovery_ready,
-                    config.data_dir,
-                    revocation_dir=config.revocation_dir,
-                    artifact_root=config.artifact_root,
-                )
-                if not status["ready"]:
-                    return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
-            result["workers"] = await asyncio.to_thread(worker_health)
+            if not status["ready"]:
+                return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
+            result["workers"] = worker_health()
             if any(
                 value.get("enabled") and not value.get("running")
                 for value in result["workers"].values()
@@ -964,38 +558,36 @@ def create_app(
                 return JSONResponse(result, status_code=503, headers={"Cache-Control": "no-store"})
         return result
 
-    async def generation_readiness(request):
-        path = request.url.path.rstrip("/")
-        v4 = getattr(application.state, "control_store", None) is not None
-        if (
-            v4
-            and (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-            and request.method not in {"GET", "HEAD", "OPTIONS"}
-            and notes_path(path)
-        ):
-            return notes_error(503, "storage_unavailable", "研究服务暂不可修改，请稍后重试。")
-        if (config.data_dir / RECOVERY_GENERATION_BLOCK).exists() and (
-            (
-                request.method not in {"GET", "HEAD", "OPTIONS"}
-                and (
-                    path.startswith(("/api/research/", "/api/admin/"))
-                    or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
-                )
-            )
-            or (
-                v4
-                and request.method == "GET"
-                and path.startswith("/api/agent/turns/")
-                and path.endswith("/events")
-            )
-        ):
-            return error_response(503, "not_ready", "研究服务暂不可修改，请稍后重试。")
-        generation = (
-            request.method == "POST"
-            and path.startswith(("/api/research/studies/", "/api/research/conversations/"))
-            and (path.endswith("/jobs") or path.endswith("/retry"))
+    recovery_block = config.data_dir / RECOVERY_GENERATION_BLOCK
+
+    async def generation_readiness(method, path):
+        # Reads of public pages, static assets, and ordinary private data do
+        # not start generation. Do not stat the recovery marker on every GET.
+        path = path.rstrip("/")
+        stream = (
+            method == "GET" and path.startswith("/api/agent/turns/") and path.endswith("/events")
         )
-        if generation and not generation_ready():
+        if method in {"GET", "HEAD", "OPTIONS"} and not stream:
+            return None
+        v4 = getattr(application.state, "control_store", None) is not None
+        notes = v4 and notes_path(path)
+        guarded = (
+            notes
+            or path.startswith(("/api/research/", "/api/admin/", "/api/workloads/"))
+            or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
+        )
+        if not guarded:
+            return None
+        if await asyncio.to_thread(recovery_block.exists):
+            if notes:
+                return notes_error(503, "storage_unavailable", "研究服务暂不可修改，请稍后重试。")
+            return error_response(503, "not_ready", "研究服务暂不可修改，请稍后重试。")
+        if (
+            method == "POST"
+            and path.startswith(("/api/research/studies/", "/api/research/conversations/"))
+            and path.endswith(("/jobs", "/retry"))
+            and not await asyncio.to_thread(ready_for_generation)
+        ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
         return None
 
@@ -1009,7 +601,7 @@ def create_app(
 
         async def __call__(self, scope, receive, send):
             if scope["type"] == "http":
-                response = await generation_readiness(Request(scope))
+                response = await generation_readiness(scope["method"], scope["path"])
                 if response is not None:
                     return await response(scope, receive, send)
             await self.app(scope, receive, send)
@@ -1047,9 +639,12 @@ def create_app(
             until_at=until_time.timestamp() if until_time is not None else None,
         )
 
-    @application.get("/research", include_in_schema=False)
-    async def research_page():
-        return RedirectResponse("/#/research", status_code=303)
+    if static is None or static.reader is None or not static.reader.csp:
+        # Only a legacy shell needs hash-based routing. Modern /research
+        # serves its private shell and starts workspace reads immediately.
+        @application.get("/research", include_in_schema=False)
+        async def research_page():
+            return RedirectResponse("/#/research", status_code=303)
 
     application.add_middleware(AuthSecurityMiddleware, config=auth_config)
     application.add_middleware(GenerationReadinessMiddleware)

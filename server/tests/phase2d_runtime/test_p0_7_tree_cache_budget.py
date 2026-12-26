@@ -47,7 +47,6 @@ def test_estimate_counts_all_fields_metadata_unicode_and_fts():
     assert estimate_tree_entry_bytes(small) > estimate_tree_entry_bytes(
         small, include_fts_estimate=False
     )
-    assert estimate_tree_entry_bytes(large) == estimate_tree_entry_bytes(large)
 
 
 @pytest.mark.parametrize("size", [0, 1023, MAX_CACHE_BYTES + 1, True, 1.2])
@@ -213,14 +212,11 @@ def test_cold_session_reader_releases_budget_after_session_detail(
     env, monkeypatch, context_manager, iteration_error
 ):
     from research_workbench.agent_runtime import engine
+    from research_workbench.agent_storage import archive_inactive_sessions
 
     service = runtime_tests.service(env)
     session_id = env.kb.create_session(OWNER)
-    with env.kb.transaction(OWNER) as db:
-        db.execute(
-            "UPDATE agent_sessions SET archived_at=? WHERE session_id=?",
-            (env.clock(), session_id),
-        )
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
     released = []
 
     class Records:

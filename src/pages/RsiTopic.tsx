@@ -4,6 +4,7 @@ import AclGraphAnalysis from "./AclGraphAnalysis";
 import { findAclGraphCardById, type AclGraphProblem } from "./aclgraph-analysis";
 import RsiGuide from "./RsiGuide";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/rsi";
 import type { Topic } from "./TopicPages";
 import { resolveRsiProblemId, rsiAnalysisPath, rsiPath, rsiProblemGroups, rsiProblems, rsiRepositoryCounts, rsiResearchCutoff, rsinferSource, rsiStats } from "./rsi-analysis";
 
@@ -89,14 +90,17 @@ export default function RsiTopic({ topic }: { topic: Topic }) {
     setQuery(nextQuery, { replace: true });
   }, [section, targetProblem, requestedProblem, query, setQuery]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     title={topic.title}
     subtitle={topic.description}
-    sections={sections.map(({ id, label, search }) => ({
-      label,
-      to: { pathname: rsiPath, search },
-      current: section === id ? "page" : undefined,
-    }))}
+    sections={[
+      ...sections.map(({ id, label, search }) => ({
+        label,
+        to: { pathname: rsiPath, search },
+        current: section === id ? "page" as const : undefined,
+      })),
+      { label: "RSI Support", to: "/rsi-support" },
+    ]}
   >
     {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
       problemGroups={rsiProblemGroups}

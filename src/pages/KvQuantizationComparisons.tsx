@@ -1,44 +1,38 @@
 import { useRef } from "react";
 import TopicCardLink, { TopicReadingLink } from "./TopicCardLink";
 import KvShareLink from "./KvShareLink";
-import { a3Case, a3Comparison, bitWidths, experimentCount, experimentSearch, guideLink, loads, platformCount, platformFilters, platformMatches, platforms, qfaComparison, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import { a3Case, a3Comparison, experimentAlternatives, experimentCount, experimentQuery, experimentSearch, guideLink, loads, platformCount, platformFilters, platformMatches, platforms, qfaComparison, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import { qfaCase } from "./kv-qfa";
 import { vectorLoadCase } from "./kv-vector-loads";
 import { vectorReadingId } from "./KvAttentionReplay";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { analysisLink, kvquantPdf } from "./kv-quantization-data";
-import { h100Anchor, h100Metrics, platformCases, qualityByBits, quantizationMethods, type H100Run } from "./kv-quantization-comparisons";
+import { h100Anchor, h100Metrics, platformCases, quantizationMethods, type H100Run } from "./kv-quantization-comparisons";
+import { bitWidths, formatPpl, qualityRows, qualityTable, type Bits } from "./kv-quality";
+import KvQualityPair from "./KvQualityPair";
 import "./kv-quantization-comparisons.css";
 
 type ComparisonProps = { selection: GuideSelection; change: ChangeSelection };
 
 // Keep every published table in the reader snapshot, even when another width is selected.
 function QualityTable({ bits, selected }: { bits: Bits; selected: boolean }) {
-  const data = qualityByBits[bits];
-  const rows = [
-    ["原始 FP16", 64, 5.68],
-    ["均匀整数", data.size, data.uniform],
-    ["NormalFloat", data.size, data.normal],
-    ["KVQuant", data.size, data.quant],
-    ["KVQuant + 1% 异常值", data.sparseSize, data.sparse],
-  ] as const;
-
   return <table hidden={!selected} aria-label={`${bits} 位方法与 FP16 的容量和困惑度对照`} aria-describedby="kv-quality-scope">
     <thead><tr><th scope="col">表示方法</th><th scope="col">128K 缓存估算</th><th scope="col">困惑度</th></tr></thead>
-    <tbody>{rows.map(([method, size, ppl]) => <tr key={method}>
+    <tbody>{qualityTable(bits).map(({ method, size, ppl }) => <tr key={method}>
       <th scope="row">{method}</th>
       <td data-label="128K 缓存估算"><div className="kv-quality-size">
         <span className="kv-size-track" aria-hidden="true"><i style={{ width: `${size / 64 * 100}%` }} /></span>
         <span>{size.toFixed(1)} GB</span>
       </div></td>
-      <td data-label="困惑度">{ppl.toLocaleString("en", { minimumFractionDigits: ppl >= 1000 ? 0 : 2 })}</td>
+      <td data-label="困惑度">{formatPpl(ppl)}</td>
     </tr>)}</tbody>
   </table>;
 }
 
-function QualityComparison({ selection: { bits }, change }: ComparisonProps) {
-  const data = qualityByBits[bits];
+function QualityComparison({ selection, change }: ComparisonProps) {
+  const { bits } = selection;
+  const { quant, sparse } = qualityRows(bits);
   return <figure className="kv-quant-figure kv-quality" id="kv-quality" tabIndex={-1}>
     <figcaption>同一模型、相同位宽，保留的信息一样多吗？</figcaption>
     <p>用 LLaMA-7B 比较几种存法。困惑度（PPL）越低，模型越能预测这份语料里的下一个 token。切换位宽，看看额外保留 1% 的异常值会怎样。</p>
@@ -48,10 +42,12 @@ function QualityComparison({ selection: { bits }, change }: ComparisonProps) {
     </div>
     <p id="kv-quality-scope"><strong>128K 只用于估算缓存容量。</strong>困惑度来自 WikiText-2 的独立评测，不能据此判断 128K 问答质量。</p>
     {bitWidths.map(value => <QualityTable key={value} bits={value} selected={value === bits} />)}
-    <p role="status">同为 {bits} 位，单独保存 1% 异常值后，KVQuant 的缓存估算多了 {(data.sparseSize - data.size).toFixed(1)} GB，困惑度从 {data.quant.toFixed(2)} 降至 {data.sparse.toFixed(2)}。</p>
+    <p role="status">同为 {bits} 位，单独保存 1% 异常值后，KVQuant 的缓存估算多了 {(sparse.size - quant.size).toFixed(1)} GB，困惑度从 {quant.ppl.toFixed(2)} 降至 {sparse.ppl.toFixed(2)}。</p>
+    <KvQualityPair selection={selection} change={change} />
     <details className="kv-attention-details">
       <summary>为什么相同位宽会有不同结果？</summary>
       <p>均匀整数的刻度等距，NormalFloat 在不同区间分配不同密度的刻度。KVQuant 还用校准样本选择刻度，并调整 K 的分组和旋转位置。多项设计一起变化，表中差距无法只归因于某一项。</p>
+      <p>ATOM 和 FlexGen 在组内用等距刻度。2 位和 3 位结果来自 KVQuant 作者对这两种方法的扩展。表 1 注释和第 4.1 节对两者的分组大小记载不一致，表中按原论文的行名列出结果。</p>
       <p>论文用 16 条长度为 2K 的训练样本校准 KVQuant。容量估算忽略了模型原生长度上限。要判断服务速度，还需在目标硬件上测量吞吐和延迟。</p>
     </details>
     <div className="kv-quant-links">
@@ -66,7 +62,7 @@ function QualityComparison({ selection: { bits }, change }: ComparisonProps) {
 export function KvMethodComparison(props: ComparisonProps) {
   return <section aria-labelledby="kv-methods">
     <h2 id="kv-methods" tabIndex={-1}>同一篇长文，哪种量化方法值得先试？</h2>
-    <p>前面的长度曲线来自 vLLM 的 H100、Llama-3.1-8B 实验。下面的位宽表来自 KVQuant 的 LLaMA-7B 实验。再往下的硬件案例各自标明模型与负载。切换一处不会改写另一处的结果。点方法名可查看论文或工程改动。</p>
+    <p>先查后端能读哪种格式，再看有没有校准样本、能否接受额外的计算。下面五种方法各有适用条件，比较速度还需固定模型和负载。</p>
     <table className="kv-methods" aria-label="五种 KV 量化方案的表示、适用条件和代价">
       <thead><tr><th scope="col">方法</th><th scope="col">K 和 V 怎么存</th><th scope="col">什么时候试</th><th scope="col">要付出什么代价</th></tr></thead>
       <tbody>{quantizationMethods.map(row => <tr key={row.name}>
@@ -83,14 +79,28 @@ export function KvMethodComparison(props: ComparisonProps) {
   </section>;
 }
 
-export function experimentScope(keyword: string) {
+export function experimentRecovery(keyword: string) {
+  const options = experimentAlternatives(keyword);
+  if (!options.length) return null;
+  return <nav className="kv-query-alternatives" aria-label="放宽一项条件后检索实验" data-selection-ignore="true">
+    {options.map(({ removed, to, query, count }) => <TopicReadingLink key={to} to={to}>
+      <span>去掉「{removed}」</span><strong>{query} · {count} 项实验</strong>
+    </TopicReadingLink>)}
+  </nav>;
+}
+
+export function experimentScope(keyword: string, onlyExperiments: boolean) {
   const filters = platformFilters(keyword);
-  return <p className="kv-scope-note" data-selection-ignore="true">
+  return <div className="kv-scope-note" data-selection-ignore="true">
     实验检索共 {experimentCount} 个入口，含导引的 {platformCount} 组平台对照和质量、计时等记录。
     {filters && <TopicReadingLink to={guideLink(filters, "kv-platforms")}>
       {keyword.trim() ? "用相同条件看导引" : "查看导引的平台对照"}
     </TopicReadingLink>}
-  </p>;
+    {onlyExperiments && !keyword.trim() && <nav className="kv-query-examples" aria-label="常用实验条件">
+      {["H100 并发 8", "910B2 输入 16K", "A3 TTFT", "KVQuant 3 位"].map(query =>
+        <TopicReadingLink key={query} to={experimentQuery(query)}>{query}</TopicReadingLink>)}
+    </nav>}
+  </div>;
 }
 
 function H100ServiceTable({ runs, model, id, selected }: {

@@ -16,7 +16,7 @@ export function publicDailyIntro(report: Report) {
   // Preserve short legacy text and its selection pointers. A contaminated note
   // or an oversized masthead is replaced in full with body-derived counts.
   if (texts.length && texts.every(text => cleanReaderNote(text)) && texts.join("").length <= 280) return intro;
-  const entries = report.sections.flatMap(section => section.blocks.filter(block => block.kind === "entry"));
+  const entries = report.sections.flatMap(section => section.blocks).filter(block => block.kind === "entry");
   const papers = entries.filter(entry => entry.number.startsWith("P")).length;
   const pending = report.pipelineStatus === "complete_with_pending" || entries.some(entry => entry.needsReview);
   return [{ index: 0, parts: [{ text: readerSummary(entries.length, papers, pending) }] }];

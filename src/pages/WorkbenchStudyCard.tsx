@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { errorMessage, privateLocation, type Study, type Job, type WorkbenchApi } from "./workbench-api";
@@ -35,7 +36,7 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
   useEffect(() => { if (rename) nameInput.current?.focus(); }, [rename]);
   async function copy() {
     setOpen(false); setError(""); setMessage("");
-    const url = new URL(window.location.href); url.search = ""; url.hash = conversation ? "/research?conversation=" + study.id : privateLocation(study.id);
+    const url = readerUrl(conversation ? "/research?conversation=" + encodeURIComponent(study.id) : privateLocation(study.id));
     try { await navigator.clipboard.writeText(url.href); if (mounted.current) setMessage("研究链接已复制，仅本人登录后可访问。"); }
     catch { if (mounted.current) setError("复制不可用，请打开这项研究后复制浏览器地址。"); }
   }
@@ -66,7 +67,7 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
           <button onClick={() => void copy()}>复制链接</button>
           <button disabled={!available || busy || legacy} onClick={() => { setOpen(false); setName(study.name); setRename(true); setError(""); setMessage(""); }}>重命名</button>
           <details className="wb-study-info"><summary>{noun}信息</summary>
-            <p>{noun}保留至 {dateText(study.expiresAt)}</p><p>报告文件逐份到期</p>{study.description && <p className="wb-study-description">{study.description}</p>}
+            {study.expiresAt && <p>{noun}保留至 {dateText(study.expiresAt)}</p>}<p>报告文件逐份到期</p>{study.description && <p className="wb-study-description">{study.description}</p>}
           </details>
           <button className="wb-danger-text wb-study-delete" disabled={!available || busy || study.activeJobCount > 0} title={study.activeJobCount > 0 ? "有生成尚未结束，暂不能删除整项研究" : undefined} onClick={() => { setOpen(false); setRemove(true); setError(""); setMessage(""); }}>删除{noun}</button>
           {study.activeJobCount > 0 && <p className="wb-meta">有生成尚未结束，暂不能删除整项研究。</p>}
@@ -76,7 +77,7 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
         <div className="wb-actions"><button disabled={busy || !available || !name.trim()}>保存名称</button><button type="button" disabled={busy} onClick={() => { setRename(false); setError(""); trigger.current?.focus(); }}>取消</button></div>
       </form>}
       {message && <p className="wb-study-feedback wb-meta" role="status">{message}</p>}{error && <p className="wb-study-feedback wb-error-text" role="alert">{error}</p>}
-      {remove && <ConfirmDialog title={conversation ? "删除整个对话" : "删除整项研究"} busy={busy} onCancel={() => { setRemove(false); trigger.current?.focus(); }} onConfirm={() => void deleteStudy()}>
+      {remove && <ConfirmDialog confirmLabel={conversation ? "删除对话" : "删除研究"} title={conversation ? "删除整个对话" : "删除整项研究"} busy={busy} onCancel={() => { setRemove(false); trigger.current?.focus(); }} onConfirm={() => void deleteStudy()}>
         <p>{study.name}</p><p>{conversation ? "删除本对话及其在线和归档报告、全部格式和私有内容快照。确认后管理员也不能再读取其中报告，所属项目和其他对话保留。" : studyDeletionScope}</p><p>已登记的生成用量和不含正文的操作记录继续保留。</p>
       </ConfirmDialog>}
     </div>

@@ -23,9 +23,10 @@ describe("falsifiable judgment card", () => {
     expect(save).not.toHaveBeenCalled();
     for (const label of ["近邻后续工作缝隙", "原文页码证据", "打破的隐含前提", "核心壁垒", "仍待验证临界条件", "撤回假设条件", "基线", "干预", "指标", "判定规则"]) {
       expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
-      expect(screen.getByText(`请填写${label}`)).toBeTruthy();
+      const description = screen.getByLabelText(label).getAttribute("aria-describedby");
+      expect(document.getElementById(description!)?.getAttribute("role")).toBe("alert");
     }
-    expect(screen.getByText("请选择至少一条含原文定位的可访问支持证据")).toBeTruthy();
+    expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
   });
   it("saves an incomplete draft without filling in missing text", async () => {
     const { save } = setup({ route: {}, experiment: null, readiness: "draft" });
@@ -72,11 +73,28 @@ describe("falsifiable judgment card", () => {
     expect(screen.queryByLabelText("核心壁垒")).toBeNull();
     expect(screen.queryByText("科学修订历史")).toBeNull();
   });
-  it("presents scientific history, review state and read-only restrictions", () => {
-    render(<WorkbenchFalsifiableCard card={{ ...card, needsReview: true, dependencyIssues: ["evidence_unlinked"] }} evidence={[evidence]} history={[{ ...card, lifecycle: "superseded" }]} readOnly onSave={vi.fn()} onDelete={vi.fn()} />);
-    expect(screen.getByText(/来源关联已变化/)).toBeTruthy();
-    expect(screen.getByText(/superseded/)).toBeTruthy();
+  it("reads only the requested card history when the user expands it and preserves read-only access", async () => {
+    const revision = { ...card, revision: 2, needsReview: true, dependencyIssues: ["evidence_unlinked"] };
+    const history = vi.fn().mockResolvedValueOnce({ items: [{ ...card, revision: 1, lifecycle: "superseded" }], nextCursor: "next" })
+      .mockResolvedValueOnce({ items: [revision], nextCursor: null });
+    const { container } = render(<WorkbenchFalsifiableCard card={revision} evidence={[evidence]} loadHistory={history} readOnly
+      onSave={vi.fn()} onDelete={vi.fn()} />);
+    expect(history).not.toHaveBeenCalled();
     expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click([...container.querySelectorAll("summary")].at(-1)!);
+    await screen.findByRole("article");
+    expect(history).toHaveBeenCalledWith(card.id, undefined);
+    fireEvent.click(screen.getByRole("button", { name: "加载更多修订记录" }));
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(2));
+    expect(history).toHaveBeenLastCalledWith(card.id, "next");
+  });
+  it("reconciles supporting pins outside the loaded page before saving", async () => {
+    const lookup = vi.fn().mockResolvedValue([evidence]), save = vi.fn().mockResolvedValue(undefined);
+    render(<WorkbenchFalsifiableCard card={card} evidence={[]} resolveEvidence={lookup} onSave={save} onDelete={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "修订" }));
+    fireEvent.click(await screen.findByRole("button", { name: "保存草稿" }));
+    expect(lookup).toHaveBeenCalledWith([evidence.id]);
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ supportingEvidenceIds: [evidence.id] }), card.revision));
   });
   it("resets unsaved fields on project/revision changes", () => {
     const { rerender, props } = setup();

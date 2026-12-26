@@ -1,68 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Quote } from "lucide-react";
+import { CommentReactions } from "./WorkbenchCommentReactions";
+import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import type { PublicSelection } from "./public-content-source";
+import { discussionScope, publishComment, useReplies, type Posted, type Thread } from "./workbench-topic-discussions";
 
-const changed = "topic-comments-changed";
-type Comment = { id: string; author: string; text: string; createdAt: string };
-export type Thread = { anchor: string; count: number } & Partial<Comment>;
 export type CommentDraft = { text: string; attempt?: { text: string; key: string } };
-type Page<T> = { items: T[]; next: string | null };
-
-// Only fetch counts while reading. Fetch bodies on demand for the exact selection.
-function useComments<T>(source: string, active: boolean, anchor?: string, preview = false) {
-  const api = useWorkbenchSession()?.api;
-  const [items, setItems] = useState<T[]>([]);
-  const [error, setError] = useState(false);
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const retry = useRef<() => void>(() => {});
-  const older = useRef<() => void>(() => {});
-  useEffect(() => {
-    if (!active || !api) return;
-    let request: AbortController | undefined;
-    let cursor: string | null = null;
-    const refresh = async (append = false) => {
-      request?.abort();
-      const controller = new AbortController();
-      request = controller;
-      setLoading(true);
-      try {
-        const query = new URLSearchParams({ source });
-        if (preview) query.set("preview", "true");
-        if (anchor) query.set("anchor", anchor);
-        if (append && cursor) query.set("before", cursor);
-        const result = await api.feedback<Page<T>>("topic-comments", "GET", undefined, undefined, query, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!Array.isArray(result.items)) throw Error();
-        cursor = result.next;
-        setItems(old => append ? [...result.items, ...old] : result.items);
-        setError(false);
-        setNext(cursor);
-      } catch {
-        if (!controller.signal.aborted) setError(true);
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-    const reload = () => { void refresh(); };
-    retry.current = reload;
-    older.current = () => { void refresh(true); };
-    reload();
-    window.addEventListener(changed, reload);
-    window.addEventListener("focus", reload);
-    return () => {
-      request?.abort();
-      window.removeEventListener(changed, reload);
-      window.removeEventListener("focus", reload);
-    };
-  }, [source, active, api, anchor, preview]);
-  return { items, error, loading, retry: () => retry.current(), more: next ? older.current : null };
-}
-
-export function useTopicThreads(source: string, preview: boolean) {
-  return useComments<Thread>(source, true, undefined, preview);
-}
 
 export function TopicCommentForm({ selection, visible, drafts, inPanel = false, preview, onSaving }: {
   selection: PublicSelection; visible: boolean; drafts?: Map<string, CommentDraft>;
@@ -71,9 +15,9 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
   const { dailyReportId, anchor } = selection.target;
   const state = useWorkbenchSession();
   const member = state?.session?.member;
-  const { items, error, more, loading, retry } = useComments<Comment>(dailyReportId, visible && !!member, anchor);
+  const { items, error, more, loading, retry } = useReplies(dailyReportId, visible && !!member, anchor);
   const first = preview?.id && preview.author && preview.createdAt && preview.text
-    ? { id: preview.id, author: preview.author, createdAt: preview.createdAt, text: preview.text } : undefined;
+    ? { id: preview.id, author: preview.author, createdAt: preview.createdAt, text: preview.text, reactions: preview.reactions } : undefined;
   // Use the first message while loading. Older pages and the complete body win by ID.
   const messages = first && !items.some(row => row.id === first.id) && (!items.length || more)
     ? [first, ...items] : items;
@@ -91,23 +35,25 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
     if (visible && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [visible, items.at(-1)?.id]);
 
-  const enabled = state && member && member.role !== "viewer" && !member.read_only && !state?.checkError && !state?.checking && !state?.validating;
+  // Keep the same textarea (including its caret and IME composition) during background checks.
+  const canCompose = member && member.role !== "viewer" && !member.read_only;
+  const canSend = canCompose && !sessionActionsBlocked(state) && !saving && !!text.trim();
   async function submit() {
-    if (!enabled || inFlight.current || !text.trim()) return;
+    if (!canSend || inFlight.current) return;
     inFlight.current = true;
     setSaving(true); onSaving?.(true); setFailed(false);
     try {
       const body = text.trim();
       if (attempt.current?.text !== body) attempt.current = { key: crypto.randomUUID(), text: body };
       drafts?.set(anchor, { text, attempt: attempt.current });
-      const receipt = await state.api.feedback<{id: string}>("topic-comments", "POST", {
+      const receipt = await state.api.feedback<Posted>("topic-comments", "POST", {
         source: dailyReportId, anchor, quote: selection.highlightText, text: body,
       }, attempt.current.key);
-      if (!receipt.id) throw Error();
+      if (!receipt.id || receipt.thread?.anchor !== anchor || !receipt.thread.head || !(receipt.thread.count > 0)) throw Error();
       attempt.current = undefined;
       drafts?.delete(anchor);
       setText("");
-      window.dispatchEvent(new Event(changed));
+      publishComment(discussionScope(dailyReportId, member), receipt);
     } catch { setFailed(true); }
     finally { inFlight.current = false; setSaving(false); onSaving?.(false); }
   }
@@ -119,12 +65,14 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
     {messages.length ? <ol aria-label="选文评论" aria-live="polite" ref={list}>
       {messages.map(item => <li key={item.id}>
         <div className="topic-avatar" aria-hidden>{Array.from(item.author)[0]}</div>
-        <div><strong>{item.author}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
-          <p>{item.text}</p></div>
+        <div className="discussion-message"><strong>{item.author}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
+          <p>{item.text}</p>
+          <CommentReactions id={item.id} source={dailyReportId} anchor={anchor} reactions={item.reactions} />
+        </div>
       </li>)}
     </ol> : null}
     {error && <p role="alert">评论加载失败 <button type="button" onClick={retry}>重试</button></p>}
-    {enabled ? <>
+    {canCompose ? <>
       <textarea ref={field} rows={2} maxLength={2000} aria-label="评论内容" disabled={saving}
         placeholder={messages.length ? "回复这段讨论…" : "说说你对这段话的想法…"} value={text}
         onKeyDown={event => {
@@ -140,7 +88,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
           else drafts?.delete(anchor);
         }} />
       <footer>
-        <button type="submit" disabled={!text.trim() || saving}>{saving ? "发送中…" : messages.length ? "回复" : "发表评论"}</button>
+        <button type="submit" disabled={!canSend}>{saving ? "发送中…" : messages.length ? "回复" : "发表评论"}</button>
       </footer>
     </> : <p>当前仅可查看评论。</p>}
     {failed && <p role="alert">发送失败，内容已保留，请重试。</p>}

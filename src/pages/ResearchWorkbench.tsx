@@ -5,15 +5,15 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
 import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
+import { sessionActionsBlocked } from "./workbench-session-access";
+import { AgentWorkspace as WorkbenchAgentWorkspace } from "./navigation-pages";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
+import "./workbench-base.css";
 import "./workbench.css";
-import "./workbench-agent.css";
-import "./workbench-agent-layout.css";
 
 const WorkbenchWorkspace = lazy(() => import("./WorkbenchWorkspace"));
-const WorkbenchAgentWorkspace = lazy(() => import("./WorkbenchAgentWorkspace"));
 const WorkbenchAdmin = lazy(() => import("./WorkbenchAdmin"));
 const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
 
@@ -34,7 +34,7 @@ export default function ResearchWorkbench() {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const admin = location.pathname === adminLocation, archives = location.pathname === archivesLocation;
   if (!state) return <div className="workbench"><LoadingSkeleton layout="page" label="正在确认登录状态…" /></div>;
-  const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch, rememberResearch } = state;
+  const { api, session, checking, logoutRetry, logout, research, openResearch, rememberResearch } = state;
   const question = !admin && !archives && !location.search ? homeQuestion() : "";
   const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
@@ -42,10 +42,6 @@ export default function ResearchWorkbench() {
       {admin && <p>仅管理员可访问</p>}</header>
     {question && <div className="wb-incoming-question"><p>{question}</p></div>}
     {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>
-      {message && <Notice><p>{message}</p>
-        {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
-        {logoutRetry === null && <button type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}
-      </Notice>}
       {logoutRetry !== null ? <button className="wb-primary" onClick={() => void logout(logoutRetry)}>重试退出</button>
         : <div className="wb-actions"><Link className="wb-button wb-primary" to={loginRouteFor(location.pathname, location.search)} onClick={() => {
           if (question) retainForSignIn();
@@ -56,14 +52,12 @@ export default function ResearchWorkbench() {
             <a className="wb-button" href={githubLoginHref(safeNext)} onClick={state.clearLoginResult}><Github size={17} aria-hidden />使用 GitHub 账号登录</a>
           </>}
         </div>}
-      {checkError && <Notice error><p>{checkError}</p><button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
       {admin && <Link className="wb-button" to="/research">返回我的研究</Link>}
     </>}
   </section>;
   const isPersonalAgent = session.member.authz_version !== undefined;
   return <div className="workbench">
-    {connection && <Notice error>{connection} <button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!checking && !validating && !checkError && Date.parse(session.expires_at) > Date.now()} routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} composerDraftStore={state.composerDraftStore} notifyAuthRejected={state.notifyAuthRejected} />
+    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!sessionActionsBlocked(state)} routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} composerDraftStore={state.composerDraftStore} notifyAuthRejected={state.notifyAuthRejected} />
   </div>;
 }
 function SignedWorkbench({ api: sourceApi, session, available, routineRevalidating, sessionValidation, research, openResearch, onArchives, onClearMemory, composerDraftStore, notifyAuthRejected }: {

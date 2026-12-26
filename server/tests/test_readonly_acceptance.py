@@ -1,6 +1,7 @@
 """Actual sessions enforce acceptance policy across admin and feature routes."""
 
 import json
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -32,6 +33,10 @@ def acceptance(tmp_path):
 
     @app.get("/api/admin-read")
     def read(member=Depends(require_admin)):
+        return {"userId": member.user_id}
+
+    @app.post("/api/agent/workspace")
+    def search(member=Depends(require_admin)):
         return {"userId": member.user_id}
 
     @app.api_route("/api/independent-integration", methods=["POST", "PUT", "PATCH", "DELETE"])
@@ -68,14 +73,24 @@ def test_real_login_admin_read_logout(acceptance):
     assert client.get("/api/admin-read").status_code == 401
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_sidebar_query_is_read_only_and_still_checks_csrf(acceptance):
+    client, session, calls, _ = acceptance
+    url = "/api/agent/workspace"
+    assert client.post(url, headers={"Origin": ORIGIN}, json={"search": "x"}).status_code == 403
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": session["csrf_token"]}
+    assert client.post(url, headers=headers, json={"search": "x"}).status_code == 200
+    assert client.patch(url, headers=headers, json={}).status_code == 403
+    assert client.post(url + "/write", headers=headers, json={}).status_code == 403
+    assert not calls
+
+
 @pytest.mark.parametrize(
-    "path",
+    "method,path",
     [
-        "/api/independent-integration",
-        "/api/feedback/v1/items",
-        "/api/agent/notes",
-        "/api/admin/members/test",
+        ("POST", "/api/independent-integration"),
+        ("PUT", "/api/feedback/v1/items"),
+        ("PATCH", "/api/agent/notes"),
+        ("DELETE", "/api/admin/members/test"),
     ],
 )
 def test_all_write_routers_blocked_even_with_valid_csrf(acceptance, method, path):
@@ -164,7 +179,7 @@ def test_provision_real_empty_environment_and_restart(tmp_path):
         response = client.get("/api/feedback/v1/review/batches")
         assert response.status_code == 200
         assert client.post("/api/feedback/v1/items", json={}).status_code == 403
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         assert connection.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == 1
         assert connection.execute("SELECT count(*) FROM wb_research_jobs").fetchone()[0] == 0
     with pytest.raises(FileExistsError):

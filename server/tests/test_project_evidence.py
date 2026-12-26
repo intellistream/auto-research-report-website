@@ -11,10 +11,11 @@ import test_agent_runtime_and_sse as harness
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from research_workbench.agent_runtime.api import build_agent_runtime_router
+from research_workbench.agent_runtime.access import AgentAccess
 from research_workbench.auth.models import AuthConfig
 from research_workbench.auth.security import cookie, fingerprint
 from research_workbench.project_evidence.api import build_project_evidence_router
+from research_workbench.project_evidence.resolver import EvidenceResolver
 from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.research_contracts import PaperIdentity
 
@@ -44,25 +45,16 @@ def evidence(env, tmp_path):
             ).fetchone()
         return env.members[row[0]] if row else None
 
-    runtime = build_agent_runtime_router(
-        member_dependency=member,
-        control_store=env.control,
-        kb_store=env.kb,
-        research_store=env.research,
-        clock=env.clock,
-        auth_config=AuthConfig(harness.ORIGIN),
-    )
     router = build_project_evidence_router(
-        runtime_router=runtime,
+        access=AgentAccess(env.ledger, AuthConfig(harness.ORIGIN)),
         member_dependency=member,
-        research_store=env.research,
-        clock=env.clock,
-        public_resolver=PublicSourceResolver(static),
+        resolver=EvidenceResolver(
+            env.kb, env.research, public_resolver=PublicSourceResolver(static), clock=env.clock
+        ),
     )
     app.include_router(router)
     with TestClient(app, base_url=harness.ORIGIN) as client:
         yield SimpleNamespace(client=client, store=router.service, static=static, env=env)
-        client.portal.call(runtime.service.aclose)
 
 
 def endpoint(env, project=None):
@@ -683,3 +675,23 @@ def test_same_source_other_locator_retains_its_judgment_dependency(evidence, env
         )
         assert remaining["supportingEvidenceIds"] == [first["id"], second["id"]]
         assert remaining["needsReview"]
+
+
+def test_citation_ids_are_scoped_before_paging_and_do_not_bypass_revocation(evidence, env):
+    local = [pin(evidence, locator=LOCATOR | {"page": i + 1}) for i in range(5)]
+    foreign = pin(evidence, second_project(env))
+    wanted = [local[2]["id"], local[4]["id"], foreign["id"]]
+    page = call(evidence, "GET", params={"limit": 1, "evidenceIds": ",".join(wanted)}).json()
+    assert len(page["items"]) == 1 and page["nextCursor"]
+    cursor = page["nextCursor"]
+    assert call(evidence, "GET", params={"cursor": cursor}).status_code == 422
+    tail = call(
+        evidence, "GET", params={"cursor": cursor, "evidenceIds": ",".join(reversed(wanted))}
+    ).json()
+    assert {item["id"] for item in page["items"] + tail["items"]} == set(wanted[:2])
+    for invalid in ("", "unknown", ",".join(wanted * 9)):
+        assert call(evidence, "GET", params={"evidenceIds": invalid}).status_code == 422
+    source, file = sealed_daily(evidence)
+    target = pin(evidence, **source)
+    file.write_bytes(b"{}")
+    assert call(evidence, "GET", params={"evidenceIds": target["id"]}).json()["items"] == []

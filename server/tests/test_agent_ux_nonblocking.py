@@ -1,13 +1,11 @@
-"""Offline storage-delay injection through the real HTTP and event journal paths."""
+"""Concurrency checks through the real HTTP and event journal paths."""
 
 # ruff: noqa: F811 -- shared real storage fixture
 
 import asyncio
-import json
+import sqlite3
 import threading
-import time
 from contextlib import contextmanager
-from unittest.mock import patch
 
 import httpx
 import pytest
@@ -22,147 +20,223 @@ from test_agent_runtime_and_sse import (
 )
 from test_agent_ux_recovery import abandoned
 
-from research_workbench.agent_runtime import AgentRuntimeError
-from research_workbench.agent_runtime import engine as engine_module
-from research_workbench.agent_runtime.engine import AgentRuntimeService, SkillContext, SkillRuntime
+from research_workbench.agent_runtime import (
+    AgentRuntimeError,
+    AgentRuntimeService,
+    SkillContext,
+    SkillRuntime,
+)
+from research_workbench.agent_runtime.ledger import AgentLedgerManager
+from research_workbench.agent_runtime.request_work import Admission
 from research_workbench.agent_runtime.session_service import SessionService
 
 
-async def loop_samples(operation):
-    samples, done = [], asyncio.Event()
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_text_turn_and_optional_memory_never_open_or_query_sql_on_event_loop(
+    env, monkeypatch, mode
+):
+    from test_agent_memory_extraction import Extractor
+    from test_agent_model_retrieval import stream_response
+    from test_agent_runtime_and_sse import frames
 
-    async def ticker():
-        while not done.is_set():
-            start = time.monotonic()
-            await asyncio.sleep(0.005)
-            samples.append(max(0, time.monotonic() - start - 0.005) * 1000)
+    from research_workbench.agent_runtime.answer_llm import (
+        AnswerLLMConfig,
+        OpenAICompatibleAnswerLLMClient,
+        build_answer_generator,
+    )
+    from research_workbench.agent_storage.read_fence import _FencedConnection
+    from research_workbench.agent_storage.user_kb_store import UserKBConnectionPool
 
-    task = asyncio.create_task(ticker())
-    await asyncio.sleep(0)
-    try:
-        result = await operation()
-        await asyncio.sleep(0.01)
-        return result, samples
-    finally:
-        done.set()
-        await task
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    connect = sqlite3.connect
+    loop_sql, sent = [], []
+    loop_thread = None
 
+    class CountedConnection(_FencedConnection):
+        def execute(self, *args, **kwargs):
+            if threading.get_ident() == loop_thread:
+                loop_sql.append("query")
+            return super().execute(*args, **kwargs)
 
-def p95(samples):
-    return sorted(samples)[max(0, (95 * len(samples) + 99) // 100 - 1)]
+    def counted_connect(*args, **kwargs):
+        if threading.get_ident() == loop_thread:
+            loop_sql.append("connect")
+        kwargs["factory"] = CountedConnection
+        return connect(*args, **kwargs)
 
+    def provider(_request):
+        sent.append(1)
+        return stream_response('{"paragraphs":[{"text":"ok","sources":[]}]}')
 
-def test_text_event_writes_do_not_stall_session_list_or_detail(env):
-    row, _, _ = abandoned(env, lease_seconds=60)
-    app, runtime = app_for(env)
-    state = runtime.state(OWNER, row["turn_id"])
-    assert not state.local_context_turn  # Exercise an ordinary text turn, without files.
-    original_emit, original_list = AgentRuntimeService._emit_checked, SessionService.list
-    original_sample = engine_module.stage_sample
-    writes_by_mode = {False: [], True: []}
-    # Keep the controlled blocking signal larger than shared-runner filesystem
-    # startup noise. All latency, thread, sequence and revocation checks stay strict.
-    event_delay = 0.2
-    threaded = False
-    threads = {False: set(), True: set()}
-
-    def sample(key, started, **kwargs):
-        if key == "event_write_ms":
-            writes_by_mode[threaded].append((time.monotonic() - started) * 1000)
-        original_sample(key, started, **kwargs)
-
-    def slow_emit(self, *args):
-        threads[threaded].add(threading.get_ident())
-        time.sleep(event_delay)
-        return original_emit(self, *args)
-
-    def slow_list(self, *args):
-        time.sleep(0.03)
-        return original_list(self, *args)
+    monkeypatch.setattr(sqlite3, "connect", counted_connect)
+    env.kb.pool.close_all()
+    env.kb.pool = UserKBConnectionPool(env.kb.data_dir, revocation_dir=env.kb.revocation_dir)
+    memory = Extractor()
+    model = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)
+    )
+    app, runtime = app_for(
+        env,
+        memory_client=memory,
+        answer_generator=build_answer_generator(model, allow_fallback=False),
+    )
 
     async def scenario():
-        nonlocal threaded
-        loop_thread = threading.get_ident()
+        nonlocal loop_thread
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
+                loop_thread = threading.get_ident()
+                session = (await client.post("/api/agent/sessions", json={})).json()["sessionId"]
+                turn = (
+                    await client.post(
+                        f"/api/agent/sessions/{session}/turns",
+                        json={
+                            "message": "我默认使用中文回答。",
+                            "tool": "note_lookup",
+                            "arguments": {},
+                        },
+                        headers={"Idempotency-Key": session},
+                    )
+                ).json()
+                response = await client.get(turn["eventsUrl"])
+                assert frames(response.content)[-1]["payload"]["status"] == "completed"
+        finally:
+            loop_thread = None
+            await runtime.aclose()
+            await model.aclose()
 
-        async def writes():
-            timings = []
-            for i in range(6):
-                start = time.monotonic()
-                payload = dict(messageId="m", text=f"part {i}")
-                if threaded:
-                    await runtime.emit(state, "message.delta", payload)
-                else:
-                    runtime._emit_checked(state, "message.delta", payload, (), None)
-                    writes_by_mode[False].append((time.monotonic() - start) * 1000)
-                timings.append((time.monotonic() - start) * 1000)
-            return timings
+    asyncio.run(scenario())
+    assert len(sent) == len(memory.requests) == 1
+    assert not loop_sql
 
-        # Exercise the former synchronous branch using the identical stores/delay.
-        before, before_lag = await loop_samples(writes)
+
+@pytest.mark.parametrize("operation", ["usage", "history", "sources", "rename"])
+def test_slow_request_cannot_stall_workspace_or_return_after_logout(env, monkeypatch, operation):
+    row, _, _ = abandoned(env, lease_seconds=60)
+    app, runtime = app_for(env)
+    turn = "/api/agent/turns/" + row["turn_id"]
+    target, name, path = {
+        "usage": (AgentLedgerManager, "get_dual_track_usage", "/api/agent/usage"),
+        "history": (AgentRuntimeService, "turn_payload", turn),
+        "sources": (AgentRuntimeService, "turn_payload", turn + "/sources"),
+        "rename": (SessionService, "rename", "/api/agent/sessions/" + row["session_id"]),
+    }[operation]
+    original = getattr(target, name)
+    entered, release = threading.Event(), threading.Event()
+
+    def stalled(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, stalled)
+
+    async def run():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
         ) as client:
-
-            async def request(i, submitted):
-                path = (
-                    "/api/agent/sessions"
-                    if i % 2 == 0
-                    else f"/api/agent/sessions/{row['session_id']}"
-                )
-                response = await client.get(path)
-                assert response.status_code == 200, response.text
-                return (time.monotonic() - submitted) * 1000
-
-            async def mixed():
-                submitted = time.monotonic()
-                return await asyncio.gather(writes(), *(request(i, submitted) for i in range(8)))
-
-            before_mixed, _ = await loop_samples(mixed)
-            threaded = True
-            after, after_lag = await loop_samples(mixed)
-        list_times = after[1::2]
-        detail_times = after[2::2]
-        print(
-            "UX_IO_METRICS "
-            + json.dumps(
-                dict(
-                    injected_event_delay_ms=event_delay * 1000,
-                    requests=8,
-                    before_loop_p95_ms=p95(before_lag),
-                    after_loop_p95_ms=p95(after_lag),
-                    before_event_p95_ms=p95(before),
-                    after_event_p95_ms=p95(after[0]),
-                    before_event_write_p95_ms=p95(writes_by_mode[False]),
-                    after_event_write_p95_ms=p95(writes_by_mode[True]),
-                    session_list_before_p95_ms=p95(before_mixed[1::2]),
-                    session_list_p95_ms=p95(list_times),
-                    session_detail_p95_ms=p95(detail_times),
-                )
+            operation_request = (
+                client.patch(path, json={"title": "must not be committed"})
+                if operation == "rename"
+                else client.get(path)
             )
-        )
-        assert max(before_lag) >= 40
-        assert threads[False] == {loop_thread} and loop_thread not in threads[True]
-        assert max(after_lag) < 100
-        assert p95(after_lag) < p95(before_lag) * 0.5
-        assert p95(list_times) < 1000
-        assert p95(list_times) < p95(before_mixed[1::2]) * 0.85
-        with env.kb.connection(OWNER) as db:
-            sequences = [
-                r[0]
-                for r in db.execute(
-                    "SELECT seq FROM agent_turn_events WHERE turn_id=? ORDER BY seq",
-                    (state.turn_id,),
-                )
-            ]
-        assert sequences == list(range(1, 19))
-        await runtime.aclose()
+            task = asyncio.create_task(operation_request)
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                response = await asyncio.wait_for(client.get("/api/agent/workspace"), 5)
+                assert response.status_code == 200 and not task.done()
+                with env.control.transaction() as db:
+                    db.execute("UPDATE wb_auth_sessions SET revoked_at=1")
+            finally:
+                release.set()
+                result = await task
+                await runtime.aclose()
+            assert result.status_code == 401
+            with env.kb.connection(OWNER) as db:
+                assert not db.execute(
+                    "SELECT 1 FROM agent_sessions WHERE title=?", ("must not be committed",)
+                ).fetchone()
 
-    with (
-        patch.object(AgentRuntimeService, "_emit_checked", slow_emit),
-        patch.object(SessionService, "list", slow_list),
-        patch.object(engine_module, "stage_sample", sample),
-    ):
-        asyncio.run(scenario())
+    asyncio.run(run())
+
+
+def test_queue_limits_and_cancellation_leave_capacity_for_other_owners():
+    async def run():
+        gate = Admission(2, 1, limit=3, owner_limit=2)
+
+        async def request(owner):
+            async with gate.acquire(owner):
+                return owner
+
+        async with gate.acquire("first"):
+            queued = asyncio.create_task(request("first"))
+            await asyncio.sleep(0)
+            with pytest.raises(AgentRuntimeError) as full:
+                await request("first")
+            assert full.value.status_code == 429
+            assert await asyncio.wait_for(request("second"), 1) == "second"
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued
+            gate.wait = 0.01
+            with pytest.raises(AgentRuntimeError) as slow:
+                await request("first")
+            assert slow.value.status_code == 429
+        assert await request("first") == "first"
+        with pytest.raises(TimeoutError, match="database"):
+            async with gate.acquire("second"):
+                raise TimeoutError("database")
+        # Bound long-lived per-owner bookkeeping as well as worker count.
+        assert not gate.owners and not gate.count
+
+    asyncio.run(run())
+
+
+def test_text_event_writes_do_not_stall_session_list_or_detail(env, monkeypatch):
+    row, _, _ = abandoned(env, lease_seconds=60)
+    app, runtime = app_for(env)
+    state = runtime.state(OWNER, row["turn_id"])
+    original = AgentRuntimeService._emit_checked
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def blocked_emit(self, *args):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(15), "session reads stalled behind the write"
+            return original(self, *args)
+
+        monkeypatch.setattr(AgentRuntimeService, "_emit_checked", blocked_emit)
+        write = asyncio.create_task(
+            runtime.emit(state, "message.delta", {"messageId": "m", "text": "part"})
+        )
+        try:
+            # Both actual HTTP reads must finish before we let the writer proceed.
+            # Timeouts only prevent a deadlocked test from hanging the suite.
+            await asyncio.wait_for(started.wait(), timeout=10)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
+                for path in ("/api/agent/sessions", f"/api/agent/sessions/{row['session_id']}"):
+                    response = await client.get(path)
+                    assert response.status_code == 200, response.text
+            assert not write.done()
+        finally:
+            release.set()
+            try:
+                await write
+            finally:
+                await runtime.aclose()
+
+    asyncio.run(scenario())
+    with env.kb.connection(OWNER) as db:
+        events = db.execute(
+            "SELECT seq FROM agent_turn_events WHERE turn_id=? ORDER BY seq", (state.turn_id,)
+        )
+        assert next(events)[0] == 1
 
 
 def test_revocation_during_offloaded_list_still_denies_response(env, monkeypatch):

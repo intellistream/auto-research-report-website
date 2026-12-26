@@ -12,9 +12,23 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_runtime.answer_markdown import NO_SOURCE_NOTICE
 from research_workbench.agent_runtime.answer_paragraphs import ParagraphDecoder
 
 env, files, no_network, pdf_samples = h.env, h.files, h.no_network, h.pdf_samples
+
+
+def markdown_fixture(value, **_):
+    """Explicit synthetic Markdown response, not a conversion of retained real output."""
+    return "\n\n".join(
+        item["text"]
+        + "".join(
+            "{{cite:" + identity + "}}"
+            for identity in item.get("sources", [])
+            if isinstance(identity, str)
+        )
+        for item in value["paragraphs"]
+    )
 
 
 def response(text):
@@ -47,6 +61,7 @@ def ask(
     *,
     tool="auto_retrieval",
     arguments=None,
+    automatic=True,
 ):
     client, _, _, _, session = files
     created = client.post(
@@ -54,7 +69,7 @@ def ask(
         json=dict(
             message=query,
             **(
-                dict(tool=tool, arguments=arguments or dict(query=query, automatic=True))
+                dict(tool=tool, arguments=arguments or dict(query=query, automatic=automatic))
                 if tool
                 else {}
             ),
@@ -93,6 +108,12 @@ def first_source(data):
 
 
 def wire_position(file, position):
+    if file.get("segmentFields") and isinstance(position, list):
+        return (
+            dict(kind="pdf", page=position[0])
+            if file["positionKind"] == "pdf"
+            else dict(kind="text", lineStart=position[0], lineEnd=position[1])
+        )
     if position is None or isinstance(position, dict):
         return position
     kind = file["positionKind"]
@@ -132,7 +153,13 @@ def inspect_wire_files(data, files):
             assert wire["file"] == f"F{index + 1}"
             segments = []
             identities = set()
-            for source, position, representation, reviewed, text in wire["segments"]:
+            for source, position, text in wire["segments"]:
+                representation, reviewed = wire["quality"].values()
+                override = next(
+                    (q for q in wire.get("qualityOverrides", []) if q[0] == source), None
+                )
+                if override:
+                    representation, reviewed = override[1:]
                 identity = registry[source]["resourceId"]
                 row = db.execute(
                     "SELECT file_id,parse_version FROM local_file_locations WHERE node_id=?",
@@ -208,14 +235,17 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         first = actual[0]["segments"][-1]["citationSourceId"]
         last = actual[1]["segments"][-1]["citationSourceId"]
         return response(
-            json.dumps(
+            markdown_fixture(
                 dict(
                     paragraphs=[
                         dict(
                             text="引用末尾的真实方法。",
-                            sources=[first, first, "invented", {"sourceId": first, "page": 999}],
+                            sources=[first, first],
                         ),
-                        dict(text="这段没有取材来源。", sources=[]),
+                        dict(
+                            text="未核验的数字。",
+                            sources=["invented", {"sourceId": first, "page": 999}],
+                        ),
                         dict(text="另一段复用两处。", sources=[first, last]),
                     ]
                 ),
@@ -234,12 +264,17 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         assert metrics["locationCount"] == 37
         assert len(messages) == 1
         paragraphs = messages[0]["paragraphs"]
-        assert [len(p["citations"]) for p in paragraphs] == [1, 0, 2]
+        assert len(messages[0]["citations"]) == 2
+        assert messages[0]["answerFormat"] == "markdown-citations-v1"
+        assert "未核验的数字" not in messages[0]["body"] + events.text
+        assert "{{cite:invented}}" not in messages[0]["body"] + events.text
+        assert messages[0]["body"].count("尚无法核实") == 1
+        replay = files[0].get("/api/agent/turns/" + status["turnId"] + "/events")
+        assert "未核验的数字" not in replay.text and "{{cite:invented}}" not in replay.text
         assert messages[0]["body"] == "\n\n".join(p["text"] for p in paragraphs)
-        assert (
-            paragraphs[0]["citations"][0]["resourceId"]
-            == paragraphs[2]["citations"][0]["resourceId"]
-        )
+        supplied = json.loads(sent[0]["messages"][-1]["content"])
+        repeated = supplied["evidence"]["selectedFiles"][0]["segments"][-1][0]
+        assert messages[0]["body"].count("{{cite:" + repeated + "}}") == 3
         frames = []
         for block in events.content.decode().split("\n\n"):
             fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
@@ -247,7 +282,7 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
                 frames.append(dict(json.loads(fields["data"]), event=fields.get("event")))
         assert [
             f["payload"]["paragraphIndex"] for f in frames if f["event"] == "citation.attached"
-        ] == [0, 2, 2]
+        ] == [0, 0]
         assert not any(
             "paragraphs" in f["payload"].get("text", "")
             for f in frames
@@ -343,11 +378,11 @@ def test_mandatory_prompt_over_limit_never_reserves_or_calls_provider(files, byt
         files[0].portal.call(client.aclose)
 
 
-def test_plain_model_output_is_readable_without_inferred_citations(files):
+def test_manual_plain_model_output_is_readable_without_inferred_citations(files):
     file = h.ready(files)
     client = model(files, lambda request: response("自然语言正文，不提供来源编号。"))
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "completed", events.text
         assert messages[0]["paragraphs"] == [
             dict(text="自然语言正文，不提供来源编号。", citations=[])
@@ -407,7 +442,7 @@ def test_explicit_file_works_with_all_material_switches_disabled(files, env, too
         data = json.loads(payload["messages"][-1]["content"])
         assert data["evidence"]["selectedFiles"][0]["segments"]
         return response(
-            json.dumps(
+            (markdown_fixture if tool == "auto_retrieval" else json.dumps)(
                 dict(
                     paragraphs=[
                         dict(
@@ -441,14 +476,26 @@ def test_unselected_file_keeps_original_public_routing_and_never_becomes_full_co
             return response('{"queries":["paper"]}')
         data = json.loads(payload["messages"][-1]["content"])
         assert "selectedFiles" not in data["evidence"]
-        assert [s["tool"] for s in data["evidence"]["sources"]] == ["public_daily_search"]
-        return response('{"paragraphs":[{"text":"Public only.","sources":[]}]}')
+        assert [s["tool"] for s in data["evidence"]["sources"]] == [
+            "kb_decision_search",
+            "public_daily_search",
+            "note_lookup",
+        ]
+        return response("Public only.")
 
     client = model(files, provider)
     try:
         events, status, messages = ask(files, [])
         assert status["state"] == "completed", events.text
-        assert len(sent) == 2 and messages[0]["paragraphs"][0]["citations"] == []
+        # No classifier: the mixed fallback can still answer an independent request.
+        from research_workbench.agent_runtime import research_guidance as guide
+
+        assert len(sent) == 2 and "rewrite keywords" in sent[0]["messages"][0]["content"]
+        system, user = sent[1]["messages"]
+        assert guide.HYBRID in system["content"] and guide.COLLABORATION not in system["content"]
+        assert json.loads(user["content"])["sourceCatalog"] == []
+        assert not messages[0]["citations"]
+        assert messages[0]["body"] == "Public only.\n\n" + NO_SOURCE_NOTICE
     finally:
         files[0].portal.call(client.aclose)
 
@@ -458,21 +505,34 @@ def test_only_actual_existing_external_link_is_accepted(files):
         dict(text="External evidence present this turn.", url="https://example.test/provided")
     ]
 
+    query = "查询公开资料“external”。"
+    calls = []
+
     def provider(request):
-        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        messages = json.loads(request.content)["messages"]
+        data = json.loads(messages[-1]["content"])
+        if "rewrite keywords" in messages[0]["content"]:
+            calls.append("expand")
+            assert data == {"query": query}
+            return response('{"queries":["external"]}')
+        calls.append("answer")
         existing = next(
             s["sourceId"]
             for s in data["sourceCatalog"]
             if s.get("url") == "https://example.test/provided"
         )
         return response(
-            json.dumps(
+            markdown_fixture(
                 dict(
                     paragraphs=[
                         dict(
                             text="External paragraph.",
+                            sources=[existing],
+                        ),
+                        dict(
+                            text="Bad source",
                             sources=[existing, "https://invented.test/unprovided", "S999"],
-                        )
+                        ),
                     ]
                 )
             )
@@ -480,8 +540,12 @@ def test_only_actual_existing_external_link_is_accepted(files):
 
     client = model(files, provider)
     try:
-        events, status, messages = ask(files, [], "查询公开资料“external”。")
+        events, status, messages = ask(files, [], query)
         assert status["state"] == "completed", events.text
+        assert calls == ["expand", "answer"] and status["settlementState"] == "settled"
+        assert "Bad source" not in events.text and "{{cite:S999}}" not in events.text
+        assert messages[0]["body"].count("尚无法核实") == 1
+        assert "Bad source" not in messages[0]["body"]
         assert [c["url"] for c in messages[0]["paragraphs"][0]["citations"]] == [
             "https://example.test/provided"
         ]
@@ -490,20 +554,32 @@ def test_only_actual_existing_external_link_is_accepted(files):
 
 
 @pytest.mark.parametrize("known_usage", [True, False])
-def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(files, known_usage):
+def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(
+    files, known_usage, monkeypatch
+):
     file = h.ready(files)
-    calls = []
+    calls, draft_fees = [], []
+    emit = files[3].emit
+
+    async def checked_emit(state, kind, payload, **kwargs):
+        if kind == "message.delta" and "Second visible partial" in payload.get("text", ""):
+            with files[3].control_store.connection() as db:
+                draft_fees.extend(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT state FROM wb_agent_calls WHERE turn_id=?", (state.turn_id,)
+                    )
+                )
+        return await emit(state, kind, payload, **kwargs)
+
+    monkeypatch.setattr(files[3], "emit", checked_emit)
 
     class Interrupted(httpx.AsyncByteStream):
         def __init__(self, source):
             self.source = source
 
         async def __aiter__(self):
-            body = (
-                '{"paragraphs":[{"text":"First visible paragraph.","sources":["'
-                + self.source
-                + '"]},{"text":"Second visible partial'
-            )
+            body = "First visible paragraph.{{cite:" + self.source + "}}\n\nSecond visible partial"
             yield (
                 "data: " + json.dumps(dict(choices=[dict(delta=dict(content=body))])) + "\n\n"
             ).encode()
@@ -540,25 +616,25 @@ def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(fi
         assert status["settlementState"] == ("settled" if known_usage else "pending")
         assert calls == [1]
         notice = "未完成草稿（流式中断，不可作为最终结论）\n\n"
-        assert messages[0]["body"] == notice + "First visible paragraph.\n\nSecond visible partial"
-        assert [p["text"] for p in messages[0]["paragraphs"]] == [
-            notice + "First visible paragraph.",
-            "Second visible partial",
-        ]
-        assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1, 0]
+        assert messages[0]["body"].startswith(notice + "First visible paragraph.{{cite:")
+        assert messages[0]["body"].endswith("Second visible partial")
+        assert "Second visible partial" in events.text
+        assert draft_fees == ["completed" if known_usage else "sent_unknown"]
+        assert messages[0]["paragraphs"][0]["text"] == messages[0]["body"]
+        assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1]
         assert status["errorCode"] == "answer_stream_interrupted"
         assert "sources" not in messages[0]["body"]
     finally:
         files[0].portal.call(client.aclose)
 
 
-def test_finished_but_incomplete_structure_preserves_only_recognized_text(files):
+def test_manual_finished_but_incomplete_structure_preserves_only_recognized_text(files):
     file = h.ready(files)
     client = model(
         files, lambda request: response('{"paragraphs":[{"text":"Readable unfinished paragraph')
     )
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "completed", events.text
         assert messages[0]["paragraphs"] == [
             dict(text="Readable unfinished paragraph", citations=[])
@@ -567,7 +643,7 @@ def test_finished_but_incomplete_structure_preserves_only_recognized_text(files)
         files[0].portal.call(client.aclose)
 
 
-def test_uncited_private_answer_is_still_redacted_after_source_deletion(files):
+def test_manual_uncited_private_answer_is_still_redacted_after_source_deletion(files):
     file = h.ready(files)
     client = model(
         files,
@@ -576,7 +652,7 @@ def test_uncited_private_answer_is_still_redacted_after_source_deletion(files):
         ),
     )
     try:
-        _, status, messages = ask(files, [file])
+        _, status, messages = ask(files, [file], automatic=False)
         assert messages[0]["body"] == "Private dependent answer."
         files[1].delete(h.OWNER, file["fileId"])
         detail = files[0].get("/api/agent/sessions/" + files[-1]).json()
@@ -627,16 +703,21 @@ def test_hot_cold_paragraphs_and_cross_paragraph_reuse_survive_reopen(files, env
     from research_workbench.agent_storage import archive_inactive_sessions
 
     file = h.ready(files)
+    files[3].public_source_resolver = None
+    files[3].public_daily_provider = lambda query: [
+        dict(text="Public original", url="https://example.test/original")
+    ]
 
     def provider(request):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
         source = first_source(data)
         return response(
-            json.dumps(
+            markdown_fixture(
                 dict(
                     paragraphs=[
                         dict(text="One", sources=[source]),
                         dict(text="Two", sources=[source]),
+                        dict(text="Public", sources=[data["sourceCatalog"][0]["sourceId"]]),
                     ]
                 )
             )
@@ -648,7 +729,7 @@ def test_hot_cold_paragraphs_and_cross_paragraph_reuse_survive_reopen(files, env
         hot = messages[0]
         assert hot["answerKind"] == "synthesized"
         payloads = [f["payload"] for f in h.harness.frames(events.content)]
-        assert {p["paragraphIndex"] for p in payloads if "paragraphIndex" in p} == {0, 1}
+        assert {p["paragraphIndex"] for p in payloads if "paragraphIndex" in p} == {0}
         kinds = [p for p in payloads if "answerKind" in p]
         assert len(kinds) == 1 and kinds[0]["answerKind"] == "synthesized"
         assert kinds[0]["text"] == "" and "citations" not in kinds[0]
@@ -663,7 +744,9 @@ def test_hot_cold_paragraphs_and_cross_paragraph_reuse_survive_reopen(files, env
         )
         assert got["answerKind"] == hot["answerKind"]
         assert got["paragraphs"] == hot["paragraphs"]
-        assert got["body"] == "One\n\nTwo"
+        assert got["body"] == hot["body"] and got["body"].count("{{cite:") == 3
+        assert got["citations"] == hot["citations"] and len(got["citations"]) == 2
+        assert got["answerFormat"] == hot["answerFormat"] == "markdown-citations-v1"
     finally:
         files[0].portal.call(client.aclose)
 
@@ -835,7 +918,7 @@ def test_uncited_answer_loses_access_when_its_only_binding_is_removed(files):
 
 
 @pytest.mark.parametrize("disconnected", [False, True])
-def test_cancellation_preserves_visible_paragraph_without_resending(files, disconnected):
+def test_manual_cancellation_preserves_visible_paragraph_without_resending(files, disconnected):
     import asyncio
 
     file = h.ready(files)
@@ -878,7 +961,7 @@ def test_cancellation_preserves_visible_paragraph_without_resending(files, disco
 
     client = model(files, provider)
     try:
-        events, status, messages = ask(files, [file])
+        events, status, messages = ask(files, [file], automatic=False)
         assert status["state"] == "cancelled", events.text
         assert calls == [1]
         assert messages[0]["paragraphs"] == [
@@ -1070,7 +1153,7 @@ def test_capacity_boundary_keeps_complete_required_input(files, byte_limited):
 
     file = h.ready(files)
     # Use the real turn authorization and published positions without making a supplier call.
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
 
     created = (
         files[0]
@@ -1161,7 +1244,7 @@ def test_visual_descriptions_and_pinned_version_reach_actual_answer_request(
         visual = [s for s in selected["segments"] if s["representation"] == "visual_description"]
         assert len(visual) == 3
         return response(
-            json.dumps(
+            markdown_fixture(
                 dict(
                     paragraphs=[
                         dict(
@@ -1190,7 +1273,8 @@ def test_full_file_no_model_is_not_a_retrieval_result(files):
     files[3].answer_generator = None
     events, status, messages = ask(files, [h.ready(files)])
     assert status["state"] == "completed", events.text
-    assert messages[0]["body"] == "暂时无法生成回答。"
+    assert messages[0]["body"].strip()
+    assert all(line not in messages[0]["body"] for line in h.SAMPLE.splitlines() if line)
     assert "answerKind" not in messages[0]
     assert "answerKind" not in events.text
 
@@ -1224,7 +1308,7 @@ def test_answer_kind_revoked_at_final_history_check(files, env, archived):
 
 
 @pytest.mark.parametrize("after", [False, True])
-def test_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypatch, after):
+def test_manual_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypatch, after):
     runtime = files[3]
     emitted = runtime.emit
     boundaries = []
@@ -1242,7 +1326,7 @@ def test_cancel_at_answer_kind_delta_preserves_only_partial_text(files, monkeypa
         files, lambda _: response('{"paragraphs":[{"text":"Visible answer","sources":[]}]}')
     )
     try:
-        events, status, messages = ask(files, [h.ready(files)])
+        events, status, messages = ask(files, [h.ready(files)], automatic=False)
         assert boundaries == ["synthesized"]
         assert status["state"] == "cancelled", events.text
         assert ("answerKind" in events.text) == after

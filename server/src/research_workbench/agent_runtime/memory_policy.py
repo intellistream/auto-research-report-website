@@ -360,7 +360,7 @@ def claim_context_manifest(db, sources):
 
 def build_verified_claim_units(service, state, answer, evidence, cited):
     """Accept only complete supported facts with fully checked source context."""
-    from .engine import SkillContext
+    from .skill_contract import SkillContext
 
     result = {}
     session = service.live_session(state.owner_user_id, state.session_id)

@@ -16,19 +16,28 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
 
-from .auto_retrieval import LABELS, keywords, merge_search_results, model_queries, plan_retrieval
-from .engine import SkillContext, SkillOutput, SkillRegistry, SkillRuntime, SkillSpec
+from ..agent_storage.optional_work import bounded_work
+from ..blocking import drain_thread
+from .context_work import context_work
 from .ledger import AgentLedgerManager
+from .retrieval_round import current_read, planning, retrieve
+from .skill_contract import (
+    SkillContext,
+    SkillOutput,
+    SkillRegistry,
+    SkillSpec,
+)
+from .skills import SkillRuntime
 from .sse import AgentRuntimeError, fail, split_message_delta_chunks
 
 _active = ContextVar("unified_turn_loop", default=None)
-_local_only = ContextVar("unified_local_retrieval", default=False)
-_retrieving = ContextVar("unified_retrieving", default=False)
 _TOOLS = frozenset(
     {
         "auto_retrieval",
@@ -42,16 +51,9 @@ _TOOLS = frozenset(
         "research_query",
     }
 )
-_SAFE_PLANNING_ERRORS = frozenset(
-    {
-        "provider_unavailable",
-        "answer_timeout",
-        "answer_stream_interrupted",
-        "answer_invalid_response",
-        "answer_empty",
-    }
+UNKNOWN_MESSAGE = (
+    "模型调用费用待核对，本轮已停止后续模型请求。请在核对完成后手动重试，系统不会自动重发。"
 )
-UNKNOWN_MESSAGE = "本轮无法完成：模型调用用量不明，费用待核对；已停止后续模型请求。"
 
 
 def turn_loop_mode():
@@ -61,20 +63,22 @@ def turn_loop_mode():
     return value
 
 
-def in_unified_turn(state):
-    loop = _active.get()
-    return loop is not None and loop.state is state
-
-
-def check_unified_completion(state):
+async def check_unified_completion(state):
     loop = _active.get()
     if loop is not None and loop.state is state:
-        loop.check_debt()
+        await drain_thread(loop.check_debt)
         loop.boundary()
 
 
+async def invoke_classification(state, callback):
+    loop = _active.get()
+    if loop is not None and loop.state is state:
+        return await loop.invoke(callback)
+    return await callback()
+
+
 async def run_unified_tail(state, callback):
-    """Optional work shares the turn deadline; legacy keeps its existing timeout.
+    """Optional work shares the absolute turn deadline in either mode.
 
     Invoke lazily so an exhausted budget never prepares or authorizes a call.
     Cancellation is delivered through extract's existing cleanup/accounting path:
@@ -82,9 +86,11 @@ async def run_unified_tail(state, callback):
     remain sent_unknown. The executor still owns the already saved main answer.
     """
     loop = _active.get()
-    if loop is None or loop.state is not state:
-        return await callback()
-    remaining = loop.deadline - loop.clock()
+    remaining = (
+        loop.deadline - loop.clock()
+        if loop is not None and loop.state is state
+        else state.turn_deadline - monotonic()
+    )
     if remaining <= 0:
         return ()
     try:
@@ -94,18 +100,79 @@ async def run_unified_tail(state, callback):
         return ()
 
 
-async def notify_unified_failure(state):
+def _unresolved(service, turn_id, except_call=None, *, sent_only=False):
+    with service.control_store.connection() as db:
+        return any(
+            call != except_call and (not sent_only or status == "sent_unknown")
+            for call, status in db.execute(
+                "SELECT call_id,state FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                (turn_id,),
+            )
+        )
+
+
+async def notify_unified_failure(state, service):
+    """A best-effort notice never delays the mandatory terminal/ledger writes."""
     loop = _active.get()
-    if loop is not None and loop.state is state:
-        if loop.unresolved():
-            loop.unknown = True
-            loop.reason = "usage_unknown"
-        try:
-            await loop.notify_unknown()
-        except AgentRuntimeError:
-            # Revocation can also fence a content event. Never let the optional
-            # fee notice prevent the executor's durable failure/settlement path.
-            pass
+    unified = loop is not None and loop.state is state
+    if unified:
+        if loop.notified:
+            return
+    elif not (getattr(state, "ordinary_answer", False) or hasattr(state, "retrieval_excluded")):
+        return
+    if (
+        state.revoked_event.is_set()
+        or state.terminal
+        or state.cancelled
+        or not state.allow_new_side_effects
+        or not state.connected.is_set()
+    ):
+        return
+    try:
+        # At most one short store/authority handoff is allowed for a live
+        # stream. Contention skips the notice; revoked/disconnected turns above
+        # perform no optional I/O at all.
+        with bounded_work(monotonic() + 0.25):
+            # Prepared but provably unsent work never warrants a charge notice.
+            if not await context_work(
+                service,
+                state,
+                lambda worker, snapshot: _unresolved(worker, snapshot.turn_id, sent_only=True),
+                content=False,
+                cancellable=False,
+            ):
+                return
+            if unified:
+                loop.unknown = loop.notified = True
+                loop.reason = "usage_unknown"
+            async with state.lock:
+                if state.revoked_event.is_set() or not state.allow_new_side_effects:
+                    return
+                for payload in split_message_delta_chunks(
+                    UNKNOWN_MESSAGE,
+                    turn_id=state.turn_id,
+                    message_id=f"{state.turn_id}:assistant",
+                    at=service.clock(),
+                ):
+                    # Keep the existing control→KB authorization/source/lease
+                    # checks, but never enter emit's reconnect/backpressure loop.
+                    await context_work(
+                        service,
+                        state,
+                        lambda worker, snapshot: worker._emit_checked(
+                            snapshot, "message.delta", payload, (), None
+                        ),
+                        content=False,
+                        cancellable=False,
+                    )
+    except (AgentRuntimeError, asyncio.CancelledError, sqlite3.Error, TimeoutError):
+        # Optional notification has its own transaction. Neither its write nor
+        # a failed authorization read can roll back mandatory failure storage.
+        # Authorized status/history reads retain the pending settlement state.
+        pass
+
+
+ORDINARY_TURN_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -113,9 +180,13 @@ class LoopPolicy:
     max_steps: int = 24
     max_paid_sends: int = 8
     max_tool_calls: int = 16
-    deadline_seconds: float = 45.0
+    deadline_seconds: float = ORDINARY_TURN_SECONDS
     no_progress_limit: int = 2
-    min_local_hits: int = 3
+
+    @property
+    def initial_seconds(self):
+        # This is also the full budget for skills and other non-ordinary turns.
+        return min(45.0, self.deadline_seconds)
 
     def __post_init__(self):
         for name in (
@@ -123,7 +194,6 @@ class LoopPolicy:
             "max_paid_sends",
             "max_tool_calls",
             "no_progress_limit",
-            "min_local_hits",
         ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError("invalid loop policy")
@@ -344,7 +414,8 @@ class TurnLoop:
 
     def __init__(self, service, state, policy=LoopPolicy(), *, clock=monotonic):
         self.service, self.state, self.policy, self.clock = service, state, policy, clock
-        self.deadline = clock() + policy.deadline_seconds
+        self.deadline = clock() + policy.initial_seconds
+        self.planner_call = None
         self.steps = self.paid_sends = self.tool_calls = self.no_progress = 0
         self.seen_calls, self.seen_evidence = set(), set()
         self.sent_ids = set()
@@ -371,14 +442,7 @@ class TurnLoop:
         self.steps += 1
 
     def unresolved(self, *, except_call=None):
-        with self.service.control_store.connection() as db:
-            return any(
-                row[0] != except_call
-                for row in db.execute(
-                    "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                    (self.state.turn_id,),
-                )
-            )
+        return _unresolved(self.service, self.state.turn_id, except_call)
 
     def check_debt(self, *, except_call=None):
         if self.unknown or self.unresolved(except_call=except_call):
@@ -408,18 +472,13 @@ class TurnLoop:
         self.boundary()
         await self.service.emit(self.state, "thinking.delta", dict(phase=phase, status="started"))
 
-    async def notify_unknown(self):
-        if self.unknown and not self.notified:
-            self.notified = True
-            for payload in split_message_delta_chunks(
-                UNKNOWN_MESSAGE,
-                turn_id=self.state.turn_id,
-                message_id=f"{self.state.turn_id}:assistant",
-                at=self.service.clock(),
-            ):
-                await self.service.emit(self.state, "message.delta", payload)
+    def check_return(self, local):
+        # A read-only child can finish between expansion admission and its
+        # receipt. Only that exact ID, and only at this boundary, is in flight.
+        with self.lock:
+            self.check_debt(except_call=self.planner_call if local else None)
 
-    async def invoke(self, callback):
+    async def invoke(self, callback, *, local=False):
         self.boundary()
         try:
             async with asyncio.timeout(max(0, self.deadline - self.clock())):
@@ -435,11 +494,11 @@ class TurnLoop:
                 and getattr(exc, "delivery_state", None) == "sent_unknown"
             ):
                 self.unknown = True
-            self.check_debt()
+            await drain_thread(self.check_return, local)
             if self.clock() >= self.deadline:
                 self.stop("deadline")
             raise
-        self.check_debt()
+        await drain_thread(self.check_return, local)
         self.boundary()
         return value
 
@@ -454,7 +513,11 @@ class TurnLoop:
         if self.tool_calls >= self.policy.max_tool_calls:
             self.stop("max_tool_calls")
         self.tool_calls += 1
-        identity = (spec.name, json.dumps(arguments, sort_keys=True, ensure_ascii=False))
+        read = current_read.get()
+        local = read is not None and read.phase != "assist"
+        # A private tree decision is a different operation from the FTS reader.
+        action = "private_decision" if read and not local else spec.name
+        identity = (action, json.dumps(arguments, sort_keys=True, ensure_ascii=False))
         if identity in self.seen_calls:
             self.stop("repeated_tool_call")
         self.seen_calls.add(identity)
@@ -464,7 +527,9 @@ class TurnLoop:
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, ctx.state.source_ids),
             content=False,
         )
-        output = await self.invoke(lambda: SkillRuntime.call(runtime, state, name, arguments))
+        output = await self.invoke(
+            lambda: SkillRuntime.call(runtime, state, name, arguments), local=local
+        )
         await context.run_sync(
             lambda ctx: ctx.runtime.service.verify_sources(
                 ctx.state, output.source_refs, retained_source_ids=output.retained_source_ids
@@ -478,7 +543,7 @@ class TurnLoop:
             self.stop("confirmation_required")
         if spec.name not in {"auto_retrieval", "research_query"}:
             identities = _identities(output)
-            if not _local_only.get():
+            if not read or read.phase != "original":
                 self.no_progress = 0 if identities - self.seen_evidence else self.no_progress + 1
             self.seen_evidence.update(identities)
         return output
@@ -491,8 +556,12 @@ class _LoopLedger(AgentLedgerManager):
         turn_id = args[0] if args else kwargs.get("turn_id")
         if turn_id != self.loop.state.turn_id:
             self.loop.stop("paid_scope_denied")
-        self.loop.before_prepare()
-        return super().prepare_call(*args, **kwargs)
+        with self.loop.lock:
+            self.loop.before_prepare()
+            call = super().prepare_call(*args, **kwargs)
+            if planning.get() is not None:
+                self.loop.planner_call = call["call_id"]
+            return call
 
     def mark_call_sent_unknown(self, call_id):
         self.loop.before_send(call_id)
@@ -501,213 +570,21 @@ class _LoopLedger(AgentLedgerManager):
 
 class _LoopSkills(SkillRuntime):
     async def call(self, state, name, arguments):
-        if name in {"auto_retrieval", "kb_decision_search"} and not _retrieving.get():
+        if name in {"auto_retrieval", "kb_decision_search"} and current_read.get() is None:
             return await SkillRuntime.call(self, state, name, arguments)
         return await self.loop.tool(self, state, name, arguments)
 
     async def kb_decision_search(self, context, query):
-        if _catalog(query):
-            if _retrieving.get():
-                return await context.run_sync(lambda ctx: _project_catalog(ctx, query))
-            return await _retrieve(self, context, query, only_kb=True)
-        if _local_only.get():
-            if any(
-                chip["kind"] in {"report", "section", "local_file"}
-                for chip in context.state.references
-            ):
-                return await self._private_decision_search(context, query)
-            return await self._search_owner_fts(context, query)
-        if _retrieving.get():
+        if current_read.get() is not None:
             return await super().kb_decision_search(context, query)
-        return await _retrieve(self, context, query, only_kb=True)
+        return await retrieve(self, context, query, only_kb=True, catalog=_catalog(query))
 
     async def auto_retrieval(self, context, query, automatic=False):
         if type(automatic) is not bool:
             raise fail("invalid_request")
-        return await _retrieve(self, context, query)
-
-
-async def _retrieve(runtime, context, query, *, only_kb=False):
-    loop = runtime.loop
-
-    def routing(ctx):
-        selected = []
-        for chip in ctx.state.references:
-            if chip["kind"] == "public_selection":
-                selected.append(
-                    ctx.runtime.service.references.public_selection(chip)["highlightText"]
-                )
-            elif chip["kind"] == "section" and "anchor" in chip:
-                selected.append(
-                    ctx.runtime.service.references.private_selection(
-                        ctx.owner_user_id, chip, context=ctx
-                    )["highlightText"]
-                )
-        return ctx.runtime.settings(ctx), " ".join(selected)
-
-    settings, selected = await context.run_sync(routing, content=False)
-    try:
-        plan = plan_retrieval(query, selected)
-    except ValueError:
-        raise fail("invalid_request") from None
-    if only_kb:
-        plan["sources"] = [
-            dict(tool="kb_decision_search", arguments=dict(query=keywords(query) or query))
-        ]
-    catalog = _catalog(query)
-    if catalog:
-        plan["sources"] = [dict(tool="kb_decision_search", arguments=dict(query=query))]
-    enabled = {
-        "kb_decision_search": any(settings.values()),
-        "note_lookup": settings["use_notes"],
-        "public_daily_search": settings["use_public_daily"],
-        "feedback_lookup": True,
-    }
-    pages, outputs, expansions = {}, [], []
-    failed = False
-    actions = [(source, True) for source in plan["sources"] if enabled[source["tool"]]]
-    phase = "local"
-    token = _retrieving.set(True)
-    try:
-        await loop.stage("searching")
-        while True:
-            loop.boundary()
-            if phase != "local" and loop.no_progress >= loop.policy.no_progress_limit:
-                plan["warnings"].append("检索未增加新证据，已停止继续检索。")
-                break
-            if actions:
-                source, local = actions.pop(0)
-                arguments = runtime.reference_arguments(
-                    source["tool"], source["arguments"], context.state.references
-                )
-                local_token = _local_only.set(local)
-                try:
-                    output = await runtime.call(context.state, source["tool"], arguments)
-                finally:
-                    _local_only.reset(local_token)
-                pages.setdefault(source["tool"], []).append(output.data)
-                outputs.append(output)
-                # Finish original-source coverage, but never extend a stalled search.
-                continue
-            if phase != "local" or plan["clarification"] or catalog:
-                break
-            phase = "expanded"
-            if len(set().union(*(_identities(o) for o in outputs))) >= loop.policy.min_local_hits:
-                break
-            planner = getattr(runtime.service.answer_generator, "plan_query", None)
-            if (
-                planner is None
-                or not keywords(query)
-                or getattr(context.state, "full_file_context", None)
-                or any(c in query for c in ('"', "“", "「"))
-            ):
-                break
-            loop.step()
-            try:
-                expansions = model_queries(
-                    await loop.invoke(lambda: planner(context=context, query=query))
-                )
-            except (TimeoutError, ValueError):
-                failed = True
-            except AgentRuntimeError as exc:
-                if loop.reason or exc.code not in _SAFE_PLANNING_ERRORS:
-                    raise
-                failed = True
-            # Only the real ledger's not_started/completed receipts permit this
-            # continuation. Exception names and delivery strings cannot clear debt.
-            loop.check_debt()
-            if failed:
-                plan["warnings"].append("扩词未完成，已按原词检索，将基于可用证据继续综合回答。")
-                break
-            from .auto_retrieval import search_variants
-
-            actions = [
-                (variant, False)
-                for source in plan["sources"]
-                if enabled[source["tool"]]
-                for variant in search_variants(source, expansions)[1:]
-            ]
-    finally:
-        _retrieving.reset(token)
-    refs = set().union(*(set(o.source_refs) for o in outputs))
-    excerpts = set().union(*(set(o.excerpt_source_ids) for o in outputs))
-    sources = [
-        dict(
-            tool=source["tool"],
-            label=LABELS[source["tool"]],
-            status="completed" if source["tool"] in pages else "disabled",
-            **(
-                {
-                    "data": pages[source["tool"]][0]
-                    if catalog
-                    else merge_search_results(pages[source["tool"]])
-                }
-                if source["tool"] in pages
-                else {}
-            ),
-        )
-        for source in plan["sources"]
-    ]
-    identities = {
-        row.get("resourceId")
-        for source in sources
-        for key in ("hits", "results", "notes", "items")
-        for row in source.get("data", {}).get(key, [])
-    }
-    urls = {
-        row.get("url")
-        for source in sources
-        for key in ("hits", "results", "notes", "items")
-        for row in source.get("data", {}).get(key, [])
-    }
-    citations = []
-    for output in outputs:
-        for citation in output.citations:
-            if (
-                citation.get("resourceId") in identities - {None}
-                or citation.get("url") in urls - {None}
-            ) and citation not in citations:
-                citations.append(citation)
-    summary = "自动选择（仅本人权限）：已按原词优先检索。"
-    if catalog:
-        page = next((source["data"] for source in sources if source.get("data")), {})
-        summary = page.get("clarification") or (
-            f"当前项目资料目录：本页 {len(page.get('hits', []))} 个授权来源；每页最多核验 20 个来源候选。"
-        )
-        if page.get("nextQuery"):
-            summary += " 继续查看请提问：" + page["nextQuery"] + "。"
-        if page.get("truncated"):
-            summary += " 本页受分页或节点核验上限限制，不代表全部资料；笔记仅展示预览。"
-    data = dict(
-        mode="auto_retrieval",
-        routingMode="unified_project_catalog" if catalog else "unified_local_first",
-        sources=sources,
-        expandedQueries=expansions,
-        modelPlanningFailed=failed,
-        modelAnswerBlocked=False,
-        clarification=plan["clarification"],
-        warnings=plan["warnings"],
-        summary=summary,
-    )
-    if only_kb:
-        data = dict(
-            (
-                pages["kb_decision_search"][0]
-                if catalog and pages.get("kb_decision_search")
-                else merge_search_results(pages.get("kb_decision_search", [dict(hits=[])]))
-            ),
-            routingMode=data["routingMode"],
-            expandedQueries=expansions,
-            modelPlanningFailed=failed,
-            warnings=plan["warnings"],
-        )
-    return SkillOutput(
-        data,
-        tuple(sorted(refs)),
-        tuple(citations),
-        any(o.source_archived for o in outputs),
-        tuple(sorted(refs - excerpts)),
-    )
+        # The ordinary entry has already separated the dedicated catalog flow.
+        catalog = not hasattr(context.state, "answer_policy") and _catalog(query)
+        return await retrieve(self, context, query, catalog=catalog)
 
 
 class _LoopAnswer:
@@ -727,7 +604,9 @@ class _LoopAnswer:
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, ctx.state.source_ids),
             content=False,
         )
-        if _catalog(query) or context.state.answer_tool in {
+        if (
+            not hasattr(context.state, "answer_policy") and _catalog(query)
+        ) or context.state.answer_tool in {
             "research_query",
             "research_query_draft",
         }:
@@ -757,12 +636,16 @@ class _LoopAnswer:
         finally:
             if hasattr(answer, "aclose"):
                 await answer.aclose()
-            loop.check_debt()
+            await drain_thread(loop.check_debt)
             loop.boundary()
 
 
-async def run_unified_turn(service, state, execute):
-    """Run the unchanged executor against private, turn-scoped adapters only."""
+@contextmanager
+def execution_scope(service, state):
+    """One turn, one executor. Substitute private adapters only for the opt-in loop."""
+    if turn_loop_mode() == "legacy":
+        yield service
+        return
     host = copy.copy(service)
     loop = TurnLoop(host, state, getattr(service, "turn_loop_policy", LoopPolicy()))
     for name in ("sessions", "references", "streams", "journal"):
@@ -792,7 +675,7 @@ async def run_unified_turn(service, state, execute):
         host.answer_generator = _LoopAnswer(service.answer_generator, loop)
     token = _active.set(loop)
     try:
-        return await execute(host, state)
+        yield host
     finally:
         loop.active = False
         _active.reset(token)

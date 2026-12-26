@@ -52,10 +52,10 @@ export default function PipelineForwardOverview() {
       <h2 id="pipeline-overview-title">一次前向中的流水协同</h2>
       <p>A/B 是两个已选、独立的微批。先看每批数据交给谁，再看它们怎样交叠推进。</p>
     </figcaption>
-    <img className="pipeline-forward-complete" src={landscapeImage} width={1200} height={520}
+    <img className="pipeline-forward-complete" fetchPriority="high" src={landscapeImage} width={1200} height={520}
       alt="一次前向的数据流：主机与设备协同覆盖输入和回收，跨设备阶段流水连接 S1、P2P、S2，设备内算子间流水展开 S1 的 C1、K、C2。" />
     <div className="pipeline-forward-compact">
-      <img className="pipeline-forward-portrait" src={portraitImage} width={320} height={1048}
+      <img className="pipeline-forward-portrait" fetchPriority="high" src={portraitImage} width={320} height={1048}
         alt="同一数据链上的三处流水：主机准备，经 H2D 到 S1 的 C1、K、C2，再经 P2P 到 S2，D2H 完成后由主机读取。嵌套框表示观察范围。" />
 
     </div>

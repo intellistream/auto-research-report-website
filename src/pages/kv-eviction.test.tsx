@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
-import { computeCommandSearchResults } from "../shell/CommandSearchModal";
+import { computeCommandSearchResults } from "../shell/command-search.fixtures";
 import { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { planEviction, simulate, type Engine, type Scenario } from "./KvEvictionGuide";
 import { kvEvictionStats } from "./KvEvictionTopic";
@@ -236,7 +236,7 @@ describe("KV 缓存驱逐专题", () => {
       expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     }
 
-    fireEvent.click(screen.getByRole("button", { name: /仅看 PR/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^工程 PR$/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#44594" } });
     expect(screen.queryByRole("button", { name: /同步 Rust TreeCore/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /用 KV 容量余量降低反复抢占/ }));

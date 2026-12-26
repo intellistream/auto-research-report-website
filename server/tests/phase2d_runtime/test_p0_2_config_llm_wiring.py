@@ -188,43 +188,19 @@ def test_notes_primary_keys_override_aliases_and_allow_provider_json(tmp_path):
     assert SECRET not in repr(config)
 
 
-@pytest.mark.parametrize("location", ["package", "submodule"])
-def test_track3_secret_resolver_uses_from_env(tmp_path, monkeypatch, location):
-    from types import ModuleType
-
-    import research_workbench.agent_notes as notes
-
+def test_notes_secret_resolver_combines_inline_and_rotated_file_keys(tmp_path):
     path = tmp_path / "keys.json"
     path.write_text(json.dumps({"provider": {"v1": SECRET}}))
     path.chmod(0o600)
     config = NotesConfig(secret_file=path, hmac_secrets=json.dumps({"provider": {"v2": SECRET}}))
-    resolved = object()
-
-    class Resolver:
-        @classmethod
-        def from_env(cls, env, *, secrets_file):
-            assert secrets_file == path
-            assert env["WORKBENCH_NOTES_SECRETS_FILE"] == str(path)
-            assert json.loads(env["WORKBENCH_NOTES_SECRETS_JSON"])["provider"]["v2"] == SECRET
-            return resolved
-
-    module = notes
-    if location == "package":
-        from research_workbench.agent_runtime import workers
-
-        original = workers.optional_module
-        monkeypatch.setattr(
-            workers,
-            "optional_module",
-            lambda name: None
-            if name == "research_workbench.agent_notes.secret_resolver"
-            else original(name),
-        )
-    if location == "submodule":
-        module = ModuleType("research_workbench.agent_notes.secret_resolver")
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-    monkeypatch.setattr(module, "EnvOrFileIntegrationSecretResolver", Resolver, raising=False)
-    assert build_notes_secret_resolver(config) is resolved
+    resolve = build_notes_secret_resolver(config)
+    assert resolve("provider", "v1") == resolve("provider", "v2") == SECRET.encode()
+    replacement = tmp_path / "new.json"
+    replacement.write_text(json.dumps({"provider": {"v1": "k" * 40}}))
+    replacement.chmod(0o600)
+    replacement.replace(path)
+    assert resolve("provider", "v1") == b"k" * 40
+    assert resolve("provider", "v2") == SECRET.encode()
 
 
 @pytest.mark.parametrize(
@@ -556,7 +532,8 @@ def test_answer_generator_metering_and_fallback(env, mode):
             )
             if mode == "transient":
                 # An unavailable model must not turn raw tool data into an answer.
-                assert text == "暂时无法生成回答。"
+                assert text.strip() and SECRET not in text and runtime_tests.PRIVATE not in text
+                assert not any("answerKind" in item["payload"] for item in data)
             elif mode == "usage":
                 assert "hello world" in text
             else:
@@ -688,7 +665,8 @@ def test_transient_fallback_keeps_mention_selected_tool_output_private(env):
                 item
                 async for item in generate(context=context, query="@拆解报告", evidence=evidence)
             ]
-            assert "".join(piece.get("text", "") for piece in pieces) == "暂时无法生成回答。"
+            text = "".join(piece.get("text", "") for piece in pieces)
+            assert text.strip() and "Section" not in text and "evidence" not in text
             assert not any(piece.get("citations") for piece in pieces)
         await service.aclose()
 
@@ -827,7 +805,9 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     state, auth_session_hash=runtime_tests.fingerprint(env.tokens[owner])
                 )
                 events = runtime_tests.frames(await runtime_tests.consume(handle))
-                assert events[-1]["payload"]["status"] == expected_state
+                assert events[-1]["payload"]["status"] == expected_state, [
+                    e["payload"]["code"] for e in events if "code" in e["payload"]
+                ]
                 deltas = [
                     e["payload"]
                     for e in events
@@ -838,6 +818,10 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     {kind} if kind else set()
                 )
                 text = "".join(d["text"] for d in deltas)
+                if mode == "before_text":
+                    assert text.strip() and "retrieved passage" not in text
+                if mode == "unconfigured":
+                    assert text == "retrieved passage"
                 assert len(calls) == expected_calls
                 for archived in (False, True):
                     if archived:
@@ -852,10 +836,6 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     assert history["turns"][0]["state"] == expected_state
                     assistants = [m for m in history["messages"] if m["role"] == "assistant"]
                     assert len(assistants) == 1
-                    if mode == "before_text":
-                        assert text == "暂时无法生成回答。"
-                    if mode == "unconfigured":
-                        assert text == "retrieved passage"
                     if expected_state == "completed":
                         assert assistants[0]["body"] == text
                         if kind:

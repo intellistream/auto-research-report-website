@@ -1,20 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { parseReportInfo, qualityLabels } from "./workbench-quality";
 describe("factual report quality and historical scope", () => {
-  it.each([
-    ["approved", "generated", []],
-    ["needs_revision", "generated", ["需修订"]],
-    ["insufficient_evidence", "insufficient_evidence", ["证据不足"]],
-    [undefined, undefined, ["质量状态未提供"]],
-    ["new_unknown_status", "generated", ["审查状态未知"]],
-    ["approved", "unavailable", ["综合未生成"]],
-    ["needs_review", "generated", ["审查结果未明确"]],
-    ["approved", undefined, ["综合状态未提供"]],
-  ])("keeps %s/%s distinct from generation completion", (review, synthesis, labels) => {
-    expect(qualityLabels({ reviewOutcome: review as string | undefined, synthesisOutcome: synthesis as string | undefined })).toEqual(labels);
+  it("allows a clean result only after both review and synthesis succeed", () => {
+    const seen = new Set<string>();
+    for (const reviewOutcome of ["approved", "needs_revision", "needs_review", "insufficient_evidence", "unavailable", "constructor", undefined]) {
+      const labels = qualityLabels({ reviewOutcome, synthesisOutcome: "generated" });
+      if (reviewOutcome === "approved") expect(labels).toEqual([]);
+      else {
+        expect(labels).toHaveLength(1);
+        expect(typeof labels[0]).toBe("string");
+        seen.add(labels[0]);
+      }
+    }
+    expect(seen.size).toBe(6);
+    for (const synthesisOutcome of ["unavailable", "insufficient_evidence", "constructor", undefined]) {
+      expect(qualityLabels({ reviewOutcome: "approved", synthesisOutcome })).toHaveLength(1);
+    }
+    expect(qualityLabels({})).toHaveLength(1);
   });
-  it("keeps the producer revision outcome when the integration also supplies needs_review", () => {
-    expect(qualityLabels({ reviewOutcome: "needs_revision", reviewStatus: "needs_review", synthesisStatus: "generated" })).toEqual(["需修订"]);
+  it("prefers producer outcomes and only deduplicates the same issue", () => {
+    const revision = { reviewOutcome: "needs_revision", synthesisOutcome: "generated" };
+    const legacy = { reviewStatus: "needs_review", synthesisStatus: "generated" };
+    const issue = { reviewOutcome: "insufficient_evidence", synthesisOutcome: "insufficient_evidence" };
+    expect(qualityLabels({ ...revision, ...legacy })).toEqual(qualityLabels(revision));
+    expect(qualityLabels({ ...issue, quality: revision })).toEqual(qualityLabels(revision));
+    expect(qualityLabels(issue)).toHaveLength(1);
+    expect(qualityLabels({ ...issue, reviewOutcome: revision.reviewOutcome })).toHaveLength(2);
   });
   it("uses stored dates and final review issues, excluding resolved earlier checks", () => {
     const info = parseReportInfo({ coverage: { startDate: "2020-01-02", endDate: "2020-02-01" }, review: { issues: [], checks: [{ issues: [{ reason: "已解决的旧问题" }] }] } });

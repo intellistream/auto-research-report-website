@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Job } from "./workbench-api";
 export const generationWait = "报告生成可能需要十几分钟，可关闭页面稍后回到本对话查看。";
-export const workbenchStageLabels: Record<string, string> = { processing: "处理", planning: "制定研究计划", analyzing: "阅读与分析证据", supplementing: "补充检索", summarizing: "整理证据", verifying: "核查报告", archiving: "保存研究产物", searching: "检索资料", supplementing_1: "补充检索", supplementing_2: "再次补充检索", synthesizing: "综合分析", reviewing: "审查报告", revising: "修订报告", rendering: "生成文件" };
+export { stageLabel } from "./workbench-job-stages";
 export const pending = (job: Job) => job.status === "queued" || job.status === "running";
 export const dateText = (value?: string) => value && !Number.isNaN(Date.parse(value))
   ? new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "尚未提供";
@@ -10,8 +10,8 @@ export const listDateText = (value?: string, dateOnly = false) => value && !Numb
 export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
   return <div className={`wb-notice${error ? " wb-error" : ""}`} role={error ? "alert" : "status"}>{children}</div>;
 }
-export function ConfirmDialog({ title, children, busy, onConfirm, onCancel }: {
-  title: string; children: ReactNode; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+export function ConfirmDialog({ title, confirmLabel = title, children, busy, onConfirm, onCancel }: {
+  title: string; confirmLabel?: string; children: ReactNode; busy?: boolean; onConfirm: () => void; onCancel: () => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null), backdrop = useRef<HTMLDivElement>(null);
   const state = useRef({ busy, onCancel }); state.current = { busy, onCancel };
@@ -61,6 +61,6 @@ export function ConfirmDialog({ title, children, busy, onConfirm, onCancel }: {
   }, []);
   useEffect(() => { focusInside(); }, [busy]);
   return <div className="wb-backdrop" ref={backdrop}><div className="wb-dialog" role="dialog" aria-modal="true" aria-label={title} ref={dialog} tabIndex={-1} aria-busy={busy || undefined}><h2>{title}</h2><div>{children}</div><div className="wb-actions">
-      <button onClick={onCancel} disabled={busy}>取消</button><button className="wb-danger" onClick={onConfirm} disabled={busy}>{busy ? "正在保存…" : "确认"}</button>
+      <button type="button" onClick={onCancel} disabled={busy}>取消</button><button type="button" className="wb-danger" onClick={onConfirm} disabled={busy}>{busy ? "处理中…" : confirmLabel}</button>
     </div></div></div>;
 }

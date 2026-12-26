@@ -1,28 +1,25 @@
-.kv-start {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 0.55rem 1rem;
-  margin-bottom: -1.35rem;
-  padding: 0.85rem 1rem;
-  background: var(--brand-soft);
-  border-radius: var(--radius-md);
-}
-.kv-guide-actions {
+.kv-start, .kv-guide-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.45rem 1.15rem;
+  gap: .3rem 1rem;
+  align-items: center;
   min-width: 0;
 }
+.kv-start {
+  margin-block: -.4rem -1.5rem;
+  justify-content: space-between;
+}
+.kv-start .kv-scenarios[open] { flex: 1 0 100%; }
+.kv-start :is(summary, .kv-search-link, .kv-share button) { min-height: 44px; align-content: center; }
+.kv-guide-actions { margin-inline-start: auto; justify-content: space-between; }
+.kv-start .kv-guide-actions .kv-share button { min-height: 44px; }
 .kv-guide-actions .kv-share input { max-width: min(21rem, 60vw); }
 .kv-scenarios summary, .acl-experiment-results summary {
   color: var(--ink-primary);
   font-weight: 650;
   cursor: pointer;
 }
-.kv-scenarios summary span { font-size: 0.85rem; margin-inline-start: 0.55rem; color: var(--brand-primary); }
-.kv-quant-guide .kv-search-link { font-size: 0.9rem; align-self: start; font-weight: 600; }
+.kv-quant-guide .kv-search-link { font-size: 0.9rem; font-weight: 600; }
 .kv-reading-grid, .acl-experiment-results ul {
   display: grid;
   gap: 0.55rem;
@@ -90,6 +87,29 @@ body:has(.site-mirror-banner):has(.kv-topic) > .public-content-selection--extern
 }
 @media screen and (max-width: 435px) {
   .site-shell-root:has(.kv-topic) .site-brand-text { display: none; }
+  .site-shell-root:has(.kv-topic) .site-header .site-brand { flex-shrink: 0; }
+  /* The four icon targets share this row with Home and the assistant.
+     Growing their boxes in rem at 200% can put one button on top of another. */
+  .site-shell-root:has(.kv-topic) .site-header-actions {
+    --field-size: 44px;
+    gap: 6px;
+    flex-shrink: 1;
+    justify-content: flex-end;
+  }
+  .site-shell-root:has(.kv-topic) .site-header-actions :is(.wb-header-signin, .wb-header-account > summary) {
+    min-height: 44px;
+    padding: 4px;
+    gap: 4px;
+  }
+  .site-shell-root:has(.kv-topic) .wb-header-account > summary:not(.wb-header-signin) { width: 44px; }
+  .site-shell-root:has(.kv-topic) .site-header-actions .wb-avatar-initial {
+    flex-basis: 32px;
+    width: 32px;
+    height: 32px;
+  }
+}
+@media screen and (max-width: 360px) {
+  .site-shell-root:has(.kv-topic) .site-header-actions .wb-header-signin { width: 44px; }
 }
 .kv-scores tr:last-child, .kv-pairs td:has(strong) { color: var(--brand-primary); background: var(--brand-soft); }
 .kv-scores caption, .kv-pairs caption { margin-bottom: 0.5rem; }
@@ -218,9 +238,11 @@ body:has(.site-mirror-banner):has(.kv-topic) > .public-content-selection--extern
   .kv-reading-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 680px) {
-  .kv-start, .acl-experiment-results ul { grid-template-columns: minmax(0, 1fr); }
-  .kv-start { padding: 0.75rem; gap: 0.4rem; }
-  .kv-scenarios summary span { display: none; }
+  .acl-experiment-results ul { grid-template-columns: minmax(0, 1fr); }
+  .kv-start, .kv-guide-actions { gap: 0 .6rem; }
+  .kv-start { font-size: .85rem; }
+  .kv-start :is(.kv-search-link, .kv-share) { font-size: .82rem; }
+  .kv-guide-actions { flex: 1 1 auto; }
   .kv-quant-guide .kv-reading-grid a { font-size: 0.84rem; padding: 0.5rem; }
   .kv-error .kv-size-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kv-error table { font-size: 0.8rem; }

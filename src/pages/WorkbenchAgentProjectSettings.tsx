@@ -13,7 +13,7 @@ const switches: [keyof ProjectKnowledgeSettings, string][] = [
 const descriptions: Record<keyof ProjectKnowledgeSettings, string> = { use_reports: "本项目的深度研究报告", use_notes: "你在报告里划线写下的内容", use_public_daily: "每日大模型推理日报", use_global_memory: "在本项目中参考你保存过的记忆；不会影响记忆的保存与删除" };
 export default function WorkbenchAgentProjectSettings({ settings = DEFAULT_PROJECT_SETTINGS, memberRole, loading, saving, error, disabled, onChange }: WorkbenchAgentProjectSettingsProps) {
   const readonly = memberRole === "viewer";
-  return <section className="wb-agent-knowledge-settings" aria-label="可用资料" aria-busy={loading || saving}>
+  return <section className="wb-agent-knowledge-settings" aria-label="使用范围" aria-busy={loading || saving}>
     {readonly && <p className="wb-agent-readonly-banner">当前账号可浏览资料，不能修改项目设置。</p>}
     {loading && <LoadingSkeleton layout="inline" label="正在读取知识配置…" />}
     {error && <p role="alert">{error}</p>}

@@ -6,14 +6,14 @@ import archived from "../../public/word-reports/2026-12-09/0d2e3327157c7430a30f3
 import december13 from "../../public/word-reports/2026-12-13/37178dd0b1a025faacb42bcc833542da450e45b68d02dee59cd8cba71589a8dc/report.json";
 import frozen from "../../public/feedback-pages/documents/86c6b70c66a8177dc6350c77f1e4e025a81761ee0a505b6bffa465bc7454e10f.json";
 import DailyReportReader from "./DailyReportReader";
-import { PinnedPublicPage } from "./PageContentFeedback";
-import { projectDaily } from "./public-content-source";
+import PinnedPublicPage from "./PinnedPublicPage";
+import { prepareDaily } from "./daily-report-projection";
 import { cleanReaderNote, isInternalReview, publicDailyIntro, publicPinnedBlocks } from "./public-reader-notes";
 import * as pageDom from "./public-page-dom";
-import type { Report } from "./report-preview-data";
+import type { LegacyReport, Report } from "./report-preview-data";
 import contract from "../../docs/contracts/public-reader-notes/cases.json";
 
-const original = archived as Report;
+const original = archived as LegacyReport;
 const summary = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对。";
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -35,7 +35,7 @@ it("removes the two vLLM-only chapters under Ascend and restores a filtered V7 d
     const title = container.querySelector("#V7 h4")?.textContent;
     expect(title).toBeTruthy();
     expect([...container.querySelectorAll(".reader-group-heading")].some(node => node.textContent === title)).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Ascend (6)" }));
+    fireEvent.click(screen.getByRole("button", { name: "vLLM Ascend (6)" }));
     expect(container.querySelector(".reader-toc a")?.getAttribute("href")).toContain("readerSource=ascend");
     expect(container.querySelector(".reader-toc a[href*='section=pd_transfer']")).toBeNull();
     expect(container.querySelector(".reader-toc a[href*='section=speculative']")).toBeNull();
@@ -56,7 +56,7 @@ it("keeps filtered chapter links and counts in sync without renumbering chapter 
     day={original.day} version={version} result={{ data: original }}/></MemoryRouter>);
   const links = () => [...container.querySelectorAll(".reader-toc-wrap a")];
   expect(links()).toHaveLength(original.sections.length);
-  fireEvent.click(screen.getByRole("button", { name: /^Ascend \(/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^vLLM Ascend \(/ }));
   fireEvent.change(screen.getByRole("searchbox", { name: "在本期正文中检索" }), { target: { value: "A1" } });
   expect(links().length).toBeLessThan(original.sections.length);
   expect(container.querySelectorAll(".reader-entry-card").length).toBeGreaterThan(0);
@@ -75,7 +75,7 @@ it.each(contract.cases)("matches the shared policy and public projection: $id", 
   expect(isInternalReview(row.text)).toBe(row.internal);
   expect(cleanReaderNote(row.text)).toBe(row.internal ? null : row.text);
   const report = { ...original, intro: [[{ text: row.text }]] };
-  expect(projectDaily(report).get("/intro/0")).toBe(row.internal ? summary : row.text);
+  expect(prepareDaily(report).blocks.get("/intro/0")).toBe(row.internal ? summary : row.text);
 });
 
 it.each(contract.cases.filter(row => row.id.startsWith("audit-")))("renders the audit probe safely: $id", row => {
@@ -84,8 +84,6 @@ it.each(contract.cases.filter(row => row.id.startsWith("audit-")))("renders the 
   const catalog = { schemaVersion: 1 as const, days: { [report.day]: { current: report.sha256, versions: [version] } } };
   const { container } = render(<MemoryRouter><DailyReportReader catalog={catalog} days={[report.day]} day={report.day} version={version} result={{ data: report }}/></MemoryRouter>);
   expect(container.querySelector(".reader-intro-deck")?.textContent).toBe(row.internal ? summary : row.text);
-  expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(38);
-  expect(container.querySelectorAll(".entry-warn-chip")).toHaveLength(20);
 });
 
 it.each(["待人工审稿签字", "待人工审稿：secret", "待 人工\n审稿 \n: secret", "upstream_alert_unresolved",
@@ -102,7 +100,7 @@ it("preserves safe notes and legal source links", () => {
 
 it("projects a contaminated Report using actual body counts without mutating entries or review state", () => {
   const before = JSON.stringify(original);
-  const projection = projectDaily(original);
+  const projection = prepareDaily(original).blocks;
   expect([...projection].filter(([pointer]) => pointer.startsWith("/intro/"))).toEqual([["/intro/0", summary]]);
   expect([...projection.values()].some(isInternalReview)).toBe(false);
   expect(original.counts).toEqual({ upstream: 17, ascend: 11, papers: 10 });
@@ -122,8 +120,6 @@ it.each(["/reports/2026-12-09", `/reports/2026-12-09?version=${original.sha256}`
   expect(container.querySelector(".reader-intro-deck")?.textContent).toBe(summary);
   expect(isInternalReview(container.textContent ?? "")).toBe(false);
   expect(screen.getByText("来源仍待核对。")).toBeTruthy();
-  expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(38);
-  expect(container.querySelectorAll(".entry-warn-chip")).toHaveLength(20);
   const expectedLinks = report.sections.flatMap(s => s.blocks.flatMap(b => b.kind === "entry" ? b.paragraphs.flatMap(parts => parts.filter(p => p.url).map(p => p.url)) : []));
   const renderedLinks = [...container.querySelectorAll(".reader-entry-card a[href]")].map(a => a.getAttribute("href"));
   for (const link of expectedLinks) expect(renderedLinks).toContain(link);

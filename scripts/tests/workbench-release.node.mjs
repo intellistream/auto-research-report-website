@@ -48,6 +48,63 @@ test("runtime database and symlink do not become static workbench assets", async
   await assert.rejects(() => sealBuild(linkedDir, "a".repeat(40)), /symlink/);
 });
 
+async function sealed(context, revision, assets, previous = []) {
+  const directory = await createBuild(context, assets);
+  await sealBuild(directory, revision.repeat(40), previous);
+  const bytes = await readFile(path.join(directory, "workbench-release.json"));
+  return { directory, sha256: sha256(bytes) };
+}
+
+test("an older tab can load its split modules but previous receipts never accumulate transitively", async context => {
+  const worker = "assets/pdf.worker.min-W3x4Z1r2.mjs";
+  const style = "assets/page-W8f1t9q3.css";
+  const data = "assets/workload-" + "d".repeat(64) + ".json";
+  const prior = await sealed(context, "a", {
+    "assets/old-A1b2C3d4.js": "old client",
+    "workload-data/catalog.json": "old catalog",
+  });
+  const middle = await sealed(context, "b", {
+    [worker]: "worker ".repeat(500),
+    [style]: "style",
+    "assets/experiment.js": "unversioned",
+    "feedback-pages/current.json": "expired",
+    "reader/render.cjs": "internal",
+    "workload-data/catalog.json": "new catalog",
+    "workload-data/baseline.json.gz": "baseline",
+  }, [prior]);
+  const latest = await sealed(context, "c", { [data]: "[]" }, [middle, prior]);
+  const current = await createBuild(context, { "index.html": "new shell", [style]: "style" });
+  const receipt = await sealBuild(current, "d".repeat(40), [latest, middle]);
+  assert.deepEqual(receipt.retainedAssets, {
+    [worker]: "b".repeat(40),
+    [data]: "c".repeat(40),
+    "workload-data/catalog.json": "b".repeat(40),
+    "workload-data/baseline.json.gz": "b".repeat(40),
+  });
+  assert.equal(await readFile(path.join(current, "index.html"), "utf8"), "new shell");
+  assert.equal(gunzipSync(await readFile(path.join(current, "encoded", worker + ".gz"))).toString(), "worker ".repeat(500));
+  assert.equal(receipt.files[style], sha256("style"));
+  assert.equal(receipt.files["assets/old-A1b2C3d4.js"], undefined);
+  assert.equal(receipt.files["reader/render.cjs"], undefined);
+});
+
+test("rejects unpinned receipts, changed assets, links and conflicting immutable bytes", async context => {
+  const name = "assets/worker-z2x8Y0j1.js";
+  const prior = await sealed(context, "b", { [name]: "stable" });
+  const build = async (previous, assets) => sealBuild(await createBuild(context, assets), "a".repeat(40), previous);
+  await assert.rejects(build([{ ...prior, sha256: "0".repeat(64) }]), /digest/);
+  await assert.rejects(build([prior], { [name]: "changed" }), /collision/);
+  await assert.rejects(build([prior, prior, prior]), /two previous/);
+  const file = path.join(prior.directory, name);
+  await writeFile(file, "broken");
+  await assert.rejects(build([prior]), /digest/);
+  if (process.platform !== "win32") {
+    await rm(file);
+    await symlink(path.join(prior.directory, "index.html"), file);
+    await assert.rejects(build([prior]), /symlink/);
+  }
+});
+
 test("deterministic gzip fixes header metadata and preserves the exact input bytes", () => {
   for (const input of [Buffer.alloc(0), Buffer.from("controlled public asset\n".repeat(100)), Buffer.from([0, 255, 128, 1])]) {
     const first = deterministicGzip(input);
@@ -238,5 +295,24 @@ test("website origin rejects unrelated repositories, forks, and alternate transp
   }
   for (const origin of rejected) {
     assert.equal(isAllowedWebsiteOrigin(origin), false, "Unexpected accepted origin: " + JSON.stringify(origin));
+  }
+});
+
+test("Vite dev and preview preserve the private request origin for every workbench service", async (context) => {
+  const { loadConfigFromFile } = await import("vite");
+  const saved = process.env.RESEARCH_API_PROXY;
+  context.after(() => {
+    if (saved === undefined) delete process.env.RESEARCH_API_PROXY;
+    else process.env.RESEARCH_API_PROXY = saved;
+  });
+  const target = "http://127.0.0.1:41997";
+  process.env.RESEARCH_API_PROXY = target;
+  for (const preview of [false, true]) {
+    const { config } = await loadConfigFromFile({ command: "serve", mode: "test", isPreview: preview });
+    const proxy = (preview ? config.preview : config.server).proxy;
+    for (const prefix of ["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]) {
+      assert.equal(proxy[prefix].target, target);
+      assert.equal(proxy[prefix].changeOrigin, false);
+    }
   }
 });

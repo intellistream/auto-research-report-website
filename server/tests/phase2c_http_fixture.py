@@ -99,7 +99,10 @@ async def answer(*, evidence, **_):
     yield {"text": "嵌套证据已核对。", "memory_proposals": ["待验证的研究假设"]}
 
 
-async def serve(root, version):
+@asynccontextmanager
+async def offline_workbench(
+    root, version, *, accelerated=True, http_scheduling="default", web_dir=None
+):
     assert sqlite3.sqlite_version_info >= (3, 42, 0)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = root / "workbench.sqlite3"
@@ -114,7 +117,7 @@ async def serve(root, version):
         config = WorkbenchConfig(
             origin,
             root,
-            web_dir=public_fixture(root / "public-fixture"),
+            web_dir=web_dir or public_fixture(root / "public-fixture"),
             allow_loopback_http=True,
             minimum_free_bytes=0,
         )
@@ -131,15 +134,31 @@ async def serve(root, version):
         remote = FakeSystemOne() if version == 4 else None
         app = create_app(
             config=config,
+            http_scheduling=http_scheduling,
             auth_config=auth_config,
             github=OfflineGitHub(),
             engine_client=object(),
             dispatcher_factory=QuietDispatcher,
             agent_systemone_client=remote,
             agent_answer_generator=answer,
-            agent_heartbeat_seconds=0.05,
-            agent_outbox_poll_interval=3600,
+            agent_heartbeat_seconds=0.05 if accelerated else None,
+            agent_outbox_poll_interval=3600 if accelerated else None,
         )
+        try:
+            yield app, listener, origin, auth_config, database
+        finally:
+            if remote is not None:
+                await remote.aclose()
+
+
+async def serve(root, version, *, web_dir=None):
+    async with offline_workbench(root, version, web_dir=web_dir) as (
+        app,
+        listener,
+        origin,
+        auth_config,
+        database,
+    ):
         original_lifespan = app.router.lifespan_context
 
         @asynccontextmanager
@@ -276,11 +295,7 @@ async def serve(root, version):
                         viewerMemories=[pending, committed, deleted],
                     )
                 (root / "ready.json").write_text(json.dumps(metadata))
-                try:
-                    yield
-                finally:
-                    if remote is not None:
-                        await remote.aclose()
+                yield
 
         app.router.lifespan_context = seeded_lifespan
         server = uvicorn.Server(
@@ -293,9 +308,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--version", type=int, choices=(3, 4), required=True)
+    parser.add_argument("--web-dir", type=Path)
     args = parser.parse_args()
     try:
-        asyncio.run(serve(args.root, args.version))
+        asyncio.run(serve(args.root, args.version, web_dir=args.web_dir))
     except KeyboardInterrupt:
         sys.exit(130)
 

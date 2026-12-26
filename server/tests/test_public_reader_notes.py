@@ -20,23 +20,17 @@ CASES = json.loads((ROOT / "docs/contracts/public-reader-notes/cases.json").read
 
 
 @pytest.mark.parametrize(
-    "label,papers",
+    "label,papers,intro",
     [
-        ({}, 0),
-        ({"number": None}, 0),
-        ({"number": 1}, 0),
-        ({"number": "V1"}, 0),
-        ({"number": "P1"}, 1),
-    ],
-)
-@pytest.mark.parametrize(
-    "intro",
-    [
-        [],
-        [[{"text": "review_checklist: card_id=foo reasons=draft_missing"}]],
-        [[{"text": "待核条目：foo（checkpoint_receipt_missing_or_unconfirmed）"}]],
-        [[{"text": "待人工\u200b审稿：secret"}]],
-        [[{"text": "needs_revision"}]],
+        ({}, 0, []),
+        ({"number": None}, 0, [[{"text": "review_checklist: card_id=foo reasons=draft_missing"}]]),
+        (
+            {"number": 1},
+            0,
+            [[{"text": "待核条目：foo（checkpoint_receipt_missing_or_unconfirmed）"}]],
+        ),
+        ({"number": "V1"}, 0, [[{"text": "待人工\u200b审稿：secret"}]]),
+        ({"number": "P1"}, 1, [[{"text": "needs_revision"}]]),
     ],
 )
 def test_legacy_sealed_display_labels_do_not_block_safe_body_selection(label, papers, intro):

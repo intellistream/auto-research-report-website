@@ -209,17 +209,17 @@ describe("KV cache quantization topic", () => {
     const chart = within(container.querySelector<HTMLElement>(".kv-quality")!);
     expect(chart.getByRole("button", { name: "3 位" }).getAttribute("aria-pressed")).toBe("true");
     const cases = [
-      ["3", "12.0", "13.3", "10.87", "7.33", "5.87", "5.75"],
-      ["2", "8.0", "9.3", "11,779", "3,210", "7.23", "6.01"],
-      ["4", "16.0", "17.3", "5.98", "5.87", "5.72", "5.69"],
+      ["3", "12.0", "13.3", "10.87", "7.33", "12.6", "6.17", "13.2", "5.93", "5.87", "5.75"],
+      ["2", "8.0", "9.3", "11,779", "3,210", "8.6", "37.37", "9.1", "11.09", "7.23", "6.01"],
+      ["4", "16.0", "17.3", "5.98", "5.87", "16.6", "5.77", "17.3", "5.73", "5.72", "5.69"],
     ];
-    for (const [bits, size, sparseSize, uniform, normal, dense, sparse] of cases) {
+    for (const [bits, size, sparseSize, uniform, normal, atomSize, atom, flexSize, flex, dense, sparse] of cases) {
       fireEvent.click(chart.getByRole("button", { name: bits + " 位" }));
       const table = chart.getByRole("table");
       expect(table.getAttribute("aria-label")).toContain(bits + " 位");
       const cells = within(table).getAllByRole("cell").map(cell => cell.textContent);
       expect(cells).toEqual(["64.0 GB", "5.68", size + " GB", uniform, size + " GB", normal,
-        size + " GB", dense, sparseSize + " GB", sparse]);
+        atomSize + " GB", atom, flexSize + " GB", flex, size + " GB", dense, sparseSize + " GB", sparse]);
       expect(chart.getByRole("status").textContent).toContain(dense + " 降至 " + sparse);
     }
     expect(chart.getByRole("link", { name: /表 1/ }).getAttribute("href")).toMatch(/Conference\.pdf#page=7$/);

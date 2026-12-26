@@ -8,7 +8,7 @@ import "./research-assistant.css";
 
 const ResearchAssistantPanel = lazy(() => import("./ResearchAssistantPanel"));
 
-function Mascot() {
+export function Mascot() {
   return <span className="research-assistant-mascot">
     <img src={assistantMascot} alt="" decoding="async" draggable={false} />
   </span>;
@@ -120,7 +120,7 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
         type="button"
         className="research-assistant-trigger"
         ref={trigger}
-        aria-label={control?.label ?? (visible ? "收起 AI 提问" : "向 AI 提问")}
+        aria-label={control?.label ?? (visible ? "收起小马 AI" : "打开小马 AI")}
         aria-expanded={expanded}
         aria-controls={dialog ? panelId : undefined}
         onClick={toggle}

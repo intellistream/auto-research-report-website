@@ -171,22 +171,70 @@ def test_last_site_budget_is_reserved_by_only_one_optional_call(env):
     assert sum(env.ledger.turn(turn["turn_id"])["reserved_tokens"] for turn in turns) == 1000
 
 
-def test_optional_work_never_waits_for_a_busy_ledger_lock():
-    import threading
+@pytest.mark.parametrize("budget,wait", [(6, 0.125), (0.025, 0.025), (float("inf"), 0)])
+def test_busy_ledger_cannot_stall_a_turn_or_background_work(monkeypatch, budget, wait):
+    from research_workbench.agent_storage import optional_work
+
+    attempts = []
+
+    class Busy:
+        def acquire(self, *, timeout):
+            attempts.append(timeout)
+            return False
+
+    monkeypatch.setattr(optional_work, "monotonic", lambda: 0)
+    with pytest.raises(TimeoutError), optional_work.bounded_work(budget):
+        with optional_work.lock_scope(Busy()):
+            pytest.fail("busy lock was admitted")
+    assert attempts == [wait]
+
+
+def test_late_lock_handoff_releases_without_starting_expired_work(monkeypatch):
+    from research_workbench.agent_storage import optional_work
+
+    class Delayed:
+        now = 0
+        released = False
+
+        def acquire(self, *, timeout):
+            self.now = 2
+            return True
+
+        def release(self):
+            self.released = True
+
+    lock = Delayed()
+    monkeypatch.setattr(optional_work, "monotonic", lambda: lock.now)
+    with pytest.raises(TimeoutError), optional_work.bounded_work(1):
+        with optional_work.lock_scope(lock):
+            pytest.fail("expired work was admitted")
+    assert lock.released
+
+
+def test_busy_revocation_authority_is_not_corruption_and_cannot_be_skipped(tmp_path):
+    import fcntl
+    import os
     from time import monotonic
 
-    from research_workbench.agent_storage.optional_work import bounded_work, lock_scope
+    from research_workbench.agent_storage.optional_work import bounded_work
+    from research_workbench.agent_storage.revocation_log import (
+        initialize_revocation_root,
+        resolve_recovery_layout,
+    )
 
-    lock = threading.Lock()
-    lock.acquire()
+    root = tmp_path / "revocations"
+    initialize_revocation_root(root)
+    before = resolve_recovery_layout(tmp_path)["deployment_id"]
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        started = monotonic()
-        with pytest.raises(TimeoutError), bounded_work(started + 6):
-            with lock_scope(lock):
-                pytest.fail("busy lock was admitted")
-        assert monotonic() - started < 0.25
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        for deadline in (float("inf"), monotonic() + 1):
+            with pytest.raises(TimeoutError), bounded_work(deadline):
+                resolve_recovery_layout(tmp_path)
     finally:
-        lock.release()
+        os.close(directory)
+    with bounded_work(monotonic() + 1):
+        assert before and resolve_recovery_layout(tmp_path)["deployment_id"] == before
 
 
 def test_connection_close_cannot_unlink_sidecars_during_another_open(env, monkeypatch):

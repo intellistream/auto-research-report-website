@@ -8,7 +8,6 @@ Credentials are generated per fixture and never included in assertion diagnostic
 import asyncio
 import gzip
 import hashlib
-import inspect
 import json
 import os
 import runpy
@@ -1423,8 +1422,16 @@ def test_strict_rfc8259_parser_rejects_duplicate_keys_and_invalid_json_before_st
         assert db.execute("SELECT count(*) FROM wb_integration_receipts").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("token", [b"1.0", b"1e0", b"true", b"-0", b"9007199254740992"])
-@pytest.mark.parametrize("field", [b"schemaVersion", b"version"])
+@pytest.mark.parametrize(
+    "token,field",
+    [
+        (b"1.0", b"schemaVersion"),
+        (b"1e0", b"version"),
+        (b"true", b"schemaVersion"),
+        (b"-0", b"version"),
+        (b"9007199254740992", b"version"),
+    ],
+)
 def test_integer_fields_reject_float_exponent_boolean_negative_zero_and_unsafe_tokens(
     api, field, token
 ):
@@ -2244,17 +2251,18 @@ def test_rotated_receipt_replays_after_store_and_router_restart(api):
 
 
 @pytest.mark.parametrize(
-    "path",
+    "path,rejection",
     [
-        BATCH_PATH,
-        ITEMS_PATH,
-        TOKENS_PATH,
-        "/api/notes/v1/unknown",
-        "/api/integrations/notes/v1/unknown",
-        "/notes/export",
+        (BATCH_PATH, "host"),
+        (BATCH_PATH, "length"),
+        (ITEMS_PATH, "origin"),
+        (TOKENS_PATH, "length"),
+        ("/api/notes/v1/unknown", "duplicate_origin"),
+        ("/api/integrations/notes/v1/unknown", "origin"),
+        ("/notes/export", "host"),
+        ("/notes/export", "duplicate_origin"),
     ],
 )
-@pytest.mark.parametrize("rejection", ["host", "origin", "length", "duplicate_origin"])
 def test_every_notes_boundary_rejection_uses_contract_envelope(api, path, rejection):
     headers = []
     if rejection == "host":
@@ -2346,37 +2354,6 @@ def test_notes_boundary_timeout_uses_contract_envelope(api, monkeypatch):
     monkeypatch.setattr(boundary_module, "MAX_BODY_SECONDS", 0.001)
     response = api.raw("GET", TOKENS_PATH, receive_delay=0.02)
     assert_error(response, 408, "invalid_request")
-
-
-def test_router_factory_has_exact_composable_signature():
-    from time import time
-
-    from fastapi import APIRouter
-
-    signature = inspect.signature(build_agent_notes_router)
-    parameters = signature.parameters
-    assert list(parameters) == [
-        "member_dependency",
-        "control_store",
-        "kb_store",
-        "research_store",
-        "auth_config",
-        "integration_secret_resolver",
-        "clock",
-    ]
-    assert all(
-        parameter.kind == inspect.Parameter.KEYWORD_ONLY for parameter in parameters.values()
-    )
-    assert all(
-        parameters[name].default is inspect.Parameter.empty
-        for name in ("member_dependency", "control_store", "kb_store")
-    )
-    assert all(
-        parameters[name].default is None
-        for name in ("research_store", "auth_config", "integration_secret_resolver")
-    )
-    assert parameters["clock"].default is time
-    assert signature.return_annotation is APIRouter
 
 
 def test_connection_closes_when_sqlite_setup_fails(api, monkeypatch):

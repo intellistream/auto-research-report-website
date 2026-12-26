@@ -10,7 +10,7 @@ import json
 import socket
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import FrozenInstanceError, asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -252,7 +252,7 @@ def runtime(tmp_path):
 
     @contextmanager
     def connection(selected_owner):
-        with sqlite3.connect(tmp_path / f"{selected_owner}.sqlite3") as db:
+        with closing(sqlite3.connect(tmp_path / f"{selected_owner}.sqlite3")) as db, db:
             db.row_factory = sqlite3.Row
             yield db
 
@@ -261,6 +261,7 @@ def runtime(tmp_path):
             db.executescript(
                 "CREATE TABLE agent_kb_meta(owner_user_id TEXT);"
                 "CREATE TABLE agent_turns(turn_id TEXT,session_id TEXT,state TEXT,created_at REAL);"
+                "CREATE TABLE agent_tool_calls(call_id TEXT PRIMARY KEY,output_json TEXT);"
                 "CREATE TABLE agent_messages(message_id TEXT,session_id TEXT,turn_id TEXT,"
                 "role TEXT,body TEXT,source_refs_json TEXT,created_at REAL);"
                 "CREATE TABLE kb_sources(source_key TEXT,source_type TEXT,source_id TEXT);"
@@ -277,11 +278,16 @@ def runtime(tmp_path):
             raise fail("stream_resume_unavailable")
         return set(refs), None
 
+    def checked(owner, refs, **kwargs):
+        from research_workbench.agent_runtime.source_graph import CheckedSources
+
+        valid, _ = journal.verify_sources(owner, refs, **kwargs)
+        return CheckedSources(valid, valid & retained, False)
+
     settings = dict(use_reports=True, use_notes=True, use_public_daily=True, use_global_memory=True)
     journal = SimpleNamespace(
-        metadata=lambda db, turn: {},
         verify_sources=Mock(side_effect=verify),
-        source_closure=lambda db, refs, **kwargs: set(refs) - retained,
+        checked_sources=checked,
         history_ref=history_ref,
         update_metadata=lambda owner, turn, **values: meta.update(values),
     )
@@ -549,7 +555,7 @@ def test_citation_catalog_and_file_position_table_remain_whole(runtime, monkeypa
     assert registry == {"S1": dict(resourceId="loc-42")}
     packed = json.loads(messages[-1]["content"])["evidence"]["selectedFiles"][0]
     assert packed["version"] == "v2" and packed["segments"][0][0] == "S1"
-    assert packed["segments"][0][1] == [42, None, 0, 9]
+    assert packed["segments"][0][1] == [42]
     assert packed["segments"][0][-1] == '中文 "\\ 🧪'
     assert runtime.meta["answerContext"]["contextPlan"]["request_bytes"] == len(encoded)
 

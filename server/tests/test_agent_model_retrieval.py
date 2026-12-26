@@ -108,26 +108,34 @@ def test_expansion_uses_real_notes_and_metered_model(feedback_world, plan):
     )
     world.runtime.answer_generator = build_answer_generator(client)
     try:
+        if plan == "unavailable":
+            turn = world.reserve("查询我的笔记中关于显存优化的内容", tool="auto_retrieval")
+            response = world.request("GET", turn["eventsUrl"])
+            terminal = matrix.frames(response.content)[-1]["payload"]
+            assert terminal["status"] == "failed" and terminal["settlementState"] == "pending"
+            assert len(calls) == 1 and "BASED_ON_REAL_RETRIEVED_NOTES" not in response.text
+            assert [
+                row["state"]
+                for row in world.rows(
+                    "SELECT state FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],)
+                )
+            ] == ["sent_unknown"]
+            return
         turn, response = world.run_turn("查询我的笔记中关于显存优化的内容", tool="auto_retrieval")
         assert matrix.frames(response.content)[-1]["payload"]["status"] == "completed"
         assert "FOREIGN_PROJECT_SECRET" not in response.text
         data = auto_data(response)
         assert {s["tool"] for s in data["sources"]} == {"note_lookup"}
-        if plan == "unavailable":
-            assert len(calls) == 1 and data["modelPlanningFailed"]
-            assert data["modelAnswerBlocked"]
-            assert "BASED_ON_REAL_RETRIEVED_NOTES" not in response.text
-        else:
-            assert len(calls) == 2
-            assert not data["modelAnswerBlocked"]
-            assert "BASED_ON_REAL_RETRIEVED_NOTES" in response.text
-            if plan == "empty_reconciled":
-                assert data["modelPlanningFailed"]
-            usage = [e for e in matrix.frames(response.content) if "usageId" in e["payload"]]
-            assert len(usage) == 2
-            assert data["routingMode"] == (
-                "model_keywords_v1" if len(plan) > 0 and "compression" in plan else "rules_v1"
-            )
+        assert len(calls) == 2
+        assert not data["modelAnswerBlocked"]
+        assert "BASED_ON_REAL_RETRIEVED_NOTES" in response.text
+        if plan == "empty_reconciled":
+            assert data["modelPlanningFailed"]
+        usage = [e for e in matrix.frames(response.content) if "usageId" in e["payload"]]
+        assert len(usage) == 2
+        assert data["routingMode"] == (
+            "model_keywords_v1" if len(plan) > 0 and "compression" in plan else "rules_v1"
+        )
         if "compression" in plan:
             inputs = world.private_rows(
                 "SELECT input_json FROM agent_tool_calls WHERE turn_id=? AND tool_name='note_lookup'",
@@ -196,7 +204,7 @@ def test_safely_unsent_planner_timeout_still_synthesizes(feedback_world):
 def test_independent_sources_overlap_and_fatal_error_cancels_siblings(
     feedback_world, monkeypatch, fatal
 ):
-    from research_workbench.agent_runtime.engine import SkillContext, SkillOutput, SkillRuntime
+    from research_workbench.agent_runtime import SkillContext, SkillOutput, SkillRuntime
     from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
 
     world, _ = feedback_world

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import stat
 import subprocess
 import tomllib
@@ -17,6 +18,11 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--code-only",
+        action="store_true",
+        help="Public CI smoke build only. Does not produce a deployable private runtime.",
+    )
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     output = args.output
@@ -86,6 +92,16 @@ def main():
         "wheelSha256": sha(wheel),
         "modules": modules,
     }
+    # The public Website workflow validates only a standalone wheel. It has
+    # no private deployment credentials and must never collect private inputs.
+    public_check = (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_WORKFLOW") == "Website"
+    )
+    if not (args.code_only or public_check):
+        from prepare_workloads import prepare
+
+        prepare(output, commit)
     receipt_file = output / "workbench-backend-release.json"
     with receipt_file.open("x") as stream:
         json.dump(receipt, stream, indent=2)

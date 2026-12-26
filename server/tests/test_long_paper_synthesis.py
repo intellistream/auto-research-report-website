@@ -98,18 +98,22 @@ def export(runs, run, a, fmt):
     )
 
 
+def checkpoint_for(env, run):
+    with env.kb.connection(fx.OWNER) as db:
+        return json.loads(
+            db.execute(
+                "SELECT checkpoint_json FROM agent_skill_runs WHERE run_id=?", (run["id"],)
+            ).fetchone()[0]
+        )
+
+
 def test_dense_reading(runs, env, paper, go, enabled):
     populate(env, paper, 19, 88)
     go.failure = lambda key: answer(go, key)
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert run["state"] == "completed", (run, go.calls)
     assert maximum == len(go.calls) > 5
-    with env.kb.connection(fx.OWNER) as db:
-        frozen = json.loads(
-            db.execute(
-                "SELECT checkpoint_json FROM agent_skill_runs WHERE run_id=?", (run["id"],)
-            ).fetchone()[0]
-        )["paper"]
+    frozen = checkpoint_for(env, run)["paper"]
     assert maximum == 3 + frozen["extra"]
     assert frozen["requestBytes"] == packets.REQUEST_BYTES
     assert go.calls == run["completedStages"]
@@ -486,7 +490,15 @@ def test_unsplittable_never_replays_paid_input(runs, env, paper, go, enabled, ch
         "packet_budget_exhausted",
         None,
     ), run
-    assert any("无法在单包预算内继续拆分" in (r["reason"] or "") for r in run["receipts"])
+    checkpoint = checkpoint_for(env, run)
+    assert checkpoint["packetGap"] == "oversize_group"
+    incomplete = {
+        key
+        for key, stats in checkpoint["coverage"].items()
+        if stats["sentBlocks"] < stats["readableBlocks"]
+    }
+    assert incomplete
+    assert incomplete <= {r["evidenceId"] for r in run["receipts"] if r["reason"]}
     assert go.calls == ["ingest_evidence"]
     assert len(fx.nature.calls(runs)) == len(fx.nature.attempts(runs)) == 1
 
@@ -612,39 +624,29 @@ def test_concise_measurement_or_specific_gap_survives(experiment):
     assert complete_reading(text, {sid: {"text": "Fixed load."}})
 
 
-@pytest.mark.parametrize("limit", [1024, 12288])
-def test_stage_budget_and_scope(limit):
-    from dataclasses import replace
+@pytest.mark.parametrize(
+    ("limit", "supplement", "body", "appendix"),
+    [(1024, False, 532, 122), (12288, False, 6389, 1474), (12288, True, 1200, 600)],
+)
+def test_prompt_exposes_stage_budget_and_supplement_caps(limit, supplement, body, appendix):
     from types import SimpleNamespace
 
+    from research_workbench.agent_skills.evidence_packet import schedule
     from research_workbench.agent_skills.nature_skill_prompts import build_prompt
     from research_workbench.agent_skills.workflow_specs import WORKFLOWS
 
-    for skill, stages in WORKFLOWS.items():
-        for spec in (*stages, replace(stages[0], stageKey=stages[0].stageKey + "_read_1")):
-            stage = SimpleNamespace(
-                stage=replace(spec, max_output_tokens=limit),
-                skillKey=skill,
-                workflowVersion="research-v2",
-                materials=[],
-                query="q",
-            )
-            prompt = build_prompt(stage).messages[0]["content"]
-            assert "20000" not in prompt and "5,500" not in prompt
-            extra = "_read_" in spec.stageKey
-            body = min(1200 if extra else limit, limit * 52 // 100)
-            appendix = min(600 if extra else limit, limit * 12 // 100)
-            assert f"正文含引文控制在 {body} tokens" in prompt
-            assert f"附录最多 {appendix} tokens" in prompt
-            assert f"预留 {limit - body - appendix} tokens" in prompt
-            if extra:
-                assert "必须先写 1–2 句增量中文正文" in prompt and "本包真实 sid" in prompt
-                assert "不得以 ```research 或 { 开头" in prompt and "正文写明具体缺口" in prompt
-                assert "优先保证完整闭合 JSON 附录" not in prompt
-            else:
-                assert "优先保证完整闭合 JSON 附录" in prompt
-            if spec.order == 1:
-                assert "不得提前展开下游阶段全文" in prompt
+    stages = schedule(WORKFLOWS["paper_reading"], 1)
+    stage = SimpleNamespace(
+        stage=replace(stages[1 if supplement else 0], max_output_tokens=limit),
+        skillKey="paper_reading",
+        workflowVersion="research-v2",
+        materials=[],
+        query="q",
+    )
+    prompt = build_prompt(stage).messages[0]["content"]
+    assert re.search(rf"正文[^\d\n]*{body} tokens", prompt)
+    assert re.search(rf"附录[^\d\n]*{appendix} tokens", prompt)
+    assert re.search(rf"预留[^\d\n]*{limit - body - appendix} tokens", prompt)
 
 
 def test_selective_draft_replay():

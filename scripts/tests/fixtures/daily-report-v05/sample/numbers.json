@@ -1,0 +1,15 @@
+{
+  "startup": [
+    "A1"
+  ],
+  "scheduling": [],
+  "prefill": [],
+  "pd_transfer": [],
+  "decode": [
+    "V1",
+    "V2"
+  ],
+  "speculative": [],
+  "output_return": [],
+  "resource_reclaim": []
+}

@@ -2,9 +2,9 @@ import { describe,it,expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { decodeBundle,digest,validateIndex } from "./data";
-import { comparisonSelection,filterMods,searchMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
+import { comparisonSelection,filterMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
 import { QuestionCard } from "./components";
 import { inferenceStageNames,modStageView,stageMappingVersion } from "./stages";
 import legacyMapping from "../../../data/group-research/inference-stage-mapping.20261126.json";
@@ -111,7 +111,7 @@ describe("snapshot-based filtering and navigation",()=>{
    expect(html).toMatch(new RegExp('aria-pressed="true"[^>]*>[\\s\\S]*?'+name));
    expect(html).toContain("共 "+total+" 次 MOD 与环节关联");
    expect(html).toContain("没有符合筛选条件的已实现 MOD");
-   const filters=html.match(/<div class="gm-filters">[\s\S]*?<\/div>/)![0];
+   const filters=html.slice(html.indexOf('class="gm-filters'), html.indexOf('<p class="gm-result"'));
    const positions=["检索 MOD","推理环节","类型","对照状态","重置筛选"].map(label=>filters.indexOf(label));
    expect(positions.every(n=>n>=0)).toBe(true);
    expect(positions).toEqual([...positions].sort((a,b)=>a-b));
@@ -130,7 +130,6 @@ describe("snapshot-based filtering and navigation",()=>{
  it("searches normalized names and PR identities while reporting invalid filters and no results honestly",()=>{
   const data=fixture();
   expect(filterMods(data,new URLSearchParams({q:"#102",stage:"prefill"})).map(m=>m.id)).toEqual([mainId]);
-  expect(searchMods(index.modSearchIndex,"ＤｉｆｆＳｐｅｃ").some(m=>m.componentId==="diffspec")).toBe(true);
   expect(render("/group-mods?stage=bad",data)).toContain("已忽略无效筛选");
   expect(filterMods(data,new URLSearchParams({q:"not-a-real-mod"}))).toEqual([]);
  });

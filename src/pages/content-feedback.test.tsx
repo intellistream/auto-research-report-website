@@ -122,7 +122,7 @@ it("renders filtered reviewer counts and rows from one response", async () => {
   fireEvent.change(screen.getByLabelText("评价筛选"), {target: {value: "problem"}});
   expect(await screen.findByText("共 0 条")).toBeTruthy();
   expect(screen.getByText("0 条记录")).toBeTruthy();
-  expect(screen.getByText("当前条件下暂无反馈。")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "重置筛选" })).toBeTruthy();
   expect(fetcher.mock.calls.filter(([path]) => path.includes("/review/"))).toHaveLength(2);
 });
 

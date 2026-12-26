@@ -1,8 +1,10 @@
-import { ArrowLeft } from "lucide-react";
+import { useDirectoryLink } from "../shell/DirectoryHistory";
+import { PinnedSource } from "./AnalysisControls";
+import { BackLink } from "../shell/Controls";
 import type { MouseEventHandler, ReactNode } from "react";
 import { Link, useParams, useSearchParams, type To } from "react-router-dom";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
-import { relatedResearchMods } from "../features/group-mods/research-topics";
+import type { TopicModLinks } from "../features/group-mods/research-topics";
 import "./topic-frame.css";
 import "./topic-detail.css";
 
@@ -34,23 +36,27 @@ type Props = {
   subtitle: string;
   sections: readonly TopicSection[];
   navLabel?: string;
+  relatedMods?: TopicModLinks;
   className?: string;
   headerId?: string;
+  asOf?: string;
   children: ReactNode;
 };
 
 export default function TopicDetailLayout({
-  title, subtitle, sections, navLabel = `${title} 专题分区`, className, headerId, children,
+  title, subtitle, sections, navLabel = `${title} 专题分区`, relatedMods = [], className, headerId, asOf, children,
 }: Props) {
   const { topicId } = useParams();
   const [query] = useSearchParams();
-  const mods = topicId && !query.has("version") ? relatedResearchMods(topicId) : [];
+  const version = query.get("version");
+  const back = useDirectoryLink("/topics");
+  const mods = topicId && !query.has("version") ? relatedMods : [];
 
   return (
     <div className={className ? `topic-detail ${className}` : "topic-detail"}>
-      <Link className="topic-back" to="/topics">
-        <ArrowLeft size={16} aria-hidden="true" /> 专题目录
-      </Link>
+      {version && asOf
+        ? <PinnedSource version={version} date={asOf} back={`/topics/${topicId}?view=report`} label="返回动态报告" />
+        : <BackLink className="topic-back" {...back}>专题目录</BackLink>}
       <header className="topic-detail-header" id={headerId} tabIndex={headerId ? -1 : undefined}>
         <h1>{title}</h1>
         <p className="topic-detail-subtitle">{subtitle}</p>

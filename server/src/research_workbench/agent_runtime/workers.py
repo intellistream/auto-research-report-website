@@ -2,7 +2,6 @@
 
 import asyncio
 import heapq
-import importlib
 import inspect
 import logging
 import math
@@ -16,20 +15,9 @@ from typing import Protocol
 from ..agent_storage.cold_retention import archive_inactive_sessions
 from ..agent_storage.user_kb_store import validate_strict_user_id
 from ..archive_backup import RECOVERY_GENERATION_BLOCK
+from ..blocking import drain_thread
 
 LOG = logging.getLogger(__name__)
-
-
-async def drain_thread(function):
-    task = asyncio.create_task(asyncio.to_thread(function))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        try:
-            await task
-        except Exception:
-            LOG.error("agent_worker_failed")
-        raise
 
 
 class ExecutionRecoveryWorker:
@@ -501,7 +489,7 @@ async def lifecycle_call(runner, method, *, threaded=False):
     function = getattr(runner, method)
     if inspect.iscoroutinefunction(function):
         return await function()
-    result = await asyncio.to_thread(function) if threaded else function()
+    result = await drain_thread(function) if threaded else function()
     if inspect.isawaitable(result):
         return await result
     return result
@@ -562,112 +550,29 @@ class NotesPullSupervisor:
         return data
 
 
-def optional_module(module_name):
-    try:
-        return importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        if not exc.name or not (exc.name == module_name or module_name.startswith(exc.name + ".")):
-            raise
-        return None
-
-
-def _required_attribute(module, name):
-    value = getattr(module, name)
-    if not callable(value):
-        raise ImportError("optional module contract is incomplete")
-    return value
-
-
-def optional_attribute(module_name, name, *, legacy_modules=()):
-    module = optional_module(module_name)
-    if module is not None:
-        return _required_attribute(module, name)
-    # Old package exports are considered only after the canonical submodule is absent.
-    for legacy in legacy_modules:
-        module = optional_module(legacy)
-        if module is not None and name in vars(module):
-            return _required_attribute(module, name)
-    return None
-
-
-def default_quota_seeder():
-    # control_schema predates this hook. Only an absent Track 1 revocation module
-    # permits its pre-merge schema to omit the new seeder.
-    native = optional_module("research_workbench.agent_storage.revocation_log")
-    schema = importlib.import_module("research_workbench.agent_storage.control_schema")
-    if native is not None:
-        return _required_attribute(schema, "seed_default_agent_quotas")
-    for module in (schema, importlib.import_module("research_workbench.agent_storage")):
-        if "seed_default_agent_quotas" in vars(module):
-            return _required_attribute(module, "seed_default_agent_quotas")
-    return None
-
-
-def seed_default_quotas(control_store, *, defaults=None, clock=time):
-    from ..agent_storage.control_schema import DEFAULT_AGENT_QUOTAS
-
-    defaults = defaults or DEFAULT_AGENT_QUOTAS
-    values = tuple(getattr(defaults, key) for key in defaults.__dataclass_fields__)
-    with control_store.transaction() as db:
-        db.execute(
-            "INSERT INTO wb_agent_meta(owner_user_id,daily_turn_limit,daily_token_limit,daily_cost_nusd_limit,execution_limit,stream_limit,burst_60s_limit,state,updated_at) SELECT user_id,?,?,?,?,?,?,'ready',? FROM wb_auth_members WHERE status='active' ON CONFLICT(owner_user_id) DO NOTHING",
-            (*values, clock()),
-        )
-
-
 def build_notes_secret_resolver(config):
-    from ..config import parse_notes_secrets, read_notes_secrets
+    from ..agent_notes.secret_resolver import EnvOrFileIntegrationSecretResolver
 
-    factory = optional_attribute(
-        "research_workbench.agent_notes.secret_resolver",
-        "EnvOrFileIntegrationSecretResolver",
-        legacy_modules=("research_workbench.agent_notes",),
-    )
-    if factory is not None:
-        env = {"WORKBENCH_NOTES_SECRETS_JSON": config.hmac_secrets.value}
-        if config.secret_file:
-            env["WORKBENCH_NOTES_SECRETS_FILE"] = str(config.secret_file)
-        return factory.from_env(env, secrets_file=config.secret_file)
-
-    class PrivateResolver:
-        def __call__(self, integration_id, key_id):
-            # Reopen securely on each call to support atomic key rotation.
-            data = read_notes_secrets(config.secret_file) if config.secret_file else {}
-            if config.hmac_secrets:
-                for integration, keys in parse_notes_secrets(config.hmac_secrets.value).items():
-                    data.setdefault(integration, {}).update(keys)
-            return data.get(integration_id, {}).get(key_id)
-
-        def __repr__(self):
-            return "PrivateIntegrationSecretResolver(<redacted>)"
-
-    return PrivateResolver()
+    env = {"WORKBENCH_NOTES_SECRETS_JSON": config.hmac_secrets.value}
+    if config.secret_file:
+        env["WORKBENCH_NOTES_SECRETS_FILE"] = str(config.secret_file)
+    return EnvOrFileIntegrationSecretResolver.from_env(env, secrets_file=config.secret_file)
 
 
 def build_notes_pull_runner(
     config, control_store, kb_store, resolver, *, notes_service=None, clock=time
 ):
-    def attribute(name):
-        return optional_attribute(
-            "research_workbench.agent_notes.pull_sync",
-            name,
-            legacy_modules=("research_workbench.agent_notes",),
-        )
+    from ..agent_notes.pull_sync import (
+        NotesPullSyncRunner,
+        PullSyncProviderConfig,
+        parse_pull_sync_providers,
+    )
 
-    factory = attribute("NotesPullSyncRunner")
-    if factory is None:
-        return None
     if config.pull_providers_json:
-        parse = attribute("parse_pull_sync_providers")
-        if parse is None:
-            return None
-        providers = parse(config.pull_providers_json)
+        providers = parse_pull_sync_providers(config.pull_providers_json)
     else:
-        provider_config = attribute("PullSyncProviderConfig")
-        if provider_config is None:
-            return None
         providers = (
-            provider_config(
+            PullSyncProviderConfig(
                 integration_id=config.pull_source_app,
                 base_url=config.pull_base_url,
                 key_id=config.pull_key_id,
@@ -675,7 +580,7 @@ def build_notes_pull_runner(
                 timeout_seconds=config.pull_timeout_seconds,
             ),
         )
-    return factory(
+    return NotesPullSyncRunner(
         control_store=control_store,
         kb_store=kb_store,
         notes_service=notes_service,
@@ -688,15 +593,10 @@ def build_notes_pull_runner(
 
 
 def writer_metrics_snapshot():
-    function = optional_attribute(
-        "research_workbench.agent_storage.writer_metrics",
-        "get_writer_metrics_snapshot",
-        legacy_modules=("research_workbench.agent_storage",),
-    )
-    if function is None:
-        return {"available": False}
+    from ..agent_storage.writer_metrics import get_writer_metrics_snapshot
+
     try:
-        result = function()
+        result = get_writer_metrics_snapshot()
         # Fixed schema, never forward arbitrary provider diagnostics or labels.
         keys = {
             "count",

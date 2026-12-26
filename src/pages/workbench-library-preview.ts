@@ -1,6 +1,6 @@
-import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-api";
+import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-http";
 import { selectionPageCount, AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
-import type { LocalFileRecord } from "./workbench-local-files-types";
+import type { ComposerFile } from "./workbench-local-files-types";
 import type { MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";
 import { researchValidator } from "./workbench-research-validator";
 
@@ -17,7 +17,7 @@ export type LibraryPreview = {
 // Keep only display metadata, never a second copy of the draft or excerpts.
 export type ScopeLine = { label: string; revision: string; total?: number; range: string; location?: string | null };
 
-export function selectionScope(refs: StructuredReferenceChip[], excluded: string[], pins: ProjectEvidenceItem[], catalog: LocalFileRecord[]): ScopeLine[] {
+export function selectionScope(refs: StructuredReferenceChip[], excluded: string[], pins: ProjectEvidenceItem[], catalog: ComposerFile[]): ScopeLine[] {
   const items = refs.filter(r => r.kind === "local_file" && r.fileId && !excluded.includes(r.fileId)).map(r => ({
     label: r.label, revision: r.parseVersion, fileId: r.fileId, page: r.page, location: r.locationId, count: r[selectionPageCount],
   }));

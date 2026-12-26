@@ -23,10 +23,8 @@
 .auth-divider { display: flex; align-items: center; gap: 1rem; margin: 1.5rem 0; color: var(--ink-secondary); font-size: .8rem; }
 .auth-divider::before, .auth-divider::after { content: ""; height: 1px; flex: 1; background: var(--border-default); }
 .auth-footer { margin: 1.5rem 0 0; text-align: center; font-size: .85rem; color: var(--ink-secondary); line-height: 1.7; }
-.auth-footer a, .auth-text-button { color: var(--brand-primary); font-weight: 600; text-underline-offset: .2rem; }
-.auth-text-button { padding: .5rem 0; background: transparent; border: 0; font: inherit; text-decoration: underline; cursor: pointer; }
+.auth-footer a { color: var(--brand-primary); font-weight: 600; text-underline-offset: .2rem; }
 .auth-notice { margin: 0 0 1rem; padding: .75rem .85rem; border: 1px solid var(--border-default); border-radius: .5rem; background: var(--bg-subtle); font-size: .85rem; line-height: 1.65; overflow-wrap: anywhere; }
-.auth-notice p { margin: 0; }
 .auth-error { border-color: var(--status-warn-border); background: var(--status-warn-bg); color: var(--status-warn-ink); }
 .auth-form .auth-notice { margin: 0; }
 .auth-static-copy { color: var(--ink-secondary); font-size: .9rem; line-height: 1.7; }

@@ -56,14 +56,14 @@ export default function WorkbenchAgentExamples({ projectName, reports, status, d
       <details><summary>更多示例</summary>
       {button("生成一份深度研究报告", () => start("generate"))}
       {!projectName ? button("选择项目以使用报告", onProjects)
-        : status === "excluded" ? button("设置可用资料", onSources)
+        : status === "excluded" ? button("设置使用范围", onSources)
         : status === "error" ? button("重新加载项目资料", onRetry)
         : online && latest && button(prompts.summary, () => start("summary"))}
       {online && reports.length >= 2 && button(prompts.compare, () => start("compare"))}
     {projectName && status === "loading" ? <LoadingSkeleton layout="inline" label={`正在读取「${projectName}」的项目资料…`} />
       : <p className="wb-agent-meta" role="status">{!projectName ? "总结或对比报告前，请先选择项目。"
       : status === "error" ? `暂时无法读取「${projectName}」的项目资料。`
-      : status === "excluded" ? `在「${projectName}」的可用资料中开启项目报告，即可引用。`
+      : status === "excluded" ? `在「${projectName}」的使用范围中开启项目报告，即可引用。`
       : `「${projectName}」可引用 ${reports.length} 份在线报告，归档原文不参与总结或对比。${!latest ? "请先生成一份报告。" : reports.length === 1 ? "对比需要第二份报告。" : ""}`}</p>}
       </details>
     </div>

@@ -13,8 +13,8 @@ from test_agent_runtime_and_sse import (
     service,
 )
 
+from research_workbench.agent_runtime import SkillNotAllowedError, SkillOutput
 from research_workbench.agent_runtime.answer_llm import deterministic_answer
-from research_workbench.agent_runtime.engine import SkillNotAllowedError, SkillOutput
 from research_workbench.agent_runtime.sse import AgentRuntimeError
 
 

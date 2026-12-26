@@ -57,30 +57,17 @@ def preflight(service, db, owner, event):
     original_selection = target.get("textSelection")
     if original_selection:
         # TXT coordinates use the immutable original, never OCR or regenerated text.
-        import os
-        import stat
+        from fastapi import HTTPException
 
-        from .parsing import decode
+        from .errors import ParseError
         from .service import LocalFileService
 
         if file["format"] != "txt" or loc["representation"] != "native":
             raise NotesError(400, "validation_failed")
-        with LocalFileService(service.control, service.kb).directory(owner) as directory:
-            try:
-                descriptor = os.open(
-                    target["fileId"] + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-                )
-            except OSError:
-                raise NotesError(409, "source_deleted") from None
-        with os.fdopen(descriptor, "rb") as original:
-            info = os.fstat(original.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_size != file["byte_length"]
-            ):
-                raise NotesError(409, "source_deleted")
-            text = decode(original.read())
+        try:
+            text = LocalFileService(service.control, service.kb).original_text(owner, file)
+        except (OSError, HTTPException, ParseError):
+            raise NotesError(409, "source_deleted") from None
         if original_selection["end"] > len(text):
             raise NotesError(400, "validation_failed")
         text = text[original_selection["start"] : original_selection["end"]]
@@ -95,22 +82,19 @@ def preflight(service, db, owner, event):
         raise NotesError(400, "validation_failed")
 
 
-def view(service, db, owner, record, row, event, *, session_id=None, external=False):
-    if external:
-        return None
+def view(db, control, owner, record, row, event, *, session_id=None):
     target = event["target"]
     file = db.execute("SELECT * FROM local_files WHERE file_id=?", (target["fileId"],)).fetchone()
     deleted = file is None or file["deleted_at"] is not None
     permitted = False
     if not deleted:
-        with service.control.connection() as control:
-            permitted = allowed(
-                db,
-                target["fileId"],
-                session_id or target["sessionId"],
-                control=control,
-                owner=owner,
-            )
+        permitted = allowed(
+            db,
+            target["fileId"],
+            session_id or target["sessionId"],
+            control=control,
+            owner=owner,
+        )
     state = "deleted" if deleted else "available" if permitted else "scope_unavailable"
     if not permitted:
         event["target"] = {

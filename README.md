@@ -41,7 +41,7 @@ npm run dev
 
 ### 负载分析
 
-点击全站顶栏「负载分析」进入推理负载研究工作台。入口仍为 `workloads/index.html`，与研报门户共用 Vite 的站点根路径。
+点击全站顶栏「负载分析」进入 `#/workloads`。左侧目录按探索和实验分组，手机可展开目录。切换主站栏目再返回时保留上次浏览的负载页面和目录筛选。旧的 `workloads/index.html` 链接会跳转到对应的站内地址。
 
 公开数据取自负载研究仓的离线图谱。更新方式与验证范围见 [工作台集成说明](workloads/README.md)。工作台在浏览器中解析报告，网站不转发推理请求。原有四批观测记录保留为历史证据。
 
@@ -173,9 +173,16 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-[Website](.github/workflows/pages.yml) 负责 GitHub Pages 公开档案镜像，发布链为 `backend → build → sync → deploy`：
-独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
-在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+[Website](.github/workflows/pages.yml) 并行检查网站和独立后端。PR 只做检查，合并到 `main` 后通过检查才发布 GitHub Pages 公开档案镜像。
+
+- `npm test` 运行脚本测试和前端单元测试。开发时用 `npm run test:unit -- src/pages/comment-reactions.test.tsx` 等命令单独检查相关文件。
+- CI 另外运行 `npm run test:workbench-fullstack`，使用安装了 `server[dev]` 的 Linux Python 环境。手动执行时通过 `RESEARCH_WORKBENCH_PYTHON` 指定解释器，必要时用 `FEEDBACK_CHROMIUM` 指定 Chromium。浏览器检查复用一份密封构建，覆盖公开阅读、登录会话切换、中文输入法、科研任务与原文引用。设置 `WORKBENCH_OUT` 可直接验证已有构建，同级需安装 `renderer/node`。
+- 常规 PR 和主分支推送并行运行三组检查，分别负责单元测试、浏览器验收、前后端联调与打包。发布仍须全部通过。手动导入日报时在同一个工作目录依次完成，确保验收和发布使用同一份数据。
+- 只改 `src/` 下的 TypeScript、TSX 或 CSS 时，跳过独立后端回归分组。仅涉及工作台专属模块和前端测试时，也跳过历史归档重新发布演练。
+- 只改日报、公开反馈快照或同时修改上述前端文件时，后端检查集中在检索、原文、笔记、缓存和同步。各路径都保留后端安装检查。
+- 修改后端测试直接读取的 `WorkbenchResearchMarkdown.tsx`、其他未列入范围的文件、手动触发或无法确认差异时，执行全部后端检查。四组并行运行，随后核对完整收集清单。
+
+常规构建还在仓库外校验私人工作台产物与回执，
 不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
 `deploy` 仍可执行。网站与本仓库引擎的集成测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
 不会成为公开网站或日报发布的依赖。

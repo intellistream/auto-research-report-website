@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
-import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
 import { ResearchProgressCard } from "./WorkbenchAgentToolCard";
 import type { AgentSSEEvent, AgentTurn, ResearchCard } from "./workbench-agent-contracts";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseAgentSSEFrame, streamAgentTurn } from "./workbench-agent-stream";
 
+beforeAll(prepareConversation);
 afterEach(cleanup);
 const at = "2026-12-19T00:00:00Z";
 const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,
@@ -26,20 +27,34 @@ function wire(event: AgentSSEEvent["event"], seq: number, payload: unknown) {
 function apply(state: AgentWorkspaceState, event: AgentSSEEvent["event"], seq: number, payload: unknown) {
   return agentWorkspaceReducer(state, { type: "SSE_EVENT", event: parseAgentSSEFrame(wire(event, seq, payload), "t")! });
 }
-function conversation(state: AgentWorkspaceState) {
-  const noop = vi.fn();
+const noop = vi.fn();
+function conversation(state: AgentWorkspaceState, overrides: Partial<WorkbenchAgentConversationProps> = {}) {
   const props: WorkbenchAgentConversationProps = { state, onOpenReport: noop, onToggleReader: noop, examples: null,
     knowledgeCount: 0, onAvailableSources: noop, onRenameTitle: async () => {}, onToggleDrawer: noop, onRefresh: noop,
     onRefreshFailure: noop, onRetrySupersede: noop, onRetryUncertainTurn: noop, onPrepareResearch: noop,
     onConfirmResearch: noop, onRejectResearch: noop, onRefreshResearch: noop, onStartResearch: noop,
     memoryProposalProps: () => { throw new Error("Unexpected memory"); } };
-  return <MemoryRouter><WorkbenchAgentConversation {...props} /></MemoryRouter>;
+  return <MemoryRouter><WorkbenchAgentConversation {...props} {...overrides} /></MemoryRouter>;
 }
 function response(text: string) {
   return new Response(new ReadableStream<Uint8Array>({ start(controller) {
     controller.enqueue(new TextEncoder().encode(text)); controller.close();
   } }), { headers: { "Content-Type": "text/event-stream" } });
 }
+
+it("rechecks role, cancellation and callbacks even when the stored conversation is unchanged", () => {
+  const state = start();
+  const first = vi.fn(), next = vi.fn();
+  const view = render(conversation(state, { onStopTurn: first }));
+  const stop = () => screen.getByRole("button", { name: "停止" });
+  view.rerender(conversation(state, { memberRole: "viewer", onStopTurn: first }));
+  fireEvent.click(stop());
+  expect(first).not.toHaveBeenCalled();
+  view.rerender(conversation(state, { onStopTurn: next }));
+  fireEvent.click(stop());
+  expect(next).toHaveBeenCalledWith(receipt.turnId);
+  expect(first).not.toHaveBeenCalled();
+});
 
 describe("real v1 tool event projection", () => {
   it("keeps old streams without tools compatible", () => {

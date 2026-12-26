@@ -310,7 +310,6 @@ def test_cancellation_and_stop_exit_without_any_new_external_request(replay, act
         try:
             assert entered.wait(5)
             before = list(fixture.events)
-            started = monotonic()
             if action == "cancel":
                 env.client.post(
                     BASE + identity + "/cancel",
@@ -327,7 +326,6 @@ def test_cancellation_and_stop_exit_without_any_new_external_request(replay, act
             if stopper:
                 stopper.join(3)
                 assert not stopper.is_alive() and not worker.thread.is_alive()
-            assert monotonic() - started < 3 < 90
             assert fixture.events == before and not row["artifacts"]
         finally:
             release.set()

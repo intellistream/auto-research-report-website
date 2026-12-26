@@ -20,8 +20,6 @@ export interface WorkbenchAgentReportSlotProps {
 export interface WorkbenchAgentWorkspaceProps {
   initialQuestion?: string;
   floating?: boolean; initialSelection?: AgentSelectionDraft;
-  /** Existing authenticated draft may stay editable during a silent session check. */
-  draftEditable?: boolean;
   /** Only a previously verified, unexpired login may buffer unapproved stream events. */
   routineRevalidating?: boolean; sessionValidation?: SessionValidationSnapshot;
   selectionPreviewContainer?: HTMLElement | null;

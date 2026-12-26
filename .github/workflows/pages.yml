@@ -36,14 +36,62 @@ env:
   VITE_CHAT_API_URL: ${{ vars.VITE_CHAT_API_URL }}
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      backend_suite: ${{ steps.diff.outputs.backend_suite }}
+      workbench_only: ${{ steps.diff.outputs.workbench_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Use the PR merge tree or the entire push. Missing history and manual
+          # releases take the full path. Include both sides of renames.
+          if [[ -z "$BASE" || "$BASE" != "$(git rev-parse HEAD^ 2>/dev/null || true)" ]]; then
+            exit 0
+          fi
+          git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
+          suite=web
+          workbench=true
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              # Backend claims tests read this component directly.
+              src/pages/WorkbenchResearchMarkdown.tsx) suite=full ;;
+              src/*.ts|src/*.tsx|src/*.css) ;;
+              # Published reader data is also consumed by Python. Keep the
+              # corresponding backend checks even on a mixed UI + data diff.
+              public/feedback-pages/index.json|public/feedback-pages/release.json|\
+              public/feedback-pages/documents/*.json|public/feedback-pages/media/*.png|\
+              public/word-reports/catalog.json|public/word-reports/flow-index.json|public/word-reports/topics.json|\
+              public/word-reports/????-??-??/*/report.json|public/word-reports/????-??-??/*/flow.png)
+                if [[ "$suite" == web ]]; then suite=reader; fi ;;
+              *) suite=full ;;
+            esac
+            case "$path" in
+              src/pages/Workbench*.tsx|src/pages/workbench-*.ts|src/pages/workbench-*.tsx|src/pages/workbench-*.css|src/*.test.ts|src/*.test.tsx) ;;
+              *) workbench=false ;;
+            esac
+          done < "$RUNNER_TEMP/changed"
+          if [[ -s "$RUNNER_TEMP/changed" ]]; then
+            echo "backend_suite=$suite" >> "$GITHUB_OUTPUT"
+            echo "workbench_only=$workbench" >> "$GITHUB_OUTPUT"
+          fi
+
   backend-tests:
+    needs: scope
+    if: needs.scope.outputs.backend_suite != 'web' && needs.scope.outputs.backend_suite != 'reader'
     name: Backend tests (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -65,7 +113,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/backend-venv/bin/python" -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
           # Keep bounded concurrency and module-scoped fixtures on each runner.
-          "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py -n 2 --dist=loadfile --max-worker-restart=0 -W error::ResourceWarning --durations=20 -p ci_backend_shard --ci-shard-index ${{ matrix.shard }} --ci-shard-count 3 --ci-shard-manifest-dir "$RUNNER_TEMP/backend-collection"
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py -n 2 --dist=loadfile --max-worker-restart=0 -W error::ResourceWarning --durations=20 -p ci_backend_shard --ci-shard-index ${{ matrix.shard }} --ci-shard-count ${{ strategy.job-total }} --ci-shard-manifest-dir "$RUNNER_TEMP/backend-collection"
       - name: Record exact test collection
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -75,13 +123,16 @@ jobs:
           retention-days: 1
 
   backend:
-    needs: backend-tests
-    if: ${{ always() }}
+    needs: [scope, backend-tests]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Require all backend test shards
-        if: needs.backend-tests.result != 'success'
+      - name: Require all applicable backend test shards
+        if: >-
+          needs.scope.result != 'success' ||
+          (needs.backend-tests.result != 'success' &&
+           !((needs.scope.outputs.backend_suite == 'web' || needs.scope.outputs.backend_suite == 'reader') && needs.backend-tests.result == 'skipped'))
         run: exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -92,14 +143,24 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/backend-venv"
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
+      - name: Check public data against the backend readers
+        if: needs.scope.outputs.backend_suite == 'reader'
+        run: |
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml -W error::ResourceWarning \
+            server/tests/test_public_content_source.py server/tests/test_public_daily_retrieval.py \
+            server/tests/test_public_reader_notes.py server/tests/test_agent_public_search.py \
+            server/tests/test_static_cache_and_live_reports.py server/tests/test_live_reports_sync.py \
+            server/tests/test_decision_rag_and_systemone.py::test_real_repository_reports_are_deterministic_and_source_addressable
       - name: Download test collections
+        if: needs.backend-tests.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: backend-collection-*
           path: ${{ runner.temp }}/backend-collections
       - name: Verify complete and disjoint backend coverage
+        if: needs.backend-tests.result == 'success'
         run: |
-          "$RUNNER_TEMP/backend-venv/bin/python" server/scripts/ci_backend_shard.py "$RUNNER_TEMP/backend-collections" --count 3 --workers 2
+          "$RUNNER_TEMP/backend-venv/bin/python" server/scripts/ci_backend_shard.py "$RUNNER_TEMP/backend-collections" --count 4 --workers 2
           "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/scripts/test_ci_backend_shard.py
           "$RUNNER_TEMP/backend-venv/bin/ruff" check server/src server/tests server/scripts/ci_backend_shard.py server/scripts/test_ci_backend_shard.py scripts/sync_live_reports.py server/setup.py server/scripts/build-backend.py
           "$RUNNER_TEMP/backend-venv/bin/ruff" format --check server/src server/tests server/scripts/ci_backend_shard.py server/scripts/test_ci_backend_shard.py scripts/sync_live_reports.py server/setup.py server/scripts/build-backend.py
@@ -140,10 +201,15 @@ jobs:
           # argparse handles --help before requiring --config; no service is started.
           "$RUNNER_TEMP/wheel-smoke-venv/bin/research-workbench" --help
 
-  # Build uses its own backend environment; only publication needs both jobs.
+  # The matrix result gates both sync and deploy. A manual import must test,
+  # build and package the same modified checkout, so it keeps one job.
   build:
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      matrix:
+        lane: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["all"]' || '["unit", "reader", "package"]') }}
     outputs:
       publish_report: ${{ steps.request.outputs.publish_report }}
       has_report_changes: ${{ steps.snapshot.outputs.has_changes }}
@@ -250,18 +316,28 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: python3 -m unittest discover -s scripts
       - name: Install website backend for full-stack workbench E2E tests
+        if: matrix.lane == 'package' || matrix.lane == 'all'
         run: |
           python3 -c "import sys; assert sys.version_info >= (3, 11)"
           python3 -m venv "$RUNNER_TEMP/backend-venv"
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
+      - name: Verify import and publication scripts with declared backend dependencies
+        if: matrix.lane == 'package' || matrix.lane == 'all'
+        run: '"$RUNNER_TEMP/backend-venv/bin/python" -m unittest discover -s scripts'
       - run: npm ci
-      - env:
+      - run: npm test
+        if: matrix.lane == 'unit' || matrix.lane == 'all'
+      - run: node scripts/prepare-catalog.mjs
+        if: matrix.lane == 'package' || matrix.lane == 'reader'
+      - name: Verify workbench against the real backend
+        if: matrix.lane == 'package' || matrix.lane == 'all'
+        env:
           RESEARCH_WORKBENCH_PYTHON: ${{ runner.temp }}/backend-venv/bin/python
-        run: npm test
+        run: npm run test:workbench-fullstack
       - name: Set up a browser for public reader publication
+        if: matrix.lane == 'reader' || matrix.lane == 'all'
         run: |
           if command -v google-chrome >/dev/null; then
             echo "FEEDBACK_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
@@ -269,9 +345,14 @@ jobs:
             npx playwright-core install --with-deps chromium
           fi
       - name: Verify original report navigation in Chromium
+        if: matrix.lane == 'reader' || matrix.lane == 'all'
         run: node --test scripts/tests/workbench-report-preview.node.mjs
-      - name: Verify new topics, revisions and historical feedback links
-        run: npm run test:feedback-publication
+      - name: Verify topic recovery in Chromium
+        if: matrix.lane == 'reader' || matrix.lane == 'all'
+        run: node --test scripts/tests/topic-recovery.node.mjs
+      - name: Verify publication and historical feedback links
+        if: (matrix.lane == 'reader' || matrix.lane == 'all') && needs.scope.outputs.workbench_only != 'true'
+        run: node --test scripts/tests/public-feedback-publication.node.mjs
       - name: Archive updated reader views for a reviewed report import
         if: steps.request.outputs.publish_report == 'true'
         run: |
@@ -279,9 +360,10 @@ jobs:
             npm run prepare:feedback:linux
           fi
       - run: npm run build
+        if: matrix.lane == 'package' || matrix.lane == 'all'
 
       - name: Verify the private workbench build and receipt
-        if: steps.request.outputs.publish_report != 'true' && github.repository == 'intellistream/auto-research-report-website'
+        if: (matrix.lane == 'package' || matrix.lane == 'all') && steps.request.outputs.publish_report != 'true' && github.repository == 'intellistream/auto-research-report-website'
         run: |
           export WORKBENCH_OUT="$(realpath "$RUNNER_TEMP")/workbench-release"
           node scripts/build-workbench.mjs --output "$WORKBENCH_OUT"
@@ -326,7 +408,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Upload site artifact
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: (matrix.lane == 'package' || matrix.lane == 'all') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist

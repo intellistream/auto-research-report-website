@@ -1,11 +1,14 @@
+import { BackLink } from "../../shell/Controls";
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes } from "lucide-react";
-import { Badge, Empty, External, QuestionCollection } from "./components";
-import { comparisonDescriptions, comparisonEntries, comparisonLabels, comparisonReviewedOn, comparisonTypes, researchComparisons } from "./research-comparisons";
-import { researchAtlas, researchDirectoryQuery, researchHref } from "./research-atlas";
+import { QuestionCollection } from "./components";
+import { Badge, Empty, External } from "./ModElements";
+import { comparisonDescriptions, comparisonLabels, comparisonTypes, researchDirectoryQuery, researchHref } from "./research-directory";
+import researchAtlas from "virtual:mod-catalog";
+import comparisonEntries from "virtual:mod-questions";
 import { useGroupData } from "./data";
 
-export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
+export default function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
   const [query] = useSearchParams();
   const directory = researchDirectoryQuery(query);
   const back = researchHref(directory, {});
@@ -13,6 +16,7 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
   const querySuffix = query.has("directory") ? "?" + new URLSearchParams({directory: query.get("directory")!}) : "";
   return <div className="gm-page gm-atlas">
     <header className="gm-hero"><div>
+      <BackLink className="gm-back" to={back}>返回 MOD 目录与筛选</BackLink>
       <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
       <h1>{questions ? "后续研究问题" : "来源与口径"}</h1>
     </div></header>
@@ -22,13 +26,12 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
       <Link aria-current={questions ? "page" : undefined} to={"/group-mods/questions" + querySuffix}>后续研究问题</Link>
       <Link aria-current={!questions ? "page" : undefined} to={"/group-mods/sources" + querySuffix}>来源与口径</Link>
     </nav>
-    <Link className="gm-back" to={back}>返回 MOD 目录与筛选</Link>
     {questions ? <ResearchQuestions directory={directory} /> : <ResearchSources />}
   </div>;
 }
 
 function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const { bundle, error } = useGroupData(null);
   const selected = query.get("question");
   const modFilter = query.get("mod");
@@ -38,13 +41,24 @@ function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
     (!selected || q.id === selected) && (!modFilter || q.modIds.includes("mod:vllm-hust:" + modFilter))
     && !comparisonEntries.some(entry => entry.previousQuestion?.id === q.id)) ?? [];
   return <div className="gm-profile">
+    <label>按组件定位<select className="site-field" value={modFilter ?? ""} onChange={event => {
+      const next = new URLSearchParams(query);
+      next.delete("question");
+      if (event.target.value) next.set("mod", event.target.value);
+      else next.delete("mod");
+      setQuery(next);
+    }}>
+      <option value="">全部组件</option>
+      {researchAtlas.mods.map(mod => <option key={mod.id} value={mod.id}>{mod.displayName}</option>)}
+    </select></label>
     {proposed.map(entry => {
       const mod = researchAtlas.mods.find(item => item.id === entry.modId);
       const previous = entry.previousQuestion;
       return <section className="gm-panel" key={entry.modId}>
         <Badge tone="warn">待实验验证</Badge>
-        <h2>{entry.next}</h2>
-        <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link>
+        <h2>{mod?.displayName ?? entry.modId} · {comparisonLabels[mod?.comparison?.kind ?? "no"]}</h2>
+        <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName ?? entry.modId}</Link>
+        <p>{entry.next}</p>
         {previous && <Link to={"/group-mods/questions?" + new URLSearchParams({
           directory: directory.toString(), snapshot: previous.snapshot, question: previous.id,
         })}>查看历史问题记录</Link>}
@@ -72,7 +86,7 @@ function ResearchSources() {
       <dl>
         {comparisonTypes.map(kind => <div key={kind}><dt>{comparisonLabels[kind]}</dt><dd>{comparisonDescriptions[kind]}</dd></div>)}
       </dl>
-      <p>全部 {researchComparisons.size} 项可在目录查看。PR 状态核查日期为 {comparisonReviewedOn}。关系标签描述可比范围，每项的验证结果以原文给出的配置和负载为准。程序限流与官方 ThunderAgent 有同引擎、同输入的顺序验收。FastServe 与程序限流、EAGLE-2 与 vSpec 属于机制或控制粒度的跨项目参照，现有材料未提供这些配对的同条件性能测试。</p>
+      <p>全部 {researchAtlas.mods.filter(mod => mod.comparison).length} 项可在目录查看。PR 状态核查日期为 {researchAtlas.comparisonReviewedOn}。关系标签描述可比范围，每项的验证结果以原文给出的配置和负载为准。程序限流与官方 ThunderAgent 有同引擎、同输入的顺序验收。FastServe 与程序限流、EAGLE-2 与 vSpec 属于机制或控制粒度的跨项目参照，现有材料未提供这些配对的同条件性能测试。</p>
     </section>
   </div>;
 }

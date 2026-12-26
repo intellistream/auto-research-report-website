@@ -36,13 +36,6 @@ export const quantizationMethods = [
   },
 ] as const;
 
-// KVQuant, NeurIPS 2024, Table 1. LLaMA-7B columns only. Sizes are the authors' 128K estimates.
-export const qualityByBits = {
-  2: { size: 8.0, sparseSize: 9.3, uniform: 11779, normal: 3210, quant: 7.23, sparse: 6.01 },
-  3: { size: 12.0, sparseSize: 13.3, uniform: 10.87, normal: 7.33, quant: 5.87, sparse: 5.75 },
-  4: { size: 16.0, sparseSize: 17.3, uniform: 5.98, normal: 5.87, quant: 5.72, sparse: 5.69 },
-} as const;
-
 const fp8Article = kvFp8Benchmark.url.split("#")[0];
 const loaded = fp8Article + "#throughput-under-load";
 const loadConditions = "单张 H100，FlashAttention-3。并发 8，150 个请求，每个约输入 20,000、输出 2,000 个 token，长度上下浮动 15%。";

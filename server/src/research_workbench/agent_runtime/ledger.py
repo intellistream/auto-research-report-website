@@ -26,6 +26,8 @@ from ..agent_storage.control_schema import (
     TurnAdmissionLimit,
 )
 from ..agent_storage.optional_work import lock_scope
+from ..agent_storage.queries import UNSETTLED, active_execution_count
+from .session_creation import SessionScope
 from .sse import (
     ERROR_STATUS,
     AgentRuntimeError,
@@ -38,6 +40,13 @@ from .sse import (
 )
 
 _LEDGER_LOCK = threading.RLock()
+
+
+def _writable_session(store, db, session_id):
+    try:
+        return store._session(db, session_id)
+    except ValueError:
+        raise fail("not_found") from None
 
 
 def integer(value):
@@ -121,41 +130,45 @@ class AgentLedgerManager:
                     auth_session_hash=auth_session_hash,
                     db=connection,
                 )
-        member = db.execute("SELECT * FROM wb_auth_members WHERE user_id=?", (owner,)).fetchone()
-        if member is None or member["status"] != "active":
+        # One statement pins the member, login and write policy to the same
+        # SQLite snapshot, including when called outside a transaction.
+        row = db.execute(
+            """SELECT m.user_id, m.role, m.status, m.authz_version, m.is_admin,
+                      s.expires_at, s.revoked_at, s.authz_version AS session_epoch,
+                      a.state AS agent_state
+               FROM wb_auth_members m
+               LEFT JOIN wb_auth_sessions s ON s.token_hash=? AND s.user_id=m.user_id
+               LEFT JOIN wb_agent_meta a ON ? AND a.owner_user_id=m.user_id
+               WHERE m.user_id=?""",
+            (auth_session_hash, write, owner),
+        ).fetchone()
+        if row is None or row["status"] != "active":
             raise fail("forbidden")
-        if authz_version is not None and (
-            type(authz_version) is not int
-            or authz_version <= 0
-            or authz_version != member["authz_version"]
+        # A running execution carries the authorization version under which
+        # it was started. Global revocation fences that entire generation,
+        # even when the associated login was revoked in the same commit.
+        epoch = row["authz_version"]
+        if (
+            type(epoch) is not int
+            or epoch <= 0
+            or (
+                authz_version is not None
+                and (type(authz_version) is not int or authz_version != epoch)
+            )
         ):
             raise fail("authz_stale")
-        if member["authz_version"] <= 0:
+        if auth_session_hash is not None and (
+            row["revoked_at"] is not None
+            or type(row["expires_at"]) not in (int, float)
+            or not math.isfinite(row["expires_at"])
+            or row["expires_at"] <= self.clock()
+        ):
+            raise fail("unauthenticated")
+        if auth_session_hash is not None and row["session_epoch"] != epoch:
             raise fail("authz_stale")
-        if write and member["role"] == "viewer":
+        if write and (row["role"] == "viewer" or row["agent_state"] != "ready"):
             raise fail("forbidden")
-        if auth_session_hash is not None:
-            session = db.execute(
-                "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (auth_session_hash,)
-            ).fetchone()
-            if (
-                session is None
-                or session["user_id"] != owner
-                or session["revoked_at"] is not None
-                or type(session["expires_at"]) not in (int, float)
-                or not math.isfinite(session["expires_at"])
-                or session["expires_at"] <= self.clock()
-            ):
-                raise fail("unauthenticated")
-            if session["authz_version"] <= 0 or session["authz_version"] != member["authz_version"]:
-                raise fail("authz_stale")
-        if write:
-            meta = db.execute(
-                "SELECT state FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
-            ).fetchone()
-            if meta is None or meta[0] != "ready":
-                raise fail("forbidden")
-        return dict(member)
+        return {key: row[key] for key in ("user_id", "role", "status", "authz_version", "is_admin")}
 
     def turn(self, turn_id, *, owner_user_id=None, _db=None):
         with self.control_store.connection() if _db is None else nullcontext(_db) as db:
@@ -180,6 +193,7 @@ class AgentLedgerManager:
         currency="USD",
         body=None,
         report_argument_versions=None,
+        first: SessionScope | None = None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -191,17 +205,19 @@ class AgentLedgerManager:
         integer(reserved_cost_nusd)
         if type(authz_version) is not int or authz_version <= 0:
             raise fail("authz_stale")
-        digests = request_digests(session_id, normalized_body, idempotency_key)
+        if (session_id is None) != (first is not None):
+            raise fail("invalid_request")
+        request = dict(studyId=first.study_id, input=normalized_body) if first else normalized_body
+        digests = request_digests(session_id, request, idempotency_key)
         candidate = str(uuid4())
         with lock_scope(_LEDGER_LOCK):
-            self.authorize(owner_user_id, authz_version, write=True)
-            with self.kb_store.connection(owner_user_id) as db:
-                session = db.execute(
-                    "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                    (session_id,),
-                ).fetchone()
-                if session is None:
-                    raise fail("not_found")
+            if first:
+                with self.control_store.connection() as control:
+                    first.authorize(self, control, owner_user_id, authz_version)
+            else:
+                self.authorize(owner_user_id, authz_version, write=True)
+                with self.kb_store.connection(owner_user_id) as db:
+                    _writable_session(self.kb_store, db, session_id)
 
             def reserve():
                 return self.control_call(
@@ -238,9 +254,12 @@ class AgentLedgerManager:
                         row,
                         normalized_body,
                         report_argument_versions if row["turn_id"] == candidate else None,
+                        first,
                     )
                 except AgentRuntimeError as exc:
-                    if exc.code == "not_found":
+                    if exc.code == "not_found" or (
+                        first and row["turn_id"] == candidate and exc.status_code in (401, 403)
+                    ):
                         # This caller has abandoned its own materialization;
                         # no grace is needed for this explicit cancellation.
                         self.release_if_unstarted(row["turn_id"], min_age_seconds=0)
@@ -251,17 +270,37 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body, report_argument_versions=None):
+    def _materialize(self, row, body, report_argument_versions=None, first=None):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
         # checkout under the private checkout.
         with self.control_store.transaction() as control, self.kb_store.transaction(owner) as db:
-            if not db.execute(
-                "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                (session,),
-            ).fetchone():
-                raise fail("not_found")
+            if first:
+                first.authorize(self, control, owner, row["authz_version"])
+                if not db.execute(
+                    "SELECT 1 FROM agent_sessions WHERE session_id=?", (session,)
+                ).fetchone():
+                    # Only an unfinished control/private handoff can construct
+                    # the new session. Never recreate a deleted conversation.
+                    if (
+                        row["started"]
+                        or row["state"] != "reserved"
+                        or db.execute(
+                            "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
+                            ("@session-v1:delete:" + session,),
+                        ).fetchone()
+                    ):
+                        raise fail("not_found")
+                    try:
+                        self.kb_store.create_session(
+                            owner, session, study_id=first.study_id, now=row["created_at"]
+                        )
+                    except ValueError:
+                        raise fail("not_found") from None
+            active = _writable_session(self.kb_store, db, session)
+            if first and active["study_id"] != first.study_id:
+                raise fail("state_conflict")
             if db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
                 return
             current = control.execute(
@@ -276,8 +315,7 @@ class AgentLedgerManager:
                 ).fetchone()
             ):
                 raise fail("idempotency_conflict")
-            if not db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
-                self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
+            self.kb_store.create_turn(owner, session, turn, now=row["created_at"])
             message_id = f"{turn}:user"
             if not db.execute(
                 "SELECT 1 FROM agent_messages WHERE message_id=?", (message_id,)
@@ -569,7 +607,7 @@ class AgentLedgerManager:
             turns = [
                 row[0]
                 for row in db.execute(
-                    "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",
+                    f"SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND {UNSETTLED}",
                     (owner,),
                 )
                 if row[0] in cancelled
@@ -1557,10 +1595,7 @@ class AgentLedgerManager:
             meta = db.execute(
                 "SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
             ).fetchone()
-            active_executions = db.execute(
-                "SELECT COUNT(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-                (owner,),
-            ).fetchone()[0]
+            active_executions = active_execution_count(db, owner)
             streams = db.execute(
                 "SELECT COUNT(*) FROM wb_agent_stream_leases WHERE owner_user_id=? AND lease_until>?",
                 (owner, now),

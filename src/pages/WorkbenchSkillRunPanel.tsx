@@ -1,7 +1,7 @@
+import { abortable } from "../abort";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
-import { agentAbortable } from "./workbench-agent-api";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
   verificationMessages, type StageVerification,
@@ -14,7 +14,6 @@ import "./workbench-research-artifacts.css";
 import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
-export { renderSafeSkillMarkdown };
 
 const workflows = {
   paper_reading: ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"],
@@ -51,7 +50,7 @@ import type { LocalFileAnchor } from "./workbench-local-files-types";
 export type WorkbenchSkillRunPanelProps = {
   feed?: ResearchFeed;
   onOriginal?: (anchor: LocalFileAnchor) => void;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
   onQuote?: () => void;
   projectId: string;
   authzEpoch: string | number;
@@ -132,12 +131,12 @@ function ArtifactReader({ artifact, tools, selected, authorize, citations, onCit
   authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
   citations?: CitationContext;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (selected && !body.current?.closest("[hidden]")) onCitationEvidenceNeeded?.();
-  }, [selected, onCitationEvidenceNeeded]);
+    if (selected && !body.current?.closest("[hidden]")) onCitationEvidenceNeeded?.(artifact.evidenceIds);
+  }, [selected, onCitationEvidenceNeeded, artifact.evidenceIds]);
   const [sections, setSections] = useState<HTMLElement[]>([]);
   const [message, setMessage] = useState("");
   useLayoutEffect(() => {
@@ -287,7 +286,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   async function authorizeTransfer(artifact: SkillArtifact, signal: AbortSignal, commit: () => void) {
     const { runId, id } = artifact;
     const epoch = guard.capture();
-    const snapshot = await agentAbortable(api.getSkillRun(runId, {
+    const snapshot = await abortable(api.getSkillRun(runId, {
       projectId, epoch, signal, onInvalidated: notice => {
         if (epoch.isCurrent() && !signal.aborted) erase(notice);
       },

@@ -468,6 +468,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
 
   return <TopicDetailLayout
     title={report.title}
+    asOf={report.asOf}
     subtitle={topic.description}
     headerId="survey-top"
     sections={[

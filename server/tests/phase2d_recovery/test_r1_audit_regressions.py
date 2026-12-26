@@ -314,8 +314,16 @@ def rows_at(db, identities):
     }
 
 
-@pytest.mark.parametrize("kind", ["kb_node", "note", "memory", "session", "report"])
-@pytest.mark.parametrize("target", ["a", "1"])
+@pytest.mark.parametrize(
+    "kind,target",
+    [
+        ("kb_node", "a"),
+        ("note", "1"),
+        ("memory", "a"),
+        ("session", "1"),
+        ("report", "a"),
+    ],
+)
 def test_c3_short_ids_never_scrub_unrelated_prose(private, kind, target):
     unrelated = unrelated_content(private)
     linked_session = private.create_session(OWNER)

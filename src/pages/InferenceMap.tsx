@@ -1,3 +1,6 @@
+import { useReaderQuery, type Scope } from "../features/reader/query";
+import { useSearchInput } from "../shell/useSearchInput";
+import ChapterIntro from "./ChapterIntro";
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Box, Cable, ChevronLeft, ChevronRight, GitBranch, Recycle, Search, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -42,27 +45,36 @@ function StageVolume({ total, ascend, max }: { total: number; ascend: number; ma
   );
 }
 
-export function PRList({ items, searchLabel = "搜索所选环节 PR", emptyMessage = "当前日期与来源范围内，这个环节没有收录 PR。" }: {
-  items: IndexedPR[]; searchLabel?: string; emptyMessage?: string;
+export function PRList({ items, filter, enabled = true, showChapter, searchLabel = "搜索所选环节 PR", emptyMessage = "当前日期与来源范围内，这个环节没有收录 PR。" }: {
+  items: IndexedPR[]; filter?: Scope; enabled?: boolean; showChapter?: boolean; searchLabel?: string; emptyMessage?: string;
 }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
+  const search = useSearchInput(query, value => { setQuery(value); setPage(0); });
   const size = 8;
   const needle = query.trim().toLowerCase().replace(/^#\s*/, "");
   const matching = items.filter(({ title, workId }) => `${title} ${workId}`.toLowerCase().includes(needle));
-  const pages = Math.ceil(matching.length / size);
+  const [attempt, retry] = useState(0);
+  const result = useReaderQuery(enabled && filter ? { kind: "evidence", scope: filter, query, limit: size, offset: page * size } : undefined, attempt);
+  const total = filter ? result?.data?.total ?? 0 : matching.length;
+  const pages = Math.ceil(total / size);
   const current = Math.min(page, Math.max(0, pages - 1));
+  const rows = filter ? result?.data?.entries ?? [] : matching.slice(current * size, (current + 1) * size);
+  const pending = enabled && !!filter && !result;
   return (
     <div className="map-v2-details">
+      {showChapter && filter && result?.data && <ChapterIntro chapter={result.data.chapter} omitIntroPrefix />}
       <div className="map-v2-detail-heading">
         <label className="map-v2-search">
           <Search size={16} aria-hidden />
-          <input type="search" name="pr" autoComplete="off" aria-label={searchLabel} placeholder="搜索标题或 PR 编号…" value={query}
-            onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+          <input type="search" name="pr" autoComplete="off" aria-label={searchLabel} placeholder="搜索标题或 PR 编号…"
+            {...search.input} maxLength={512} />
         </label>
       </div>
       <div className="map-v2-pr-list" aria-live="polite">
-        {matching.slice(current * size, (current + 1) * size).map((item) => {
+        {pending && <p role="status">正在读取 PR…</p>}
+        {result?.error && <button type="button" onClick={() => retry(n => n + 1)}>重试读取 PR</button>}
+        {rows.map((item) => {
           const ascend = isAscend(item);
           const search = new URLSearchParams({ section: item.number, version: item.version });
           return (
@@ -74,10 +86,10 @@ export function PRList({ items, searchLabel = "搜索所选环节 PR", emptyMess
             </Link>
           );
         })}
-        {!matching.length && <p className="map-v2-empty">{needle ? "没有匹配的 PR，试试其他关键词。" : emptyMessage}</p>}
+        {!pending && !result?.error && !total && <p className="map-v2-empty">{needle ? "没有匹配的 PR，试试其他关键词。" : emptyMessage}</p>}
       </div>
       {pages > 0 && <div className="map-v2-pagination">
-        <span role="status">共 {matching.length} 个 · 第 {current + 1} / {pages} 页</span>
+        <span role="status">共 {total} 个 · 第 {current + 1} / {pages} 页</span>
         <div>
           <button type="button" aria-label="上一页 PR" disabled={current === 0} onClick={() => setPage(current - 1)}><ChevronLeft size={17} /></button>
           <button type="button" aria-label="下一页 PR" disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}><ChevronRight size={17} /></button>

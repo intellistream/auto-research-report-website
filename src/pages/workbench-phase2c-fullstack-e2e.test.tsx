@@ -15,7 +15,8 @@ import { WorkbenchAgentStreamClient } from "./workbench-agent-stream";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { createAgentAuthProvider, type AgentSSEEvent, type CreateAgentTurnInput, type PrivateNoteUpsertEvent } from "./workbench-agent-contracts";
-import { buildReportTargetPayload, buildSelectionSelectors, decodeReportSelectionAnchor } from "./WorkbenchReportSelection";
+import { buildSelectionSelectors, decodeReportSelectionAnchor } from "./workbench-text-anchors";
+import { buildReportTargetPayload } from "./WorkbenchReportSelection";
 import { browserPrimitives, click, composer, mountWorkbench, NESTED_BLOCK, NESTED_SECTION, NESTED_TEXT, readyAgent, selectNestedText } from "./phase2c-test-support";
 
 // Node fetch is captured before any browser adapter is installed. No fetch,
@@ -126,23 +127,37 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     // The panel opens before the lazy agent workspace mounts its selection preview.
     await within(screen.getByRole("complementary", { name: "小马选文原文" }))
       .findByText(block.slice(0, 2), {}, { timeout: LIVE_UI_TIMEOUT });
-    expect(within(dialog).queryByText(block.slice(0, 2))).toBeNull();
+    // The compact excerpt sits in the composer. The expanded block stays outside it.
+    expect(dialog.querySelector("blockquote")).toBeNull();
+    expect(within(dialog).getByText(block.slice(0, 2)).closest("form")).toBeTruthy();
     const input = within(dialog).getByRole("textbox", { name: "消息" });
     await waitFor(() => expect((input as HTMLTextAreaElement).disabled).toBe(false));
     const before = jar.requests(/\/turns$/, "POST").length;
     fireEvent.change(input, { target: { value: "@检索公开资料 重复" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
-    await within(dialog).findByText(/公开资料的关键词检索结果（未调用回答模型）/, {}, { timeout: 15000 });
-    const answer = within(dialog).getByRole("article", { name: "助手消息" });
-    expect(answer.textContent).toContain("重复 重复");
-    await waitFor(() => expect(within(answer).getAllByRole("link").length).toBeGreaterThanOrEqual(2));
+    // A live answer can be replaced by its saved history entry between
+    // deltas. Check the currently displayed answer and both pinned sources.
+    await waitFor(() => {
+      const answer = within(dialog).getByRole("article", { name: "助手消息" });
+      expect(answer.getAttribute("aria-busy")).not.toBe("true");
+      expect(answer.textContent).toContain(golden.topicBlocks["/sections/0/paragraphs/0"]);
+      const targets = within(answer).getAllByRole("link").map(link => {
+        const url = new URL((link as HTMLAnchorElement).href);
+        return [url.pathname, url.searchParams.get("version"), !!url.searchParams.get("selection")];
+      });
+      expect(targets).toContainEqual([`/reports/${golden.daily.day}`, golden.daily.sha256, true]);
+      expect(targets).toContainEqual(["/topics/sample", golden.topic.version, true]);
+    }, { timeout: 15000 });
     const sent = jar.requests(/\/turns$/, "POST").slice(before);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ status: 201, hasCookie: true, hasCsrf: true });
     const reference = JSON.parse(sent[0].body!).references[0];
     expect(reference).toMatchObject({ kind: "public_selection", anchor, dailyReportId: `${kind}:${source.id}@${source.version}` });
     expect(reference).not.toHaveProperty("quote");
-    expect(within(dialog).getAllByRole("link").some(link => link.getAttribute("href")?.includes("selection="))).toBe(true);
+    const question = within(dialog).getByRole("article", { name: "你的消息" });
+    const original = within(question).getByRole("link") as HTMLAnchorElement;
+    expect(original.textContent).toContain(block.slice(0, 2));
+    expect(new URL(original.href).searchParams.get("selection")).toBe(anchor);
   // Allow the cold workspace load plus the existing 15s live search wait.
   }, 30000);
   it("keeps retrieval-only material and its sources after remount without resending (#238)", async () => {
@@ -254,14 +269,22 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     fireEvent.change(composer(), { target: { value: "@检索公开资料 重复" } });
     await click("发送");
     await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
-    const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
-    expect(sent.path).not.toContain(parked.sessionId);
-    await screen.findByText("检索材料已返回", { selector: '[role="status"]' }, { timeout: 15000 });
+    await readyAgent(LIVE_UI_TIMEOUT);
+    const location = new URL(screen.getByTestId("phase2c-location").textContent!, v4.origin);
+    const sent = location.searchParams.get("session");
+    expect(sent).toBeTruthy();
+    expect(sent).not.toBe(parked.sessionId);
+    await waitFor(async () => {
+      const { turns, messages } = await agent.getSession(sent!);
+      expect(turns?.map(turn => turn.state)).toEqual(["completed"]);
+      expect(messages.filter(message => message.role === "user")).toHaveLength(1);
+    }, { timeout: LIVE_UI_TIMEOUT, interval: 100 });
     fireEvent.click(parkedLink);
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
     expect(composer().value).toBe("留在原对话的草稿");
-    await agent.deleteSession(sent.path.split("/").at(-2)!);
+    expect((await agent.getSession(parked.sessionId)).messages).toHaveLength(0);
+    await agent.deleteSession(sent!);
     await agent.deleteSession(parked.sessionId);
   }, 30000);
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {
@@ -450,8 +473,16 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
       tool: example === "summary" ? "decompose_report" : "compare_reports", arguments: {},
       references: selected.map(reportId => ({ reportId, reportVersion: v4.reportVersions[reportId], studyId: v4.studyId })),
     });
-    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 15000 });
-    expect((await agent.getSession(session.sessionId)).turns?.[0]?.state).toBe("completed");
+    // A delta can render before the terminal event and its durable settlement.
+    const saved = await waitFor(async () => {
+      const detail = await agent.getSession(session.sessionId);
+      expect(detail.turns?.[0]?.state).toBe("completed");
+      const answer = detail.messages.find(item => item.role === "assistant");
+      expect(answer?.body).toBeTruthy();
+      return answer!;
+    }, { timeout: 15000 });
+    await screen.findByText(saved.body, {}, { timeout: LIVE_UI_TIMEOUT });
+    expect(jar.requests(/\/turns$/, "POST")).toHaveLength(1);
   }, 30000);
   it.each(["decompose_report", "compare_reports"] as const)("executes the real read-only %s skill over live SSE without Track 1 charges", async skill => {
     const { agent, stream } = clients(); const before = await agent.getUsage();

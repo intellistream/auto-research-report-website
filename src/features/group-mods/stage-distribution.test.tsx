@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { inferenceStageNames, stageMappingVersion } from "./stages";
 import type { Bundle, GroupIndex } from "./types";
 
@@ -55,7 +55,10 @@ describe("MOD donut stage filtering", () => {
     expect(cards()).toHaveLength(1);
     expect(cards()[0]).toContain("prefill fixture");
     expect(button.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /更多筛选/ }));
     expect((screen.getByRole("combobox", { name: "推理环节" }) as HTMLSelectElement).value).toBe("prefill");
+    fireEvent.change(screen.getByRole("combobox", { name: "推理环节" }), {target:{value:"decode"}});
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.getByTestId("query").textContent).toBe("?stage=prefill");
     expect(center()).toBe("50.0%1 个 MOD / 2 次关联");
     ignoreRingEvents();

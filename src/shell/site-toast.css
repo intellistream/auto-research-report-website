@@ -1,0 +1,55 @@
+.site-toast {
+  position: fixed;
+  z-index: 125;
+  inset-block-start: calc(var(--header-height, 64px) + 12px + env(safe-area-inset-top));
+  inset-inline: 12px;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(32rem, calc(100% - 24px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md), var(--shadow-xs);
+  color: var(--ink-primary);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.site-toast-icon { flex: none; color: var(--brand-primary); }
+.site-toast[role="alert"] .site-toast-icon { color: var(--status-warn-ink); }
+.site-toast-body { min-width: 0; overflow-wrap: anywhere; }
+.site-toast-body a { color: var(--brand-primary); text-decoration: underline; text-underline-offset: .15em; }
+.site-toast-body p { margin: 0; }
+.site-toast-body small { display: block; color: var(--ink-secondary); user-select: text; }
+.site-toast-action { flex: none; }
+.site-toast-action a, .site-toast button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 34px;
+  padding-inline: 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--brand-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.site-toast button.site-toast-close { flex: none; width: 34px; color: var(--ink-secondary); }
+.site-toast-action a:hover, .site-toast button:enabled:hover { background: var(--bg-hover); }
+.site-toast button:disabled { color: var(--ink-tertiary); cursor: wait; }
+@media (max-width: 480px) {
+  .site-toast { gap: 6px; padding: 3px 3px 3px 10px; }
+  .site-toast-action a, .site-toast button { min-height: 44px; }
+  .site-toast button.site-toast-close { width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .site-toast { animation: toast-enter 160ms ease-out; }
+  @keyframes toast-enter { from { opacity: 0; transform: translateY(-6px); } }
+}

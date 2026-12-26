@@ -1,5 +1,6 @@
 {
-  "app.css": "7a93f8178af801a26ff8e9619cf4fdda0703f04b7f18c698a16172db0e8ffec3",
-  "app.js": "384da07981ce7ddfd00511e33d6a2ecd860eabd68b62c5c11b25c34673c170bc",
-  "catalog.json.gz": "ff2ed008bd20d0f2a68e38aa1827a96f4a5e1f963ec2d6eaaefac4e7ebc1e883"
+  "app.css": "70356213feffa0b895ce273e9ece370804ed26dac407cc454b5f786d79ee5cf3",
+  "app.js": "13aeff69db7969362389989f83adbd9488057e25abda642b4a285ebbd86b916c",
+  "catalog.json.gz": "065a36e8ee278d04fac08350684ee8032bb55163bbc9001948f0a2e806416457",
+  "capture_trace.py": "62fb0ca02c9891c1afd71cb422dab77a888d7055cecf0766460140903a50377d"
 }

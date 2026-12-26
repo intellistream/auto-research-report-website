@@ -18,7 +18,7 @@ import pytest
 import test_agent_runtime_and_sse as runtime_tests
 import test_site_budget as budget_tests
 
-from research_workbench.site_budget import MESSAGE, SiteBudget, SiteBudgetConfig, SiteBudgetError
+from research_workbench.site_budget import SiteBudget, SiteBudgetConfig, SiteBudgetError
 
 control = budget_tests.control
 runtime_env = budget_tests.runtime_env
@@ -312,7 +312,7 @@ def test_engine_crash_recovers_preparing_but_never_refunds_unknown(engine_contex
 
 
 @pytest.mark.parametrize("breach", [False, True])
-def test_next_day_unknown_or_frozen_budget_has_no_automatic_reset_promise(control, breach):
+def test_next_day_does_not_reopen_unknown_or_frozen_budget(control, breach):
     now = [1_800_000_000.0]
     wallet = SiteBudget(control, SiteBudgetConfig("0.0000001", 100), clock=lambda: now[0])
     wallet.reserve("pending", tokens=100, cost_nusd=100, track="research")
@@ -322,7 +322,6 @@ def test_next_day_unknown_or_frozen_budget_has_no_automatic_reset_promise(contro
     now[0] += 86400
     with pytest.raises(SiteBudgetError, match="site_budget_exhausted"):
         wallet.reserve("next-day", tokens=1, cost_nusd=1, track="research")
-    assert MESSAGE == "全站试用额度暂不可用，请稍后重试或联系管理员"
 
 
 def test_zero_limit_and_clock_rollback_do_not_reopen_recorded_budget(control):

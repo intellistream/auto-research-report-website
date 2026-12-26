@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,7 @@ def test_read_only_archive_and_runner_check_accept_both_table_contracts(
         if upgraded
         else EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES
     )
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         for name in tables - {"wb_research_meta"}:
             connection.execute(f"CREATE TABLE {name}(id TEXT)")
         connection.executescript(
@@ -78,11 +79,11 @@ def test_read_only_archive_and_runner_check_accept_both_table_contracts(
     assert "database unchanged" in capsys.readouterr().out
     assert database.read_bytes() == before
     assert not list(root.glob("*-wal"))
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE unknown_extension(id TEXT)")
     with pytest.raises(ValueError):
         require_archive_schema(database, website=True)
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("DROP TABLE unknown_extension")
         connection.execute("DROP TABLE wb_auth_sessions")
     with pytest.raises(ValueError):
@@ -143,14 +144,14 @@ def test_backup_restore_and_stage_restore_keep_latest_local_credentials(tmp_path
     restored, staged = tmp_path / "restored", tmp_path / "staged"
     restore_archive(saved["receipt"], database, journal, restored, execute=True)
     stage_restore(stage_receipt, database, journal, staged, execute=True)
-    with sqlite3.connect(database) as current:
+    with closing(sqlite3.connect(database)) as current, current:
         credentials = current.execute(
             "SELECT * FROM wb_auth_local_credentials ORDER BY user_id"
         ).fetchall()
         members = current.execute("SELECT * FROM wb_auth_members ORDER BY user_id").fetchall()
     for candidate in (restored, staged):
         assert require_archive_schema(candidate / "workbench.sqlite3", website=True) == 3
-        with sqlite3.connect(candidate / "workbench.sqlite3") as connection:
+        with closing(sqlite3.connect(candidate / "workbench.sqlite3")) as connection, connection:
             assert bool(
                 connection.execute(
                     "SELECT * FROM wb_auth_local_credentials ORDER BY user_id"
@@ -176,7 +177,12 @@ def test_backup_restore_and_stage_restore_keep_latest_local_credentials(tmp_path
                 ).fetchone()[0]
                 is not None
             )
-    with sqlite3.connect(database) as current, sqlite3.connect(database) as identical:
+    with (
+        closing(sqlite3.connect(database)) as current,
+        current,
+        closing(sqlite3.connect(database)) as identical,
+        identical,
+    ):
         _original_state(current, identical)
 
 
@@ -209,7 +215,12 @@ def test_permission_probe_accepts_local_report_owners_and_detects_changed_creden
         clock=lambda: info["now"],
     )
     assert proof["sampleReports"] == 2 and proof["actualCookieAndCsrf"]
-    with sqlite3.connect(database) as original, sqlite3.connect(":memory:") as candidate:
+    with (
+        closing(sqlite3.connect(database)) as original,
+        original,
+        closing(sqlite3.connect(":memory:")) as candidate,
+        candidate,
+    ):
         original.backup(candidate)
         candidate.execute("UPDATE wb_auth_local_credentials SET disabled_at=2")
         with pytest.raises(ValueError):
