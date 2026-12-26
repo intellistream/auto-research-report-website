@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   BookOpen,
   Boxes,
+  Workflow,
   CalendarDays,
   Compass,
   Github,
@@ -60,6 +61,7 @@ const sections = [
   { to: "/topics", title: "技术专题", icon: BookOpen },
   { to: "/workloads", title: "负载分析", icon: ChartColumn },
   { to: "/group-mods", title: "组内 MOD", icon: Boxes },
+  { to: "/rsi-support", title: "RSI Support", icon: Workflow },
   { to: "/research", title: "研究助手", icon: MessageSquare },
 ];
 
@@ -380,6 +382,9 @@ export default function SiteLayout({
                 </li>
                 <li>
                   <Link to="/group-mods">组内 MOD</Link>
+                </li>
+                <li>
+                  <Link to="/rsi-support">RSI Support</Link>
                 </li>
               </ul>
             </div>

@@ -6,7 +6,7 @@ function startReader(routes) {
     const route = location.hash.slice(1);
     if (!/^\/(?!\/)/.test(route) || /[\\\u0000-\u001f]/.test(route)) return;
     const next = new URL(route, location.origin);
-    if (next.origin !== location.origin || !/^\/(?:$|reports|topics|research|workloads|group-mods|contributors|feedback(?:-source)?|login|register)(?:\/|$)/.test(next.pathname)) return;
+    if (next.origin !== location.origin || !/^\/(?:$|reports|topics|research|workloads|group-mods|rsi-support|contributors|feedback(?:-source)?|login|register)(?:\/|$)/.test(next.pathname)) return;
     if (next.pathname.startsWith("/workloads/")) {
       next.pathname = next.pathname.replaceAll("~", "~~").replaceAll("%", "~");
     }
@@ -14,7 +14,7 @@ function startReader(routes) {
     return true;
   }
   const upgraded = upgradeLink();
-  if (location.pathname === "/index.html" || /^\/(?:reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?|topics(?:\/[a-z0-9-]+)?|research|group-mods|workloads)\/$/.test(location.pathname)) {
+  if (location.pathname === "/index.html" || /^\/(?:reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?|topics(?:\/[a-z0-9-]+)?|research|group-mods|workloads|rsi-support)\/$/.test(location.pathname)) {
     const page = location.pathname === "/index.html" ? "/" : location.pathname.slice(0, -1);
     history.replaceState(history.state, "", page + location.search + location.hash);
   }

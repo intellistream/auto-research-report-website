@@ -46,6 +46,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
     const preview = await scriptsOff.newPage();
     const sections = {
+      "/rsi-support": "a[href='/reports#lookup']",
       "/contributors": ".contributor-card a",
       "/group-mods": ".gm-directory summary",
       "/group-mods?researchMod=bidkv": ".gm-profile",
@@ -131,6 +132,15 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(name => embedded.includes(name)), path);
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
+      if (path === "/rsi-support") {
+        const code = page.locator("main pre");
+        const curl = await code.textContent();
+        await page.getByRole("button", { name: "MCP", exact: true }).click();
+        const call = JSON.parse(await code.textContent());
+        assert.equal(call.name, "sage_lookup");
+        assert(curl.includes(JSON.stringify(call.arguments)));
+        assert(!requests.includes("/api/reader/lookup"), "reading examples must not start a query");
+      }
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
       // A guest can open a sign-in link without a second copy of the

@@ -93,11 +93,14 @@ export default function RsiTopic({ topic }: { topic: Topic }) {
   return <TopicDetailLayout relatedMods={relatedMods}
     title={topic.title}
     subtitle={topic.description}
-    sections={sections.map(({ id, label, search }) => ({
-      label,
-      to: { pathname: rsiPath, search },
-      current: section === id ? "page" : undefined,
-    }))}
+    sections={[
+      ...sections.map(({ id, label, search }) => ({
+        label,
+        to: { pathname: rsiPath, search },
+        current: section === id ? "page" as const : undefined,
+      })),
+      { label: "RSI Support", to: "/rsi-support" },
+    ]}
   >
     {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
       problemGroups={rsiProblemGroups}
