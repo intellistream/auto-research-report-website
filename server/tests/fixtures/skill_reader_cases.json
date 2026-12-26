@@ -126,5 +126,69 @@
   [
     "www.example_.com/evidenceCoverage www.foo_bar.example.com/sourceKey",
     "www.example_.com/证据覆盖范围 www.foo_bar.example.com/sourceKey"
+  ],
+  [
+    "www.foo_bar.com,www.example.com/evidenceCoverage",
+    "www.foo_bar.com,www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com，www.example.com/evidenceCoverage",
+    "www.foo_bar.com，www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com、www.example.com/evidenceCoverage",
+    "www.foo_bar.com、www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com, www.example.com/evidenceCoverage",
+    "www.foo_bar.com, www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com www.example.com/evidenceCoverage",
+    "www.foo_bar.com www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.first.com/sourceKey,www.example.com/evidenceCoverage",
+    "www.first.com/sourceKey,www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.first.com/sourceKey，www.example.com/evidenceCoverage",
+    "www.first.com/sourceKey，www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.first.com/sourceKey、www.example.com/evidenceCoverage",
+    "www.first.com/sourceKey、www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.first.com/sourceKey, www.example.com/evidenceCoverage",
+    "www.first.com/sourceKey, www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.first.com/sourceKey www.example.com/evidenceCoverage",
+    "www.first.com/sourceKey www.example.com/evidenceCoverage"
+  ],
+  [
+    "HTTPS://example.com/a<sourceKey",
+    "HTTPS://example.com/a<来源"
+  ],
+  [
+    "http://example.com/a<sourceKey",
+    "http://example.com/a<来源"
+  ],
+  [
+    "https://example.com/a<sourceKey",
+    "https://example.com/a<来源"
+  ],
+  [
+    "WWW.foo_bar.com,www.example.com/evidenceCoverage",
+    "WWW.foo_bar.com,www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com,www.foo_bar.com,www.example.com/evidenceCoverage",
+    "www.foo_bar.com,www.foo_bar.com,www.example.com/evidenceCoverage"
+  ],
+  [
+    "www.foo_bar.com,www.example_.com,www.example.com/evidenceCoverage",
+    "www.foo_bar.com,www.example_.com,www.example.com/evidenceCoverage"
   ]
 ]

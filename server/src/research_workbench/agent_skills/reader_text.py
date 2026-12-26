@@ -43,8 +43,9 @@ def _record_text(state, silent):
 _PARSER = MarkdownIt("commonmark").enable("table")
 _PARSER.core.ruler.disable(["inline", "text_join"])
 _PARSER.inline.ruler.at("text", _record_text)
-_SKIP = re.compile(r"“[^”\n]*”|https?://\S+", re.IGNORECASE)
-_WWW = re.compile(r"(?<![^\W_])www\.(?P<domain>[\w.-]+)[^\s<]*", re.IGNORECASE)
+_SKIP = re.compile(r"“[^”\n]*”|https?://[^\s<]+", re.IGNORECASE)
+_WWW = re.compile(r"(?<![^\W_])www\.(?P<domain>[\w.-]+)", re.IGNORECASE)
+_URL_END = re.compile(r"[\s<]")
 
 
 def _prose_matches(content, env):
@@ -54,10 +55,17 @@ def _prose_matches(content, env):
     _PARSER.inline.parse(content, _PARSER, dict(env, source=content, prose=prose), [])
     for skip in _SKIP.finditer(content):
         prose[skip.start() : skip.end()] = bytes(len(skip[0]))
-    for link in _WWW.finditer(content):
+    cursor = 0
+    while link := _WWW.search(content, cursor):
+        cursor = link.end()
         # GFM rejects underscores in either of the last two domain labels.
-        if not any("_" in part for part in link["domain"].rstrip(".").split(".")[-2:]):
-            prose[link.start() : link.end()] = bytes(len(link[0]))
+        if any("_" in part for part in link["domain"].rstrip(".").split(".")[-2:]):
+            continue
+        # Scan a path only after validating its domain, so a rejected prefix
+        # cannot consume another www address or repeatedly scan a long tail.
+        end = _URL_END.search(content, cursor)
+        cursor = end.start() if end else len(content)
+        prose[link.start() : cursor] = bytes(cursor - link.start())
     for match in _TOKEN.finditer(content):
         if prose[match.start() + int(bool(match[1]))]:
             yield match
