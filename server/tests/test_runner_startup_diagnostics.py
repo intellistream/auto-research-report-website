@@ -1,8 +1,11 @@
 """Startup failures expose code locations, never private exception payloads."""
 
 # ruff: noqa: F811
+import importlib
 import os
+import re
 from pathlib import Path
+from types import FunctionType
 from unittest.mock import Mock
 
 import pytest
@@ -64,8 +67,8 @@ def test_runtime_failure_reports_exact_type_and_package_frame(runtime_start, mon
     output = capsys.readouterr()
     assert output.out == ""
     line = diagnostic(output.err)
-    assert "exceptions=builtins.RuntimeError;" in line
-    assert "research_workbench/app.py:2:startup_hook" in line
+    assert "exceptions=RuntimeError;" in line
+    assert "research_workbench/app.py:2" in line
     assert "Workbench stopped; inspect safe event metadata and readiness checks.\n" in output.err
     assert "private payload" not in output.err
 
@@ -85,9 +88,9 @@ def test_explicit_and_implicit_exception_chains(runtime_start, monkeypatch, caps
         runner.main(argv)
     assert caught.value.code == 2
     output = capsys.readouterr()
-    assert "exceptions=builtins.ValueError,builtins.RuntimeError;" in diagnostic(output.err)
-    assert "research_workbench/app.py:5:startup_hook" in output.err
-    assert "research_workbench/app.py:3:startup_hook" in output.err
+    assert "exceptions=ValueError,RuntimeError;" in diagnostic(output.err)
+    assert "research_workbench/app.py:5" in output.err
+    assert "research_workbench/app.py:3" in output.err
     assert "hidden" not in output.out + output.err
 
 
@@ -116,11 +119,8 @@ def test_private_payloads_and_renderers_are_never_read(runtime_start, monkeypatc
     combined = output.out + output.err
     assert all(canary not in combined for canary in CANARIES)
     assert rendered == []
-    assert (
-        "exceptions=builtins.ValueError,"
-        f"{PrivateStartupError.__module__}.{PrivateStartupError.__qualname__};"
-    ) in output.err
-    assert "research_workbench/app.py:2:startup_hook" in output.err
+    assert "exceptions=ValueError,<untrusted:RuntimeError>;" in output.err
+    assert "research_workbench/app.py:2" in output.err
     assert str(Path(runner.__file__).parent) not in combined
 
 
@@ -157,8 +157,7 @@ def test_exception_chain_cycle_and_depth_are_bounded(capsys):
     first.__cause__, second.__context__ = second, first
     runner._report_startup_exception(first)
     assert capsys.readouterr().err == (
-        "Startup diagnostic: exceptions=builtins.RuntimeError,builtins.ValueError; "
-        "frames=; truncated=repeated\n"
+        "Startup diagnostic: exceptions=RuntimeError,ValueError; frames=; truncated=repeated\n"
     )
     errors = [RuntimeError() for _ in range(20)]
     for outer, inner in zip(errors, errors[1:]):
@@ -166,7 +165,7 @@ def test_exception_chain_cycle_and_depth_are_bounded(capsys):
     runner._report_startup_exception(errors[0])
     assert capsys.readouterr().err == (
         "Startup diagnostic: exceptions="
-        + ",".join(["builtins.RuntimeError"] * 16)
+        + ",".join(["RuntimeError"] * 16)
         + "; frames=; truncated=nodes\n"
     )
 
@@ -185,7 +184,7 @@ def test_traceback_frame_count_is_bounded(capsys):
     output = capsys.readouterr()
     line = diagnostic(output.err)
     assert line.count("<external>:") == 16
-    assert "exceptions=builtins.ValueError,builtins.RuntimeError;" in line
+    assert "exceptions=ValueError,RuntimeError;" in line
     assert "truncated=frames" in line
     assert "private recursion" not in output.err
 
@@ -203,7 +202,7 @@ def test_broken_traceback_cannot_replace_original_exit(runtime_start, monkeypatc
         runner.main(argv)
     assert caught.value.code == 2
     output = capsys.readouterr()
-    assert "BrokenTracebackError" in diagnostic(output.err)
+    assert "<untrusted:RuntimeError>" in diagnostic(output.err)
     assert "Workbench stopped; inspect safe event metadata and readiness checks.\n" in output.err
     assert all(canary not in output.out + output.err for canary in CANARIES)
 
@@ -226,8 +225,8 @@ def test_preflight_failure_adds_diagnostic_and_preserves_exit(
         runner.main(["--config", str(path), "--check"])
     assert caught.value.code == 2
     output = capsys.readouterr()
-    assert f"exceptions=builtins.{kind.__name__};" in diagnostic(output.err)
-    assert "research_workbench/app.py:2:startup_hook" in output.err
+    assert f"exceptions={kind.__name__};" in diagnostic(output.err)
+    assert "research_workbench/app.py:2" in output.err
     assert "Startup refused: verify private configuration" in output.err
     assert all(canary not in output.out + output.err for canary in CANARIES)
 
@@ -291,10 +290,10 @@ def test_nested_groups_keep_leaf_location_before_long_outer_traceback(runtime_st
     assert caught.value.code == 2
     output = capsys.readouterr()
     line = diagnostic(output.err)
-    assert "builtins.LookupError" in line
-    assert line.count("builtins.ExceptionGroup") == 2
-    assert "builtins.RuntimeError" in line
-    assert "frames=research_workbench/app.py:2:startup_hook" in line
+    assert "LookupError" in line
+    assert line.count("ExceptionGroup") == 2
+    assert "RuntimeError" in line
+    assert "frames=research_workbench/app.py:2" in line
     assert "frames" in line.split("truncated=")[1]
     assert all(canary not in output.out + output.err for canary in CANARIES)
     assert "private outer group" not in line
@@ -305,8 +304,8 @@ def test_each_group_leaf_gets_its_innermost_package_frame(capsys):
     second = captured_error(KeyError())
     runner._report_startup_exception(ExceptionGroup("hidden", [first, second]))
     line = diagnostic(capsys.readouterr().err)
-    assert "builtins.LookupError,builtins.KeyError" in line
-    assert "frames=" + ",".join(["research_workbench/app.py:2:startup_hook"] * 2) in line
+    assert "LookupError,KeyError" in line
+    assert "frames=" + ",".join(["research_workbench/app.py:2"] * 2) in line
 
 
 def test_cause_and_context_are_both_traversed_and_deduplicated(capsys):
@@ -316,7 +315,7 @@ def test_cause_and_context_are_both_traversed_and_deduplicated(capsys):
     runner._report_startup_exception(error)
     line = diagnostic(capsys.readouterr().err)
     assert all(name in line for name in ("RuntimeError", "ValueError", "LookupError"))
-    assert line.count("builtins.ValueError") == 1
+    assert line.count("ValueError") == 1
     assert "repeated" in line
 
 
@@ -324,7 +323,7 @@ def test_group_branch_and_node_limits_have_truncation_markers(capsys):
     members = [type(f"Leaf{i}", (ValueError,), {})() for i in range(12)]
     runner._report_startup_exception(ExceptionGroup("hidden", members))
     line = diagnostic(capsys.readouterr().err)
-    assert "Leaf7" in line and "Leaf8" not in line
+    assert line.count("<untrusted:ValueError>") == 8 and "Leaf" not in line
     assert "truncated=branches" in line
     tree = ExceptionGroup(
         "hidden", [ExceptionGroup("hidden", [ValueError() for _ in range(8)]) for _ in range(8)]
@@ -332,7 +331,7 @@ def test_group_branch_and_node_limits_have_truncation_markers(capsys):
     runner._report_startup_exception(tree)
     line = diagnostic(capsys.readouterr().err)
     assert "nodes" in line.split("truncated=")[1]
-    assert line.count("builtins.") == 16
+    assert len(line.split("exceptions=")[1].split(";")[0].split(",")) == 16
 
 
 def test_base_exception_group_members_are_safe_but_main_does_not_catch_it(runtime_start, capsys):
@@ -346,8 +345,8 @@ def test_base_exception_group_members_are_safe_but_main_does_not_catch_it(runtim
     error = HostileGroup("hidden", [KeyboardInterrupt(), captured_error(LookupError())])
     runner._report_startup_exception(error)
     line = diagnostic(capsys.readouterr().err)
-    assert "builtins.KeyboardInterrupt" in line and "builtins.LookupError" in line
-    assert "research_workbench/app.py:2:startup_hook" in line
+    assert "KeyboardInterrupt" in line and "LookupError" in line
+    assert "research_workbench/app.py:2" in line
     run.side_effect = error
     with pytest.raises(HostileGroup):
         runner.main(argv)
@@ -377,7 +376,13 @@ def test_dynamic_metadata_is_validated(runtime_start, monkeypatch, capsys, field
     output = capsys.readouterr()
     line = diagnostic(output.err)
     assert "CANARY" not in output.out + output.err
-    assert ("<external>:2" if field == "filename" else "<invalid>") in line
+    if field in ("module", "qualname"):
+        assert "<untrusted:RuntimeError>" in line
+    elif field == "filename":
+        assert "<external>:2" in line
+    else:
+        assert "research_workbench/app.py:2" in line
+        assert ":startup_hook" not in line
     assert output.err.count("\n") == 2
 
 
@@ -413,7 +418,7 @@ def test_metadata_access_bypasses_custom_metaclass(runtime_start, capsys):
     with pytest.raises(SystemExit) as caught:
         runner.main(argv)
     assert caught.value.code == 2
-    assert "SafeError" in diagnostic(capsys.readouterr().err)
+    assert "<untrusted:RuntimeError>" in diagnostic(capsys.readouterr().err)
     assert reads == []
 
 
@@ -434,7 +439,7 @@ def test_exception_descriptors_bypass_system_exit_properties(
     with pytest.raises(SystemExit) as caught:
         runner.main(["--config", str(path)])
     assert caught.value.code == 2
-    assert "HostileError" in diagnostic(capsys.readouterr().err)
+    assert "<untrusted:ValueError>" in diagnostic(capsys.readouterr().err)
     assert reads == []
 
 
@@ -504,17 +509,26 @@ def test_unknown_paths_and_names_never_touch_disk_or_echo_metadata(monkeypatch, 
     Path.stat.assert_not_called()
 
 
-def test_total_bytes_are_bounded_with_truncation(capsys):
+def test_total_bytes_are_bounded_with_truncation(synthetic_package, capsys):
+    directory = synthetic_package / ("a" * 70)
+    directory.mkdir()
+    filename = directory / ("b" * 70 + ".py")
+    filename.write_text("")
     children = []
-    for index in range(8):
-        kind = type("E" + "x" * 94 + str(index), (ValueError,), {"__module__": "m" * 96})
-        error = captured_error(kind())
-        children.append(error)
+    for _ in range(8):
+        hook = startup_hook(
+            "def startup_hook(**kwargs):\n    raise ValueError()\n", filename=str(filename)
+        )
+        try:
+            hook()
+        except ValueError as error:
+            children.append(error)
     runner._report_startup_exception(ExceptionGroup("hidden", children))
     line = diagnostic(capsys.readouterr().err)
     assert len(line.encode("ascii")) < 2048
     assert "bytes" in line.split("truncated=")[1]
-    assert "frames=research_workbench/app.py:2:startup_hook" in line
+    assert "frames=research_workbench/" in line
+    assert ":startup_hook" not in line
 
 
 def test_traceback_scan_is_bounded(capsys):
@@ -553,3 +567,301 @@ def test_flush_failure_preserves_main_exit_2(runtime_start, monkeypatch, failure
     diagnostic("".join(writes))
     assert "Workbench stopped" in "".join(writes)
     assert all(canary not in "".join(writes) for canary in CANARIES)
+
+
+@pytest.mark.parametrize("field", ["module", "qualname", "function"])
+def test_legal_identifier_canaries_are_never_echoed(runtime_start, monkeypatch, capsys, field):
+    argv, _ = runtime_start
+    marker = "LEGAL_ASCII_SECRET_CANARY"
+    kind = type("OrdinaryError", (ValueError,), {})
+    if field != "function":
+        setattr(kind, "__" + field + "__", marker)
+    name = marker if field == "function" else "startup_hook"
+    namespace = {"error": kind(*CANARIES)}
+    exec(
+        compile(
+            f"def {name}(**kwargs):\n    raise error\n",
+            str(Path(runner.__file__).with_name("app.py")),
+            "exec",
+        ),
+        namespace,
+    )
+    monkeypatch.setattr("research_workbench.app.create_app", namespace[name])
+    with pytest.raises(SystemExit) as caught:
+        runner.main(argv)
+    assert caught.value.code == 2
+    output = capsys.readouterr()
+    line = diagnostic(output.err)
+    assert marker not in output.out + output.err
+    assert "<untrusted:ValueError>" in line
+    assert "research_workbench/app.py:2" in line
+    assert not re.search(r"app\.py:2:", line)
+
+
+def test_real_package_function_keeps_static_name(private_configuration, monkeypatch, capsys):
+    path, _ = private_configuration
+    monkeypatch.setattr(runner, "load_configuration", lambda _: runner.read_gennova_9470_key(None))
+    with pytest.raises(SystemExit) as caught:
+        runner.main(["--config", str(path)])
+    assert caught.value.code == 2
+    line = diagnostic(capsys.readouterr().err)
+    assert re.search(r"research_workbench/runner\.py:\d+:read_gennova_9470_key", line)
+    assert "ValueError" in line
+
+
+def test_real_package_exception_has_fixed_name(capsys):
+    from research_workbench.agent_storage.revocation_log import RecoveryRequiredError
+
+    runner._report_startup_exception(RecoveryRequiredError())
+    line = diagnostic(capsys.readouterr().err)
+    assert (
+        "exceptions=research_workbench.agent_storage.revocation_log.RecoveryRequiredError;" in line
+    )
+
+
+@pytest.mark.parametrize(
+    "module,name",
+    [
+        ("sqlite3", "OperationalError"),
+        ("json", "JSONDecodeError"),
+        ("ssl", "SSLError"),
+        ("socket", "gaierror"),
+        ("asyncio", "InvalidStateError"),
+        ("tomllib", "TOMLDecodeError"),
+        ("configparser", "NoSectionError"),
+        ("http.client", "HTTPException"),
+        ("urllib.error", "URLError"),
+        ("subprocess", "CalledProcessError"),
+        ("re", "error"),
+        ("zipfile", "BadZipFile"),
+        ("tarfile", "ReadError"),
+    ],
+)
+def test_common_standard_library_types_have_fixed_names(capsys, module, name):
+    kind = getattr(importlib.import_module(module), name)
+    runner._report_startup_exception(kind.__new__(kind))
+    line = diagnostic(capsys.readouterr().err)
+    assert f"exceptions={module}.{name};" in line
+
+
+def test_all_real_builtin_exception_types_are_trusted():
+    import builtins
+
+    known = runner._startup_standard_types()
+    for kind in vars(builtins).values():
+        if any(base is BaseException for base in runner._startup_mro(kind)):
+            assert not runner._startup_exception_name(kind, known).startswith("<")
+
+
+def test_standard_module_exception_bindings_are_covered():
+    known = runner._startup_standard_types()
+    for module in (
+        "sqlite3",
+        "json",
+        "ssl",
+        "socket",
+        "asyncio",
+        "tomllib",
+        "configparser",
+        "http.client",
+        "urllib.error",
+        "subprocess",
+        "re",
+        "zipfile",
+        "tarfile",
+    ):
+        for kind in vars(importlib.import_module(module)).values():
+            if any(base is BaseException for base in runner._startup_mro(kind)):
+                entry = known[id(kind)]
+                assert entry[0] is kind
+
+
+def test_unknown_metadata_is_never_read_even_by_metaclass(runtime_start, capsys):
+    argv, run = runtime_start
+    reads = []
+
+    class NoMetadata(type):
+        @property
+        def __module__(cls):
+            reads.append("module")
+            raise SystemExit(9)
+
+        def __getattribute__(cls, name):
+            if name == "__qualname__":
+                reads.append("qualname")
+                raise SystemExit(9)
+            return type.__getattribute__(cls, name)
+
+        def __hash__(cls):
+            raise SystemExit(9)
+
+        def __eq__(cls, other):
+            raise SystemExit(9)
+
+    class UnknownError(ValueError, metaclass=NoMetadata):
+        pass
+
+    run.side_effect = UnknownError()
+    with pytest.raises(SystemExit) as caught:
+        runner.main(argv)
+    assert caught.value.code == 2
+    assert "<untrusted:ValueError>" in diagnostic(capsys.readouterr().err)
+    assert reads == []
+
+
+def test_filename_str_subclass_never_participates_in_lookup(runtime_start, monkeypatch, capsys):
+    argv, _ = runtime_start
+    calls = []
+
+    class Filename(str):
+        def __hash__(self):
+            calls.append("hash")
+            raise SystemExit(9)
+
+        def __eq__(self, other):
+            calls.append("eq")
+            raise SystemExit(9)
+
+        def __str__(self):
+            calls.append("str")
+            raise SystemExit(9)
+
+    hook = startup_hook("def startup_hook(**kwargs):\n    raise ValueError()\n")
+    hook.__code__ = hook.__code__.replace(
+        co_filename=Filename(str(Path(runner.__file__).with_name("app.py")))
+    )
+    assert type(hook.__code__.co_filename) is Filename
+    monkeypatch.setattr("research_workbench.app.create_app", hook)
+    with pytest.raises(SystemExit) as caught:
+        runner.main(argv)
+    assert caught.value.code == 2
+    line = diagnostic(capsys.readouterr().err)
+    assert "<external>:2" in line
+    assert "research_workbench/app.py" not in line
+    assert calls == []
+
+
+def test_package_root_permission_failure_keeps_diagnostic(runtime_start, monkeypatch, capsys):
+    argv, run = runtime_start
+    run.side_effect = ValueError(*CANARIES)
+    original = Path.resolve
+    package = Path(runner.__file__).parent
+    denied = []
+
+    def resolve(path, *args, **kwargs):
+        if path == package:
+            denied.append(True)
+            raise PermissionError(*CANARIES)
+        return original(path, *args, **kwargs)
+
+    runner._startup_package_files.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "resolve", resolve)
+        with pytest.raises(SystemExit) as caught:
+            runner.main(argv)
+        assert caught.value.code == 2
+        output = capsys.readouterr()
+        line = diagnostic(output.err)
+        assert "exceptions=ValueError;" in line and "<external>:" in line
+        assert "research_workbench/" not in line
+        assert all(canary not in output.out + output.err for canary in CANARIES)
+        assert denied == [True]
+    finally:
+        runner._startup_package_files.cache_clear()
+
+
+def test_hostile_instance_attributes_cannot_suppress_diagnostic(runtime_start, capsys):
+    argv, run = runtime_start
+    reads = []
+
+    class HostileError(ValueError):
+        def __getattribute__(self, name):
+            reads.append(name)
+            raise SystemExit(9)
+
+    run.side_effect = HostileError()
+    with pytest.raises(SystemExit) as caught:
+        runner.main(argv)
+    assert caught.value.code == 2
+    assert "<untrusted:ValueError>" in diagnostic(capsys.readouterr().err)
+    assert reads == []
+
+
+def test_one_node_type_failure_keeps_other_nodes_and_locations(monkeypatch, capsys):
+    error = captured_error(ValueError())
+    outer = RuntimeError()
+    outer.__cause__ = error
+    original = runner._startup_exception_name
+
+    def name(kind, known):
+        if kind is ValueError:
+            raise SystemExit(9)
+        return original(kind, known)
+
+    monkeypatch.setattr(runner, "_startup_exception_name", name)
+    runner._report_startup_exception(outer)
+    line = diagnostic(capsys.readouterr().err)
+    assert "RuntimeError" in line and "<untrusted>" in line
+    assert "research_workbench/app.py:2" in line
+    assert "metadata" in line
+
+
+def test_invalid_node_still_writes_and_flushes_fixed_diagnostic(monkeypatch):
+    stream = Mock()
+    monkeypatch.setattr(runner.sys, "stderr", stream)
+    runner._report_startup_exception(object())
+    line = stream.write.call_args.args[0]
+    assert "<untrusted>" in diagnostic(line)
+    stream.flush.assert_called_once()
+
+
+def test_real_methods_descriptors_and_nested_code_are_indexed():
+    from research_workbench.config import WorkbenchConfig
+
+    _, codes = runner._startup_trusted_objects(runner._startup_package_files())
+    candidates = (
+        WorkbenchConfig.__dict__["from_env"].__func__.__code__,
+        WorkbenchConfig.__dict__["database"].fget.__code__,
+        runner._startup_package_files.__wrapped__.__code__,
+    )
+    for code in candidates:
+        entry = codes[id(code)]
+        assert entry[0] is code
+        assert entry[2] == code.co_name
+    from research_workbench.app import create_app
+
+    nested = [
+        constant
+        for constant in create_app.__code__.co_consts
+        if type(constant) is type(create_app.__code__)
+    ]
+    assert any(code.co_name == "lifespan" and codes[id(code)][0] is code for code in nested)
+
+
+def test_equal_but_distinct_code_object_does_not_get_a_function_name(capsys):
+    original = runner.read_gennova_9470_key.__code__
+    copied = original.replace()
+    assert copied == original and copied is not original
+    function = FunctionType(copied, vars(runner))
+    try:
+        function(None)
+    except ValueError as error:
+        runner._report_startup_exception(error)
+    line = diagnostic(capsys.readouterr().err)
+    assert "research_workbench/runner.py:" in line
+    assert ":read_gennova_9470_key" not in line
+
+
+def test_inventory_and_formatter_failures_still_emit_and_flush(monkeypatch):
+    stream = Mock()
+    monkeypatch.setattr(runner.sys, "stderr", stream)
+    monkeypatch.setattr(runner, "_startup_package_files", Mock(side_effect=PermissionError()))
+    runner._report_startup_exception(captured_error(ValueError()))
+    assert "ValueError" in diagnostic(stream.write.call_args.args[0])
+    stream.flush.assert_called_once()
+    stream.reset_mock()
+    monkeypatch.setattr(runner, "_startup_trusted_objects", Mock(side_effect=SystemExit(9)))
+    monkeypatch.setattr(runner, "_startup_standard_types", Mock(side_effect=SystemExit(9)))
+    runner._report_startup_exception(ValueError())
+    assert "<untrusted>" in diagnostic(stream.write.call_args.args[0])
+    stream.flush.assert_called_once()

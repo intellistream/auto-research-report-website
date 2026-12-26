@@ -1,6 +1,9 @@
 """Start the private same-origin workbench with an explicit private configuration."""
 
 import argparse
+import ast
+import builtins
+import importlib
 import json
 import logging.config
 import os
@@ -9,6 +12,7 @@ import stat
 import sys
 from functools import lru_cache
 from pathlib import Path
+from types import CodeType, FunctionType, ModuleType
 
 CONFIG_KEYS = {
     "WORKBENCH_HTTP_SCHEDULING",
@@ -264,8 +268,7 @@ def _startup_identifier(value):
     return "<invalid>"
 
 
-@lru_cache(maxsize=1)
-def _startup_package_files():
+def _startup_scan_package_files():
     """Scan only our known package, once; unknown traceback paths are never opened."""
     package = Path(__file__).parent
     root = package.resolve(strict=True)
@@ -293,6 +296,147 @@ def _startup_package_files():
     return files
 
 
+@lru_cache(maxsize=1)
+def _startup_package_files():
+    try:
+        return _startup_scan_package_files()
+    except BaseException:
+        return {}
+
+
+def _startup_mro(kind):
+    try:
+        mro = type.__getattribute__(kind, "__mro__")
+        return mro[:128] if type(mro) is tuple else ()
+    except BaseException:
+        return ()
+
+
+@lru_cache(maxsize=1)
+def _startup_standard_types():
+    # Names come from fixed namespaces/bindings, never from exception metadata.
+    known = {}
+    for name, kind in vars(builtins).items():
+        if any(base is BaseException for base in _startup_mro(kind)):
+            known.setdefault(id(kind), (kind, _startup_identifier(name)))
+    modules = {
+        "sqlite3": "Warning Error InterfaceError DatabaseError DataError OperationalError IntegrityError InternalError ProgrammingError NotSupportedError",
+        "json": "JSONDecodeError",
+        "ssl": "SSLError SSLZeroReturnError SSLWantReadError SSLWantWriteError SSLSyscallError SSLEOFError SSLCertVerificationError CertificateError",
+        "socket": "error timeout herror gaierror _GiveupOnSendfile",
+        "asyncio": "CancelledError InvalidStateError IncompleteReadError LimitOverrunError QueueEmpty QueueFull BrokenBarrierError SendfileNotAvailableError QueueShutDown",
+        "tomllib": "TOMLDecodeError",
+        "configparser": "Error NoSectionError DuplicateSectionError DuplicateOptionError NoOptionError InterpolationError InterpolationMissingOptionError InterpolationSyntaxError InterpolationDepthError ParsingError MissingSectionHeaderError MultilineContinuationError UnnamedSectionDisabledError InvalidWriteError",
+        "http.client": "HTTPException NotConnected InvalidURL UnknownProtocol UnknownTransferEncoding UnimplementedFileMode IncompleteRead ImproperConnectionState CannotSendRequest CannotSendHeader ResponseNotReady BadStatusLine LineTooLong RemoteDisconnected",
+        "urllib.error": "URLError HTTPError ContentTooShortError",
+        "subprocess": "SubprocessError CalledProcessError TimeoutExpired",
+        "re": "error PatternError",
+        "zipfile": "BadZipFile LargeZipFile BadZipfile",
+        "tarfile": "TarError ExtractError ReadError CompressionError StreamError HeaderError EmptyHeaderError TruncatedHeaderError EOFHeaderError InvalidHeaderError SubsequentHeaderError FilterError AbsolutePathError OutsideDestinationError SpecialFileError AbsoluteLinkError LinkOutsideDestinationError LinkFallbackError",
+    }
+    for module_name, names in modules.items():
+        try:
+            namespace = vars(importlib.import_module(module_name))
+            for name in names.split():
+                kind = namespace.get(name)
+                if any(base is BaseException for base in _startup_mro(kind)):
+                    known.setdefault(id(kind), (kind, module_name + "." + name))
+        except BaseException:
+            continue
+    return known
+
+
+@lru_cache(maxsize=1024)
+def _startup_source_symbols(filename):
+    try:
+        tree = ast.parse(Path(filename).read_bytes())
+        definitions = {}
+        for node in ast.walk(tree):
+            if type(node) in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda):
+                name = "<lambda>" if type(node) is ast.Lambda else node.name
+                if _startup_identifier(name) != "<invalid>":
+                    line = min(
+                        [node.lineno] + [d.lineno for d in getattr(node, "decorator_list", ())]
+                    )
+                    definitions[line, name] = name
+        bindings = {
+            node.name: type(node) is ast.ClassDef
+            for node in tree.body
+            if type(node) in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            and _startup_identifier(node.name) != "<invalid>"
+        }
+        return definitions, bindings
+    except BaseException:
+        return {}, {}
+
+
+def _startup_trusted_objects(files):
+    known, codes = dict(_startup_standard_types()), {}
+    pending = []
+    # Only loaded modules whose file is already trusted may supply code objects.
+    for module in tuple(sys.modules.values())[:4096]:
+        if type(module) is not ModuleType:
+            continue
+        try:
+            namespace = vars(module)
+            filename = namespace.get("__file__")
+            relative = files.get(filename) if type(filename) is str else None
+            if relative is None:
+                continue
+            definitions, bindings = _startup_source_symbols(filename)
+            module_name = relative[:-3].replace("/", ".").removesuffix(".__init__")
+            for name, is_class in tuple(bindings.items())[:512]:
+                value = namespace.get(name)
+                if is_class and any(base is BaseException for base in _startup_mro(value)):
+                    known[id(value)] = (value, module_name + "." + name)
+                pending.append(value)
+        except BaseException:
+            continue
+    seen = set()
+    while pending and len(seen) < 32768:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        try:
+            kind = type(value)
+            if kind is FunctionType:
+                pending.append(value.__code__)
+                pending.append(vars(value).get("__wrapped__"))
+            elif kind is type(_startup_source_symbols):
+                pending.append(vars(value).get("__wrapped__"))
+            elif kind is CodeType:
+                filename, name = value.co_filename, value.co_name
+                relative = files.get(filename) if type(filename) is str else None
+                if relative is not None and type(name) is str:
+                    definitions, _ = _startup_source_symbols(filename)
+                    fixed = definitions.get((value.co_firstlineno, name))
+                    if fixed is not None:
+                        codes[id(value)] = (value, relative, fixed)
+                    pending.extend(c for c in value.co_consts[:256] if type(c) is CodeType)
+            elif any(base is type for base in _startup_mro(kind)):
+                pending.extend(tuple(type.__getattribute__(value, "__dict__").values())[:512])
+            elif kind is staticmethod or kind is classmethod:
+                pending.append(value.__func__)
+            elif kind is property:
+                pending.extend((value.fget, value.fset, value.fdel))
+        except BaseException:
+            continue
+    return known, codes
+
+
+def _startup_exception_name(kind, known):
+    # id keys plus an identity check avoid invoking hostile metaclass hash/equality.
+    entry = known.get(id(kind))
+    if entry is not None and entry[0] is kind:
+        return entry[1]
+    for base in _startup_mro(kind)[1:]:
+        entry = known.get(id(base))
+        if entry is not None and entry[0] is base:
+            return "<untrusted:" + entry[1] + ">"
+    return "<untrusted>"
+
+
 def _startup_bounded_items(items, budget, truncated):
     selected, size = [], 0
     for item in items:
@@ -307,8 +451,16 @@ def _startup_bounded_items(items, budget, truncated):
 
 def _report_startup_exception(exc):
     """Emit a bounded metadata-only line; isolate even hostile diagnostic hooks."""
+    line = "Startup diagnostic: exceptions=<untrusted>; frames=; truncated=metadata\n"
     try:
-        files = _startup_package_files()
+        try:
+            files = _startup_package_files()
+        except BaseException:
+            files = {}
+        try:
+            known, codes = _startup_trusted_objects(files)
+        except BaseException:
+            known, codes = _startup_standard_types(), {}
         pending, seen, nodes, truncated = [exc], set(), [], set()
         while pending and len(nodes) < 16:
             error = pending.pop()
@@ -317,20 +469,28 @@ def _report_startup_exception(exc):
                 continue
             seen.add(id(error))
             kind = type(error)
-            name = ".".join(
-                _startup_identifier(type.__getattribute__(kind, field))
-                for field in ("__module__", "__qualname__")
-            )
+            try:
+                name = _startup_exception_name(kind, known)
+            except BaseException:
+                name = "<untrusted>"
+                truncated.add("metadata")
             children = []
             for descriptor in (BaseException.__cause__, BaseException.__context__):
-                child = descriptor.__get__(error)
+                try:
+                    child = descriptor.__get__(error)
+                except BaseException:
+                    truncated.add("metadata")
+                    continue
                 if child is not None and all(child is not prior for prior in children):
                     children.append(child)
-            if isinstance(error, BaseExceptionGroup):
-                members = BaseExceptionGroup.exceptions.__get__(error)
-                children.extend(members[:8])
-                if len(members) > 8:
-                    truncated.add("branches")
+            try:
+                if any(base is BaseExceptionGroup for base in _startup_mro(kind)):
+                    members = BaseExceptionGroup.exceptions.__get__(error)
+                    children.extend(members[:8])
+                    if len(members) > 8:
+                        truncated.add("branches")
+            except BaseException:
+                truncated.add("metadata")
             if len(children) > 8:
                 truncated.add("branches")
             children = children[:8]
@@ -341,19 +501,31 @@ def _report_startup_exception(exc):
 
         frames = []
         for error, _, leaf in nodes:
-            traceback = BaseException.__traceback__.__get__(error)
             internal, external = [], []
+            try:
+                traceback = BaseException.__traceback__.__get__(error)
+            except BaseException:
+                truncated.add("metadata")
+                continue
             for _ in range(128):
                 if traceback is None:
                     break
-                code = traceback.tb_frame.f_code
-                relative = files.get(code.co_filename)
-                if relative is None:
-                    external.append(f"<external>:{traceback.tb_lineno}")
-                else:
-                    function = _startup_identifier(code.co_name)
-                    internal.append(f"{relative}:{traceback.tb_lineno}:{function}")
-                traceback = traceback.tb_next
+                try:
+                    code = traceback.tb_frame.f_code
+                    filename = code.co_filename
+                    relative = files.get(filename) if type(filename) is str else None
+                    if relative is None:
+                        external.append(f"<external>:{traceback.tb_lineno}")
+                    else:
+                        location = f"{relative}:{traceback.tb_lineno}"
+                        entry = codes.get(id(code))
+                        if entry is not None and entry[0] is code and entry[1] == relative:
+                            location += ":" + entry[2]
+                        internal.append(location)
+                    traceback = traceback.tb_next
+                except BaseException:
+                    truncated.add("metadata")
+                    break
             if traceback is not None:
                 truncated.add("traceback")
             # First keep each leaf's innermost package frame, then deeper callers.
@@ -369,17 +541,22 @@ def _report_startup_exception(exc):
             768,
             truncated,
         )
-        line = (
+        candidate = (
             f"Startup diagnostic: exceptions={names}; frames={locations}; "
             f"truncated={','.join(sorted(truncated)) or 'none'}\n"
         )
-        if len(line.encode("ascii")) > 2048:
+        if len(candidate.encode("ascii")) > 2048:
             line = "Startup diagnostic: truncated=bytes\n"
+        elif all(32 <= ord(character) < 127 for character in candidate[:-1]):
+            line = candidate
+    except BaseException:
+        # Even a failed formatter leaves a fixed diagnostic to write and flush.
+        pass
+    try:
         stream = sys.stderr
         stream.write(line)
         stream.flush()
     except BaseException:
-        # Only diagnostic failures are isolated; main's control exits still propagate.
         pass
 
 
