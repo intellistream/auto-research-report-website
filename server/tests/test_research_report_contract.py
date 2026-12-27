@@ -72,6 +72,15 @@ def test_final_reports_answer_first_with_reader_contract(skill, key):
         assert instruction in prompt
     assert "先写 ## 背景与核心问题" not in prompt
     assert "必须对照 evidenceCoverage" not in prompt
+    for instruction in (
+        "对照当前已授权原文摘录自审自纠",
+        "跨条件绝不混推收益",
+        "修正前稿错误",
+        "预算与明细矛盾或超额时不得声称可执行",
+        "未见图像、图表或完整视觉证据绝不宣称已核实",
+        "区间跨零不得断言确定收益",
+    ):
+        assert instruction in prompt
     for token in (
         "local_file:",
         "UUID",
@@ -98,6 +107,8 @@ def test_ingest_supplement_ppt_and_targeted_turn_keep_their_scope():
     turn.stage = replace(turn.stage, turn="revise")
     prompt = build_prompt(turn).messages[0]["content"]
     assert "仅输出替换目标段" in prompt and "## 核心结论" not in prompt
+    assert "成稿前必须" not in prompt
+    assert "成稿前必须" not in ppt
 
 
 def test_span_projection_has_name_and_readable_hints_without_mutating_source():
@@ -295,3 +306,46 @@ def test_new_reading_contract_real_executor_keeps_authorized_sid_binding(runs, p
         assert excerpt["displayName"] and "sourceKey" not in excerpt
         assert f"[{excerpt['sid']}]" not in artifact["markdown"]
     assert "[材料:" in artifact["markdown"]
+
+
+@pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
+def test_final_route_real_source_fences_and_durable_billing(
+    runs, paper, go, enabled, monkeypatch, skill, key
+):
+    import test_nature_skill_executor as nature
+
+    runs.runs.final_draft_model = runs.manifests.final_draft_model = "kimi-k2.5"
+    runs.manifests.packet_config = runs.runner.executor.config
+
+    async def handle(request):
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
+        payload = json.loads(request.content)
+        stage_key = payload["messages"][0]["content"].split("当前阶段：")[1].splitlines()[0]
+        expected = "kimi-k2.5" if stage_key == key else "deepseek-v4.1-flash"
+        assert payload["model"] == expected
+        go.calls.append(stage_key)
+        go.payloads.append(payload)
+        return conclusion_first_answer(go, stage_key)
+
+    monkeypatch.setattr(go, "handle", handle)
+    _, run = fx.run_skill(runs, paper, skill)
+    assert run["state"] == "completed", run
+    plan = fx.checkpoint_for(runs.env, run)["paper"]
+    assert plan["finalDraftRoute"]["canonical"] == "moonshotai/kimi-k2.5"
+    assert len(go.calls) == len(run["completedStages"]) == len(set(go.calls))
+    physical = nature.calls(runs)
+    attempts = nature.attempts(runs)
+    assert len(physical) == len(attempts) == len(go.calls)
+    for attempt in attempts:
+        turn = "nature-skill:" + runs.runs.model_call_key(
+            nature.OWNER, run["id"], "research-v2", attempt["stage"], attempt["attempt"]
+        )
+        row = next(row for row in physical if row["turn_id"] == turn)
+        expected = "kimi-k2.5" if attempt["stage"] == key else "deepseek-v4.1-flash"
+        assert row["model_id"] == expected
+        assert row["canonical_id"] == (
+            "moonshotai/kimi-k2.5" if expected == "kimi-k2.5" else "opencode/" + expected
+        )
+        assert row["price_version"] == "opencode-go-list-cost-v1"
+        assert row["cost_nusd"] == attempt["cost_units"] == nature.COST
+        assert attempt["billing_state"] == "settled"

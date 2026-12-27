@@ -3,6 +3,8 @@
 import json
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from itertools import zip_longest
 from math import ceil
@@ -11,11 +13,17 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
-from .nature_skill_prompts import build_prompt, clip_utf8, coverage_input, span_input
+from .nature_skill_prompts import (
+    FINAL_DRAFT_STAGES,
+    build_prompt,
+    clip_utf8,
+    coverage_input,
+    span_input,
+)
 from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .reader_text import readable_markdown
-from .workflow_specs import output_cap
+from .workflow_specs import WORKFLOWS, output_cap, workflow
 
 
 def enabled():
@@ -93,6 +101,541 @@ MAX_EXTRA = 9
 REQUEST_BYTES = 128 * 1024
 FRAME_BYTES = 1024
 FRAME_TOKENS = 1024
+_SELECTED_ROUTE = ContextVar("nature_selected_route", default=None)
+
+
+@contextmanager
+def selected_route_context(stage, selected):
+    token = _SELECTED_ROUTE.set((stage.runId, stage.stage.stageKey, stage.attempt, selected))
+    try:
+        yield
+    finally:
+        _SELECTED_ROUTE.reset(token)
+
+
+def selected_route_identity(lease, spec, attempt):
+    binding = _SELECTED_ROUTE.get()
+    if binding is None:
+        return None
+    if binding[:3] != (lease.run_id, spec.stageKey, attempt):
+        raise fail(409, "model_route_conflict")
+    return binding[3]
+
+
+def configured_outputs(environment):
+    """Read an explicit configuration snapshot, never a second environment."""
+    cap = int(environment.get("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
+    if not 64 <= cap <= 16384:
+        raise ValueError("invalid Nature token cap")
+    result = {}
+    for specs in WORKFLOWS.values():
+        for spec in specs:
+            value = int(
+                environment.get(
+                    f"NATURE_SKILL_{spec.stageKey.upper()}_MAX_OUTPUT_TOKENS",
+                    spec.max_output_tokens,
+                )
+            )
+            if not 64 <= value <= 16384:
+                raise ValueError("invalid stage output budget")
+            result[spec.stageKey] = min(cap, value)
+    return result
+
+
+def configured_stages(store, skill, version):
+    limits = getattr(store, "nature_skill_output_tokens", None)
+    if limits is None or version != "research-v2":
+        return workflow(skill, version)
+    if skill not in WORKFLOWS:
+        raise ValueError("unsupported_workflow")
+    return tuple(replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in WORKFLOWS[skill])
+
+
+def final_draft_route(config, model, *, outputs=None):
+    """Non-secret identity for the one reviewed same-stage Go profile.
+
+    Keep the existing conservative 128K/128KiB/16K envelope (not the
+    provider's larger advertised window). Actual cost remains the Go receipt's
+    list_cost; this version identifies that existing metering contract.
+    """
+    if model == "":
+        return None
+    from ..agent_runtime.answer_llm import ZDR_BASE_URLS, ZDR_MODELS
+
+    if (
+        model != "kimi-k2.5"
+        or model not in ZDR_MODELS
+        or config is None
+        or config.base_url not in ZDR_BASE_URLS
+        or not config.strict_zdr
+        or not config.include_usage
+    ):
+        raise ValueError("invalid Nature final draft route")
+    limits = configured_outputs(os.environ) if outputs is None else dict(outputs)
+    outputs = {key: limits[key] for key in sorted(FINAL_DRAFT_STAGES)}
+    if min(128000, config.context_window_tokens) <= max(outputs.values()) + FRAME_TOKENS:
+        raise ValueError("invalid Nature final draft window")
+    return dict(
+        version="nature-final-draft-go-v1",
+        provider="opencode",
+        model=model,
+        canonical="moonshotai/kimi-k2.5",
+        priceVersion="opencode-go-list-cost-v1",
+        baseUrl=config.base_url,
+        strictZdr=True,
+        window=min(128000, config.context_window_tokens),
+        requestBytes=min(REQUEST_BYTES, config.max_request_bytes),
+        maxOutputTokens=16384,
+        outputs=outputs,
+        reasoningEffort=config.reasoning_effort,
+    )
+
+
+def current_final_draft_route(store, *, config=None):
+    return final_draft_route(
+        config if config is not None else getattr(store, "packet_config", None),
+        getattr(store, "final_draft_model", ""),
+        outputs=getattr(store, "nature_skill_output_tokens", None),
+    )
+
+
+ROUTE_FIELDS = frozenset(
+    {"finalDraftRouteSchemaVersion", "finalDraftRoute", "finalDraftRouteDigest"}
+)
+ROUTE_KEYS = frozenset(
+    {
+        "version",
+        "provider",
+        "model",
+        "canonical",
+        "priceVersion",
+        "baseUrl",
+        "strictZdr",
+        "window",
+        "requestBytes",
+        "maxOutputTokens",
+        "outputs",
+        "reasoningEffort",
+    }
+)
+
+
+def route_record(route):
+    return dict(
+        finalDraftRouteSchemaVersion=1,
+        finalDraftRoute=route,
+        finalDraftRouteDigest=digest([1, route]),
+    )
+
+
+def validate_route_record(plan, *, paper=False):
+    """Validate raw JSON types before Python equality can coerce numbers."""
+
+    def require(condition):
+        if not condition:
+            raise fail(409, "model_route_conflict")
+
+    present = ROUTE_FIELDS.intersection(plan)
+    require(
+        not any(
+            type(k) is str and k.startswith("finalDraftRoute") and k not in ROUTE_FIELDS
+            for k in plan
+        )
+    )
+    if not present:
+        return None
+    require(present == ROUTE_FIELDS)
+    require(
+        type(plan["finalDraftRouteSchemaVersion"]) is int
+        and plan["finalDraftRouteSchemaVersion"] == 1
+    )
+    route = plan["finalDraftRoute"]
+    if route is not None:
+        require(type(route) is dict and set(route) == ROUTE_KEYS)
+        for key in ("version", "provider", "model", "canonical", "priceVersion", "baseUrl"):
+            require(type(route[key]) is str)
+        require(type(route["strictZdr"]) is bool and route["strictZdr"] is True)
+        for key, lo, hi in (
+            ("window", 1025, 128000),
+            ("requestBytes", 64, REQUEST_BYTES),
+            ("maxOutputTokens", 64, 16384),
+        ):
+            require(type(route[key]) is int and lo <= route[key] <= hi)
+        require(route["reasoningEffort"] is None or type(route["reasoningEffort"]) is str)
+        outputs = route["outputs"]
+        require(type(outputs) is dict and set(outputs) == FINAL_DRAFT_STAGES)
+        require(
+            all(type(v) is int and 64 <= v <= route["maxOutputTokens"] for v in outputs.values())
+        )
+        from ..agent_runtime.answer_llm import ZDR_BASE_URLS
+
+        require(
+            (
+                route["version"],
+                route["provider"],
+                route["model"],
+                route["canonical"],
+                route["priceVersion"],
+            )
+            == (
+                "nature-final-draft-go-v1",
+                "opencode",
+                "kimi-k2.5",
+                "moonshotai/kimi-k2.5",
+                "opencode-go-list-cost-v1",
+            )
+        )
+        require(route["baseUrl"] in ZDR_BASE_URLS)
+        require(route["reasoningEffort"] in {None, "none", "low", "medium", "high"})
+        require(route["window"] > max(outputs.values()) + FRAME_TOKENS)
+    require(type(plan["finalDraftRouteDigest"]) is str)
+    require(plan["finalDraftRouteDigest"] == digest([1, route]))
+    if "requestBytes" in plan:
+        require(type(plan["requestBytes"]) is int)
+    if paper and (route is not None or "requestBytes" in plan):
+        require(
+            type(plan.get("requestBytes")) is int and 64 <= plan["requestBytes"] <= REQUEST_BYTES
+        )
+        if route:
+            require(plan["requestBytes"] == route["requestBytes"])
+            require(type(plan.get("window")) is int and plan["window"] >= route["window"])
+            require(type(plan.get("output")) is dict)
+            require(all(type(v) is int and 64 <= v <= 16384 for v in plan["output"].values()))
+            require(
+                all(
+                    plan["output"][k] == route["outputs"][k]
+                    for k in FINAL_DRAFT_STAGES.intersection(plan["output"])
+                )
+            )
+    return route
+
+
+def route_identity(plan, *, paper=False):
+    validate_route_record(plan, paper=paper)
+    return (
+        digest({key: plan[key] for key in ROUTE_FIELDS})
+        if ROUTE_FIELDS.intersection(plan)
+        else None
+    )
+
+
+def recheck_final_draft_route(store, plan, *, config=None, turn=False, paper=False):
+    validate_route_record(plan, paper=paper)
+    if not ROUTE_FIELDS.intersection(plan) or turn:
+        return None
+    try:
+        current = current_final_draft_route(store, config=config)
+    except (ValueError, AttributeError):
+        raise fail(409, "model_route_conflict") from None
+    if plan["finalDraftRoute"] != current:
+        raise fail(409, "model_route_conflict")
+    return current
+
+
+def stage_final_draft_route(store, plan, spec, *, config=None):
+    route = recheck_final_draft_route(store, plan, config=config, turn=bool(spec.turn), paper=True)
+    if (
+        not route
+        or "requestBytes" not in plan
+        or spec.turn
+        or spec.stageKey not in FINAL_DRAFT_STAGES
+    ):
+        return None
+    if spec.max_output_tokens != route["outputs"][spec.stageKey]:
+        raise fail(409, "model_route_conflict")
+    return route
+
+
+def checked_turn(store, db, row, cp, spec=None):
+    """Only a complete child task with its own persisted question is local."""
+    info = cp.get("turn")
+    if "turn" in cp and info is None:
+        raise fail(409, "model_route_conflict")
+    if spec is not None and bool(spec.turn) != (info is not None):
+        raise fail(409, "model_route_conflict")
+    if info is None:
+        return False
+    from ..research_contracts import ResearchReference, ResearchTurnInput
+
+    try:
+        if type(info) is not dict or set(info) != {"intent", "kind", "ref", "spanIds", "digest"}:
+            raise ValueError
+        ref = ResearchReference.model_validate(info["ref"])
+        if info["intent"] not in {"ask", "challenge", "revise", "append_ablation"}:
+            raise ValueError
+        if info["kind"] not in {
+            s.requiredOutputKind for group in WORKFLOWS.values() for s in group
+        }:
+            raise ValueError
+        if (
+            type(info["spanIds"]) is not list
+            or not info["spanIds"]
+            or any(
+                type(s) is not str or not re.fullmatch(r"[0-9a-f]{16}", s) for s in info["spanIds"]
+            )
+        ):
+            raise ValueError
+        if type(info["digest"]) is not str or not re.fullmatch(r"[0-9a-f]{64}", info["digest"]):
+            raise ValueError
+        edge = [ref.runId, ref.artifactId, ref.revision]
+        parents = cp.get("parents")
+        if (
+            type(parents) is not list
+            or len(parents) != 1
+            or type(parents[0]) is not list
+            or len(parents[0]) != 3
+            or [type(v) for v in parents[0]] != [str, str, int]
+        ):
+            raise ValueError
+        if row["run_id"] == ref.runId or cp.get("parents") != [edge]:
+            raise ValueError
+        edges = db.execute(
+            "SELECT parent_run,parent_artifact,parent_revision FROM research_parent WHERE child_run=?",
+            (row["run_id"],),
+        ).fetchall()
+        if [list(e) for e in edges] != [edge]:
+            raise ValueError
+        question = db.execute(
+            "SELECT body_json FROM research_stage_record WHERE run_id=? AND part=-4",
+            (row["run_id"],),
+        ).fetchone()
+        if not question or digest(question[0]) != info["digest"]:
+            raise ValueError
+        request = ResearchTurnInput.model_validate(
+            dict(
+                ref=info["ref"],
+                intent=info["intent"],
+                query=json.loads(question[0])["query"],
+                expectedRevision=ref.revision,
+                requestKey=row["request_key"],
+            )
+        )
+        if cp.get("requestDigest") != digest([row["session_id"], request.model_dump()]):
+            raise ValueError
+        if spec is not None and (
+            spec.turn != info["intent"] or spec.requiredOutputKind != info["kind"]
+        ):
+            raise ValueError
+        skill = row.get("skill_key") if type(row) is dict else row["skill_key"]
+        expected_stage = WORKFLOWS[skill][-1].stageKey
+        if spec is not None and spec.stageKey != expected_stage:
+            raise ValueError
+        if cp.get("nextStage") not in {None, expected_stage}:
+            raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise fail(409, "model_route_conflict") from None
+    return True
+
+
+CONFIRMATION_STAGE = "__nature_confirmation_v1__"
+MAX_CONFIRMATION_PARENTS = 32
+
+
+def confirmation_snapshot(plan, *, required=False):
+    """A new routing envelope must retain both confirmation fields."""
+    snapshot = plan.get("previewSnapshot")
+    if required or "previewSnapshot" in plan or "previewSnapshotVersion" in plan:
+        if (
+            type(plan.get("previewSnapshotVersion")) is not int
+            or plan["previewSnapshotVersion"] != 1
+            or type(snapshot) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", snapshot)
+        ):
+            raise fail(409, "model_route_conflict")
+    return snapshot
+
+
+def save_confirmation_binding(db, run_id, plan, readable_until):
+    """Bind the run in private manifest metadata without adding derived rows.
+
+    This cross-checks local checkpoint/preview drift; it is not a defense against
+    an attacker who can rewrite the whole database, including this record.
+    """
+    if not ROUTE_FIELDS.intersection(plan):
+        return
+    snapshot = confirmation_snapshot(plan, required=True)
+    binding = dict(
+        version=1, snapshot=snapshot, route=route_identity(plan, paper=True), scope=plan["scope"]
+    )
+    row = db.execute(
+        "SELECT m.manifest_id,m.body_json FROM agent_material_manifests m "
+        "JOIN agent_skill_runs r ON r.manifest_id=m.manifest_id WHERE r.run_id=?",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        raise fail(409, "model_route_conflict")
+    body = json.loads(row["body_json"])
+    preview = body.get("_preview")
+    if type(preview) is not dict or type(preview.get("confirmedRuns", {})) is not dict:
+        raise fail(409, "model_route_conflict")
+    saved = preview.setdefault("confirmedRuns", {})
+    if run_id in saved and digest(saved[run_id]) != digest(binding):
+        raise fail(409, "model_route_conflict")
+    saved[run_id] = binding
+    db.execute(
+        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
+        (json.dumps(body, sort_keys=True, separators=(",", ":")), row["manifest_id"]),
+    )
+
+
+def erase_confirmation_binding(db, row):
+    """Only erase this run's private binding, including repeated revocations."""
+    manifest = db.execute(
+        "SELECT body_json FROM agent_material_manifests WHERE manifest_id=?",
+        (row["manifest_id"],),
+    ).fetchone()
+    if manifest is None:
+        return
+    body = json.loads(manifest[0])
+    if type(body) is not dict:
+        return
+    preview = body.get("_preview")
+    if type(preview) is not dict:
+        return
+    saved = preview.get("confirmedRuns")
+    if type(saved) is not dict or row["run_id"] not in saved:
+        return
+    del saved[row["run_id"]]
+    if not saved:
+        del preview["confirmedRuns"]
+    db.execute(
+        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
+        (json.dumps(body, sort_keys=True, separators=(",", ":")), row["manifest_id"]),
+    )
+
+
+def confirmation_root(store, db, row, cp, manifest, *, spec=None):
+    """Follow only verified local-task edges to the original confirmed run."""
+    from fastapi import HTTPException
+
+    from .paper_dossier import require_final
+
+    visited = set()
+    paper = cp["paper"]
+    for depth in range(MAX_CONFIRMATION_PARENTS + 1):
+        if row["run_id"] in visited:
+            raise fail(409, "model_route_conflict")
+        visited.add(row["run_id"])
+        local = checked_turn(store, db, row, cp, spec)
+        validate_route_record(cp["paper"], paper=True)
+        if cp["paper"].get("scope") != manifest.digest or digest(cp["paper"]) != digest(paper):
+            raise fail(409, "model_route_conflict")
+        if not local:
+            expected = digest(
+                dict(
+                    skillKey=row["skill_key"],
+                    workflowVersion=row["workflow_version"],
+                    manifestId=row["manifest_id"],
+                    sessionId=row["session_id"],
+                )
+            )
+            if cp.get("requestDigest") != expected:
+                raise fail(409, "model_route_conflict")
+            return row
+        if row["manifest_id"] != manifest.id or row["study_id"] != manifest.projectId:
+            raise fail(409, "model_route_conflict")
+        if depth == MAX_CONFIRMATION_PARENTS:
+            raise fail(409, "model_route_conflict")
+        ref = cp["turn"]["ref"]
+        parent = db.execute(
+            "SELECT * FROM agent_skill_runs WHERE run_id=?", (ref["runId"],)
+        ).fetchone()
+        if (
+            parent is None
+            or parent["state"] != "completed"
+            or any(
+                parent[key] != row[key]
+                for key in (
+                    "session_id",
+                    "study_id",
+                    "manifest_id",
+                    "skill_key",
+                    "workflow_version",
+                )
+            )
+        ):
+            raise fail(409, "model_route_conflict")
+        if parent["workflow_version"] != "research-v2" or parent["study_id"] != manifest.projectId:
+            raise fail(409, "model_route_conflict")
+        try:
+            require_final(db, ref["runId"], ref["artifactId"], ref["revision"])
+        except HTTPException:
+            raise fail(409, "model_route_conflict") from None
+        if not db.execute(
+            "SELECT 1 FROM research_dossier d JOIN agent_skill_artifacts a "
+            "ON a.run_id=d.run_id AND a.artifact_id=d.id AND a.revision=d.revision "
+            "WHERE d.run_id=? AND d.id=? AND d.revision=? AND d.project_id=? "
+            "AND d.readable_until>? AND a.readable_until>?",
+            (
+                ref["runId"],
+                ref["artifactId"],
+                ref["revision"],
+                manifest.projectId,
+                store.clock(),
+                store.clock(),
+            ),
+        ).fetchone():
+            raise fail(409, "model_route_conflict")
+        try:
+            parent_cp = json.loads(parent["checkpoint_json"])
+            if type(parent_cp) is not dict or type(parent_cp.get("paper")) is not dict:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise fail(409, "model_route_conflict") from None
+        row, cp, spec = parent, parent_cp, None
+    raise fail(409, "model_route_conflict")
+
+
+def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
+    cp = json.loads(row["checkpoint_json"])
+    plan = cp["paper"]
+    turn = checked_turn(store, db, row, cp, spec)
+    route = recheck_final_draft_route(store, plan, config=config, turn=turn, paper=True)
+    identity = "local-turn-v1" if turn else route_identity(plan, paper=True)
+    if manifest is not None and callable(getattr(store, "_row", None)):
+        from .library_preview import verify_snapshot
+
+        preview = metadata(store, db, manifest)
+        root = confirmation_root(store, db, row, cp, manifest, spec=spec) if turn else row
+        saved = preview.get("confirmedRuns", {})
+        if type(saved) is not dict:
+            raise fail(409, "model_route_conflict")
+        stored = saved.get(root["run_id"])
+        required = bool(
+            ROUTE_FIELDS.intersection(plan)
+            or ROUTE_FIELDS.intersection(preview)
+            or "confirmedRuns" in preview
+        )
+        witness = confirmation_snapshot(plan, required=required)
+        if required and stored is None:
+            raise fail(409, "model_route_conflict")
+        if stored is not None:
+            try:
+                binding = stored
+                if (
+                    type(binding) is not dict
+                    or set(binding) != {"version", "snapshot", "route", "scope"}
+                    or type(binding["version"]) is not int
+                    or binding["version"] != 1
+                    or binding["snapshot"] != witness
+                    or binding["route"] != route_identity(plan, paper=True)
+                    or binding["scope"] != manifest.digest
+                ):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError):
+                raise fail(409, "model_route_conflict") from None
+        verify_snapshot(
+            store,
+            db,
+            manifest,
+            preview,
+            expected=witness,
+            required=required,
+        )
+        recheck_final_draft_route(store, preview, config=config, turn=turn)
+        if route_identity(plan, paper=True) != route_identity(preview):
+            raise fail(409, "model_route_conflict")
+    return route, identity
 
 
 def token_bound(text):
@@ -255,12 +798,15 @@ def question(db, run, cp, default):
     return record[0]
 
 
-def frozen_spec(spec, plan):
+def frozen_spec(spec, plan, *, limits=None):
     """Respect the frozen budget and current cap without rewriting the plan."""
     tokens = plan["output"].get(spec.stageKey.split("_read_")[0])
     if type(tokens) is not int or not 64 <= tokens <= 16384:
         raise fail(409, "invalid_packet_plan")
-    return replace(spec, max_output_tokens=min(tokens, output_cap()))
+    # Retain the live output safety cap. Explicit configuration uses its own
+    # snapshot instead of consulting another process-wide environment.
+    cap = dict(limits)[spec.stageKey.split("_read_")[0]] if limits is not None else output_cap()
+    return replace(spec, max_output_tokens=min(tokens, cap))
 
 
 def _cost(items):
@@ -744,7 +1290,9 @@ def _prior_drafts(records, allowance, names=None):
 def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
-    spec = frozen_spec(spec, plan)
+    checkpoint_route(store, db, row, manifest, spec=spec)
+    spec = frozen_spec(spec, plan, limits=getattr(store, "nature_skill_output_tokens", None))
+    route = stage_final_draft_route(store, plan, spec)
     spans, issues = index(store, db, manifest, plan["ranges"])
     if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
@@ -780,6 +1328,9 @@ def build(store, db, manifest, row, spec):
         plan.get("requestBytes", REQUEST_BYTES),
         getattr(store, "paper_request_bytes", REQUEST_BYTES),
     )
+    if route:
+        window = min(window, route["window"])
+        request_bytes = min(request_bytes, route["requestBytes"])
     empty = build_prompt(stage).messages
     available = request_bytes - size(empty) - FRAME_BYTES
     remaining = window - spec.max_output_tokens - message_tokens(empty)
@@ -991,6 +1542,14 @@ def build(store, db, manifest, row, spec):
 
 
 def freeze(store, db, manifest, stages, preview):
+    if "snapshot" in preview:
+        from .library_preview import verify_preview
+
+        verify_preview(store, db, manifest, preview)
+    route = recheck_final_draft_route(store, preview)
+    limits = getattr(store, "nature_skill_output_tokens", None)
+    if limits is not None:
+        stages = [replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in stages]
     ranges = preview.get("ranges", {})
     spans, issues = index(store, db, manifest, ranges)
     if not order(spans, manifest.query):
@@ -1010,6 +1569,12 @@ def freeze(store, db, manifest, stages, preview):
     ):
         raise fail(409, "version_conflict")
     return dict(
+        **(
+            {"previewSnapshot": preview["snapshot"], "previewSnapshotVersion": 1}
+            if "snapshot" in preview
+            else {}
+        ),
+        **(route_record(route) if ROUTE_FIELDS.intersection(preview) else {}),
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,

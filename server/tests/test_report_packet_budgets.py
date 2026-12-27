@@ -6,6 +6,7 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import pytest
+from test_gennova_9470_routes import FIX1_BAD_JSON
 
 from research_workbench.agent_skills import evidence_packet as packets
 from research_workbench.agent_skills.material_manifest import MaterialManifestStore
@@ -16,6 +17,116 @@ from research_workbench.project_evidence.store import canonical
 
 SOURCE = "local_file:00000000-1111-4222-8333-444444444444"
 EVIDENCE = "00000000-1111-4222-8333-444444444445"
+
+
+@pytest.mark.parametrize(
+    "missing", ["finalDraftRoute", "finalDraftRouteSchemaVersion", "finalDraftRouteDigest"]
+)
+def test_fix1_new_preview_incomplete_envelope_cannot_freeze(monkeypatch, missing):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, _, specs, _ = packet_setup(monkeypatch, spans, issues)
+    store.packet_config, store.final_draft_model = AnswerLLMConfig(), "kimi-k2.5"
+    preview = packets.route_record(packets.current_final_draft_route(store))
+    preview.pop(missing)
+    with pytest.raises(HTTPException):
+        packets.freeze(store, db, manifest, specs, preview)
+
+
+@pytest.mark.parametrize("kind", FIX1_BAD_JSON)
+def test_fix1_preview_freeze_rejects_raw_wrong_json_types(monkeypatch, kind):
+    from fastapi import HTTPException
+    from test_gennova_9470_routes import fix1_corrupt_json
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, _, specs, _ = packet_setup(monkeypatch, spans, issues)
+    store.packet_config, store.final_draft_model = AnswerLLMConfig(), "kimi-k2.5"
+    preview = packets.route_record(packets.current_final_draft_route(store))
+    fix1_corrupt_json(preview, kind)
+    with pytest.raises(HTTPException):
+        packets.freeze(store, db, manifest, specs, preview)
+
+
+def test_fix1_explicit_configuration_snapshot_controls_frozen_output(monkeypatch, tmp_path):
+    from research_workbench.config import WorkbenchConfig
+
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "1024")
+    monkeypatch.setenv("NATURE_SKILL_MINIMAL_EXPERIMENT_PLAN_MAX_OUTPUT_TOKENS", "2048")
+    config = WorkbenchConfig.from_env(
+        dict(
+            WORKBENCH_ORIGIN="https://example.com",
+            WORKBENCH_DATA_DIR=str(tmp_path),
+            WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL="kimi-k2.5",
+            NATURE_SKILL_MINIMAL_EXPERIMENT_PLAN_MAX_OUTPUT_TOKENS="8192",
+        )
+    )
+    spans, issues = paper_spans(1)
+    store, db, manifest, _, _, _ = packet_setup(monkeypatch, spans, issues, skill="method_design")
+    store.packet_config, store.final_draft_model = (
+        config.answer_llm,
+        config.nature_skill_final_draft_model,
+    )
+    store.nature_skill_output_tokens = config.nature_skill_output_tokens
+    specs = packets.configured_stages(store, "method_design", "research-v2")
+    preview = packets.route_record(packets.current_final_draft_route(store)) | dict(
+        estimatedMaxCalls=100
+    )
+    plan, _ = packets.freeze(store, db, manifest, specs, preview)
+    assert plan["output"]["minimal_experiment_plan"] == 8192
+    assert plan["finalDraftRoute"]["outputs"]["minimal_experiment_plan"] == 8192
+    assert (
+        packets.frozen_spec(
+            specs[-1], plan, limits=config.nature_skill_output_tokens
+        ).max_output_tokens
+        == 8192
+    )
+
+
+def test_fix1_turn_packet_build_ignores_parent_final_toggle(monkeypatch):
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1, 2)
+    store, db, manifest, row, specs, plan = packet_setup(
+        monkeypatch, spans, issues, skill="method_design"
+    )
+    store.packet_config, store.final_draft_model = AnswerLLMConfig(), "kimi-k2.5"
+    preview = packets.route_record(packets.current_final_draft_route(store)) | dict(
+        estimatedMaxCalls=100
+    )
+    plan, _ = packets.freeze(store, db, manifest, specs, preview)
+    row["checkpoint_json"] = json.dumps(dict(paper=plan, turn=dict(spanIds=list(spans))))
+    from test_gennova_9470_routes import _fix2_turn_metadata, _fix2_turn_request_digest
+
+    info, edge, question = _fix2_turn_metadata(replace(specs[-1], turn="revise"))
+    info["spanIds"] = list(spans)
+    row.update(session_id="session", request_key="local-request")
+    row["checkpoint_json"] = json.dumps(
+        dict(
+            paper=plan,
+            turn=info,
+            parents=[edge],
+            requestDigest=_fix2_turn_request_digest(info, question),
+        )
+    )
+    original_execute = db.execute
+
+    def turn_execute(sql, *args):
+        if "FROM research_parent" in sql:
+            return NS(fetchall=lambda: [edge])
+        if "part=-4" in sql:
+            return NS(fetchone=lambda: (question,))
+        return original_execute(sql, *args)
+
+    db.execute = turn_execute
+    monkeypatch.setattr(packets, "question", lambda *args: manifest.query)
+    store.final_draft_model = ""
+    items, cursor, _, _ = packets.build(store, db, manifest, row, replace(specs[-1], turn="revise"))
+    assert items and cursor
 
 
 class Rows(list):
@@ -74,6 +185,70 @@ def packet_setup(
     plan, _ = packets.freeze(store, db, manifest, specs, {"estimatedMaxCalls": 100})
     row = dict(checkpoint_json=json.dumps(dict(paper=plan)), run_id="run", skill_key=skill)
     return store, db, manifest, row, specs, plan
+
+
+def test_final_route_preview_freeze_identity_is_separate_from_manifest_digest(monkeypatch):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(2)
+    store, db, manifest, _, specs, _ = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    route = packets.current_final_draft_route(store)
+    preview = dict(estimatedMaxCalls=100, finalDraftRoute=route)
+    preview.update(packets.route_record(route))
+    plan, _ = packets.freeze(store, db, manifest, specs, preview)
+    assert plan["scope"] == manifest.digest == "fixed-manifest-digest"
+    assert plan["finalDraftRoute"] == route
+    assert route["canonical"] == "moonshotai/kimi-k2.5"
+    assert route["priceVersion"] == "opencode-go-list-cost-v1"
+    assert "api_key" not in canonical(route)
+    # Both the preliminary reader and PPT keep their original route.
+    assert packets.stage_final_draft_route(store, plan, specs[0]) is None
+    assert packets.stage_final_draft_route(store, plan, specs[1]) == route
+    assert packets.stage_final_draft_route(store, plan, specs[2]) is None
+    assert packets.stage_final_draft_route(store, plan, replace(specs[1], turn="revise")) is None
+    store.final_draft_model = ""
+    with pytest.raises(HTTPException) as error:
+        packets.freeze(store, db, manifest, specs, preview)
+    assert error.value.detail["code"] == "model_route_conflict"
+
+
+@pytest.mark.parametrize("field", ["model", "window", "requestBytes", "priceVersion", "outputs"])
+def test_frozen_final_route_tampering_rejected_before_packet_selection(monkeypatch, field):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, row, specs, plan = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    plan["finalDraftRoute"] = packets.current_final_draft_route(store) | {field: "tampered"}
+    plan.update(
+        finalDraftRouteSchemaVersion=1,
+        finalDraftRouteDigest=packets.digest([1, plan["finalDraftRoute"]]),
+    )
+    row["checkpoint_json"] = json.dumps(dict(paper=plan))
+    with pytest.raises(HTTPException) as error:
+        packets.build(store, db, manifest, row, specs[1])
+    assert error.value.detail["code"] == "model_route_conflict"
+
+
+def test_old_packet_plan_does_not_acquire_new_final_route(monkeypatch):
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, row, specs, plan = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    assert "finalDraftRoute" not in plan
+    assert packets.stage_final_draft_route(store, plan, specs[1]) is None
+    frozen, _ = packets.freeze(store, db, manifest, specs, {"estimatedMaxCalls": 100})
+    assert "finalDraftRoute" not in frozen
+    assert packets.build(store, db, manifest, row, specs[1])[0]
 
 
 @pytest.mark.parametrize("request_limit", [131072, 16384])
@@ -276,3 +451,66 @@ def test_exact_selector_preserves_table_rows_and_context(monkeypatch):
     assert len([s for s in selected if s["kind"] == "table"]) == 1
     assert any(s["kind"] == "table_header" for s in selected)
     assert all(s["text"] == spans[s["sid"]]["text"] for s in selected)
+
+
+@pytest.mark.parametrize("model", ["kimi-k2.5", ""])
+def test_fix1_preview_library_real_response_has_one_complete_route_envelope(monkeypatch, model):
+    from contextlib import contextmanager
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+    from research_workbench.agent_skills import library_preview as library
+
+    body = library.PreviewRequest(
+        projectId=EVIDENCE,
+        query="Compare latency under fixed load",
+        files=[],
+        evidenceIds=[],
+        requestKey="portable-real-preview-response",
+    )
+    manifest = NS(id="manifest", digest="unchanged-material-digest")
+    view = NS(revision=3, manifest=manifest)
+    store = NS(packet_config=AnswerLLMConfig(), final_draft_model=model)
+    expected_route = packets.current_final_draft_route(store)
+    metadata = packets.route_record(expected_route) | dict(
+        request=library.digest(["session", body.model_dump()]),
+        ranges={},
+        expiresAt=1000,
+        estimatedMaxCalls=3,
+    )
+    previous = dict(
+        body_json=json.dumps(dict(_preview=metadata)),
+        session_id="session",
+        study_id=EVIDENCE,
+        state="draft",
+        digest=manifest.digest,
+    )
+
+    class Database:
+        def execute(self, sql, args):
+            assert "FROM agent_material_manifests" in sql and len(args) == 1
+            return NS(fetchone=lambda: previous)
+
+    @contextmanager
+    def writer_transaction(**kwargs):
+        assert kwargs == dict(owner="owner", authz_version=1, auth_session_hash="auth-session")
+        yield NS(db=Database(), control=object())
+
+    store.writer_transaction = writer_transaction
+    store._authorize = lambda *args, **kwargs: None
+    store._session_project = lambda *args: None
+    store._gate = lambda *args, **kwargs: (None, manifest)
+    store._view = lambda *args: view
+    monkeypatch.setattr(library, "_projection", lambda *args: ([], []))
+    # Call the actual public preview function and its common dict return. Only
+    # its source/authorization perimeter is synthetic; no model client exists.
+    response = library.preview_library(store, ("owner", 1, "auth-session"), "session", body)
+    assert response["finalDraftRoute"] == expected_route
+    assert response["finalDraftRouteSchemaVersion"] == 1
+    assert response["finalDraftRouteDigest"] == packets.digest([1, expected_route])
+    assert response["scopeDigest"] == manifest.digest
+    assert response["workflowVersion"] == "research-v2"
+    assert response["view"] is view
+    if model:
+        assert response["finalDraftRoute"]["model"] == "kimi-k2.5"
+    else:
+        assert response["finalDraftRoute"] is None

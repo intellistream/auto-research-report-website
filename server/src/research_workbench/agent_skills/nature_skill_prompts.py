@@ -14,6 +14,14 @@ MATERIAL_BYTES = 56_000
 EXCERPT_BYTES = 12_000
 PRIOR_BYTES = 24_000
 QUERY_BYTES = 4_000
+FINAL_DRAFT_STAGES = frozenset(
+    {
+        "causal_chain_reading",
+        "route_card_drafting",
+        "minimal_experiment_plan",
+        "weakness_and_rebuttal_diagnosis",
+    }
+)
 
 
 def clip_utf8(text, limit):
@@ -332,6 +340,15 @@ def build_prompt(stage):
             + task
         )
     if research:
+        if stage.stage.stageKey in FINAL_DRAFT_STAGES and not getattr(stage.stage, "turn", ""):
+            system += (
+                "\n成稿前必须对照当前已授权原文摘录自审自纠：逐项核对前稿数字、单位、"
+                "基线、硬件、模型、负载及预算前提；跨条件绝不混推收益。"
+                "修正前稿错误，证据不足时明确标出错误或存疑之处，不沿用前稿当作事实。"
+                "实验预算与明细矛盾或超额时不得声称可执行，说明需要缩减或补核的项目。"
+                "未见图像、图表或完整视觉证据绝不宣称已核实；区间跨零不得断言确定收益。"
+                "保持结论先行、读者可读的措辞，正文绝不泄露内部字段或路由信息。"
+            )
         if not getattr(stage.stage, "turn", "") and stage.stage.order > 1:
             system += "\npriorDrafts 是按修订顺序提供的前序草稿，truncated 表示节选。整合每轮发现和反证，历史覆盖只表示前序已读，按后续补读纠正已解决的旧‘本包未注入’声明。只以本包原文作证，缺原文仍标待查，图表视觉待核须保留。"
             if stage.stage.stageKey == "causal_chain_reading":

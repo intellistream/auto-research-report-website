@@ -17,6 +17,7 @@ from ..agent_storage.queries import EXECUTING_FOR_OWNER
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research_contracts import (
+    ResearchReference,
     SkillArtifact,
     SkillArtifactIndex,
     SkillRunView,
@@ -30,11 +31,42 @@ from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
 from .stage_bridge import backend_name
 from .workflow_runner import StageExecutionError
-from .workflow_specs import WORKFLOWS, workflow
+from .workflow_specs import WORKFLOWS
 
 
 def iso(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
+
+
+def _require_turn_base(db, checkpoint):
+    # Preserve the draft eligibility error before request-fingerprint checks,
+    # while malformed pseudo-turns still fail as routing identity conflicts.
+    try:
+        ref = ResearchReference.model_validate(checkpoint["turn"]["ref"])
+        if checkpoint.get("parents") != [[ref.runId, ref.artifactId, ref.revision]]:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise fail(409, "model_route_conflict") from None
+    paper_dossier.require_turn_base(db, checkpoint)
+
+
+def _require_output_route(store, db, row, manifest, spec=None):
+    """Shared read-only gate for successful, failed and recovered output."""
+    if row["workflow_version"] == "research-v2":
+        checkpoint = json.loads(row["checkpoint_json"])
+        if "turn" in checkpoint:
+            _require_turn_base(db, checkpoint)
+        packets.checkpoint_route(store, db, row, manifest, spec=spec)
+
+
+def _output_route_valid(store, db, row, manifest, spec=None):
+    try:
+        _require_output_route(store, db, row, manifest, spec)
+    except (HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        # Invalid persisted identities suppress text, never financial cleanup.
+        # Database errors intentionally propagate to the existing retry path.
+        return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +84,8 @@ class RunLease:
 
 
 class ArtifactStore(MaterialManifestStore):
+    binds_route_identity = True
+
     def identity(self, request, member, *, write=False, stream=False):
         return RunIdentity(*self.authenticate(request, member, write=write, stream=stream))
 
@@ -76,7 +110,10 @@ class ArtifactStore(MaterialManifestStore):
                     paper_dossier.validate(self, db, control, identity, row, manifest)
                 except HTTPException:
                     raise fail(409, "source_unavailable") from None
-            if stage_record.reconcile(self, db, control, row, identity.owner):
+            if (
+                (row["lease_until"] or 0) <= self.clock()
+                and _output_route_valid(self, db, row, manifest)
+            ) and stage_record.reconcile(self, db, control, row, identity.owner):
                 manifest = self._valid(
                     self._row(db, row["manifest_id"]),
                     db,
@@ -229,6 +266,8 @@ class ArtifactStore(MaterialManifestStore):
 
     def get_verification(self, identity, run_id, artifact, attempt, stage, content):
         with self.access(identity, run_id) as (db, _, row, _):
+            if stage == packets.CONFIRMATION_STAGE:
+                return None
             return stage_record.read(db, row, self.clock(), artifact, attempt, stage, content)
 
     def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
@@ -318,7 +357,7 @@ class ArtifactStore(MaterialManifestStore):
 
     def create_run(self, identity, session, body, *, confirmation=None):
         try:
-            stages = workflow(body.skillKey, body.workflowVersion)
+            stages = packets.configured_stages(self, body.skillKey, body.workflowVersion)
         except ValueError:
             raise fail(422, "unsupported_workflow") from None
         normalized = canonical(body.model_dump(exclude={"requestKey"}) | {"sessionId": session})
@@ -379,6 +418,7 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "local_skill_manifest_required")
             if prior:
                 if prior["workflow_version"] == "research-v2":
+                    packets.checkpoint_route(self, db, prior, view.manifest)
                     self._verify_dependencies(db, prior, view.manifest)
                     paper_dossier.validate(self, db, control, identity, prior, view.manifest)
                 return self._run_view(db, prior, view.manifest), False
@@ -424,6 +464,13 @@ class ArtifactStore(MaterialManifestStore):
                 "INSERT INTO research_parent VALUES(?,?,?,?)",
                 [(run_id, *edge) for edge in checkpoint.get("parents", [])],
             )
+            if research:
+                packets.save_confirmation_binding(
+                    db,
+                    run_id,
+                    checkpoint["paper"],
+                    stage_record.cutoff(db, view.manifest, now, run_id),
+                )
             self._dependencies(db, view.manifest, "run", run_id, 1)
             return self._run_view(db, self.run_row(db, run_id), view.manifest), True
 
@@ -572,6 +619,16 @@ class ArtifactStore(MaterialManifestStore):
             checkpoint = json.loads(row["checkpoint_json"])
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
+            expected = getattr(body, "expectedRevision", None)
+            replay = checkpoint.get("resumeKeys", {}).get(getattr(body, "requestKey", None))
+            if expected is not None and row["revision"] != expected and replay is None:
+                raise fail(409, "revision_conflict")
+            if self._unknown(db, run_id):
+                raise fail(409, "billing_reconciliation_required")
+            if row["workflow_version"] == "research-v2":
+                if "turn" in checkpoint:
+                    _require_turn_base(db, checkpoint)
+                packets.checkpoint_route(self, db, row, manifest)
             binding = checkpoint.get("resumeKeys", {}).get(body.requestKey)
             if binding is not None:
                 if binding != body.expectedRevision:
@@ -582,10 +639,6 @@ class ArtifactStore(MaterialManifestStore):
             self._check_confirmation_key(db, body.requestKey)
             if row["revision"] != body.expectedRevision:
                 raise fail(409, "revision_conflict")
-            if self._unknown(db, run_id):
-                raise fail(409, "billing_reconciliation_required")
-            if "turn" in checkpoint:
-                paper_dossier.require_turn_base(db, checkpoint)
             if checkpoint.get("errorCode") == "store_failed":
                 raise fail(409, "run_not_resumable")
             if row["state"] not in {"queued", "partial", "failed", "running"} or not checkpoint.get(
@@ -733,7 +786,7 @@ class ArtifactStore(MaterialManifestStore):
             if self._unknown(db, lease.run_id):
                 raise fail(409, "billing_reconciliation_required")
             if "turn" in checkpoint:
-                paper_dossier.require_turn_base(db, checkpoint)
+                _require_turn_base(db, checkpoint)
             if "_read_" in spec.stageKey and "requestBytes" in checkpoint.get("paper", {}):
                 # No attempt, reservation or dispatch for replay-only packets.
                 if not packets.build(self, db, manifest, row, spec)[0]:
@@ -812,6 +865,9 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "source_revoked")
             cp = json.loads(values[2]["checkpoint_json"])
             if "turn" in cp:
+                _require_turn_base(values[0], cp)
+            packets.checkpoint_route(self, values[0], values[2], values[3])
+            if "turn" in cp:
                 from dataclasses import replace
 
                 return [
@@ -820,7 +876,14 @@ class ArtifactStore(MaterialManifestStore):
                     )
                 ]
             return packets.schedule(
-                stages, cp["paper"]["extra"], legacy="requestBytes" not in cp["paper"]
+                [
+                    packets.frozen_spec(
+                        s, cp["paper"], limits=getattr(self, "nature_skill_output_tokens", None)
+                    )
+                    for s in stages
+                ],
+                cp["paper"]["extra"],
+                legacy="requestBytes" not in cp["paper"],
             )
 
     def defer_stage(self, identity, lease):
@@ -851,7 +914,11 @@ class ArtifactStore(MaterialManifestStore):
         with self.fenced(identity, lease) as values:
             if values is None:
                 raise fail(409, "source_revoked")
-            db, control, row, _ = values
+            db, control, row, manifest = values
+            if row["workflow_version"] == "research-v2":
+                _, current = packets.checkpoint_route(self, db, row, manifest, spec=spec)
+                if current != packets.selected_route_identity(lease, spec, attempt):
+                    raise fail(409, "model_route_conflict")
             self._attempt(db, row, lease, spec, attempt)
             self._quota(control, identity.owner, db, exclude=lease.run_id)
             return row["session_id"]
@@ -868,7 +935,8 @@ class ArtifactStore(MaterialManifestStore):
             db, control, row, manifest = values
             self._attempt(db, row, lease, spec, attempt)
             paid = control.execute(
-                "SELECT c.state,l.owner_user_id,l.session_id,l.authz_version FROM wb_agent_calls c "
+                "SELECT c.state,c.provider,c.model_id,c.canonical_id,c.price_version,"
+                "l.owner_user_id,l.session_id,l.authz_version FROM wb_agent_calls c "
                 "JOIN wb_agent_usage_ledger l ON l.turn_id=c.turn_id WHERE c.call_id=? AND c.turn_id=?",
                 (call["call_id"], call["turn_id"]),
             ).fetchone()
@@ -889,6 +957,16 @@ class ArtifactStore(MaterialManifestStore):
                 self.control.extend_turn_reservation, call["turn_id"], db=control
             )
             if row["workflow_version"] == "research-v2":
+                _, current = packets.checkpoint_route(self, db, row, manifest, spec=spec)
+                if current != call.get("selected_route_identity"):
+                    raise fail(409, "model_route_conflict")
+                route = packets.stage_final_draft_route(
+                    self, json.loads(row["checkpoint_json"])["paper"], spec
+                )
+                if route and tuple(
+                    paid[k] for k in ("provider", "model_id", "canonical_id", "price_version")
+                ) != (route["provider"], route["model"], route["canonical"], route["priceVersion"]):
+                    raise fail(409, "model_route_conflict")
                 rebuilt, packet, _, _ = packets.build(self, db, manifest, row, spec)
                 valid = (
                     bool(packet)
@@ -1024,8 +1102,35 @@ class ArtifactStore(MaterialManifestStore):
             ]
             research = row["workflow_version"] == "research-v2"
             if research:
-                cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
-                _, packet, spans, issues = packets.build(self, db, manifest, row, spec)
+                checkpoint = json.loads(row["checkpoint_json"])
+                try:
+                    _require_output_route(self, db, row, manifest, spec)
+                    cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
+                    _, packet, spans, issues = packets.build(self, db, manifest, row, spec)
+                except HTTPException as error:
+                    if (
+                        error.status_code != 409
+                        or error.detail.get("code") != "model_route_conflict"
+                    ):
+                        raise
+                    # The runner handles draft eligibility separately. A save-time
+                    # route conflict must commit its own terminal receipt here,
+                    # before any artifact is inserted, without re-settling cost.
+                    db.execute(
+                        "UPDATE agent_skill_stage_attempts SET state='failed',finished_at=? "
+                        "WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
+                        (
+                            self.clock(),
+                            lease.run_id,
+                            row["workflow_version"],
+                            spec.stageKey,
+                            attempt,
+                            lease.epoch,
+                        ),
+                    )
+                    checkpoint.update(errorCode="model_route_conflict", nextStage=None)
+                    self._terminal(db, lease, "failed", checkpoint)
+                    return False
                 intent = db.execute(
                     "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND part=-3",
                     (lease.run_id, spec.stageKey, attempt),
@@ -1215,7 +1320,13 @@ class ArtifactStore(MaterialManifestStore):
             if values is None:
                 return False
             db, _, row, manifest = values
-            if verification and attempt is not None:
+            if attempt is not None:
+                self._attempt(db, row, lease, spec, attempt)
+            if (
+                verification
+                and attempt is not None
+                and _output_route_valid(self, db, row, manifest, spec)
+            ):
                 stage_record.save(
                     db,
                     lease.run_id,
@@ -1224,7 +1335,6 @@ class ArtifactStore(MaterialManifestStore):
                     stage_record.cutoff(db, manifest, self.clock(), lease.run_id),
                 )
             if attempt is not None:
-                self._attempt(db, row, lease, spec, attempt)
                 db.execute(
                     "UPDATE agent_skill_stage_attempts SET state=?,billing_state=CASE "
                     "WHEN billing_state='settled' THEN 'settled' "

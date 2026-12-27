@@ -17,6 +17,8 @@ from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 
+from fastapi import HTTPException
+
 from ..agent_runtime.answer_llm import (
     ZDR_BASE_URLS,
     ZDR_MODELS,
@@ -26,7 +28,16 @@ from ..agent_runtime.answer_llm import (
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec, schedule
+from .evidence_packet import (
+    REQUEST_BYTES,
+    checkpoint_route,
+    context_fits,
+    final_draft_route,
+    frozen_spec,
+    schedule,
+    selected_route_context,
+    stage_final_draft_route,
+)
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, complete_reading, text_nodes, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -69,17 +80,28 @@ class NatureSkillExecutor:
     manages_admission = True
 
     def __init__(
-        self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient, gennova_9470=None
+        self,
+        store,
+        config,
+        *,
+        client_factory=OpenAICompatibleAnswerLLMClient,
+        gennova_9470=None,
+        final_draft_model="",
+        output_tokens=None,
     ):
+        final_draft_route(config, final_draft_model, outputs=output_tokens)
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
         store.paper_request_bytes = getattr(config, "max_request_bytes", REQUEST_BYTES)
         self.store, self.config, self.client_factory = store, config, client_factory
         self.gennova_9470 = gennova_9470
+        store.packet_config, store.final_draft_model = config, final_draft_model
+        store.nature_skill_output_tokens = output_tokens
 
-    def _prepare(self, stage, encoded, config, physical=None):
+    def _prepare(self, stage, encoded, config, physical=None, selected=None):
         store, ledger = self.store, self.store.ledger
-        session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
+        with selected_route_context(stage, selected):
+            session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
         key = store.model_call_key(
             stage.identity.owner,
             stage.runId,
@@ -231,6 +253,7 @@ class NatureSkillExecutor:
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
         require_reading = planned_read = False
+        route = selected = None
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -238,16 +261,47 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
+                    _, selection = checkpoint_route(
+                        self.store,
+                        values[0],
+                        values[2],
+                        values[3],
+                        config=self.config,
+                        spec=stage.stage,
+                    )
+                    spec = frozen_spec(
+                        stage.stage,
+                        plan,
+                        limits=getattr(self.store, "nature_skill_output_tokens", None),
+                    )
                     return (
-                        replace(stage, stage=frozen_spec(stage.stage, plan)),
+                        replace(stage, stage=spec),
                         "requestBytes" in plan,
                         _planned_read(stage, plan),
+                        stage_final_draft_route(self.store, plan, spec, config=self.config),
+                        selection,
                     )
 
-            stage, new_plan, planned_read = await asyncio.to_thread(frozen)
+            try:
+                stage, new_plan, planned_read, route, selected = await asyncio.to_thread(frozen)
+            except HTTPException:
+                raise StageExecutionError("stage_admission_denied", cost_units=0) from None
             require_reading = (
                 new_plan and stage.stage.stageKey == "causal_chain_reading" and not stage.stage.turn
             )
+        # Select the logical route before prompt/request construction. The
+        # existing factory cannot wrap Kimi in the Flash/9470 failover adapter.
+        logical_config = (
+            replace(
+                self.config,
+                model=route["model"],
+                strict_zdr=True,
+                context_window_tokens=route["window"],
+                max_request_bytes=route["requestBytes"],
+            )
+            if route
+            else self.config
+        )
         context = build_prompt(stage)
         remaining = (stage.deadline - monotonic()) if stage.deadline else stage.stage.timeoutSeconds
         if remaining <= 0:
@@ -255,7 +309,7 @@ class NatureSkillExecutor:
         # Keep all credential, endpoint and strict-ZDR choices unchanged. Allow
         # time for ledger/output persistence inside the runner's absolute budget.
         config = replace(
-            self.config,
+            logical_config,
             timeout_s=remaining * 0.94,
             max_tokens=stage.stage.max_output_tokens,
             accept_json_completion=True,
@@ -312,6 +366,8 @@ class NatureSkillExecutor:
             encoded = json.dumps(
                 client.payload(context.messages), ensure_ascii=False, separators=(",", ":")
             ).encode()
+            if len(encoded) > config.max_request_bytes:
+                raise AnswerLLMError("invalid_request", delivery_state="not_sent")
             if (
                 not context_fits(context.messages, config.max_tokens, config.context_window_tokens)
                 if stage.workflowVersion == "research-v2"
@@ -327,7 +383,13 @@ class NatureSkillExecutor:
                     stage,
                     encoded,
                     config,
-                    *((attempt,) if attempt is not None else ()),
+                    *(
+                        (attempt, selected)
+                        if selected is not None
+                        else (attempt,)
+                        if attempt is not None
+                        else ()
+                    ),
                 )
             else:
                 if digest != hashlib.sha256(encoded).digest():
@@ -351,6 +413,7 @@ class NatureSkillExecutor:
             except Exception as error:
                 send_error = error
                 raise
+            call["selected_route_identity"] = selected
             if attempt is not None:
                 return call
             await admission()
@@ -358,6 +421,24 @@ class NatureSkillExecutor:
         async def admission():
             nonlocal send_error, sent
             try:
+                if stage.workflowVersion == "research-v2":
+
+                    def check_selection():
+                        with self.store.fenced(stage.identity, stage.lease) as values:
+                            if not values:
+                                raise StageExecutionError("source_revoked", cost_units=0)
+                            _, current = checkpoint_route(
+                                self.store,
+                                values[0],
+                                values[2],
+                                values[3],
+                                config=self.config,
+                                spec=stage.stage,
+                            )
+                            if current != selected:
+                                raise StageExecutionError("stage_admission_denied", cost_units=0)
+
+                    await worker(check_selection)
                 await worker(self.store.ledger.mark_call_sent_unknown, call["call_id"])
 
                 def admit():
@@ -372,6 +453,8 @@ class NatureSkillExecutor:
                     )
 
                 await worker(admit)
+                if stage.workflowVersion == "research-v2":
+                    await worker(check_selection)
                 if stage.deadline and monotonic() >= stage.deadline:
                     raise TimeoutError
                 sent = True

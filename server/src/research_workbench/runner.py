@@ -15,6 +15,10 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 
 CONFIG_KEYS = {
+    "WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL",
+    "NATURE_SKILL_MAX_OUTPUT_TOKENS",
+    "NATURE_SKILL_STAGE_TIMEOUT_S",
+    "NATURE_SKILL_REQUEST_BUDGET_S",
     "WORKBENCH_HTTP_SCHEDULING",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
@@ -67,6 +71,7 @@ CONFIG_KEYS = {
     "WORKBENCH_SYSTEMONE_TIMEOUT_SECONDS",
     "WORKBENCH_SYSTEMONE_STRICT_ZDR",
     "WORKBENCH_ANSWER_LLM_API_KEY",
+    "WORKBENCH_ANSWER_LLM_INCLUDE_USAGE",
     "WORKBENCH_MEMORY_EXTRACTION_ENABLED",
     "WORKBENCH_MEMORY_EXTRACTION_MAX_ITEMS",
     "WORKBENCH_MEMORY_EXTRACTION_TIMEOUT_SECONDS",
@@ -135,6 +140,23 @@ CONFIG_KEYS = {
     "WORKBENCH_LOCAL_LOGIN_LOCKOUT_SECONDS",
     "WORKBENCH_TRUSTED_PROXY_CLIENT_IP_HEADER",
 }
+
+# Exact workflow overrides only; never inherit arbitrary ambient settings.
+CONFIG_KEYS.update(
+    f"NATURE_SKILL_{stage.upper()}_MAX_OUTPUT_TOKENS"
+    for stage in (
+        "ingest_evidence",
+        "causal_chain_reading",
+        "ppt_outline_synthesis",
+        "boundary_extraction",
+        "limitation_wall_analysis",
+        "route_card_drafting",
+        "falsification_hypothesis",
+        "minimal_experiment_plan",
+        "claim_evidence_audit",
+        "weakness_and_rebuttal_diagnosis",
+    )
+)
 
 
 def read_private_file(path, *, max_bytes, exact_mode=True):

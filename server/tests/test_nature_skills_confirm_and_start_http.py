@@ -30,11 +30,12 @@ SKILL = dict(skillKey="paper_reading", workflowVersion="v1")
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def site(tmp_path, monkeypatch, request):
     config = WorkbenchConfig(
         seed.ORIGIN,
         tmp_path / "state",
         answer_llm=answer_llm.AnswerLLMConfig(api_key=nature.SECRET),
+        nature_skill_final_draft_model=getattr(request, "param", ""),
     )
     seed._build_baseline(config.database, 4)
     seed._seed_members(config.database, 4)
@@ -185,6 +186,44 @@ def empty_ledger(site):
             assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     with site.store.kb.connection(OWNER) as db:
         assert not db.execute("SELECT 1 FROM agent_skill_runs").fetchone()
+
+
+@pytest.mark.parametrize("site", ["kimi-k2.5"], indirect=True)
+def test_app_wires_final_route_through_preview_and_atomic_start(site, pdf, monkeypatch):
+    monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+    segment = pdf["segments"][0]
+    result = site.client.post(
+        site.path + "/research-materials/preview",
+        json=dict(
+            projectId=site.project,
+            query="Compare latency under fixed load",
+            files=[dict(fileId=segment["fileId"], parseVersion=segment["parseVersion"])],
+            evidenceIds=[],
+            requestKey="final-route-preview",
+        ),
+    )
+    assert result.status_code == 201, result.text
+    preview = result.json()
+    assert preview["finalDraftRoute"]["model"] == "kimi-k2.5"
+    assert preview["finalDraftRoute"]["canonical"] == "moonshotai/kimi-k2.5"
+    assert site.store.final_draft_model == "kimi-k2.5"
+    # A change on the execution side cannot consume the still-old preview.
+    site.store.final_draft_model = ""
+    started = site.client.post(
+        route(site, preview["manifestId"]) + "-and-start",
+        json=dict(
+            skillKey="paper_reading",
+            workflowVersion="research-v2",
+            confirmExplicit=True,
+            expectedRevision=preview["revision"],
+            expectedDigest=preview["scopeDigest"],
+            requestKey="final-route-start",
+        ),
+    )
+    assert started.status_code == 409, started.text
+    assert started.json()["detail"]["code"] == "model_route_conflict"
+    assert read(site, preview["manifestId"])["state"] == "draft"
+    empty_ledger(site)
 
 
 def test_draft_clues_and_executor(site):

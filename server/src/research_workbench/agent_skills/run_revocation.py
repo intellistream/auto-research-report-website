@@ -48,6 +48,9 @@ def revoke_runs(db, identities, *, reason, source_key="authorization", now=None)
         ).fetchone():
             db.execute("DELETE FROM research_stage_record WHERE run_id=?", (identity,))
         if row["workflow_version"] == "research-v2":
+            from .evidence_packet import erase_confirmation_binding
+
+            erase_confirmation_binding(db, row)
             # Leave only the content-free run tombstone for idempotency and billing.
             db.execute(
                 "DELETE FROM agent_research_dependencies WHERE target_kind='run' AND target_id=?",
