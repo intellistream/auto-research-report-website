@@ -6180,3 +6180,148 @@ describe("item 339 clean entry and inline project assignment", () => {
     expect(store.claim().snapshot!.parkedDrafts.map(item => item.page)).toEqual(["session:solo", "new"]);
   });
 });
+
+describe("PR487 Fix1 synchronization and move recovery", () => {
+  const reference: StructuredReferenceChip = { id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename,
+    fileId: "inline-paper", parseVersion: "v1" };
+  const previewPosts = () => calls(/research-materials\/preview$/, "POST");
+  const paidPosts = () => calls(/confirm-and-start$/, "POST");
+  async function standalone() {
+    localFileFixtures = [inlinePaper]; savedMaterials.solo = [reference];
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "等待资料核实后再分析" } });
+  }
+  const materialsResponse = (pending = false) => json({ studyId: "p2", references: [reference], pending });
+  it.each(["delayed GET", "failed GET", "pending GET"])("waits for target materials before preview: %s", async mode => {
+    await standalone();
+    const read = deferred<Response>(); let phase = "blocked";
+    intercept = (path, init) => path.endsWith("/solo/materials") && (init.method ?? "GET") === "GET" && details.solo.studyId === "p2"
+      ? phase === "ready" ? materialsResponse() : mode === "delayed GET" ? read.promise
+        : mode === "failed GET" ? json({ detail: { code: "unavailable" } }, 500) : materialsResponse(true)
+      : inlinePreview(path, init);
+    chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/materials", "GET").length).toBeGreaterThan(1)); await flush();
+    expect(previewPosts()).toHaveLength(0); expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    if (mode === "failed GET") await screen.findByText("无法恢复已选资料，请重试。");
+    phase = "ready";
+    if (mode === "delayed GET") await act(async () => read.resolve(materialsResponse()));
+    else if (mode === "failed GET") fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    else act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("locks a material confirmation on read failure and releases it after a matching retry without reusing an unsafe click", async () => {
+    await standalone(); intercept = inlinePreview; chooseInlineProject();
+    await screen.findByRole("region", { name: "材料确认清单" });
+    const originalConfirm = screen.getByRole("button", { name: "确认并开始分析" });
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: "unavailable" } }, 500) : inlinePreview(path, init);
+    act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByText("无法恢复已选资料，请重试。");
+    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(originalConfirm); expect(paidPosts()).toHaveLength(0);
+    intercept = inlinePreview; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(false)); await flush();
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0);
+  });
+  it("does not resume an obsolete question after a failed materials read", async () => {
+    await standalone();
+    intercept = (path, init) => path.endsWith("/solo/materials") && details.solo.studyId === "p2"
+      ? json({ detail: { code: "unavailable" } }, 500) : inlinePreview(path, init);
+    chooseInlineProject(); await screen.findByText("无法恢复已选资料，请重试。");
+    fireEvent.change(composer(), { target: { value: "改为新的问题" } });
+    intercept = inlinePreview; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+  });
+  it("creates the target session, waits for the seed PATCH and a confirming GET before local attachment preview", async () => {
+    const patch = deferred<Response>(); let body: { add: StructuredReferenceChip[] } | undefined, released = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/new1/materials") && init.method === "PATCH") { body = JSON.parse(String(init.body)); return patch.promise; }
+      return inlinePreview(path, init);
+    };
+    show("/research", { initialSelection: { id: "fix1-seed", quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "只分析当前附件" } }); chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1)); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1); expect(previewPosts()).toHaveLength(0);
+    expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(0);
+    savedMaterials.new1 = body!.add; released = true;
+    await act(async () => patch.resolve(json({ studyId: "p2", references: body!.add, pending: false })));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(released).toBe(true); expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1);
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["inline", "original"])("recovers a late committed move after returning through the sidebar: %s", async entry => {
+    const patch = deferred<Response>();
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "找回迁移前的文字" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    if (entry === "inline") chooseInlineProject();
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
+      fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+    }
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item);
+    details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    expect(screen.getByTestId("location").textContent).toContain("session=s1"); expect(composer().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" }));
+    await waitFor(() => expect(composer().value).toBe("找回迁移前的文字")); await ready();
+    expect(paidPosts()).toHaveLength(0); expect(previewPosts()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps both drafts when the confirmed destination bucket already has one", async () => {
+    const composerDraftStore = createComposerDraftStore(), patch = deferred<Response>();
+    composerDraftStore.save(composerDraftStore.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo",
+      composer: { text: "目标桶已有问题", selectedSkill: null, references: [] } }], pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    show("/research?session=solo", { composerDraftStore }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "原始无项目问题" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    chooseInlineProject(); fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe("目标桶已有问题");
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); expect(composer().value).toBe("原始无项目问题");
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); expect(composer().value).toBe("目标桶已有问题");
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["account", "authz"])("clears a pending move and its draft on %s change", async kind => {
+    const patch = deferred<Response>(); showResearch("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "不能串号的迁移草稿" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    chooseInlineProject();
+    const next = kind === "account" ? login("owner-b") : login("owner-a", 3); serverSession = next;
+    act(() => sessionState!.acceptSession(next)); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+    expect(document.body.textContent).not.toContain("不能串号的迁移草稿"); expect(paidPosts()).toHaveLength(0);
+  });
+  it("does not attach a stale bucket after an external move without a local move record", async () => {
+    show("/research?session=solo"); await ready(); fireEvent.change(composer(), { target: { value: "外部变更前草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    details.solo = { ...details.solo, studyId: "p2" };
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+  });
+  it("resets the picker, create form and error after cancelling and reselecting the skill", async () => {
+    show("/research"); await ready(); chooseNatureSkill();
+    fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: "p2" } });
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" })); chooseNatureSkill();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    expect(within(projectGuide()).getByRole("button", { name: "使用该项目" }).hasAttribute("disabled")).toBe(true);
+    vi.mocked(WorkbenchApi.prototype.createStudy).mockRejectedValue(new Error("项目创建暂时失败"));
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "不能残留的名称" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建并继续" })); await screen.findByText("项目创建暂时失败");
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" })); chooseNatureSkill();
+    expect(screen.queryByText("项目创建暂时失败")).toBeNull(); expect(within(projectGuide()).queryByRole("textbox")).toBeNull();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    expect((within(projectGuide()).getByRole("textbox", { name: "新项目名称" }) as HTMLInputElement).value).toBe("");
+  });
+});

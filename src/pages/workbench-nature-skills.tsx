@@ -31,6 +31,8 @@ type Options = {
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean; recoveryReady: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
+  materials?: { ready: boolean; version: string; isReady: () => boolean };
+  onMaterialsStale?: () => void;
   ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
@@ -44,7 +46,7 @@ type Options = {
   onSettled: (operation: PendingNatureOperation, started: boolean) => void;
 };
 type Attempt = { session: string | null; scope: string; draft: string; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
-type Pending = Attempt & { preview: LibraryPreview };
+type Pending = Attempt & { preview: LibraryPreview; materialsVersion?: string };
 type Start = {
   sessionId: string; projectId: string; manifestId: string;
   payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
@@ -263,6 +265,13 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (pending || repair) setError("问题或材料已变更，旧确认卡已失效，请重新核对");
     }
   }, [pending, repair, draftSnapshot, scope, sessionId, viewAvailable, authIdentity, options.canWrite]);
+  useLayoutEffect(() => {
+    if (pending && options.materials && pending.materialsVersion !== options.materials.version && !confirming.current && !options.pendingOperation) {
+      setPending(undefined);
+      if (pending.draft === draftSnapshot && pending.scope === scope && pending.session === sessionId && !confirming.current)
+        options.onMaterialsStale?.();
+    }
+  }, [options.materials?.ready, options.materials?.version, pending, draftSnapshot, scope, sessionId]);
   // A transient failure deliberately hides private references. Only the exact
   // resulting composer may reuse the original immutable manifest CAS and key.
   const retryMatches = !!retry && retry.identity === authIdentity && retry.login === options.loginGeneration
@@ -285,6 +294,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
     if (busy.current || latest.current.pendingOperation || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("选择项目保存本次成果"); return; }
+    if (latest.current.materials && !latest.current.materials.isReady()) { latest.current.onMaterialsStale?.(); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);
@@ -296,6 +306,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     void WorkbenchMaterialManifestCard.preload();
     busy.current = true; setPreparing(true);
     const token = guard.capture();
+    const materialsVersion = latest.current.materials?.version;
     let targetSession = sessionId;
     try {
       const files = selectedFiles(references.filter(ref => !ref.evidenceId), excludedFileIds);
@@ -314,7 +325,10 @@ export function useWorkbenchNatureSkills(options: Options) {
       });
       if (scope !== currentScope.current || (latest.current.sessionId && latest.current.sessionId !== targetSession)
         || currentDraft.current !== attempt.draft || !latest.current.canWrite) return;
-      setPending({ ...attempt, preview });
+      if (latest.current.materials && (!latest.current.materials.isReady() || latest.current.materials.version !== materialsVersion)) {
+        latest.current.onMaterialsStale?.(); return;
+      }
+      setPending({ ...attempt, preview, materialsVersion });
     } catch (failure) {
       if (scope !== currentScope.current || isAgentAbortError(failure)) return;
       const reason = accessLoss(failure);
@@ -428,6 +442,8 @@ export function useWorkbenchNatureSkills(options: Options) {
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
     const recovering = !!latest.current.pendingOperation || !!retry;
+    if (!recovering && latest.current.materials && (!latest.current.materials.isReady()
+      || pending?.materialsVersion !== latest.current.materials.version)) return;
     if (recovering && !latest.current.recoveryReady) return;
     if (!latest.current.onSubmitting(input)) return;
     if (input.resolveOnly) { setRetry(undefined); setPending(undefined); }
@@ -541,7 +557,9 @@ export function useWorkbenchNatureSkills(options: Options) {
   </section> : pending && pending.scope === scope && pending.session === sessionId && pending.draft === draftSnapshot && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
     {pending.references.filter(item => !item.evidenceId && item.kind !== "local_file").map(item =>
       <p key={item.id}>{item.label} · 当前技能暂不支持，仍保留在已选资料中。</p>)}
-    <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
+    <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available
+      || !!options.materials && !(outstanding?.manifestId === pending.preview.manifestId && outstanding.payload.requestKey === pending.requestKey)
+        && (!options.materials.ready || pending.materialsVersion !== options.materials.version)}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,

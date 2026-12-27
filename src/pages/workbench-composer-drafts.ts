@@ -22,6 +22,7 @@ export type ComposerDraftSnapshot = {
   unresolved: Map<string, Record<string, AgentFailureRecord>>;
   researchSources: AgentWorkspaceState["researchComposerSources"];
   pendingNature: Map<string, PendingNatureOperation>;
+  pendingSessionMoves?: AgentWorkspaceState["pendingSessionMoves"];
 };
 
 /** Private, tab-memory-only storage. Revocation fences writes from old mounts. */
@@ -50,6 +51,7 @@ export function createComposerDraftStore() {
         pendingTurns: visible(snapshot.pendingTurns), pendingNature: visible(snapshot.pendingNature),
         unresolved: visible(snapshot.unresolved),
         researchSources: Object.fromEntries(Object.entries(snapshot.researchSources).filter(([, source]) => !hidden.has(source.sessionId))),
+        pendingSessionMoves: Object.fromEntries(Object.entries(snapshot.pendingSessionMoves ?? {}).filter(([id]) => !hidden.has(id))),
       };
     },
     // The mounted workspace becomes the sole owner of private drafts. Advancing
