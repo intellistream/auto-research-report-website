@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentApiError } from "./workbench-agent-contracts";
 import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
@@ -8,14 +8,14 @@ import { useResearchTurns, mergeTurns, type ResearchItem, type ResearchFeed } fr
 import { WorkbenchSkillRunsApi, type StageVerification } from "./workbench-skill-runs-api";
 import { skillRunPartialFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const ref = { runId:"r", artifactId:"a", revision:2, blockId:"b3" };
 const item: ResearchItem = { ...skillRunPartialFixture, ref, runId:"r", summary:"实验限制", stage:null, state:"completed",
   createdAt:1, artifactRefs:[], nextAction:"read" };
 const api = new WorkbenchSkillRunsApi({getCsrfToken: () => "csrf"});
 function setup() {
   const feed = { writable:true, target:ref, options:{ signal:new AbortController().signal }, reload:vi.fn(),
-    select:vi.fn(), focus:vi.fn(), record:vi.fn() } as unknown as ResearchFeed;
+    select:vi.fn(), focus:vi.fn(), record:vi.fn(), accepted:vi.fn() } as unknown as ResearchFeed;
   return { api, feed, open:vi.fn(), canWrite:true, item };
 }
 
@@ -44,23 +44,134 @@ it("clears a private question and aborts history on project change", async () =>
   expect(old.aborted).toBe(true);
   expect(hook.result.current.items).toEqual([]);
 });
-it("submits only a scoped block reference and question", async () => {
+it.each(["ask", "challenge", "revise", "append_ablation"] as const)("submits %s with only a scoped block reference and question", async intent => {
   const props = setup();
   const submit = vi.spyOn(api,"submitResearchTurn").mockResolvedValue(skillRunPartialFixture);
   render(<WorkbenchResearchTurn {...props}/>);
+  fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
   fireEvent.change(screen.getByLabelText("针对引用段落提问"), {target:{value:"检验反证"}});
-  fireEvent.click(screen.getByText(/提交追问/));
-  await waitFor(() => expect(submit).toHaveBeenCalledWith("s1",{ref,query:"检验反证",intent:"ask",expectedRevision:2,requestKey:expect.any(String)},props.feed.options));
+  fireEvent.click(screen.getByRole("button", {name:/提交.+（可能计费）/}));
+  await waitFor(() => expect(submit).toHaveBeenCalledWith("s1",{ref,query:"检验反证",intent,expectedRevision:2,requestKey:expect.any(String)},props.feed.options));
 });
 it("preserves the diff on 409, then clears it on revocation", async () => {
   const props = setup();
   vi.spyOn(api,"acceptResearchTurn").mockRejectedValue(new AgentApiError("conflict","revision_conflict",409));
-  const view = render(<WorkbenchResearchTurn {...props} item={{...item, diff:{op:"replace",before:"旧文",after:"提案正文",blockId:"b3"}}}/>);
+  const view = render(<WorkbenchResearchTurn {...props} item={{...item, intent:"revise", diff:{op:"replace",before:"旧文",after:"提案正文",blockId:"b3"}}}/>);
   fireEvent.click(screen.getByText("采纳新版本"));
   await screen.findByText(/已有新版本/);
   expect(screen.getByText("提案正文")).toBeTruthy();
   view.rerender(<WorkbenchResearchTurn {...props} item={{...item,state:"revoked"}}/>);
   expect(view.container.textContent).toBe("");
+});
+
+it("shows distinct skills and the original question without reading artifact bodies", () => {
+  const props = setup();
+  const read = vi.spyOn(api, "getSkillArtifact");
+  const skills = ["paper_reading", "problem_definition", "method_design", "review_diagnosis"] as const;
+  const names = ["精读论文", "定义问题", "设计方法", "审稿诊断"];
+  const view = render(<>{skills.map((skillKey, index) => <WorkbenchResearchTurn {...props} key={skillKey}
+    item={{...item, skillKey, runId:`skill-${index}`, summary:`原问题 ${index}`, createdAt:1798347600,
+      artifactRefs:[{id:"a",revision:1,kind:"reading_note",state:"ready"},
+        {id:"b",revision:1,kind:"ppt_outline",state:"partial"}, {id:"c",revision:1,kind:"review",state:"revoked"}]}}/>)}</>);
+  const cards = [...view.container.querySelectorAll("article")];
+  cards.forEach((card, index) => {
+    expect(within(card).getByText(names[index])).toBeTruthy();
+    expect(within(card).getByText(`原问题 ${index}`)).toBeTruthy();
+    expect(within(card).getByText("已完成")).toBeTruthy();
+    expect(within(card).getByText("2 项产物（1 项待完善）")).toBeTruthy();
+    expect(card.querySelector("time")?.dateTime).toBe(new Date(1798347600 * 1000).toISOString());
+    expect(card.querySelector("svg[aria-hidden=true]")).toBeTruthy();
+    expect(card.textContent).not.toContain("研究结论");
+  });
+  fireEvent.click(within(cards[2]).getByRole("button", {name:"查看成果"}));
+  expect(props.feed.focus).toHaveBeenCalledWith("skill-2");
+  expect(props.open).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("falls back for an unknown skill and omits an unavailable timestamp", () => {
+  const view = render(<WorkbenchResearchTurn {...setup()} item={{...item, skillKey:"future_skill" as ResearchItem["skillKey"], createdAt:NaN}}/>);
+  expect(screen.getByText("研究任务")).toBeTruthy();
+  expect(screen.getByText("尚无产物")).toBeTruthy();
+  expect(view.container.querySelector("time")).toBeNull();
+  expect(view.container.textContent).not.toContain("future_skill");
+});
+
+it.each([["queued", "排队中"], ["running", "运行中"], ["partial", "部分完成"], ["failed", "失败"], ["cancelled", "已取消"]] as const)("preserves the %s state on a skill card", (state, label) => {
+  render(<WorkbenchResearchTurn {...setup()} item={{...item, state}}/>);
+  expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.queryByText("已完成")).toBeNull();
+});
+
+it("uses a focusable native disclosure for the complete original question and resets it for another task", () => {
+  const props = setup();
+  const summary = "请核对以下原文与实验条件。".repeat(10) + "\n最后一行必须能读到。";
+  const view = render(<WorkbenchResearchTurn {...props} item={{...item, summary}}/>);
+  const disclosure = view.container.querySelector("details")!;
+  const control = disclosure.querySelector("summary")!;
+  expect(disclosure.open).toBe(false);
+  expect(control.textContent).not.toContain("最后一行必须能读到");
+  control.focus();
+  expect(document.activeElement).toBe(control);
+  fireEvent.click(control);
+  expect(disclosure.open).toBe(true);
+  expect(screen.getByLabelText("完整原问题").textContent).toBe(summary);
+  fireEvent.click(control);
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(control);
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...item, runId:"another", summary:"另一条任务".repeat(30)}}/>);
+  expect(view.container.querySelector("details")?.open).toBe(false);
+  expect(view.container.textContent).not.toContain("最后一行必须能读到");
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...item, summary, state:"revoked"}}/>);
+  expect(view.container.textContent).toBe("");
+});
+
+it.each([["ask", "追问", "答复"], ["challenge", "质疑", "答复"], ["revise", "修订", "成果"], ["append_ablation", "追加消融", "成果"]] as const)("keeps the %s operation separate from its skill", (intent, label, output) => {
+  render(<WorkbenchResearchTurn {...setup()} item={{...item, intent, answer:"针对原文的答复", spanIds:["span-1"]}}/>);
+  expect(screen.getByText(`${label} · 已完成`)).toBeTruthy();
+  expect(screen.getByText("针对原文的答复")).toBeTruthy();
+  expect(screen.getByText(/依据已授权原文 1 段/)).toBeTruthy();
+  expect(screen.getByRole("button", {name:`查看${output}`})).toBeTruthy();
+  expect(screen.queryByText("精读论文")).toBeNull();
+});
+
+it("accepts a revision using the original revision and retains the accepted result", async () => {
+  const props = setup();
+  const accept = vi.spyOn(api,"acceptResearchTurn").mockResolvedValue(undefined);
+  const proposal = {...item, intent:"revise" as const, diff:{op:"replace" as const,before:"原论点",after:"修订论点",blockId:"b3"}};
+  const view = render(<WorkbenchResearchTurn {...props} item={proposal}/>);
+  fireEvent.click(screen.getByText("采纳新版本"));
+  await waitFor(() => expect(props.feed.accepted).toHaveBeenCalledWith(item.runId));
+  expect(accept).toHaveBeenCalledWith(item.runId,{expectedRevision:2,requestKey:expect.any(String)},props.feed.options);
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...proposal, accepted:"accepted"}}/>);
+  expect(screen.getByText("已采纳新版本")).toBeTruthy();
+  expect(screen.queryByRole("button", {name:"采纳新版本"})).toBeNull();
+  expect(screen.getByText("修订论点")).toBeTruthy();
+});
+
+it("removes an expanded private question when the project history changes", async () => {
+  const props = setup();
+  const summary = "只属于项目一的私人原问题".repeat(12);
+  vi.spyOn(api,"researchTurns").mockResolvedValueOnce({items:[{...item,summary}],writable:true,cursor:null})
+    .mockResolvedValue({items:[],writable:false,cursor:null});
+  const invalidate = vi.fn();
+  function Project({ id }: { id:string }) {
+    const feed = useResearchTurns(api,id,id,"s1",true,invalidate);
+    return <>{feed.items.map(row => <WorkbenchResearchTurn {...props} key={row.runId} item={row} feed={feed}/>)}</>;
+  }
+  const view = render(<Project id="p1"/>);
+  await screen.findByLabelText("完整原问题");
+  fireEvent.click(view.container.querySelector("summary")!);
+  expect(view.container.querySelector("details")?.open).toBe(true);
+  view.rerender(<Project id="p2"/>);
+  expect(view.container.textContent).not.toContain("只属于项目一");
+  expect(view.container.querySelector("details")).toBeNull();
+});
+
+it.each(["sent_unknown", "pending", "billing_reconciliation_required"])("keeps the %s billing warning on an ordinary skill card", errorCode => {
+  const view = render(<WorkbenchResearchTurn {...setup()} item={{...item,errorCode}}/>);
+  expect(screen.getByRole("alert").textContent).toContain("实际费用暂未知");
+  expect(view.container.textContent).not.toContain("$0");
 });
 it("uses the failure style and shows individual issues", () => {
   render(<WorkbenchResearchTurn {...setup()} item={{...item,state:"failed",errorCode:"provider_error"}}/>);

@@ -1,11 +1,42 @@
 import { useRef, useState } from "react";
+import { BookOpen, ClipboardCheck, FileText, FlaskConical, ScanSearch } from "lucide-react";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { ResearchTurnInput } from "./workbench-research-contracts";
 import type { ResearchFeed, ResearchItem } from "./workbench-research-turns";
 import { isSkillRunBillingPending, skillRunErrorMessage, verificationMessages, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
+import { getResearchSkillDisplay, summarizeResearchQuestion } from "./workbench-skill-display";
+import "./workbench-research-turn.css";
 
 const intents = { ask: "追问", challenge: "质疑", revise: "修订", append_ablation: "追加消融" };
 const labels = { queued:"排队中", running:"运行中", completed:"已完成", partial:"部分完成", failed:"失败", cancelled:"已取消", revoked:"已撤销" };
+const icons = { "book-open": BookOpen, "scan-search": ScanSearch, "flask-conical": FlaskConical, "clipboard-check": ClipboardCheck, "file-text": FileText };
+const createdTime = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+function SkillHeading({ item }: { item: ResearchItem }) {
+  const skill = getResearchSkillDisplay(item.skillKey);
+  const Icon = icons[skill.icon];
+  const question = summarizeResearchQuestion(item.summary);
+  const artifacts = item.artifactRefs.filter(artifact => artifact.state !== "revoked");
+  const partial = artifacts.filter(artifact => artifact.state === "partial").length;
+  const date = new Date(item.createdAt * 1000);
+  return <>
+    <header className="wb-turn-heading">
+      <strong className="wb-turn-skill"><Icon size={17} aria-hidden="true" />{skill.label}</strong>
+      <span className="wb-turn-state">{labels[item.state]}</span>
+    </header>
+    {question.expandable ? <details className="wb-turn-question" key={`${item.projectId}:${item.sessionId}:${item.runId}`}>
+      <summary>
+        <span className="wb-turn-question-preview"><span className="wb-turn-question-label">原问题</span>{question.preview}</span>
+        <span className="wb-turn-question-toggle" aria-hidden="true"><span className="wb-turn-question-expand">展开</span><span className="wb-turn-question-collapse">收起</span></span>
+      </summary>
+      <p className="wb-turn-question-full" tabIndex={0} aria-label="完整原问题">{item.summary}</p>
+    </details> : <p className="wb-turn-question"><span className="wb-turn-question-label">原问题</span>{question.preview || "未提供"}</p>}
+    <div className="wb-turn-meta">
+      <span>{artifacts.length ? `${artifacts.length} 项产物${partial ? `（${partial} 项待完善）` : ""}` : "尚无产物"}</span>
+      {item.createdAt > 0 && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>发起于 {createdTime.format(date)}</time>}
+    </div>
+  </>;
+}
 export function Difference({ diff }: Pick<ResearchItem,"diff">) {
   if (!diff) return null;
   return <details className="wb-turn-diff" open><summary>{diff.blockId} · {diff.op === "insert" ? "在此后插入" : "替换此段"}</summary>
@@ -49,8 +80,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   }
   if (item.state === "revoked") return null;
   return <article className="wb-research-turn" data-state={item.state}>
-    <strong>{item.intent ? intents[item.intent] : "研究任务"} · {labels[item.state]}</strong>
-    <p>{item.summary}</p>
+    {item.intent ? <><strong>{intents[item.intent]} · {labels[item.state]}</strong><p>{item.summary}</p></> : <SkillHeading item={item} />}
     {item.answer && <p>{item.answer}</p>}
     {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
       ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
