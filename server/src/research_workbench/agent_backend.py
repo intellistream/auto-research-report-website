@@ -276,6 +276,7 @@ async def start_workspace(
     routes = build_agent_runtime_router(
         **shared,
         systemone_client=clients.decision,
+        classifier_config=config.optional_classifier,
         answer_generator=clients.answer,
         worker_initializer=worker_initializer,
         memory_config=config.memory_extraction,

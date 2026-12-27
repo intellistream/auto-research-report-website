@@ -100,6 +100,7 @@ class AgentRuntimeService:
         kb_store,
         research_store=None,
         systemone_client=None,
+        classifier_config=None,
         answer_generator=None,
         memory_config=None,
         memory_client=None,
@@ -133,6 +134,9 @@ class AgentRuntimeService:
             auth_config,
         )
         self.research_draft_creator = research_draft_creator
+        from .optional_classification import OptionalClassifierConfig
+
+        self.classifier_config = classifier_config or OptionalClassifierConfig()
         from .memory_extraction import MemoryExtractionConfig
 
         self.memory_config = memory_config or MemoryExtractionConfig()
@@ -1666,6 +1670,7 @@ class AgentRuntimeService:
             in {
                 "cancelled",
                 "provider_unavailable",
+                "usage_pending",
                 "tool_failed",
                 "internal_error",
                 "authz_stale",

@@ -144,11 +144,13 @@ def _verify(service, state):
 
 def _claim(service, state, query, answer, evidence, cited):
     """Claim once under the KB writer. No connection survives provider I/O."""
+    from ..agent_storage.control_schema import UNRECONCILED_AGENT_CALL
+
     config = service.memory_config
     owner, now = state.owner_user_id, service.clock()
     with service.control_store.connection() as control:
         if control.execute(
-            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+            "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? AND " + UNRECONCILED_AGENT_CALL,
             (state.turn_id,),
         ).fetchone():
             _skip("claim", "pending_call")

@@ -527,6 +527,31 @@ def test_failure_category_survives_public_error_mapping(env, failure):
     asyncio.run(scenario())
 
 
+def test_proxy_tunnel_rejection_is_provably_unsent(env):
+    async def scenario():
+        async def upstream(request):
+            trace = request.extensions["trace"]
+            await trace("connection.connect_tcp.started", {})
+            await trace("connection.connect_tcp.complete", {})
+            await trace("http11.send_request_headers.started", {})
+            await trace("http11.send_request_headers.complete", {})
+            raise httpx.ProxyError("403 Forbidden")
+
+        async with OpenAICompatibleAnswerLLMClient(
+            AnswerLLMConfig(api_key=SECRET, proxy="http://127.0.0.1:18081"),
+            transport=httpx.MockTransport(upstream),
+        ) as client:
+            events, meta, turn, answers, calls, ledger = await execute(
+                env, client, allow_fallback=False
+            )
+        assert turn["state"] == "failed" and answers == []
+        assert any(event["payload"].get("code") == "answer_stream_interrupted" for event in events)
+        assert meta["answerDiagnostics"]["error_kind"] == "connection_error"
+        assert calls[0]["state"] == "not_started" and ledger["state"] == "settled"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("revoke_before_save", [False, True])
 def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(
     env, revoke_before_save

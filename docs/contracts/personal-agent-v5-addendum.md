@@ -304,9 +304,24 @@ Agent 触发 Deep Research 必须另取 owner 明确确认并独立通过 Track 
 模型注册项必须带 provider、model_id、canonical_id、endpoint、ZDR/retention 属性、
 授权版本及价格版本；未知隐私属性按不允许发送处理。allowlist 不等于用户同意。
 调用状态为 prepared → sent_unknown → completed；可证明未开始才 not_started。
-网络超时、进程退出、provider 缺少 usage 都不是未发送证据。重启保留 reservation，
+网络超时、进程退出、provider 缺少 usage 都不是未发送证据；但本地出口代理在
+CONNECT 隧道阶段明确拒绝或无法建立连接时，provider 尚未收到任何请求字节，
+属于可证明未发送。重启保留 reservation，
 通过同一个 provider usage_identity 对账，禁止换 call ID 重发或静默切换非 ZDR provider。
 只有 definitive usage/未开始证据才结算或释放；所有对账日志只有固定状态码与数值。
+可选的回答策略分类器若在发送后失败，仍保留其 `sent_unknown` 账务行及预算占用等待对账，
+但仅对实际生成的分类 `call_id` 写入角色标记，不按模型名豁免或回填历史调用。
+发送门禁统一使用规范 `UNRECONCILED_AGENT_CALL`（正式核销不再阻断），再排除带分类标记的调用；
+最终结算始终使用严格规范谓词，分类未知费用不会因回答成功、熔断到期或重启而自动清零。
+分类故障退避及地区熔断持久化在控制库既有 `wb_runtime_meta` 中，跨实例、跨重启共享；
+地区拒绝默认熔断 1800 秒，普通故障默认从 300 秒指数退避至 3600 秒。
+调用前以 SQLite 写事务领取短时探测资格，并检查全站未核实分类调用数，默认上限为 2；
+达到上限直接使用 HYBRID，不新增调用预留。`WORKBENCH_OPTIONAL_CLASSIFIER_` 前缀配置
+`REGION_COOLDOWN_SECONDS`、`BACKOFF_SECONDS`、`MAX_BACKOFF_SECONDS`、`MAX_UNRECONCILED_CALLS` 可覆盖默认值。
+DecisionRAG 导航前共享地区熔断；熔断时进入既有 FTS5 兜底。真实发出的检索 403 仍保留未知账务，
+不新增分类豁免，`skills.py` 严格读取契约保持不变。
+其它付费调用（检索、扩展、回答、记忆）的未知费用仍按原规则阻断后续发送；
+命中该类阻断时，新的普通请求以 `usage_pending` 失败并提示新建对话，不再用已完成的本地提示词冒充回答。
 
 ## 6. Phase 2A 数据面实现约定与验收
 

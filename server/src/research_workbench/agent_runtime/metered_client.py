@@ -10,6 +10,13 @@ from ..retrieval.systemone_client import (
     validate_model,
 )
 from .ledger import integer
+from .optional_classification import (
+    BLOCKING_AGENT_CALL,
+    OptionalClassifierConfig,
+    mark_classifier_call,
+    record_failure,
+    region_circuit_open,
+)
 from .retrieval_round import ReadFailure, current_read, retrieval_guard
 from .sse import AgentRuntimeError
 
@@ -21,6 +28,15 @@ class MeteredSystemOneClient:
         self.context, self.client = context, client
         self.model = client.model
         self.call_id = None
+        self.classifier_probe = None
+
+    async def check_availability(self):
+        """Shared region circuit, also checked before DecisionRAG navigation."""
+        service = self.context.runtime.service
+        if await self.context.run_sync(
+            lambda ctx: region_circuit_open(service.control_store, service.clock()), content=False
+        ):
+            raise SystemOneError("circuit_open")
 
     async def noul(self, *args, **kwargs):
         return await self._call("noul", *args, **kwargs)
@@ -45,6 +61,7 @@ class MeteredSystemOneClient:
         context, service = self.context, self.context.runtime.service
         state = context.state
         await context.checkpoint()
+        await self.check_availability()
         if current_read.get() is not None:
             from .answer_policy import check_accounting
             from .retrieval_round import can_assist
@@ -73,7 +90,8 @@ class MeteredSystemOneClient:
                 unresolved = {
                     row[0]
                     for row in db.execute(
-                        "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                        "SELECT c.call_id FROM wb_agent_calls c WHERE c.turn_id=? AND "
+                        + BLOCKING_AGENT_CALL,
                         (state.turn_id,),
                     )
                 }
@@ -99,6 +117,13 @@ class MeteredSystemOneClient:
             if not call["created"]:
                 raise SystemOneError("usage_unreconciled")
             try:
+                if self.classifier_probe is not None:
+                    mark_classifier_call(
+                        service.control_store,
+                        call["call_id"],
+                        token=self.classifier_probe,
+                        now=service.clock(),
+                    )
                 service.check_side_effects(state)
                 validate_model(self.client.model)
                 service.verify_sources(state, state.source_ids)
@@ -153,6 +178,14 @@ class MeteredSystemOneClient:
         except (asyncio.CancelledError, AgentRuntimeError, ReadFailure):
             raise
         except SystemOneError as exc:
+            if self.classifier_probe is None and exc.code == "region_restricted":
+                await settle(
+                    record_failure,
+                    service.control_store,
+                    service.clock(),
+                    getattr(service, "classifier_config", OptionalClassifierConfig()),
+                    exc,
+                )
             # Decode/usage failures can occur after delivery. A default error
             # field cannot turn an ambiguous call into a zero-cost receipt.
             if (

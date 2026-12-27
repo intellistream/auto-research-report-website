@@ -5,7 +5,15 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ..retrieval.systemone_client import SystemOneError, SystemOneTransportError
+from ..retrieval.systemone_client import SystemOneError
+from .optional_classification import (
+    BLOCKING_AGENT_CALL,
+    OptionalClassifierConfig,
+    acquire_probe,
+    record_failure,
+    record_success,
+    release_probe,
+)
 from .sse import fail
 
 GENERAL = "general_methodology"
@@ -104,7 +112,7 @@ def session_has_pending_send(ctx):
             db.execute(
                 "SELECT 1 FROM wb_agent_usage_ledger l JOIN wb_agent_calls c ON c.turn_id=l.turn_id "
                 "WHERE l.owner_user_id=? AND l.session_id=? AND l.turn_id!=? "
-                "AND c.state IN ('prepared','sent_unknown') LIMIT 1",
+                "AND " + BLOCKING_AGENT_CALL + " LIMIT 1",
                 (ctx.owner_user_id, ctx.session_id, ctx.turn_id),
             ).fetchone()
             is not None
@@ -113,12 +121,16 @@ def session_has_pending_send(ctx):
 
 def check_accounting(ctx, call_id=None, expected=None):
     with ctx.runtime.service.control_store.connection() as db:
-        rows = dict(
-            db.execute("SELECT call_id,state FROM wb_agent_calls WHERE turn_id=?", (ctx.turn_id,))
-        )
-    if any(s not in {"completed", "not_started"} for s in rows.values()) or (
-        expected and rows.get(call_id) != expected
-    ):
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in db.execute(
+                "SELECT c.call_id,c.state," + BLOCKING_AGENT_CALL + " "
+                "FROM wb_agent_calls c WHERE c.turn_id=?",
+                (ctx.turn_id,),
+            )
+        }
+    blocking = any(unreconciled for state, unreconciled in rows.values())
+    if blocking or (expected and (call_id not in rows or rows[call_id][0] != expected)):
         raise fail("provider_unavailable")
 
 
@@ -127,18 +139,31 @@ async def classify(context, query):
     from .answer_llm import AnswerLLMConfig, validate_answer_model
 
     await context.checkpoint()
-    config = getattr(context.runtime.service.answer_generator, "config", None)
+    service = context.runtime.service
+    control_store = service.control_store
+    config = getattr(service.answer_generator, "config", None)
     if isinstance(config, AnswerLLMConfig):
         validate_answer_model(config)
     await context.run_sync(check_accounting, content=False)
     kinds = sorted({chip["kind"] for chip in context.state.references})
     client = context.runtime.metered_client(context)
     if client is None:
-        if context.runtime.service.systemone_client is not None:
-            raise fail("provider_unavailable")
         return AnswerPolicy(HYBRID)
+    # Provider/configuration admission remains strict and happens before any
+    # probe or paid intent. Only the optional decision degrades on call failure.
     try:
         spec = client.checked_model()
+    except SystemOneError:
+        raise fail("provider_unavailable") from None
+    config = getattr(service, "classifier_config", OptionalClassifierConfig())
+    token = await context.run_sync(
+        lambda ctx: acquire_probe(control_store, service.clock(), config), content=False
+    )
+    if token is None:
+        context.state.retrieval_model_blocked = True
+        return AnswerPolicy(HYBRID)
+    client.classifier_probe = token
+    try:
         # Reserve the complete current question first. Only retained history
         # becomes a live authorization dependency of this turn.
         state = _input(query, kinds, [], spec)
@@ -149,22 +174,26 @@ async def classify(context, query):
             text, refs, retained = previous
             with_history = _input(query, kinds, [text], spec)
             if with_history is not None:
-                context.runtime.service.track_sources(context.state, refs, retained)
+                service.track_sources(context.state, refs, retained)
                 state = with_history
         result = await client.noul(state=state, questions=QUESTIONS)
     except SystemOneError as exc:
-        if not (
-            isinstance(exc, SystemOneTransportError)
-            and exc.code == "transport_error"
-            and exc.delivery_state == "not_sent"
-        ):
-            raise fail("provider_unavailable") from None
         await context.run_sync(
-            lambda ctx: check_accounting(ctx, client.call_id, "not_started"), content=False
+            lambda ctx, error=exc: record_failure(control_store, service.clock(), config, error),
+            content=False,
         )
+        context.state.retrieval_model_blocked = True
         return AnswerPolicy(HYBRID)
+    finally:
+        # Cleanup must survive cancellation/deadline; never authorizes a send.
+        from ..blocking import drain_thread
+
+        await drain_thread(lambda: release_probe(control_store, token))
     await context.run_sync(
         lambda ctx: check_accounting(ctx, client.call_id, "completed"), content=False
+    )
+    await context.run_sync(
+        lambda ctx: record_success(control_store, service.clock()), content=False
     )
     scores = getattr(result, "scores", None)
     return from_scores(scores, must_ground=bool(kinds)) or AnswerPolicy(HYBRID)

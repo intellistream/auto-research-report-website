@@ -1331,6 +1331,7 @@ SAFE_ERROR_CODES = frozenset(
         UNVERIFIABLE_WRITE_OFF_ERROR,
         "cancelled",
         "provider_unavailable",
+        "usage_pending",
         "local_file_context_too_large",
         "tool_failed",
         "internal_error",

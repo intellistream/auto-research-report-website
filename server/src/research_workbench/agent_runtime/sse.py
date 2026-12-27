@@ -48,6 +48,7 @@ SAFE_ERROR_MESSAGES = {
     "quota_exceeded": "The configured quota has been reached.",
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
+    "usage_pending": "上一轮请求的费用仍待核对，当前对话已暂停。请新建对话，或等待核销后再继续。",
     "answer_timeout": "The answer generation timed out.",
     "answer_stream_interrupted": "本轮连接或执行已中断，请重新提问；已发送请求的费用若未核清，将继续保留待核对，不会自动重发。",
     "answer_invalid_response": "The answer service returned an invalid response.",
@@ -75,6 +76,7 @@ ERROR_STATUS = dict(
     quota_exceeded=429,
     rate_limited=429,
     provider_unavailable=502,
+    usage_pending=409,
     answer_timeout=504,
     answer_stream_interrupted=502,
     answer_invalid_response=502,
@@ -293,6 +295,8 @@ class AgentRuntimeError(HTTPException):
             status_code, code = 500, "internal_error"
         self.code, self.message = code, SAFE_ERROR_MESSAGES[code]
         super().__init__(status_code, {"code": code, "message": self.message})
+        if code == "usage_pending":
+            self.detail["retryable"] = False
 
 
 def fail(code):

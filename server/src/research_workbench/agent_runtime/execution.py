@@ -254,22 +254,27 @@ async def _retrieve(host, state, body):
         if ordinary:
             await context.run_sync(check_selected_settings, content=False)
             from .parameter_math import kv_size
-            from .turn_loop import UNKNOWN_MESSAGE
 
-            # A fresh turn can follow several no-charge notices. Consult the
-            # ledger, independent of the text, history settings and draft state.
+            # Consult the ledger independently of the text, history settings
+            # and draft state: an unresolved paid call pauses this conversation
+            # rather than returning a completed non-answer message.
             pending = await context.run_sync(answer_policy.session_has_pending_send, content=False)
-            local = UNKNOWN_MESSAGE if pending else None
-            if not pending and not references and not state.material_scope["metadata"]:
+            if pending:
+                raise fail("usage_pending")
+            if not references and not state.material_scope["metadata"]:
                 local = kv_size(query)
-            if local:
-                await context.run_sync(check_accounting, content=False)
-                state.local_answer = local
-                state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
-                return SkillOutput()
+                if local:
+                    await context.run_sync(check_accounting, content=False)
+                    state.local_answer = local
+                    state.answer_policy = answer_policy.AnswerPolicy(GENERAL)
+                    return SkillOutput()
+            # Policy selection is real planning work, before any retrieval.
+            # Keep the phase accepted by deployed clients (no new enum value).
+            await host.emit(state, "thinking.delta", dict(phase="planning", status="started"))
             state.answer_policy = await invoke_classification(
                 state, lambda: answer_policy.classify(context, query)
             )
+            await host.emit(state, "thinking.delta", dict(phase="planning", status="completed"))
             general = state.answer_policy.kind == GENERAL
     await prepare_selected_context(host, state, query)
     if (ordinary or tool == "kb_decision_search") and not (
