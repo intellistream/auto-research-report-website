@@ -77,6 +77,11 @@ def absence_locations(text, materials):
         )
     )
 
+    def page_number(value):
+        return (
+            value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+        )
+
     def merge(entry, authoritative):
         title = entry.get("label", entry.get("title", ""))
         match = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", title, re.I)
@@ -86,21 +91,26 @@ def absence_locations(text, materials):
             else "section"
         )
         number = str(int(match[2])) if match else " ".join(title.casefold().split())
-        key = (entry["sourceKey"], entry.get("page"), kind, number)
+        raw_page = entry.get("page")
+        page = page_number(raw_page)
+        complete = bool(entry.get("complete", False)) and (raw_page is None or page is not None)
+        key = (entry["sourceKey"], page, kind, number)
         if key in records:
             if authoritative:
-                records[key]["complete"] |= entry.get("complete", False)
+                records[key]["complete"] &= complete
                 records[key]["topics"].update(entry.get("topics", []))
             return
         records[key] = dict(
             entry,
+            page=page,
             label=title,
-            complete=bool(entry.get("complete", False)),
+            complete=complete,
             topics=set(entry.get("topics", [])),
         )
 
-    # Merge the complete packet directory first. Individual caption fallbacks
-    # may add locations, but cannot contradict a directory's complete status.
+    # Explicit directory conflicts stay incomplete even after topics merge.
+    # Caption fallbacks have no completeness declaration and cannot downgrade
+    # or upgrade an existing authoritative directory record.
     for item in materials:
         coverage = item.get("evidenceCoverage", {})
         for entry in [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]:
@@ -129,7 +139,7 @@ def absence_locations(text, materials):
         # label is safer than publishing that arbitrary text.
         label = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", key[2], re.I)
         public_label = label[0].title() if label and len(label[0]) <= 80 else None
-        page = key[1] if type(key[1]) is int and key[1] > 0 else None
+        page = page_number(key[1])
         lost_coordinate = (key[1] is not None and page is None) or (
             bool(key[2]) and public_label is None
         )
