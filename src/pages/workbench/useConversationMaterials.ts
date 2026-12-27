@@ -3,108 +3,122 @@ import type { WorkbenchAgentApi } from "../workbench-agent-api";
 import type { StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
-type Change = { add: Chip[]; remove: string[]; studyId: string | null };
+type Choice = "merge" | "server" | "replace";
+type Intent = { kind: "edit" | "switch" | Choice; references: Chip[] };
 const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
-  .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
+  .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 type Options = {
   api: WorkbenchAgentApi; state: AgentWorkspaceState; workspace: RefObject<AgentWorkspaceState>;
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
-  create: () => Promise<void>;
-  deferCreate: boolean;
-  pauseRefresh?: boolean;
+  create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
+  seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
   onError?: (error: unknown) => boolean;
 };
 
-// Serialize small deltas for each conversation. A late read must never undo a
-// newer click, replace a pending upload or put a chip into a different chat.
+// Reads never replay a restored selection. Only explicit selection intents may
+// write, after a fresh ownership/pending check against the confirmed baseline.
 export function useConversationMaterials(options: Options) {
-  const { state, api, enabled, auth, revision } = options;
+  const { state, api, enabled, auth, revision, writeReady = true } = options;
   const refs = state.composer.references;
   const id = state.activeSessionId, studyId = state.activeProjectId;
-  const latest = useRef(options);
-  latest.current = options;
+  const latest = useRef(options); latest.current = options;
   const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(false);
-  const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, retry]);
+  const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, writeReady]);
   const syncEpoch = useRef(0);
   const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string } | undefined>(undefined);
   const [, renderReceipt] = useState(0);
+  const conflict = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
+  const baseline = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
+  const writable = () => latest.current.enabled && latest.current.writeReady !== false && (latest.current.canWrite?.() ?? true);
   const isReady = () => {
     const live = latest.current, saved = receipt.current;
-    return !!(live.enabled && live.state.activeSessionId && saved?.scope === scope && saved.epoch === syncEpoch.current
+    return !!(writable() && !conflict.current && live.state.activeSessionId && saved?.scope === scope && saved.epoch === syncEpoch.current
       && live.auth === auth && live.workspace.current.activeProjectId === studyId && live.workspace.current.activeSessionId === id
       && saved.revision === live.revision && saved.references === signature(live.workspace.current.composer.references));
   };
   const observed = useRef<Chip[]>([]);
   const seed = useRef<Chip[]>([]);
-  const sync = useRef<(change?: Change) => void>(() => {});
+  const sync = useRef<(intent?: Intent) => void>(() => {});
   const deferredFocus = useRef(false);
   const queues = useRef(new Map<string, Promise<void>>());
-  const failed = useRef(new Map<string, Change[]>());
-  const writeLifetime = useRef(new AbortController());
   useLayoutEffect(() => {
-    const controller = new AbortController();
-    writeLifetime.current = controller;
-    return () => {
-      controller.abort();
-      failed.current.clear();
-      queues.current.clear();
-      seed.current = [];
-    };
+    queues.current.clear(); seed.current = [];
+    return () => { queues.current.clear(); seed.current = []; };
   }, [api, auth]);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>, serial = 0;
+    let timer: ReturnType<typeof setTimeout>, serial = 0, intent: Intent | undefined;
     observed.current = latest.current.workspace.current.composer.references;
-    receipt.current = undefined;
-    setError(""); setLoading(false);
-    sync.current = () => {};
+    receipt.current = undefined; conflict.current = undefined; baseline.current = undefined;
+    setError(""); setLoading(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
-    const writeSignal = writeLifetime.current.signal;
-    function schedule(change?: Change) {
+    function schedule(next?: Intent) {
       if (!id || controller.signal.aborted) return;
-      const ticket = ++serial;
-      const epoch = ++syncEpoch.current;
+      if (next) intent = next;
+      const ticket = ++serial, epoch = ++syncEpoch.current;
       receipt.current = undefined; renderReceipt(value => value + 1);
       clearTimeout(timer);
-      const live = () => !controller.signal.aborted && ticket === serial && !writeSignal.aborted &&
-        latest.current.auth === auth &&
+      const inScope = () => !controller.signal.aborted && latest.current.auth === auth &&
         latest.current.workspace.current.activeSessionId === id && latest.current.workspace.current.activeProjectId === studyId;
+      const live = () => inScope() && ticket === serial;
+      const publish = (references: Chip[]) => {
+        observed.current = references;
+        latest.current.dispatch({ type: "COMPOSER", patch: { references } });
+      };
       const work = async () => {
-        let changes = (failed.current.get(id) ?? []).filter(item => item.studyId === studyId);
-        if (change) changes = [...changes, change];
+        if (!live()) return;
+        const selection = intent;
         try {
-          let result;
-          while (changes.length) {
-            if (writeSignal.aborted) return;
-            result = await api.materials(id, writeSignal, changes[0]);
-            changes = changes.slice(1);
-            failed.current.delete(id);
-          }
+          // Every PATCH is preceded by a completed, same-owner, non-pending GET.
+          let result = await api.materials(id, controller.signal);
           if (!live()) return;
-          // A PATCH acknowledgement is not a completed synchronization read.
-          result = await api.materials(id, controller.signal);
-          if (!live() || result.studyId !== studyId) return;
+          if (result.studyId !== studyId) { setError("会话归属尚未确认，请刷新状态。"); return; }
+          if (result.pending) { timer = setTimeout(() => schedule(), 1800); return; }
           setError("");
+          const previous = baseline.current?.scope === scope ? baseline.current.references : undefined;
+          const changedElsewhere = previous && signature(previous) !== signature(result.references);
+          baseline.current = { scope, references: result.references };
           const current = latest.current.workspace.current.composer.references;
-          if (current === observed.current && signature(result.references) !== signature(current)) {
-            observed.current = result.references;
-            latest.current.dispatch({ type: "COMPOSER", patch: { references: result.references } });
+          if (!writable()) return;
+          const explicitChoice = selection && ["merge", "server", "replace"].includes(selection.kind);
+          if (!explicitChoice && !(selection?.kind === "switch" && signature(current) === signature(result.references))
+            && (conflict.current?.scope === scope || changedElsewhere && selection
+            || !previous && selection?.kind === "switch" && signature(current) !== signature(result.references)
+            || !selection && (latest.current.preserveDraft || current.length > 0) && signature(current) !== signature(result.references))) {
+            conflict.current = { scope, references: result.references };
+            renderReceipt(value => value + 1); return;
           }
-          if (result.pending) timer = setTimeout(schedule, 1800);
-          else {
-            receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
-            renderReceipt(value => value + 1);
-          }
+          if (selection) {
+            const desired = selection.kind === "server" ? result.references : selection.kind === "merge"
+              ? [...result.references, ...current.filter(chip => !result.references.some(item => item.id === chip.id))]
+              : selection.references;
+            const add = desired.filter(chip => !chip.unavailable && !result.references.some(item => signature([item]) === signature([chip])));
+            const remove = result.references.filter(item => !desired.some(chip => chip.id === item.id)).map(item => item.id);
+            if (add.length || remove.length) {
+              if (!live() || !writable()) return;
+              await api.materials(id, controller.signal, { studyId, add, remove });
+              if (!inScope()) return;
+              result = await api.materials(id, controller.signal);
+              if (!inScope() || result.studyId !== studyId || result.pending) {
+                if (live()) timer = setTimeout(() => schedule(), 1800);
+                return;
+              }
+              // Keep the baseline current even if a newer explicit click queued.
+              baseline.current = { scope, references: result.references };
+              if (!live()) return;
+            }
+            intent = undefined; seed.current = []; conflict.current = undefined;
+            if (signature(result.references) !== signature(current)) publish(result.references);
+          } else if (current === observed.current && signature(result.references) !== signature(current)) publish(result.references);
+          setError("");
+          receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
+          renderReceipt(value => value + 1);
         } catch (cause) {
           if (live() && latest.current.onError?.(cause)) return;
-          if (!writeSignal.aborted && changes.length) failed.current.set(id, changes);
-          if (live()) setError(changes.length ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
-        } finally {
-          if (live()) setLoading(false);
-        }
+          if (live()) setError(selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
+        } finally { if (live()) setLoading(false); }
       };
       const queued = (queues.current.get(id) ?? Promise.resolve()).then(work);
       queues.current.set(id, queued);
@@ -113,11 +127,9 @@ export function useConversationMaterials(options: Options) {
     sync.current = schedule;
     setLoading(true);
     const initial = seed.current.filter(chip => observed.current.some(item => item.id === chip.id));
-    seed.current = [];
-    schedule(initial.length ? { studyId, add: initial, remove: [] } : undefined);
+    schedule(initial.length && latest.current.seedSessionId === id ? { kind: "merge", references: observed.current } : undefined);
     const refresh = () => {
       if (controller.signal.aborted) return;
-      // Fence a same-task confirmation before React or a microtask can run.
       receipt.current = undefined; renderReceipt(value => value + 1);
       queueMicrotask(() => {
         if (controller.signal.aborted) return;
@@ -126,11 +138,8 @@ export function useConversationMaterials(options: Options) {
       });
     };
     window.addEventListener("focus", refresh);
-    return () => {
-      controller.abort(); clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [api, id, studyId, auth, enabled, retry, scope]);
+    return () => { controller.abort(); clearTimeout(timer); window.removeEventListener("focus", refresh); };
+  }, [api, id, studyId, auth, enabled, writeReady, scope]);
   useLayoutEffect(() => {
     if (options.pauseRefresh || !deferredFocus.current) return;
     deferredFocus.current = false; sync.current();
@@ -147,24 +156,19 @@ export function useConversationMaterials(options: Options) {
       return;
     }
     if (observed.current !== refs) {
-      const before = observed.current;
-      observed.current = refs;
-      const add = refs.filter(chip => !chip.unavailable && !before.some(item => JSON.stringify(item) === JSON.stringify(chip)));
-      const remove = before.filter(item => !refs.some(chip => chip.id === item.id)).map(item => item.id);
-      if (add.length || remove.length) {
-        if (remove.length) {
-          const pending = failed.current.get(id) ?? [];
-          failed.current.set(id, pending.map(update => ({ ...update, add: update.add.filter(item => !remove.includes(item.id)) })));
-        }
-        sync.current({ studyId, add, remove });
-      }
+      const before = observed.current; observed.current = refs;
+      if (signature(before) !== signature(refs)) sync.current({ kind: "edit", references: refs });
     }
-    if (revision !== previousRevision.current) {
-      previousRevision.current = revision;
-      sync.current();
-    }
+    if (revision !== previousRevision.current) { previousRevision.current = revision; sync.current(); }
   }, [refs, enabled, api, revision, id, studyId]);
   return { loading, error, ready: isReady(), isReady,
+    conflict: conflict.current?.scope === scope,
+    canResolve: writable() && !loading && !!baseline.current && !error,
+    resolve: (kind: Choice) => { if (writable()) sync.current({ kind, references: latest.current.workspace.current.composer.references }); },
+    switchDraft: (update: () => void) => {
+      update(); observed.current = latest.current.workspace.current.composer.references;
+      sync.current({ kind: "switch", references: observed.current });
+    },
     version: JSON.stringify([auth, studyId, id, revision, signature(refs)]), syncEpoch: syncEpoch.current,
-    retry: () => { seed.current = []; setRetry(value => value + 1); } };
+    retry: () => { seed.current = []; sync.current(); } };
 }

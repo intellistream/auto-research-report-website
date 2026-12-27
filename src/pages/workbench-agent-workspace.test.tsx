@@ -5401,6 +5401,21 @@ describe("report origin navigation", () => {
     expect(composer().value).toBe("current draft");
     expect(turnPosts()).toHaveLength(0);
   });
+  it("Fix4 opens a verified report source with its cards already loaded after a delayed source read", async () => {
+    const sourceCards = deferred<Response>();
+    cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
+      ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } })
+      : path === "/api/agent/sessions/s1/research-cards" ? sourceCards.promise : undefined;
+    show("/research?project=p1&job=j1"); await ready();
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/research-cards")).toHaveLength(1));
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&job=j1");
+    await act(async () => sourceCards.resolve(json({ sessionId: "s1", cards })));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it.each(["/research?project=p1&job=j1", "/research?project=p1&session=s1&job=j1"])("opens the source from %s", async path => {
     cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
     intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
@@ -6242,12 +6257,33 @@ describe("PR487 Fix1 synchronization and move recovery", () => {
     fireEvent.change(composer(), { target: { value: "只分析当前附件" } }); chooseInlineProject();
     await waitFor(() => expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1)); await flush();
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(1); expect(previewPosts()).toHaveLength(0);
-    expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(0);
+    expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1);
     savedMaterials.new1 = body!.add; released = true;
     await act(async () => patch.resolve(json({ studyId: "p2", references: body!.add, pending: false })));
     await screen.findByRole("region", { name: "材料确认清单" });
-    expect(released).toBe(true); expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1);
+    expect(released).toBe(true); expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(2);
+    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "PATCH", "GET"]);
     expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["wrong-owner", "pending", "error"])("Fix4 never seeds a newly created session after an unverified first read: %s", async mode => {
+    const first = deferred<Response>(); let valid = false;
+    localFileFixtures = [inlinePaper];
+    intercept = (path, init) => path.endsWith("/new1/materials") && init.method !== "PATCH" && !valid ? first.promise : inlinePreview(path, init);
+    show("/research", { initialSelection: { id: `fix4-seed-${mode}`, quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "先核对材料再写入" } }); chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1));
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    await act(async () => first.resolve(mode === "error" ? json({ detail: { code: "unavailable" } }, 500)
+      : json({ studyId: mode === "wrong-owner" ? "p1" : "p2", references: [], pending: mode === "pending" })));
+    await flush(); expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+    valid = true;
+    if (mode === "pending") act(() => window.dispatchEvent(new Event("focus")));
+    else fireEvent.click(await screen.findByRole("button", { name: "重试恢复已选资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1);
+    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "GET", "PATCH", "GET"]);
+    expect(paidPosts()).toHaveLength(0);
   });
   it.each(["inline", "original"])("recovers a late committed move after returning through the sidebar: %s", async entry => {
     const patch = deferred<Response>();
@@ -6520,6 +6556,83 @@ describe("PR487 Fix3 confirmed drafts are independent of move attempts", () => {
     expect(captured.retainedSessionDrafts).toEqual({}); expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]);
     await act(async () => patch.resolve(json({ ...details.solo, studyId: "p1" })));
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["added-third", "only-second"].flatMap(server => ["merge", "server", "replace"].map(choice => [server, choice])))
+    ("Fix4 passively restores without writes, then explicitly resolves %s / %s", async (server, choice) => {
+    const { store, view } = await start(); view.unmount();
+    savedMaterials.solo = server === "added-third" ? [refs[0], refs[2]] : [refs[1]];
+    const authoritative = [...savedMaterials.solo], before = calls(/solo\/materials$/, "PATCH").length;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    assertDraft(primary.text); expect(savedMaterials.solo).toEqual(authoritative);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: choice === "merge" ? "合并双方资料" : choice === "server" ? "使用服务端当前资料" : "替换为本草稿所选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    const expected = choice === "server" ? authoritative : choice === "replace" ? [refs[0]]
+      : [...authoritative, ...[refs[0]].filter(ref => !authoritative.some(item => item.id === ref.id))];
+    expect(savedMaterials.solo).toEqual(expected); expect(composer().value).toBe(primary.text);
+    await waitFor(() => expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(expected.map(ref => ref.id).sort()));
+    const writes = calls(/solo\/materials$/, "PATCH").slice(before);
+    expect(writes).toHaveLength(choice === "server" || choice === "merge" && server === "added-third" ? 0 : 1);
+    if (choice === "merge" && writes.length) expect(JSON.parse(String(writes[0][1]?.body)).remove).toEqual([]);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+    await rotate(); assertDraft("来源稿编辑后");
+  });
+  it("Fix4 can resolve a passive conflict after retrying a transient materials read failure", async () => {
+    const { store, view } = await start(); view.unmount(); savedMaterials.solo = [refs[0], refs[2]];
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    expect(screen.getByRole("button", { name: "重试恢复已选资料" })).toBeTruthy();
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "合并双方资料" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "重试恢复已选资料" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(savedMaterials.solo).toEqual([refs[0], refs[2]]); expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+  });
+  it("Fix4 detects external additions before an explicit draft switch and never removes them implicitly", async () => {
+    await start(); const before = calls(/solo\/materials$/, "PATCH").length;
+    savedMaterials.solo = [refs[0], refs[2]]; await rotate();
+    assertDraft("来源稿编辑后"); expect(savedMaterials.solo).toEqual([refs[0], refs[2]]);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(3));
+    expect(JSON.parse(String(calls(/solo\/materials$/, "PATCH").at(-1)?.[1]?.body)).remove).toEqual([]);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["wrong-owner", "pending"])("Fix4 refuses every material write after an unverified first read: %s", async mode => {
+    const { store, view } = await start(); view.unmount();
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH"
+      ? json({ studyId: mode === "wrong-owner" ? "p1" : "p2", references: [refs[2]], pending: mode === "pending" }) : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it("Fix4 keeps unknown-move draft rotations in memory until authoritative reentry", async () => {
+    const { store, view } = await start(); await failMove(500);
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    await rotate(); assertDraft("来源稿编辑后"); await rotate(); assertDraft(primary.text);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    view.unmount(); intercept = undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    await rotate(); assertDraft("来源稿编辑后");
+    await waitFor(() => expect(savedMaterials.solo).toEqual([refs[0], refs[1]]));
+  });
+  it("Fix4 waits for a completed first read before an explicit attachment change may write", async () => {
+    const { store, view } = await start(); view.unmount();
+    const get = deferred<Response>(), before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? get.promise : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await flush();
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    await act(async () => get.resolve(json({ studyId: "p2", references: [refs[2]], pending: false })));
+    await ready(); expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
   });
   it("bounds scoped draft cleanup and ignores an obsolete move failure", () => {
     let state: AgentWorkspaceState = { ...createInitialAgentWorkspaceState(), retainedSessionDrafts: {

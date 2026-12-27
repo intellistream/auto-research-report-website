@@ -253,6 +253,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return request(work, signal).then(result => { if (!contextCurrent()) throw abortError(); return result; });
   }, [contextCurrent, request]);
   const natureComposer = useRef<typeof state.composer | null>(null);
+  const materialSeedSession = useRef<string | undefined>(undefined);
   const layout = useReaderLayout(props.floating, dispatch);
   const { viewportWidth, defaultReaderOpen, setDefaultReaderOpen, readerRef, splitRef, textareaRef,
     sidebarRef, memoryDrawerRef, memoryBackdropRef, memoryReturnFocusRef } = layout;
@@ -270,37 +271,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
   const quarantined = !!state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId);
   const sessionReady = sessionConfirmed(state);
-  const materialsApi = useMemo(() => {
-    const id = state.activeSessionId, projectId = state.activeProjectId, context = contextEpoch.current;
-    const saved = id ? state.retainedSessionDrafts[id] : undefined;
-    if (!saved || saved.projectId !== projectId || !saved.drafts.length) return agentApi;
-    let seed: StructuredReferenceChip[] | undefined = state.composer.references;
-    const signature = (items: StructuredReferenceChip[]) => JSON.stringify(items.map(item => Object.entries(item)
-      .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
-    return new Proxy(agentApi, { get(target, key) {
-      if (key !== "materials") { const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; }
-      return async (...args: Parameters<WorkbenchAgentApi["materials"]>) => {
-        const [sessionId, signal, change] = args, expected = seed;
-        if (change || !expected || sessionId !== id) return target.materials(...args);
-        const result = await target.materials(...args);
-        // Restoring a locally retained draft is an explicit selection intent.
-        // Synchronize through the authorized API instead of letting an old server
-        // selection replace that draft's distinct attachments on first entry.
-        if (signal.aborted || cleared.current || context !== contextEpoch.current || !canWrite()
-          || current.current.activeSessionId !== id || current.current.activeProjectId !== projectId
-          || current.current.composer.references !== expected) return result;
-        if (signature(result.references) !== signature(expected)) {
-          await target.materials(sessionId, signal, { studyId: projectId, add: expected,
-            remove: result.references.filter(item => !expected.some(ref => ref.id === item.id)).map(item => item.id) });
-          const confirmed = await target.materials(sessionId, signal);
-          seed = undefined; return confirmed;
-        }
-        seed = undefined; return result;
-      };
-    } });
-  }, [agentApi, state.activeSessionId, state.activeProjectId, sessionReady, renderedContext, renderedGeneration]);
+  const moveConfirmed = () => {
+    const id = current.current.activeSessionId, move = id ? current.current.pendingSessionMoves[id] : undefined;
+    return !move || move.phase === "confirmed";
+  };
   const materials = useConversationMaterials({
-    api: materialsApi, state, workspace: current, dispatch, enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
+    api: agentApi, state, workspace: current, dispatch,
+    seedSessionId: materialSeedSession.current, writeReady: moveConfirmed(), canWrite: () => canWrite() && sessionConfirmed(current.current) && moveConfirmed(),
+    preserveDraft: !!state.activeSessionId && state.retainedSessionDrafts[state.activeSessionId]?.projectId === state.activeProjectId,
+    enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
       && !(state.activeSessionId && pendingNatureRef.current.has(state.activeSessionId)),
     auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${props.sessionValidation?.loginGeneration ?? 0}`,
     revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}`,
@@ -315,10 +294,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     deferCreate: !!params.overview || overviewDismissed || !!state.reader.jobId || !!props.initialSelection || !!projectContinuation,
     create: () => perform(async signal => { await ensureSession(signal); })
   });
-  const moveConfirmed = () => {
-    const id = current.current.activeSessionId, move = id ? current.current.pendingSessionMoves[id] : undefined;
-    return !move || move.phase === "confirmed";
-  };
   const natureMaterials = { ...materials, ready: materials.ready && moveConfirmed(),
     isReady: () => materials.isReady() && moveConfirmed() };
   const nature = useWorkbenchNatureSkills({
@@ -480,7 +455,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // Logout clears consumers before starting its revocation request. A later
     // unmount must not cancel that new request by clearing the shared API twice.
     if (cleared.current) return;
-    cleared.current = true; generation.current++; contextEpoch.current++;
+    cleared.current = true; generation.current++; contextEpoch.current++; materialSeedSession.current = undefined;
     streamQueue.current?.discard();
     indexReady.current = false; indexFlight.current = null;
     verification.current?.abort();
@@ -558,7 +533,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }, [props.onClearMemory, props.composerDraftStore, props.floating, wipeAllMemory, dispatch]);
 
   const contextChange = useCallback(() => {
-    contextEpoch.current++; verification.current?.abort();
+    contextEpoch.current++; materialSeedSession.current = undefined; verification.current?.abort();
     streamQueue.current?.discard();
     const pending = pendingResearchConfirm.current;
     if (pending?.sessionId && pending.sessionId === current.current.activeSessionId) {
@@ -1061,6 +1036,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || item.studyId !== projectId) throw abortError();
     // Only the request that created this session may adopt it before publication.
     onCreated?.(item.sessionId);
+    materialSeedSession.current = item.sessionId;
     dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, draftId: undefined, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     indexFlight.current?.additions.set(item.sessionId, item);
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
@@ -2073,6 +2049,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (target.studyId !== source.projectId || target.sessionId !== source.sessionId) {
         setOriginStatus({ key, state: "missing" }); return;
       }
+      // Load the source cards with its verified detail before changing routes.
+      // A route render must not leave an adopted detail without its history cards.
+      const sourceCards = await request(signal => agentApi.listSessionResearchCards(source.sessionId, signal));
+      if (!stillReading()) return;
       setOriginStatus(null);
       setDefaultReaderOpen(false);
       routeConversation.current = undefined;
@@ -2085,6 +2065,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
         navigateContext(source.projectId, source.sessionId);
       }
+      applySessionDetail(target);
+      dispatch({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false,
+        researchCards: sourceCards.cards.filter(card => card.sessionId === source.sessionId && !supersededCards.current.has(card.callId)) } });
       setOriginTarget({ sessionId: source.sessionId, callId: source.callId });
     } catch (error) {
       if (stillReading() && !isAgentAbortError(error)) setOriginStatus({ key, state: error instanceof AgentApiError && error.status === 404 ? "missing" : "error" });
@@ -2552,6 +2535,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
           {materials.loading && <p className="wb-agent-composer-notice" role="status">正在恢复已选资料…</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
+          {materials.conflict && <div role="status" className="wb-agent-composer-notice">
+            检测到会话资料已在其他位置更新
+            <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("merge")}>合并双方资料</button>
+            <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("server")}>使用服务端当前资料</button>
+            <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("replace")}>替换为本草稿所选资料</button>
+          </div>}
           {projectContinuation?.phase === "failed" && <p className="wb-agent-composer-notice" role="status">创建对话未确认，草稿已保留。
             <button type="button" disabled={busy || !canWrite()} onClick={() => setProjectContinuation(previous => previous && ({ ...previous, phase: undefined }))}>重试创建对话</button></p>}
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}
@@ -2560,7 +2549,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             此对话还有一份保留草稿。<button type="button" disabled={!canEditComposer()} onClick={() => {
               if (!canEditComposer() || !current.current.activeSessionId) return;
               resetNature(); setProjectContinuation(null);
-              dispatch({ type: "RECOVER_SESSION_MOVE_DRAFT", sessionId: current.current.activeSessionId }); focusComposer();
+              materials.switchDraft(() => dispatch({ type: "RECOVER_SESSION_MOVE_DRAFT", sessionId: current.current.activeSessionId! })); focusComposer();
             }}>切换保留草稿</button></p>}
           {inlineGuideVisible &&
             <section className="wb-agent-inline-project" aria-label="选择项目保存本次成果" aria-busy={inlineProjectBusy}>
