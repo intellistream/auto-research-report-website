@@ -4,7 +4,7 @@ import { openReader } from "../../scripts/tests/reader-fixture.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import type { Browser } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { skillRunArtifactFixture, skillRunCompletedFixture, researchArtifactsFixture, readableManifestFixture } from "./workbench-skill-runs-fixtures";
@@ -21,6 +21,64 @@ function originalPagePdf() {
   return Buffer.from(pdf, "ascii");
 }
 
+async function checkReaderLayers(page: Page, width: number, results: unknown[]) {
+  const workspace = page.locator(".wb-agent-workspace"), reader = page.getByLabel("报告阅读面板", {exact:true});
+  const tools = page.locator(".wb-skill-artifact:visible .wb-reading-tools");
+  const details = page.getByRole("button", {name:"溯源与详情",exact:true});
+  const reopen = async () => {
+    if (await workspace.getAttribute("data-reader-open") !== "true") await page.getByRole("button", {name:"查看成果",exact:true}).last().click();
+    await page.locator(".wb-skill-artifact:visible .wb-research-markdown").waitFor();
+  };
+  for (const path of ["details-content", "details-toggle", "details-reader", "导出", "原页", "章节目录", "引用段落"]) {
+    await reopen();
+    let trigger;
+    if (path.startsWith("details")) {
+      trigger = details;
+      await details.focus(); await page.keyboard.press("Enter");
+      expect(await details.getAttribute("aria-expanded")).toBe("true");
+      if (path === "details-content") await page.getByRole("button", {name:"重新读取运行状态"}).focus();
+      if (path === "details-reader") await reader.focus();
+    } else {
+      trigger = tools.locator("summary").filter({hasText:new RegExp("^" + path + "$")});
+      await trigger.focus(); await page.keyboard.press("Enter");
+      await trigger.locator("..").locator("nav a, nav button").first().focus();
+    }
+    await page.keyboard.press("Escape");
+    expect(await workspace.getAttribute("data-reader-open")).toBe("true");
+    expect(await reader.isVisible()).toBe(true);
+    expect(await trigger.evaluate(node => node === document.activeElement)).toBe(true);
+    if (path.startsWith("details")) expect(await details.getAttribute("aria-expanded")).toBe("false");
+    else expect(await trigger.locator("..").getAttribute("open")).toBeNull();
+    const firstFocus = await trigger.evaluate(node => node.tagName);
+    await page.keyboard.press("Escape");
+    expect(await workspace.getAttribute("data-reader-open")).toBe(width < 1280 ? "false" : "true");
+    if (width < 1280) expect(await page.getByRole("textbox", {name:"消息",exact:true}).evaluate(node => node === document.activeElement)).toBe(true);
+    results.push({name:"Escape layer regression",width,path,firstReaderOpen:true,firstFocus,focusReturned:true,innerClosed:true,secondReaderOpen:width >= 1280,secondComposerFocus:width < 1280});
+  }
+  await reopen();
+  for (const input of ["mouse", "keyboard"]) for (const [from,to] of [["原页","导出"],["导出","原页"],["章节目录","引用段落"],["引用段落","章节目录"]]) {
+    const open = async (label: string) => {
+      const summary = tools.locator("summary").filter({hasText:new RegExp("^" + label + "$")});
+      if (input === "mouse") await summary.click();
+      else { await summary.focus(); await page.keyboard.press("Enter"); }
+      return summary;
+    };
+    await open(from); const second = await open(to);
+    expect(await tools.locator("details[open]").count()).toBe(1);
+    expect(await tools.locator("details[open] nav:visible").count()).toBe(1);
+    expect(await second.locator("..").getAttribute("open")).not.toBeNull();
+    expect(await second.evaluate(node => node === document.activeElement)).toBe(true);
+    const overlapArea = await tools.evaluate(root => {
+      const boxes = [...root.querySelectorAll("details[open] nav")].map(node => node.getBoundingClientRect()).filter(box => box.width && box.height);
+      return boxes.slice(1).reduce((sum,b) => sum + Math.max(0,Math.min(boxes[0].right,b.right)-Math.max(boxes[0].left,b.left)) * Math.max(0,Math.min(boxes[0].bottom,b.bottom)-Math.max(boxes[0].top,b.top)),0);
+    });
+    expect(overlapArea).toBe(0);
+    results.push({name:"toolbar menu exclusion",width,input,from,to,openMenus:1,visibleMenus:1,overlapArea,newTriggerFocused:true});
+    await page.keyboard.press("Escape");
+    expect(await tools.locator("details[open]").count()).toBe(0);
+  }
+}
+
 describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromium layout and citations", () => {
   let close: () => Promise<void>, browser: Browser, origin: string, csp: string;
   const results: unknown[] = [];
@@ -31,7 +89,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf", page: 123 } };
   const markdown = ["# 正文首标题", "## 核心发现", "结果[材料:paper p.123]，重复[材料:paper p.123]。未知[材料:unknown p.123] [sid]。",
     "|" + Array.from({length:12}, (_, n) => "条件" + n).join("|") + "|", "|" + "---|".repeat(12),
-    "|" + "固定模型与负载，比较 SLO|".repeat(12), ...Array<string>(25).fill("完整条件与原页依据留在正文，当前测试不发送任何模型请求。")].join("\n");
+    "|" + "固定模型与负载，比较 SLO|".repeat(12), "## 适用范围", ...Array<string>(25).fill("完整条件与原页依据留在正文，当前测试不发送任何模型请求。")].join("\n");
   const output = { ...skillRunArtifactFixture, revision: 2, evidenceIds: [source.id], markdown };
   beforeAll(async () => {
     ({ browser, base: origin, csp, close } = await openReader());
@@ -171,6 +229,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
       expect(await page.getByRole("list",{name:"研究进度"}).count()).toBe(0);
       expect(await page.locator(".wb-chip:visible").count()).toBe(0);
+      if (state === "completed" && [390,1011,1280].includes(width)) await checkReaderLayers(page,width,results);
       await page.getByRole("button",{name:"溯源与详情",exact:true}).click();
       expect(await page.getByRole("list",{name:"研究进度"}).count()).toBe(1);
       if (width === 1440 && state === "completed") {

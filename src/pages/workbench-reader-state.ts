@@ -28,6 +28,54 @@ export function useReportReferences(jobs: Job[], state: AgentWorkspaceState) {
 }
 
 type Dispatch = (action: AgentWorkspaceAction) => void;
+/** Runs before the drawer's native bubbling listener, including portalled controls. */
+export function useReaderLayerControls(panel: RefObject<HTMLElement | null>, headingTarget?: HTMLElement | null) {
+  useEffect(() => {
+    const root = (headingTarget ?? panel.current)?.closest<HTMLElement>(".wb-agent-reader")
+      ?? headingTarget?.closest<HTMLElement>(".wb-research-artifacts") ?? panel.current;
+    if (!root) return;
+    const visible = (element: HTMLElement) => !element.closest("[hidden], [inert]");
+    const closeSiblings = (menu: HTMLDetailsElement) => {
+      const toolbar = menu.closest(".wb-reading-tools");
+      toolbar?.querySelectorAll<HTMLDetailsElement>("details[open]").forEach(other => {
+        if (other !== menu) other.open = false;
+      });
+    };
+    const click = (event: MouseEvent) => {
+      const summary = event.target instanceof Element ? event.target.closest("summary") : null;
+      const menu = summary?.parentElement;
+      // Close siblings before the summary's native click/Enter/Space default opens it.
+      if (menu instanceof HTMLDetailsElement && menu.closest(".wb-reading-tools") && !menu.open) closeSiblings(menu);
+    };
+    const toggle = (event: Event) => {
+      const menu = event.target;
+      // Also cover explicit .open changes and engines without native details groups.
+      if (menu instanceof HTMLDetailsElement && menu.open && menu.closest(".wb-reading-tools")) closeSiblings(menu);
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      const menus = [...root.querySelectorAll<HTMLDetailsElement>(".wb-reading-tools details[open]")].filter(visible);
+      const menu = menus.find(menu => event.target instanceof Node && menu.contains(event.target)) ?? menus.at(-1);
+      const drawer = [...root.querySelectorAll<HTMLElement>(".wb-run-details:not([hidden])")].find(visible);
+      const trigger = menu?.querySelector<HTMLElement>(":scope > summary")
+        ?? (drawer ? document.getElementById(drawer.id + "-toggle") : null);
+      if (!trigger || !root.contains(trigger)) return;
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+      if (menu) menu.open = false;
+      else trigger.click(); // Use the existing controlled drawer toggle, not a second DOM state.
+      trigger.focus({ preventScroll: true });
+    };
+    root.addEventListener("keydown", keydown, true);
+    root.addEventListener("click", click, true);
+    root.addEventListener("toggle", toggle, true);
+    return () => {
+      root.removeEventListener("keydown", keydown, true);
+      root.removeEventListener("click", click, true);
+      root.removeEventListener("toggle", toggle, true);
+    };
+  }, [panel, headingTarget]);
+}
+
 export function useReaderLayout(floating: boolean | undefined, dispatch: Dispatch) {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [defaultReaderOpen, setDefaultReaderOpen] = useState(() => !floating && window.innerWidth >= 1280);

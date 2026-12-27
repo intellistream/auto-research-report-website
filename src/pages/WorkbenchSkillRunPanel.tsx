@@ -15,6 +15,7 @@ import "./workbench-research-artifacts.css";
 import { materialNames, readerMarkdown } from "./workbench-skill-reader";
 import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
+import { useReaderLayerControls } from "./workbench-reader-state";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 
 const workflows = {
@@ -255,6 +256,8 @@ export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
   return <SkillRunPanel key={key} {...props} />;
 }
 function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated, headingTarget }: WorkbenchSkillRunPanelProps) {
+  const panel = useRef<HTMLElement>(null);
+  useReaderLayerControls(panel, headingTarget);
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState<Record<string, boolean>>({});
   const [guard] = useState(createProjectEpochGuard);
@@ -622,7 +625,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   const runPicker = runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => { feed?.focus(event.target.value); choose({ latest, id: event.target.value }); }}>
     {runIds.map((id, index) => <option key={id} value={id}>{runs[id] ? (index + 1) + " · " + skillLabels[runs[id].skillKey] : "成果 " + (index + 1)}</option>)}
   </select>;
-  return <section className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
+  return <section ref={panel} className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
 
     {erased ? <p role="status">{erased === "authorization_expired" ? "登录授权已过期，已清除本地内容。" : erased === "not_found"
       ? "运行不存在或已无权访问，已清除本地内容。" : "已撤销：原始来源已过期或删除，已清除产物正文与预览。"}</p> : <>
@@ -693,9 +696,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           {blocked && <p role="alert" className="wb-stage-failure" title="系统不会自动重发。"><span>费用待核销，已禁止自动重跑</span> · 实际费用暂未知</p>}
           {!!item?.recheck?.length && <strong className="wb-stage-failure">全稿数字、引文和幻灯片待重检</strong>}
-          <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情" onKeyDown={event => {
-            if (event.key === "Escape") { event.stopPropagation(); setDetailsOpen(previous => ({ ...previous, [run.id]: false })); document.getElementById(drawerId + "-toggle")?.focus(); }
-          }}>
+          <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情">
             <section aria-label="来源与阅读范围"><h4>来源与阅读范围</h4>
               {!!selectedArtifact?.readLimitations.length && <><h5>阅读局限</h5><ul className="wb-research-warning" aria-label="阅读局限">{selectedArtifact.readLimitations.map((text, i) => <li key={i}>{text}</li>)}</ul></>}
               <div className="wb-receipt-materials">{run.receipts.map((receipt, i) => {

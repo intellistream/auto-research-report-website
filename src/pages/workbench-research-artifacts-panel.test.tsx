@@ -175,6 +175,67 @@ function citationProps(state: "ready" | "partial" = "ready") {
   return { projectId: "p1", authzEpoch: 1, runIds: [run.id], api: mock.api, canWrite: true, evidence: [source], feed, onOriginal: vi.fn(), anchor, mock, run };
 }
 
+describe("reader layers before the native drawer key handler", () => {
+  const paths = ["details-content", "details-toggle", "details-reader", "export", "original", "toc"] as const;
+  it.each([390, 1011, 1280].flatMap(width => paths.map(path => ({ width, path }))))("closes only $path at $width and returns focus before a second Escape", async ({ width, path }) => {
+    const props = citationProps();
+    vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"], markdown: "## 结论\n事实。\n## 依据\n原文。" });
+    const view = render(<div className="wb-agent-reader" tabIndex={-1} data-testid="native-reader"><WorkbenchResearchArtifactsPanel {...panelProps(props.api)} feed={props.feed} citationEvidence={props.evidence} /></div>);
+    const host = view.getByTestId("native-reader"), closed = vi.fn();
+    // This is intentionally native bubbling, earlier than React's root bubbling.
+    host.addEventListener("keydown", event => { if (event.key === "Escape" && width < 1280) closed(); });
+    await screen.findByRole("heading", { name: "结论" });
+    const toggle = screen.getByRole("button", { name: "溯源与详情" });
+    let trigger: HTMLElement, target: HTMLElement;
+    if (path.startsWith("details")) {
+      trigger = toggle; fireEvent.click(toggle);
+      target = path === "details-toggle" ? toggle : path === "details-reader" ? host : screen.getByRole("button", { name: "重新读取运行状态" });
+    } else {
+      const label = path === "export" ? "导出" : path === "original" ? "原页" : "章节目录";
+      trigger = screen.getByText(label, { selector: "summary" }); fireEvent.click(trigger);
+      const menu = trigger.parentElement!;
+      expect((menu as HTMLDetailsElement).open).toBe(true);
+      target = menu.querySelector<HTMLElement>("nav a, nav button")!;
+    }
+    target.focus();
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { target.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true); expect(closed).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    if (path.startsWith("details")) expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    else expect((trigger.parentElement as HTMLDetailsElement).open).toBe(false);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(closed).toHaveBeenCalledTimes(width < 1280 ? 1 : 0);
+  });
+
+  it.each([["原页", "导出"], ["导出", "原页"], ["原页", "章节目录"], ["章节目录", "引用段落"]])("opens %s then %s exclusively without moving focus", async (from, to) => {
+    const props = citationProps();
+    vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"], markdown: "## 结论\n事实。\n## 依据\n原文。" });
+    render(<WorkbenchSkillRunPanel {...props} />);
+    await screen.findByRole("heading", { name: "结论" });
+    const first = screen.getByText(from, { selector: "summary" }), second = screen.getByText(to, { selector: "summary" });
+    fireEvent.click(first); expect((first.parentElement as HTMLDetailsElement).open).toBe(true);
+    second.focus(); fireEvent.click(second);
+    expect((second.parentElement as HTMLDetailsElement).open).toBe(true);
+    expect((first.parentElement as HTMLDetailsElement).open).toBe(false);
+    expect(document.activeElement).toBe(second);
+    expect(second.closest(".wb-reading-tools")!.querySelectorAll("details[open]")).toHaveLength(1);
+  });
+
+  it("keeps mutual exclusion local to each toolbar and synchronizes explicit open changes", async () => {
+    const props = citationProps();
+    const view = render(<><WorkbenchSkillRunPanel {...props} /><WorkbenchSkillRunPanel {...props} /></>);
+    await screen.findAllByRole("heading", { name: "真实正文" });
+    const tools = view.container.querySelectorAll<HTMLElement>(".wb-reading-tools");
+    const a = tools[0].querySelector<HTMLDetailsElement>(".wb-export-menu")!, b = tools[1].querySelector<HTMLDetailsElement>(".wb-export-menu")!;
+    a.open = true; fireEvent(a, new Event("toggle")); b.open = true; fireEvent(b, new Event("toggle"));
+    expect(a.open).toBe(true); expect(b.open).toBe(true);
+    const original = [...tools[0].querySelectorAll("summary")].find(summary => summary.textContent === "原页")!.parentElement as HTMLDetailsElement;
+    original.open = true; fireEvent(original, new Event("toggle"));
+    expect(a.open).toBe(false); expect(original.open).toBe(true); expect(b.open).toBe(true);
+  });
+});
+
 it("wires each body citation to the same authorized PDF page as the original menu", async () => {
   const props = citationProps();
   const { container, rerender } = render(<WorkbenchSkillRunPanel {...props}/>);

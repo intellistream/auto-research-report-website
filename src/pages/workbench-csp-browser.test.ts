@@ -305,6 +305,21 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await page.getByRole("button", { name: /最终报告/ }).click();
       await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
       if (reading) {
+        await detailsToggle.focus(); await page.keyboard.press("Enter");
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("true");
+        await page.keyboard.press("Escape");
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await detailsToggle.evaluate(node => node === document.activeElement)).toBe(true);
+        const toc = page.locator(".wb-skill-artifact:visible .wb-reading-tools summary").filter({hasText:"章节目录"});
+        const exportMenu = page.locator(".wb-skill-artifact:visible .wb-export-menu");
+        await toc.click(); await exportMenu.locator("summary").focus(); await page.keyboard.press("Enter");
+        expect(await toc.locator("..").getAttribute("open")).toBeNull();
+        expect(await page.locator(".wb-skill-artifact:visible .wb-reading-tools details[open]").count()).toBe(1);
+        await exportMenu.getByRole("link", {name:"Markdown",exact:true}).focus(); await page.keyboard.press("Escape");
+        expect(await exportMenu.getAttribute("open")).toBeNull();
+        expect(await exportMenu.locator("summary").evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await page.getByLabel("报告阅读面板",{exact:true}).isVisible()).toBe(true);
+        results.push({name:"CSP reader layer controls",detailsEscape:true,menuEscape:true,exclusiveMenus:true,focusReturned:true});
         for (const width of [1280, 1440]) {
           await page.setViewportSize({ width, height: width * 5 / 8 });
           for (const mode of ["default", "focus", "full"]) {
