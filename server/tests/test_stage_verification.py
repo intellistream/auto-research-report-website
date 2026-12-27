@@ -219,8 +219,56 @@ def test_absence_accusations_require_explicit_recheck(statement):
         stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
     )
     body, diag = verify(stage, statement, ())
-    assert body.startswith("【未核实/需回查原文】")
+    assert body == statement
     assert "unverified_absence" in {c["code"] for c in diag["codes"]}
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "unverified_absence") == 1
+    assert next(i for i in diag["issues"] if i["code"] == "unverified_absence")["blockId"] == "b1"
+    assert diag["nextAction"] == "review"
+
+
+@pytest.mark.parametrize(
+    "finish,action",
+    [("stop", "review"), ("billing_unknown", "reconcile"), ("output_length", "retry")],
+)
+def test_diagnostic_cap_preserves_counts_terminal_failure_and_claim_details(finish, action):
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    text = "缺少消融实验。\n" * 600
+    body, diag = verify(stage, text, (), finish=finish)
+    assert body == text and len(diag["issues"]) == 512
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "unverified_absence") == 600
+    total = diag["flagged"]
+    diag["warnings"] = ["legacy warning"]
+    details = dict(
+        experimentBudget=dict(
+            status="unknown", executable=False, gpuHours=None, maxGpuHours=None, reduceRows=[]
+        )
+    )
+    merge_claim_diagnostics(diag, ["review_requires_confirmation", "budget_unknown"], details)
+    assert len(diag["issues"]) == 512 and diag["flagged"] == total + 2
+    assert diag["flagged"] == sum(c["count"] for c in diag["codes"])
+    assert {"review_requires_confirmation", "budget_unknown"} <= {i["code"] for i in diag["issues"]}
+    if finish != "stop":
+        assert any(i["code"] == finish for i in diag["issues"])
+    assert diag["nextAction"] == action and diag["warnings"] == ["legacy warning"]
+    assert diag["experimentBudget"] == details["experimentBudget"]
+
+
+def test_legacy_diagnostic_merge_does_not_require_new_optional_fields():
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    old = dict(
+        codes=[dict(code="condition_mismatch", count=2)],
+        flagged=2,
+        finish="stop",
+        nextAction="review",
+    )
+    merge_claim_diagnostics(old, ["condition_mismatch"], {})
+    assert old["codes"] == [dict(code="condition_mismatch", count=3)] and old["flagged"] == 3
+    assert "experimentBudget" not in old and "recheckLocations" not in old["issues"][0]
 
 
 def test_supplementary_prompt_is_incremental_and_budget_is_relevant():

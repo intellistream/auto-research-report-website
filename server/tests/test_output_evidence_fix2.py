@@ -307,13 +307,57 @@ def test_fix2_absence_guard_uses_authorized_directory_locations(skill, statement
         )
     ]
     body, diag = verify(stage, statement, materials)
-    assert "未核实/需回查原文" in body and "p.7 Table 27" in body and "未完整注入" in body
+    assert body == statement + "\n" + PENDING
     issue = next(i for i in diag["issues"] if i["code"] == "unverified_absence")
-    assert (
-        issue["recheckLocations"][0]["sourceKey"] == "A"
-        and issue["recheckLocations"][0]["page"] == 7
+    assert issue["recheckLocations"][0] == dict(
+        sourceIndex=1, page=7, label="Table 27", complete=False
     )
+    assert all(loc["label"] != "Table 4" for loc in issue["recheckLocations"])
+    assert "sourceKey" not in json.dumps(diag)
+    assert any(c["code"] == "missing_citation" for c in diag["codes"])
     assert "Table 4" not in body
+
+
+def test_recheck_locations_are_bounded_public_ordinals_with_nullable_coordinates():
+    stage = SimpleNamespace(
+        stage=nature.WORKFLOWS["review_diagnosis"][0], skillKey="review_diagnosis", attempt=1
+    )
+    private = "local_file:00000000-1111-4222-8333-444444444444"
+    entries = [
+        dict(
+            sourceKey=private, page=i, label=f"Table {i}", topics=["ablation"], complete=bool(i % 2)
+        )
+        for i in range(1, 20)
+    ]
+    entries.insert(
+        0, dict(sourceKey=private, page=-1, label="/tmp/private/location", topics=["ablation"])
+    )
+    entries.insert(2, entries[1].copy())
+    materials = [
+        dict(
+            evidenceId="e",
+            sourceKey=private,
+            text="Original.",
+            evidenceCoverage=dict(scannedPagesBySource={private: [1]}, figuresAndTables=entries),
+        )
+    ]
+    body, diag = verify(stage, "没有消融实验。", materials)
+    locations = next(
+        i["recheckLocations"] for i in diag["issues"] if i["code"] == "unverified_absence"
+    )
+    assert body == "没有消融实验。\n" + PENDING and len(locations) == 12
+    assert locations[0] == dict(sourceIndex=1, page=None, label=None, complete=False)
+    assert len({(i["sourceIndex"], i["page"], i["label"]) for i in locations}) == 12
+    assert {i["complete"] for i in locations} == {True, False}
+    for loc in locations:
+        assert set(loc) == {"sourceIndex", "page", "label", "complete"}
+        assert type(loc["sourceIndex"]) is int and loc["sourceIndex"] > 0
+        assert loc["page"] is None or type(loc["page"]) is int and loc["page"] > 0
+        assert loc["label"] is None or len(loc["label"]) <= 80
+    assert all(
+        secret not in json.dumps(diag)
+        for secret in ("sourceKey", private, "/tmp/private", "00000000-1111")
+    )
 
 
 @pytest.mark.parametrize(
@@ -350,8 +394,9 @@ def test_fix2_nonresearch_code_is_preserved_and_markdown_table_stays_a_table():
     stage = SimpleNamespace(
         stage=nature.WORKFLOWS["review_diagnosis"][0], skillKey="review_diagnosis", attempt=1
     )
-    body, _ = verify(stage, "| 作者未开展消融实验 | 待查 |\n", ())
-    assert body.startswith("| 【未核实/需回查原文】") and body.rstrip().endswith("|")
+    body, diag = verify(stage, "| 作者未开展消融实验 | 待查 |\n", ())
+    assert body == "| 作者未开展消融实验 | 待查 |\n" and body.rstrip().endswith("|")
+    assert any(i["code"] == "unverified_absence" for i in diag["issues"])
 
 
 def test_fix2_competing_affordable_reservations_do_not_deadlock_or_starve():

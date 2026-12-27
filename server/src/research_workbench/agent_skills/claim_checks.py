@@ -50,6 +50,33 @@ def budget(plan):
         return unknown
 
 
+def experiment_budget(plan):
+    """Project exact budget checks into bounded, decimal-only drawer details."""
+    result = budget(plan)
+
+    def display(value):
+        with localcontext() as ctx:
+            ctx.prec = 28
+            text = format(+Decimal(value), "f")
+        return text if len(text) <= 32 else None
+
+    try:
+        maximum = display(amount(plan["total"]))
+    except (ValueError, TypeError, KeyError):
+        maximum = None
+    hours = display(result["gpuHours"]) if "gpuHours" in result else None
+    status = result["status"]
+    if hours is None:
+        status = "unknown"
+    return dict(
+        status="exceeded" if status == "budget_exceeded" else status,
+        executable=status == "within_budget",
+        gpuHours=hours,
+        maxGpuHours=maximum,
+        reduceRows=list(dict.fromkeys(result.get("reduceRows", [])))[:64],
+    )
+
+
 _BOUNDARY = re.compile(r"(?<=[。！？；;])|(?<=[.!?])\s+")
 _CLAUSE = re.compile(r"[,，]|\b(?:and|while|whereas|vs\.?|versus|compared\s+(?:to|with))\b", re.I)
 _MISSING = re.compile(
@@ -484,7 +511,9 @@ def _supplement(claims, spans):
     return "本轮新增证据（由已核附录提取）：\n\n" + "\n".join(lines) if lines else ""
 
 
-def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplement=False):
+def extract(
+    raw, spans, skill, revision, single, warnings=None, *, allow_supplement=False, verification=None
+):
     """Only strictly decoded, individually rechecked proposals enter the dossier."""
     body, data, codes, recovery = research_block(raw)
     if warnings is None:
@@ -496,7 +525,7 @@ def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplem
         claim = check(p, spans, revision) if isinstance(p, dict) else None
         if claim:
             claims.append(dict(id=f"{revision}-{len(claims) + 1}", **claim))
-    # Only generated opinions may be softened. Keep verified quotes separate.
+    # Diagnostics never rewrite prose, including generated opinions and quotes.
     excerpt = ""
     if not body.strip():
         if allow_supplement and recovery and not recovery["retryRequired"] and not codes:
@@ -505,30 +534,18 @@ def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplem
             return "", []
     if any(c["status"] == "unverified" for c in claims):
         warnings.append("condition_mismatch")
-        body += "\n\n待核对：有提议无法与同一段原文及实验条件唯一匹配。"
     if any(c["status"] == "insufficient" for c in claims):
-        body += "\n\n置信区间不足以支持方向性结论。"
+        warnings.append("interval_insufficient")
     if skill == "method_design":
-        result = budget(data.get("budget"))
+        result = experiment_budget(data.get("budget"))
+        if verification is not None:
+            verification["experimentBudget"] = result
         if not result["executable"]:
             warnings.append(
-                "budget_exceeded" if result["status"] == "budget_exceeded" else "budget_unknown"
+                "budget_exceeded" if result["status"] == "exceeded" else "budget_unknown"
             )
-            body = re.sub(r"可执行|executable", "待复核", body, flags=re.I)
-        label = {
-            "unknown": "信息不足，待复核",
-            "budget_exceeded": "超出预算，待缩减",
-            "within_budget": "在预算内",
-        }[result["status"]]
-        body += "\n\n预算核对：" + label
-        if "gpuHours" in result:
-            body += f"；合计 {result['gpuHours']} GPU·h"
-        if result.get("reduceRows"):
-            body += "；需缩减第 " + "、".join(map(str, result["reduceRows"])) + " 行"
     if skill == "problem_definition" and single:
-        body += "\n\n仅与文中工作比较，未做外部查新"
-    banner = ""
+        warnings.append("single_source_scope")
     if skill == "review_diagnosis":
-        banner = "争议与待澄清（指控须人工确认）\n\n"
-        body = re.sub(r"major|重大缺陷", "待澄清", body, flags=re.I)
-    return banner + excerpt + body, claims
+        warnings.append("review_requires_confirmation")
+    return excerpt + body, claims

@@ -1011,6 +1011,16 @@ def test_supplement_requires_exact_scheduled_read():
         ("review_diagnosis", "未发现重大缺陷", "未发现待澄清"),
         ("method_design", "本方案不可执行", "本方案不待复核"),
         ("method_design", "The executable is cached", "The 待复核 is cached"),
+        (
+            "method_design",
+            "a plan is executable only after its full resource cost is checked.",
+            "a plan is 待复核 only after its full resource cost is checked.",
+        ),
+        (
+            "review_diagnosis",
+            "An untested FP4 setting is not by itself a major defect;",
+            "An untested FP4 setting is not by itself a 待澄清 defect;",
+        ),
     ],
 )
 @pytest.mark.parametrize("prose", [False, True], ids=["verified-excerpt", "model-opinion"])
@@ -1029,7 +1039,10 @@ def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quot
         sid = packet[0]["sid"]
         fact = dict(role="fact", statement=quote, spanIds=[sid])
         data = dict(claims=[fact])
-        if quote == "本方案不可执行":
+        if quote in {
+            "本方案不可执行",
+            "a plan is executable only after its full resource cost is checked.",
+        }:
             data["budget"] = dict(
                 total=1,
                 once=0,
@@ -1051,15 +1064,21 @@ def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quot
     diag, body = json.loads(record), json.loads(artifact)["markdown"]
     assert diag["finish"] == "stop" and diag["located"] == 1 and body.count("[材料:") == 1
     if prose:
-        assert opinion in body and quote not in body and "bodySource" not in diag["recovery"]
+        assert quote in body and opinion not in body and "bodySource" not in diag["recovery"]
     else:
         assert quote in body and opinion not in body
         assert diag["recovery"]["bodySource"] == "verified_research_appendix"
     if skill == "review_diagnosis":
-        assert body.startswith("争议与待澄清（指控须人工确认）")
+        assert not body.startswith("争议与待澄清（指控须人工确认）")
+        assert "review_requires_confirmation" in {c["code"] for c in diag["codes"]}
     else:
-        exceeded = quote == "本方案不可执行"
-        assert ("预算核对：超出预算，待缩减" if exceeded else "预算核对：信息不足，待复核") in body
+        exceeded = quote in {
+            "本方案不可执行",
+            "a plan is executable only after its full resource cost is checked.",
+        }
+        assert "预算核对：" not in body
+        assert diag["experimentBudget"]["status"] == ("exceeded" if exceeded else "unknown")
+        assert diag["experimentBudget"]["executable"] is False
         assert ("budget_exceeded" if exceeded else "budget_unknown") in {
             c["code"] for c in diag["codes"]
         }

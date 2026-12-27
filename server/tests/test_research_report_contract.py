@@ -309,6 +309,187 @@ def test_new_reading_contract_real_executor_keeps_authorized_sid_binding(runs, p
 
 
 @pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
+def test_final_executor_preserves_literal_quotes_and_drawer_diagnostics(
+    runs, paper, go, enabled, skill, key
+):
+    expected_sids = []
+    quotes = (
+        "a plan is executable only after its full resource cost is checked.",
+        "An untested FP4 setting is not by itself a major defect;",
+        "未发现重大缺陷；多数意见不等于本方案可执行。",
+    )
+
+    def respond(stage_key):
+        if stage_key != key:
+            return fx.answer(go, stage_key)
+        excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        sid = excerpts[0]["sid"]
+        expected_sids.append(sid)
+        body = fx.fx.nature.body(key)
+        if skill == "paper_reading":
+            body = body.replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
+        body += "\n" + "\n".join(quotes) + f"\n[{sid}]"
+        data = dict(
+            claims=[],
+            budget=dict(
+                total=8,
+                once=0,
+                rows=[dict(cards=32, warmup=0, measurement=10, repeats=3, configs=1, cap=4)],
+            ),
+        )
+        return fx.fx.nature.response(body + "\n```research\n" + json.dumps(data) + "\n```")
+
+    go.failure = respond
+    _, run = fx.run_skill(runs, paper, skill)
+    assert run["state"] == "completed", run
+    with runs.env.kb.connection(fx.fx.OWNER) as db:
+        record, artifact = db.execute(
+            "SELECT r.body_json, a.body_json FROM research_stage_record r "
+            "JOIN agent_skill_artifacts a ON a.artifact_id=r.artifact_id "
+            "WHERE r.run_id=? AND r.stage=? AND r.part=0",
+            (run["id"], key),
+        ).fetchone()
+    diag, body = json.loads(record), json.loads(artifact)["markdown"]
+    assert body.startswith("## 核心结论") and all(quote in body for quote in quotes)
+    assert "[材料:" in body and all(f"[{sid}]" not in body for sid in expected_sids)
+    assert all(
+        token not in body
+        for token in (
+            "【未核实/需回查原文",
+            "预算核对：",
+            "仅与文中工作比较，未做外部查新",
+            "争议与待澄清（指控须人工确认）",
+            "待核对：有提议无法",
+        )
+    )
+    codes = {c["code"] for c in diag["codes"]}
+    if skill == "method_design":
+        assert "budget_exceeded" in codes and diag["experimentBudget"] == dict(
+            status="exceeded", executable=False, gpuHours="16", maxGpuHours="8", reduceRows=[1]
+        )
+    elif skill == "review_diagnosis":
+        assert "review_requires_confirmation" in codes
+        assert any(
+            i["code"] == "review_requires_confirmation" and i["blockId"] == "b0"
+            for i in diag["issues"]
+        )
+    elif skill == "problem_definition":
+        assert "single_source_scope" in codes
+
+
+@pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
+def test_final_executor_output_pipeline_offline_without_platform_database(monkeypatch, skill, key):
+    """Exercise real SSE/extraction/binding/verification; stub only database gates."""
+    import asyncio
+    from contextlib import nullcontext
+
+    import httpx
+
+    from research_workbench.agent_runtime.answer_llm import (
+        AnswerLLMConfig,
+        OpenAICompatibleAnswerLLMClient,
+    )
+    from research_workbench.agent_skills import nature_skill_executor as executor
+    from research_workbench.agent_skills.workflow_runner import StageInput
+
+    quotes = (
+        "a plan is executable only after its full resource cost is checked.",
+        "An untested FP4 setting is not by itself a major defect;",
+        "未发现重大缺陷；本方案不可执行；majority。",
+    )
+    coverage = dict(
+        scannedPagesBySource={SOURCE: [3]},
+        figuresAndTables=[
+            dict(
+                sourceKey=SOURCE,
+                page=3,
+                label="Table 3",
+                title="Ablation",
+                topics=["ablation"],
+                complete=True,
+            )
+        ],
+    )
+    material = dict(
+        sid=SID,
+        sourceKey=SOURCE,
+        evidenceId="evidence",
+        parseVersion="v1",
+        revision=1,
+        page=3,
+        kind="body",
+        text="We evaluate throughput.",
+        evidenceCoverage=coverage,
+    )
+    stage = StageInput(
+        "run", "research-v2", stage_for(skill, key).stage, 1, "核实原文", (material,), (), skill
+    )
+    original = fx.fx.nature.body(key)
+    if skill == "paper_reading":
+        original = original.replace("## 实验与证据对照", f"[{SID}]\n## 实验与证据对照")
+    original += "\n" + "\n".join(quotes) + f"\n没有消融实验。 [{SID}]"
+    raw = (
+        original
+        + "\n```research\n"
+        + json.dumps(
+            dict(
+                claims=[],
+                budget=dict(
+                    total=8,
+                    once=0,
+                    rows=[dict(cards=32, warmup=0, measurement=10, repeats=3, configs=1, cap=4)],
+                ),
+            )
+        )
+        + "\n```"
+    )
+    sent = []
+
+    async def handle(request):
+        sent.append(json.loads(request.content))
+        return fx.fx.nature.response(raw)
+
+    store = SimpleNamespace(
+        fenced=lambda *_: nullcontext(
+            (None, None, dict(checkpoint_json='{"paper":{"extra":0}}'), None)
+        ),
+        ledger=SimpleNamespace(mark_call_sent_unknown=lambda *_: None),
+        admit_model_request=lambda *_: (),
+    )
+    monkeypatch.setattr(executor, "checkpoint_route", lambda *_, **__: (None, None))
+    monkeypatch.setattr(executor, "frozen_spec", lambda spec, *_, **__: spec)
+    monkeypatch.setattr(executor, "stage_final_draft_route", lambda *_, **__: None)
+    transport = httpx.MockTransport(handle)
+    adapter = executor.NatureSkillExecutor(
+        store,
+        AnswerLLMConfig(api_key="offline-fixture"),
+        client_factory=lambda config: OpenAICompatibleAnswerLLMClient(config, transport=transport),
+    )
+    monkeypatch.setattr(adapter, "_prepare", lambda *_, **__: dict(call_id="call", turn_id="turn"))
+    monkeypatch.setattr(adapter, "_settle", lambda *_, **__: fx.fx.nature.COST)
+    result = asyncio.run(adapter(stage))
+    assert len(sent) == 1 and sent[0]["model"] == "deepseek-v4.1-flash"
+    assert result.markdown == original.replace(f"[{SID}]", "[材料:evidence p.3]")
+    assert result.markdown.startswith("## 核心结论") and all(q in result.markdown for q in quotes)
+    assert result.cost_units == fx.fx.nature.COST and result.cited == (SID,)
+    diag = result.verification
+    locations = next(
+        i["recheckLocations"] for i in diag["issues"] if i["code"] == "unverified_absence"
+    )
+    assert locations == [dict(sourceIndex=1, page=3, label="Table 3", complete=True)]
+    assert "sourceKey" not in json.dumps(diag) and SOURCE not in json.dumps(diag)
+    codes = {c["code"] for c in diag["codes"]}
+    if skill == "method_design":
+        assert "budget_exceeded" in codes and diag["experimentBudget"] == dict(
+            status="exceeded", executable=False, gpuHours="16", maxGpuHours="8", reduceRows=[1]
+        )
+    if skill == "review_diagnosis":
+        assert "review_requires_confirmation" in codes
+    if skill == "problem_definition":
+        assert "single_source_scope" in codes
+
+
+@pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
 def test_final_route_real_source_fences_and_durable_billing(
     runs, paper, go, enabled, monkeypatch, skill, key
 ):

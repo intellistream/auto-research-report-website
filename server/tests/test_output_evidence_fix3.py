@@ -231,7 +231,9 @@ def test_fix3_locator_is_unique_and_uses_complete_packet_state(monkeypatch, stat
         loc for loc in locations if re.search(r"(?:table|tab\.?|表)\s*0*32", loc["label"], re.I)
     ]
     assert len(table) == 1 and table[0]["complete"] is True
-    assert body.count("p.7 Table 32") == 1 and "未完整注入" not in body
+    assert table[0] == dict(sourceIndex=1, page=7, label="Table 32", complete=True)
+    assert body == statement + "\n[待核对页码]" and "未完整注入" not in body
+    assert any(c["code"] == "missing_citation" for c in diag["codes"])
 
 
 @pytest.mark.parametrize(
@@ -260,6 +262,4 @@ def test_fix3_masking_process_negation_keeps_actual_absence_claims(text):
         stage=nature.WORKFLOWS["review_diagnosis"][0], skillKey="review_diagnosis", attempt=1
     )
     body, diag = verify(stage, text, ())
-    assert "未核实/需回查原文" in body and any(
-        i["code"] == "unverified_absence" for i in diag["issues"]
-    )
+    assert body == text and any(i["code"] == "unverified_absence" for i in diag["issues"])

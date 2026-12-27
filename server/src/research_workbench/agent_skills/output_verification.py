@@ -124,12 +124,16 @@ def absence_locations(text, materials):
         key = (entry["sourceKey"], entry.get("page"), entry["label"])
         if key[0] not in sources:
             sources.append(key[0])
+        # Only public ordinal/page/table locators leave the private directory.
+        # Section titles can contain paths or internal identifiers; an unknown
+        # label is safer than publishing that arbitrary text.
+        label = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", key[2], re.I)
+        public_label = label[0].title() if label and len(label[0]) <= 80 else None
         loc = dict(
-            sourceKey=key[0],
-            source=sources.index(key[0]) + 1,
-            page=key[1],
-            label=key[2],
-            complete=entry.get("complete", False),
+            sourceIndex=sources.index(key[0]) + 1,
+            page=key[1] if type(key[1]) is int and key[1] > 0 else None,
+            label=public_label,
+            complete=bool(entry.get("complete", False)),
         )
         fallback.append(loc)
         entry_topics = set(entry.get("topics", []))
@@ -145,7 +149,14 @@ def absence_locations(text, materials):
             )
         ):
             locations.append(loc)
-    return (locations or fallback)[:4]
+    unique = {}
+    for loc in locations or fallback:
+        key = (loc["sourceIndex"], loc["page"], loc["label"])
+        if key in unique:
+            unique[key]["complete"] |= loc["complete"]
+        else:
+            unique[key] = loc
+    return list(unique.values())[:12]
 
 
 def is_destination(value):
@@ -439,6 +450,32 @@ def complete_reading(markdown, spans):
     return grounded and tuple(titles) in accepted
 
 
+def merge_claim_diagnostics(diagnostic, warnings, details):
+    """Keep totals and review details without displacing a terminal failure."""
+    issues = diagnostic.setdefault("issues", [])
+    priority = {*warnings, diagnostic["finish"]}
+    for code in warnings:
+        existing = next((c for c in diagnostic["codes"] if c["code"] == code), None)
+        if existing:
+            existing["count"] += 1
+        else:
+            diagnostic["codes"].append(dict(code=code, count=1))
+        entry = dict(blockId="b0", ordinal=0, code=code, validSpanIds=[])
+        if len(issues) < 512:
+            issues.append(entry)
+        elif not any(i["code"] == code for i in issues):
+            index = next(
+                (i for i in range(len(issues) - 1, -1, -1) if issues[i]["code"] not in priority),
+                None,
+            )
+            if index is not None:
+                issues[index] = entry
+        diagnostic["flagged"] += 1
+        if diagnostic["finish"] == "stop":
+            diagnostic["nextAction"] = "review"
+    diagnostic.update(details)
+
+
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []
@@ -460,11 +497,15 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
 
     def issue(code, block=0, locations=None):
         counts[code] += 1
-        if len(issues) < 512:
+        priority = code == finish and finish != "stop"
+        if len(issues) < 512 or priority:
             entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
             if locations:
                 entry["recheckLocations"] = locations
-            issues.append(entry)
+            if len(issues) < 512:
+                issues.append(entry)
+            else:
+                issues[-1] = entry
 
     def append(value):
         nonlocal stored, finish
@@ -494,7 +535,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         "paper_reading",
     }:
         visible = text_nodes(markdown)
-        guarded = []
         offset = 0
         for block, raw_line in enumerate(markdown.splitlines(keepends=True), 1):
             text_line = visible[offset : offset + len(raw_line)]
@@ -503,18 +543,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             if ABSENCE.search(absence_text) and not re.search(r"未核实|需回查原文", text_line):
                 locations = absence_locations(text_line, materials)
                 issue("unverified_absence", block, locations)
-                hint = "；".join(
-                    f"来源 {loc['source']} p.{loc['page']} {loc['label'].title()}（{'本包已注入' if loc['complete'] else '未完整注入'}）"
-                    for loc in locations
-                )
-                notice = "【未核实/需回查原文" + ("：" + hint if hint else "") + "】"
-                prefix = re.match(
-                    r"[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|\|[ \t]*)?",
-                    raw_line,
-                ).end()
-                raw_line = raw_line[:prefix] + notice + raw_line[prefix:]
-            guarded.append(raw_line)
-        markdown = "".join(guarded)
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
     definitions = reference_lines(lines)

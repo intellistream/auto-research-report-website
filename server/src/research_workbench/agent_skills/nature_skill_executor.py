@@ -39,7 +39,13 @@ from .evidence_packet import (
     stage_final_draft_route,
 )
 from .nature_skill_prompts import build_prompt, normalize_output
-from .output_verification import LIMIT, complete_reading, text_nodes, verify
+from .output_verification import (
+    LIMIT,
+    complete_reading,
+    merge_claim_diagnostics,
+    text_nodes,
+    verify,
+)
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 from .workflow_specs import WORKFLOWS
 
@@ -668,6 +674,7 @@ class NatureSkillExecutor:
             claims = []
             cited = set()
             warnings = []
+            claim_diagnostic = {}
             recovery = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
@@ -681,6 +688,7 @@ class NatureSkillExecutor:
                     warnings,
                     allow_supplement=planned_read
                     and getattr(receipt, "finish_reason", None) == "stop",
+                    verification=claim_diagnostic,
                 )
                 if recovery and recovery["retryRequired"] and (raw.strip() or not planned_read):
                     finish = "stage_output_invalid"
@@ -722,11 +730,7 @@ class NatureSkillExecutor:
                 and not diag["located"]
             ):
                 diag.update(finish="stage_output_invalid", nextAction="retry")
-            for code in warnings:
-                diag["codes"].append(dict(code=code, count=1))
-                diag["flagged"] += 1
-                if diag["finish"] == "stop":
-                    diag["nextAction"] = "review"
+            merge_claim_diagnostics(diag, warnings, claim_diagnostic)
             if recovery:
                 diag["recovery"] = recovery
             if diag["finish"] != "stop":
