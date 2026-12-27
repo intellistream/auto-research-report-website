@@ -4,7 +4,7 @@ import type { StructuredReferenceChip as Chip } from "../workbench-agent-contrac
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
 type Choice = "merge" | "server" | "replace";
-type Intent = { kind: "edit" | "switch" | Choice; references: Chip[] };
+type Intent = { kind: "edit" | "switch" | "seed" | Choice; references: Chip[]; expectedServerRefs?: Chip[] };
 const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
   .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 type Options = {
@@ -39,28 +39,37 @@ export function useConversationMaterials(options: Options) {
   };
   const observed = useRef<Chip[]>([]);
   const seed = useRef<Chip[]>([]);
+  const authorization = useRef(new AbortController());
+  // A receipt to verify, never a command that a read may replay.
+  const unverified = useRef<{ scope: object; source: Chip[]; desired: Chip[] } | undefined>(undefined);
   const sync = useRef<(intent?: Intent) => void>(() => {});
   const deferredFocus = useRef(false);
   const queues = useRef(new Map<string, Promise<void>>());
   useLayoutEffect(() => {
-    queues.current.clear(); seed.current = [];
-    return () => { queues.current.clear(); seed.current = []; };
+    const controller = new AbortController(); authorization.current = controller;
+    queues.current.clear(); seed.current = []; unverified.current = undefined;
+    return () => { controller.abort(); queues.current.clear(); seed.current = []; unverified.current = undefined; };
   }, [api, auth]);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>, serial = 0, intent: Intent | undefined;
+    let timer: ReturnType<typeof setTimeout>, serial = 0;
+    const authLifetime = authorization.current;
     observed.current = latest.current.workspace.current.composer.references;
-    receipt.current = undefined; conflict.current = undefined; baseline.current = undefined;
+    receipt.current = undefined; conflict.current = undefined; baseline.current = undefined; unverified.current = undefined;
     setError(""); setLoading(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
     function schedule(next?: Intent) {
       if (!id || controller.signal.aborted) return;
-      if (next) intent = next;
+      // Capture and consume this click's grant before any network request.
+      // An omitted grant always means a strictly read-only refresh.
+      const selection = next && { ...next, expectedServerRefs: next.expectedServerRefs
+        ?? (baseline.current?.scope === scope ? baseline.current.references : undefined) };
       const ticket = ++serial, epoch = ++syncEpoch.current;
       receipt.current = undefined; renderReceipt(value => value + 1);
       clearTimeout(timer);
-      const inScope = () => !controller.signal.aborted && latest.current.auth === auth &&
+      const authCurrent = () => !authLifetime.signal.aborted && latest.current.auth === auth;
+      const inScope = () => !controller.signal.aborted && authCurrent() &&
         latest.current.workspace.current.activeSessionId === id && latest.current.workspace.current.activeProjectId === studyId;
       const live = () => inScope() && ticket === serial;
       const publish = (references: Chip[]) => {
@@ -69,7 +78,6 @@ export function useConversationMaterials(options: Options) {
       };
       const work = async () => {
         if (!live()) return;
-        const selection = intent;
         try {
           // Every PATCH is preceded by a completed, same-owner, non-pending GET.
           let result = await api.materials(id, controller.signal);
@@ -80,24 +88,34 @@ export function useConversationMaterials(options: Options) {
           const previous = baseline.current?.scope === scope ? baseline.current.references : undefined;
           const changedElsewhere = previous && signature(previous) !== signature(result.references);
           baseline.current = { scope, references: result.references };
-          const current = latest.current.workspace.current.composer.references;
+          let current = latest.current.workspace.current.composer.references;
+          const checking = unverified.current;
+          if (!selection && checking?.scope === scope && current === checking.source
+            && signature(result.references) === signature(checking.desired)) {
+            publish(result.references); current = result.references; unverified.current = undefined;
+          }
           if (!writable()) return;
+          const same = signature(current) === signature(result.references);
+          const expected = selection?.expectedServerRefs;
+          const staleChoice = expected && signature(expected) !== signature(result.references);
           const explicitChoice = selection && ["merge", "server", "replace"].includes(selection.kind);
-          if (!explicitChoice && !(selection?.kind === "switch" && signature(current) === signature(result.references))
-            && (conflict.current?.scope === scope || changedElsewhere && selection
-            || !previous && selection?.kind === "switch" && signature(current) !== signature(result.references)
-            || !selection && (latest.current.preserveDraft || current.length > 0) && signature(current) !== signature(result.references))) {
+          if (staleChoice || !selection && !same && (conflict.current?.scope === scope || checking?.scope === scope
+            || latest.current.preserveDraft || current.length > 0)
+            || selection && !explicitChoice && selection.kind !== "seed" && !same && (changedElsewhere
+              || conflict.current?.scope === scope || !previous && selection?.kind === "switch")) {
             conflict.current = { scope, references: result.references };
             renderReceipt(value => value + 1); return;
           }
+          if (same) { conflict.current = undefined; unverified.current = undefined; }
           if (selection) {
-            const desired = selection.kind === "server" ? result.references : selection.kind === "merge"
+            const desired = selection.kind === "server" ? result.references : (selection.kind === "merge" || selection.kind === "seed")
               ? [...result.references, ...current.filter(chip => !result.references.some(item => item.id === chip.id))]
               : selection.references;
             const add = desired.filter(chip => !chip.unavailable && !result.references.some(item => signature([item]) === signature([chip])));
             const remove = result.references.filter(item => !desired.some(chip => chip.id === item.id)).map(item => item.id);
             if (add.length || remove.length) {
               if (!live() || !writable()) return;
+              unverified.current = { scope, source: current, desired };
               await api.materials(id, controller.signal, { studyId, add, remove });
               if (!inScope()) return;
               result = await api.materials(id, controller.signal);
@@ -109,14 +127,20 @@ export function useConversationMaterials(options: Options) {
               baseline.current = { scope, references: result.references };
               if (!live()) return;
             }
-            intent = undefined; seed.current = []; conflict.current = undefined;
+            seed.current = []; conflict.current = undefined; unverified.current = undefined;
             if (signature(result.references) !== signature(current)) publish(result.references);
           } else if (current === observed.current && signature(result.references) !== signature(current)) publish(result.references);
           setError("");
           receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
           renderReceipt(value => value + 1);
         } catch (cause) {
-          if (live() && latest.current.onError?.(cause)) return;
+          // Revocation belongs to the authorization generation, not the latest
+          // read ticket. A queued focus must not hide a real 401/403.
+          if (authCurrent() && latest.current.onError?.(cause)) {
+            authLifetime.abort(); controller.abort(); queues.current.clear();
+            receipt.current = undefined; conflict.current = undefined; unverified.current = undefined;
+            sync.current = () => {}; return;
+          }
           if (live()) setError(selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
         } finally { if (live()) setLoading(false); }
       };
@@ -127,7 +151,8 @@ export function useConversationMaterials(options: Options) {
     sync.current = schedule;
     setLoading(true);
     const initial = seed.current.filter(chip => observed.current.some(item => item.id === chip.id));
-    schedule(initial.length && latest.current.seedSessionId === id ? { kind: "merge", references: observed.current } : undefined);
+    seed.current = [];
+    schedule(initial.length && latest.current.seedSessionId === id ? { kind: "seed", references: observed.current } : undefined);
     const refresh = () => {
       if (controller.signal.aborted) return;
       receipt.current = undefined; renderReceipt(value => value + 1);
@@ -163,8 +188,10 @@ export function useConversationMaterials(options: Options) {
   }, [refs, enabled, api, revision, id, studyId]);
   return { loading, error, ready: isReady(), isReady,
     conflict: conflict.current?.scope === scope,
+    serverReferences: conflict.current?.scope === scope ? conflict.current.references : [],
     canResolve: writable() && !loading && !!baseline.current && !error,
-    resolve: (kind: Choice) => { if (writable()) sync.current({ kind, references: latest.current.workspace.current.composer.references }); },
+    resolve: (kind: Choice) => { if (writable()) sync.current({ kind, references: latest.current.workspace.current.composer.references,
+      expectedServerRefs: conflict.current?.scope === scope ? conflict.current.references : baseline.current?.references }); },
     switchDraft: (update: () => void) => {
       update(); observed.current = latest.current.workspace.current.composer.references;
       sync.current({ kind: "switch", references: observed.current });

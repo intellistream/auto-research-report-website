@@ -6280,9 +6280,13 @@ describe("PR487 Fix1 synchronization and move recovery", () => {
     valid = true;
     if (mode === "pending") act(() => window.dispatchEvent(new Event("focus")));
     else fireEvent.click(await screen.findByRole("button", { name: "重试恢复已选资料" }));
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
     await screen.findByRole("region", { name: "材料确认清单" });
     expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1);
-    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "GET", "PATCH", "GET"]);
+    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "GET", "GET", "PATCH", "GET"]);
     expect(paidPosts()).toHaveLength(0);
   });
   it.each(["inline", "original"])("recovers a late committed move after returning through the sidebar: %s", async entry => {
@@ -6648,5 +6652,165 @@ describe("PR487 Fix3 confirmed drafts are independent of move attempts", () => {
     state = agentWorkspaceReducer(state, { type: "RECONCILE_SESSION_MOVE", sessionId: "s3", projectId: "p1" });
     state = agentWorkspaceReducer(state, { type: "SESSION_MOVE_UNKNOWN", sessionId: "s3", attemptId: "new-attempt" });
     expect(state.pendingSessionMoves.s3.phase).toBe("confirmed");
+  });
+});
+
+describe("PR487 Fix5 one-shot writes, authorization priority and cancelled origins", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix5-second", filename: "Fix5 second.txt" },
+    { ...inlinePaper, fileId: "fix5-third", filename: "Fix5 third.txt" }];
+  const refs: StructuredReferenceChip[] = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, label: file.filename, parseVersion: "v1" }));
+  function preview(path: string, init: RequestInit) {
+    const response = inlinePreview(path, init); if (!response) return;
+    const selected = JSON.parse(String(init.body)).files as { fileId: string }[];
+    return response.json().then(payload => {
+      const material = payload.view.manifest.materials[0], file = payload.files[0];
+      payload.view.manifest.materials = selected.map(({ fileId }) => ({ ...material, sourceKey: `local_file:${fileId}` }));
+      payload.files = selected.map(({ fileId }) => ({ ...file, fileId, filename: files.find(item => item.fileId === fileId)!.filename }));
+      return json(payload, 201);
+    });
+  }
+  const writes = () => calls(/solo\/materials$/, "PATCH");
+  const reads = () => calls(/solo\/materials$/, "GET");
+  const choiceName = (kind: string) => kind === "replace" ? "替换为本草稿所选资料" : "合并双方资料";
+  function noExecution() { expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); }
+  async function conflict(provider = false) {
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    localFileFixtures = files;
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "PRIVATE_FIX5", selectedSkill: "paper_reading", references: [refs[0]] } }],
+      retainedSessionDrafts: { solo: { projectId: "p2", drafts: [{ composer: { text: "PRIVATE_FIX5_BACKUP", selectedSkill: "method_design", references: [refs[1]] } }] } },
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    savedMaterials.solo = provider ? [refs[0]] : [refs[1]];
+    const view = provider ? showResearch("/research?project=p2&session=solo") : show("/research?project=p2&session=solo", { composerDraftStore: store });
+    await ready();
+    if (provider) {
+      fireEvent.change(composer(), { target: { value: "PRIVATE_FIX5" } }); chooseNatureSkill();
+      savedMaterials.solo = [refs[1]]; act(() => window.dispatchEvent(new Event("focus")));
+    }
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    return { store, view };
+  }
+  it.each(["replace", "merge"])("never replays a failed %s on focus or the read-only retry", async kind => {
+    await conflict();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); expect(writes()).toHaveLength(1);
+    savedMaterials.solo = [refs[1], refs[2]]; const before = reads().length;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before)); await flush();
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]);
+    expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy();
+    // A later ordinary read failure exposes the same strictly read-only retry.
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); intercept = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]); noExecution();
+  });
+  it("never replays a failed explicit draft-switch synchronization on focus", async () => {
+    await conflict(); fireEvent.click(screen.getByRole("button", { name: choiceName("replace") }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(writes()).toHaveLength(1);
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); expect(writes()).toHaveLength(2);
+    savedMaterials.solo = [refs[0], refs[2]];
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(writes()).toHaveLength(2); expect(savedMaterials.solo).toEqual([refs[0], refs[2]]);
+    expect(composer().value).toBe("PRIVATE_FIX5_BACKUP"); expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy(); noExecution();
+  });
+  it.each(["replace", "merge"])("verifies an applied %s with a lost PATCH receipt without another write", async kind => {
+    await conflict();
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials") && init.method === "PATCH") {
+        savedMaterials.solo = kind === "replace" ? [refs[0]] : [refs[1], refs[0]];
+        return json({ detail: { code: "unavailable" } }, 500);
+      }
+    };
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" });
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    await waitFor(() => expect(document.querySelectorAll(".wb-agent-reference-chip")).toHaveLength(kind === "merge" ? 2 : 1));
+    await ready(); expect(writes()).toHaveLength(1); noExecution();
+    intercept = preview; fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("region", { name: "材料确认清单" }); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["replace", "merge"])("binds the %s click to the displayed server baseline", async kind => {
+    await conflict(); const fresh = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? fresh.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) })); await flush();
+    savedMaterials.solo = [refs[1], refs[2]];
+    await act(async () => fresh.resolve(json({ studyId: "p2", references: savedMaterials.solo, pending: false })));
+    expect(writes()).toHaveLength(0); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]);
+    expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy(); noExecution();
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    expect(savedMaterials.solo).toEqual(kind === "replace" ? [refs[0]] : [refs[1], refs[2], refs[0]]); noExecution();
+  });
+  it.each([500, "network"] as const)("only verifies an uncertain PATCH receipt after its confirmation GET fails: %s", async failure => {
+    await conflict(); let patched = false, failRead = true;
+    intercept = (path, init) => {
+      if (!path.endsWith("/solo/materials")) return;
+      if (init.method === "PATCH") { savedMaterials.solo = [refs[0]]; patched = true; return json({ studyId: "p2", references: savedMaterials.solo, pending: false }); }
+      if (patched && failRead) return failure === "network" ? Promise.reject(new TypeError("offline")) : json({ detail: { code: "unavailable" } }, failure);
+    };
+    fireEvent.click(screen.getByRole("button", { name: choiceName("replace") }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); failRead = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[0]]); noExecution();
+    intercept = preview; fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("region", { name: "材料确认清单" }); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["replace", "merge"].flatMap(kind => [401, 403].flatMap(status => ["success", "forbidden"].map(after => [kind, status, after] as const))))
+    ("prioritizes the first %s PATCH revocation %s over a queued focus (%s)", async (kind, status, after) => {
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    await conflict(); const patch = deferred<Response>(); let count = 0;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH"
+      ? ++count === 1 ? patch.promise : after === "forbidden" ? json({ detail: { code: "forbidden" } }, 403) : undefined : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) })); await waitFor(() => expect(writes()).toHaveLength(1));
+    const before = reads().length; act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    await act(async () => patch.resolve(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.composer.text).toBe(""); expect(captured.retainedSessionDrafts).toEqual({}); expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]);
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(1); expect(reads()).toHaveLength(before); noExecution();
+  });
+  it.each([401, 403])("does not swallow a superseded same-authorization GET revocation: %s", async status => {
+    await conflict(); const get = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? get.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    await act(async () => get.resolve(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull());
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(0); noExecution();
+  });
+  it.each(["account", "logout", "authz"])("isolates the old PATCH 403 after %s while keeping the next account's draft", async mode => {
+    await conflict(true); const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? patch.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName("replace") })); await waitFor(() => expect(writes()).toHaveLength(1));
+    if (mode === "logout") await act(async () => { await sessionState!.logout(false); });
+    serverSession = mode === "authz" ? login("owner-a", 3) : login("owner-b"); act(() => sessionState!.acceptSession(serverSession!)); await ready();
+    fireEvent.change(composer(), { target: { value: "NEXT_ACCOUNT_FIX5" } });
+    await act(async () => patch.resolve(json({ detail: { code: "forbidden" } }, 403)));
+    expect(composer().value).toBe("NEXT_ACCOUNT_FIX5"); expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(1); noExecution();
+  });
+  it("leaves the current reader and cards intact when a cross-project origin switch is cancelled, then permits confirmation", async () => {
+    const scoped = await import("./workbench/useScopedLocalFiles"), original = scoped.useScopedLocalFiles;
+    vi.spyOn(scoped, "useScopedLocalFiles").mockImplementation((...args) => ({ ...original(...args), pending: 1 }));
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    sessions = sessions.map(item => item.sessionId === "s1" ? { ...item, studyId: "p2" } : item); details.s1 = { ...details.s1, studyId: "p2" };
+    cards = [researchCard({ projectId: "p2", status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin" ? json({ source: { sessionId: "s1", projectId: "p2", callId: "call1" } }) : undefined;
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    show("/research?project=p1&session=s2&job=j1"); await ready();
+    const open = await screen.findByRole("button", { name: "打开生成对话" }), reader = captured.reader;
+    fireEvent.click(open); await waitFor(() => expect(confirm).toHaveBeenCalledOnce()); await flush();
+    expect(captured.activeSessionId).toBe("s2"); expect(captured.activeProjectId).toBe("p1"); expect(captured.researchCards).toEqual([]); expect(captured.reader).toBe(reader);
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1"); expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull(); noExecution();
+    confirm.mockReturnValue(true); fireEvent.click(screen.getByRole("button", { name: "打开生成对话" }));
+    await screen.findByRole("region", { name: "研究进度" }); expect(captured.activeSessionId).toBe("s1"); expect(captured.activeProjectId).toBe("p2"); expect(turnPosts()).toHaveLength(0);
   });
 });

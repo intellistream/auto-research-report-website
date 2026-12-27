@@ -957,11 +957,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     sourceRevoked.current = false;
     contextChange(); dispatch({ type: "SELECT_PROJECT", projectId }); navigateContext(projectId);
   }
-  function selectSession(item: AgentSession) {
-    if (!confirmProjectChange(item.studyId)) return;
-    if (!propsRef.current.available || cleared.current) return;
+  function selectSession(item: AgentSession): boolean {
+    const epoch = generation.current, context = contextEpoch.current;
+    if (!propsRef.current.available || cleared.current || !confirmProjectChange(item.studyId)) return false;
+    if (!propsRef.current.available || cleared.current || epoch !== generation.current || context !== contextEpoch.current) return false;
     sourceRevoked.current = false;
     contextChange(); dispatch({ type: "SELECT_SESSION", projectId: item.studyId, sessionId: item.sessionId }); navigateContext(item.studyId, item.sessionId);
+    return epoch === generation.current && contextEpoch.current === context + 1
+      && current.current.activeProjectId === item.studyId && current.current.activeSessionId === item.sessionId;
   }
   const openReport = useCallback((id: string, sectionId?: string) => {
     if (!validId(id) || (sectionId && !validSectionParam(sectionId)) || cleared.current) return;
@@ -2033,7 +2036,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     && !props.deletedReports.has(originJob.reportId || originJob.id) && !state.reader.error;
   async function openReportOrigin() {
     if (!canOpenOrigin || !originJob || !propsRef.current.available || writeLock.current || turnUncertain() || !reportContextCurrent() || originState === "loading") return;
-    const key = originEpoch.current;
+    const key = originEpoch.current, epoch = generation.current;
     if (originFlight.current === key) return;
     originFlight.current = key;
     const stillReading = () => reportContextCurrent() && key === originEpoch.current && current.current.reader.open && propsRef.current.available
@@ -2053,22 +2056,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       // A route render must not leave an adopted detail without its history cards.
       const sourceCards = await request(signal => agentApi.listSessionResearchCards(source.sessionId, signal));
       if (!stillReading()) return;
-      setOriginStatus(null);
-      setDefaultReaderOpen(false);
-      routeConversation.current = undefined;
       const selected = current.current;
-      if (selected.activeSessionId !== source.sessionId || selected.activeProjectId !== source.projectId) {
-        selectSession(target);
-        dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
-      }
-      else {
-        dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
-        navigateContext(source.projectId, source.sessionId);
-      }
+      const changing = selected.activeSessionId !== source.sessionId || selected.activeProjectId !== source.projectId;
+      if (changing && !selectSession(target)) return;
+      if (cleared.current || epoch !== generation.current || originFlight.current !== key
+        || current.current.activeProjectId !== source.projectId || current.current.activeSessionId !== source.sessionId) return;
+      setOriginStatus(null); setDefaultReaderOpen(false); routeConversation.current = undefined;
+      dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
       applySessionDetail(target);
       dispatch({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false,
         researchCards: sourceCards.cards.filter(card => card.sessionId === source.sessionId && !supersededCards.current.has(card.callId)) } });
       setOriginTarget({ sessionId: source.sessionId, callId: source.callId });
+      if (!changing) navigateContext(source.projectId, source.sessionId);
     } catch (error) {
       if (stillReading() && !isAgentAbortError(error)) setOriginStatus({ key, state: error instanceof AgentApiError && error.status === 404 ? "missing" : "error" });
     } finally {
@@ -2537,6 +2536,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
           {materials.conflict && <div role="status" className="wb-agent-composer-notice">
             检测到会话资料已在其他位置更新
+            <span>当前会话资料：{materials.serverReferences.map(ref => ref.label).join("、") || "未选择资料"}</span>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("merge")}>合并双方资料</button>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("server")}>使用服务端当前资料</button>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("replace")}>替换为本草稿所选资料</button>
