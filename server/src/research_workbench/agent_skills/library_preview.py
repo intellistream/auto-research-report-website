@@ -361,11 +361,6 @@ def preview_library(store, actor, session, body):
             files=files,
             estimatedMaxCalls=metadata.get("estimatedMaxCalls", 5 if "ranges" in metadata else 3),
             **({"workflowVersion": "research-v2"} if "ranges" in metadata else {}),
-            **(
-                {"finalDraftRoute": metadata["finalDraftRoute"]}
-                if "finalDraftRoute" in metadata
-                else {}
-            ),
             expiresAt=metadata["expiresAt"],
             view=view,
         )

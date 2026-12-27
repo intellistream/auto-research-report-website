@@ -428,3 +428,66 @@ def test_exact_selector_preserves_table_rows_and_context(monkeypatch):
     assert len([s for s in selected if s["kind"] == "table"]) == 1
     assert any(s["kind"] == "table_header" for s in selected)
     assert all(s["text"] == spans[s["sid"]]["text"] for s in selected)
+
+
+@pytest.mark.parametrize("model", ["kimi-k2.5", ""])
+def test_fix1_preview_library_real_response_has_one_complete_route_envelope(monkeypatch, model):
+    from contextlib import contextmanager
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+    from research_workbench.agent_skills import library_preview as library
+
+    body = library.PreviewRequest(
+        projectId=EVIDENCE,
+        query="Compare latency under fixed load",
+        files=[],
+        evidenceIds=[],
+        requestKey="portable-real-preview-response",
+    )
+    manifest = NS(id="manifest", digest="unchanged-material-digest")
+    view = NS(revision=3, manifest=manifest)
+    store = NS(packet_config=AnswerLLMConfig(), final_draft_model=model)
+    expected_route = packets.current_final_draft_route(store)
+    metadata = packets.route_record(expected_route) | dict(
+        request=library.digest(["session", body.model_dump()]),
+        ranges={},
+        expiresAt=1000,
+        estimatedMaxCalls=3,
+    )
+    previous = dict(
+        body_json=json.dumps(dict(_preview=metadata)),
+        session_id="session",
+        study_id=EVIDENCE,
+        state="draft",
+        digest=manifest.digest,
+    )
+
+    class Database:
+        def execute(self, sql, args):
+            assert "FROM agent_material_manifests" in sql and len(args) == 1
+            return NS(fetchone=lambda: previous)
+
+    @contextmanager
+    def writer_transaction(**kwargs):
+        assert kwargs == dict(owner="owner", authz_version=1, auth_session_hash="auth-session")
+        yield NS(db=Database(), control=object())
+
+    store.writer_transaction = writer_transaction
+    store._authorize = lambda *args, **kwargs: None
+    store._session_project = lambda *args: None
+    store._gate = lambda *args, **kwargs: (None, manifest)
+    store._view = lambda *args: view
+    monkeypatch.setattr(library, "_projection", lambda *args: ([], []))
+    # Call the actual public preview function and its common dict return. Only
+    # its source/authorization perimeter is synthetic; no model client exists.
+    response = library.preview_library(store, ("owner", 1, "auth-session"), "session", body)
+    assert response["finalDraftRoute"] == expected_route
+    assert response["finalDraftRouteSchemaVersion"] == 1
+    assert response["finalDraftRouteDigest"] == packets.digest([1, expected_route])
+    assert response["scopeDigest"] == manifest.digest
+    assert response["workflowVersion"] == "research-v2"
+    assert response["view"] is view
+    if model:
+        assert response["finalDraftRoute"]["model"] == "kimi-k2.5"
+    else:
+        assert response["finalDraftRoute"] is None
