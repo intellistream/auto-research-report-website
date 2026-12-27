@@ -2,7 +2,7 @@ import { abortable, abortError, sleepWithAbort } from "../abort";
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  isAnswerKind, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
+  isAnswerKind, projectAgentDiagnostics, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
 } from "./workbench-agent-contracts";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
@@ -61,6 +61,7 @@ export function parseAgentLastEventId(turnId: string, id: string): number {
 }
 /** The backend puts id/event in SSE fields, not in the JSON data envelope. */
 export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent | null {
+  if (!projectAgentDiagnostics({ turnId }).turnId) throw invalidFrame();
   if (new TextEncoder().encode(frame).byteLength > MAX_SSE_FRAME_BYTES) throw oversizedFrame();
   let id: string | undefined, event: string | undefined;
   const data: string[] = [];
@@ -109,6 +110,13 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
     && (!Number.isSafeInteger(payload.paragraphIndex) || Number(payload.paragraphIndex) < 0)) throw invalidFrame();
   if (event === "error" && (typeof payload.code !== "string" || typeof payload.message !== "string")) throw invalidFrame();
+  if (event === "error") {
+    const diagnostics = projectAgentDiagnostics({ code: payload.code, traceId: payload.traceId });
+    payload.code = diagnostics.code;
+    delete payload.traceId;
+    if (diagnostics.traceId) payload.traceId = diagnostics.traceId;
+    if (diagnostics.code === "usage_pending") payload.retryable = false;
+  }
   if (event === "turn.started" && payload.requestedSkill !== undefined) payload.requestedSkill = normalizeRequestedSkill(payload.requestedSkill);
   return { id, event, v: 1, turnId, seq: envelope.seq, at: envelope.at, payload } as AgentSSEEvent;
 }

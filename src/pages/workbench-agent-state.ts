@@ -5,7 +5,7 @@ import { normalizeRequestedSkill, type ComposerSkill } from "./workbench-agent-s
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
-  retrievalStates, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
+  retrievalStates, projectAgentDiagnostics, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType, type CreateAgentTurnInput,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
@@ -41,6 +41,7 @@ export interface PendingFirstTurn {
 }
 export interface AgentFailureRecord {
   key: string; inspected?: boolean; authoritativeUnavailable?: boolean;
+  turnId?: string; awaitingVerification?: boolean;
   category: AgentFailureCategory; code: string; message: string; retryable: boolean;
   traceId?: string; retryAfterSeconds?: number; canResendDraft: boolean;
   operationKind?: "turn" | "research_confirm" | "research_reject" | "research_draft" | "research_supersede";
@@ -70,7 +71,8 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
     message = agentTurnErrorMessage("quota_exceeded");
   }
   return { key: "general", category, code: failure.code, message, retryable: category !== "status_unknown" && failure.retryable,
-    traceId: failure.traceId, retryAfterSeconds: failure.retryAfterSeconds,
+    traceId: projectAgentDiagnostics({ traceId: failure.traceId }).traceId,
+    turnId: projectAgentDiagnostics({ turnId: failure.turnId }).turnId, retryAfterSeconds: failure.retryAfterSeconds,
     canResendDraft: category === "not_sent" };
 }
 
@@ -576,7 +578,8 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
             ? [...(user.references ?? receipt?.references ?? [])] : state.composer.references,
           excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
       }
-      turn.failure = agentFailure(new AgentApiError(["local_file_context_too_large", "usage_pending"].includes(p.code) ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
+      const diagnostics = projectAgentDiagnostics({ code: p.code, traceId: p.traceId });
+      turn.failure = agentFailure(new AgentApiError(["local_file_context_too_large", "usage_pending"].includes(diagnostics.code) ? agentTurnErrorMessage(diagnostics.code) : p.message, diagnostics.code, 500, { retryable: p.retryable, traceId: diagnostics.traceId }), { write: false });
       if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.bodyIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
       // An SSE error pauses activity; the same SDK handle can still reconnect.
       // Transport failures clear this flag and require a fresh connection.

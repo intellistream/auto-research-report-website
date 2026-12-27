@@ -25,7 +25,7 @@ import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentTurnStre
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
-  AgentApiError, createAgentAuthProvider, isAgentAbortError,
+  AgentApiError, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError,
   type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type CreateAgentTurnInput, type MemoryClientLike, type NotesClientLike,
   type ProjectKnowledgeSettings, type ResearchCard, type StructuredReferenceChip,
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
@@ -1388,7 +1388,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         }
       }
       const failure = current.current.activeTurn?.failure;
-      if (matches() && failure) dispatch({ type: "TURN_FAILURE", turnId, failure: {
+      if (matches() && failure && failure.code !== "usage_pending") dispatch({ type: "TURN_FAILURE", turnId, failure: {
         ...failure, message: "暂时无法确认执行结果，请手动刷新状态。系统不会自动重发。",
       } });
     }
@@ -1443,7 +1443,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (!live.terminalStatus) {
         const failure = error ?? new AgentApiError("正在核对执行结果。", "stream_disconnected", 0);
         dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: { ...agentFailure(failure, { write: false }),
-          category: "status_unknown", retryable: false, canResendDraft: false,
+          ...projectAgentDiagnostics({ code: failure.code, traceId: failure.traceId, turnId: turn.turnId }),
+          category: failure.code === "usage_pending" ? "execution_failed" : "status_unknown",
+          awaitingVerification: true, retryable: false, canResendDraft: false,
           ...(failure.code === "stream_disconnected" ? { message: "连接已中断，正在核对执行结果。请勿重复发送。" } : {}) } });
       }
       verifyDisconnected(turn.turnId, turn.sessionId, verify);
@@ -1566,6 +1568,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, id = selected.activeSessionId;
     return canWrite() && sessionConfirmed(selected) && !writeLock.current && !turnUncertain()
       && selected.activeTurn?.failure?.category !== "status_unknown"
+      && !selected.activeTurn?.failure?.awaitingVerification
       && (!id || (!pendingNatureRef.current.has(id) && !pendingTurnOpRef.current.has(id)));
   }
   function canEditComposer() {
@@ -1742,14 +1745,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   function turnUncertain() {
     const selected = current.current;
-    return !!selected.composer.pendingStart || Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
+    return !!selected.activeTurn?.failure?.awaitingVerification || !!selected.composer.pendingStart || Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
       || (!!selected.activeSessionId && pendingTurnOpRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId);
   }
   function hasActiveServerTurn() { return current.current.sessionDetail?.turns?.some(turn => ["prepared", "running"].includes(turn.state)) === true; }
   async function retryTerminalTurn(turnId: string) {
     const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
     if (!turn || turn.sessionId !== selected.activeSessionId || !["failed", "cancelled"].includes(turn.state)
-      || !turn.retryable || turn.settlementState !== "settled" || turn.referencesUnavailable || !turn.retryInput || selected.sessionDetail?.archivedAt) return;
+      || turn.errorCode === "usage_pending" || !turn.retryable || turn.settlementState !== "settled" || turn.referencesUnavailable || !turn.retryInput || selected.sessionDetail?.archivedAt) return;
     await sendTurn(turn.retryInput);
   }
   function editTerminalTurn(turnId: string) {

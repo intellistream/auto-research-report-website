@@ -7033,3 +7033,81 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 });
+
+import * as fix1Conversation from "./WorkbenchAgentConversation";
+describe("PR499 Fix1 HTTP 409 recovery and immutable retry denial", () => {
+  it.each([false, true])("preserves the POST draft and offers shared safe recovery (floating=%s)", async floating => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
+      ? json({ detail: { code: "usage_pending", message: "RAW_DIAGNOSTIC", retryable: false, traceId: "/synthetic/path" } }, 409) : undefined;
+    show(undefined, { floating }); await chatReady();
+    fireEvent.change(composer(), { target: { value: "  保留 409 原草稿\n第二行  " } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    const failure = screen.getByText(SAFE_ERROR_MESSAGES.usage_pending).closest(".wb-agent-failure-card") as HTMLElement;
+    await waitFor(() => expect((within(failure).getByRole("button", { name: "新建对话继续提问" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(composer().value).toBe("  保留 409 原草稿\n第二行  ");
+    expect(within(failure).getByText("usage_pending")).toBeTruthy(); expect(within(failure).queryByText(/任务编号|追踪编号|synthetic/)).toBeNull();
+    expect(within(failure).getByRole("button", { name: "刷新状态" }).textContent).toBe("刷新状态");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    fireEvent.click(within(failure).getByRole("button", { name: "复制反馈信息" })); await flush();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("code=usage_pending");
+    expect(screen.queryByRole("button", { name: /^(明确重试|重新发送|重试)$/ })).toBeNull();
+    const hold = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? hold.promise : undefined;
+    const refresh = within(failure).getByRole("button", { name: "刷新状态" }); const before = calls("/api/agent/sessions/s1").length;
+    fireEvent.click(refresh); fireEvent.click(refresh); await flush();
+    expect(calls("/api/agent/sessions/s1")).toHaveLength(before + 1);
+    expect((refresh as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => hold.resolve(json(details.s1))); await flush();
+    // A fresh rejection remains local; no accepted turn or automatic replay exists.
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    if (!screen.queryByRole("button", { name: "新建对话继续提问" })) {
+      fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    }
+    const action = screen.getByRole("button", { name: "新建对话继续提问" }); fireEvent.click(action); fireEvent.click(action); await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&draft=new");
+    expect(composer().value).toBe(""); expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+  it.each([false, true])("keeps the accepted turn locked and the events-409 cause visible (floating=%s)", async floating => {
+    intercept = path => path.endsWith("/events") ? json({ detail: { code: "usage_pending", message: "RAW_DIAGNOSTIC", retryable: false, traceId: "Bearer:synthetic-canary" } }, 409) : undefined;
+    const snapshots: AgentWorkspaceState[] = [], original = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = original(state, action); snapshots.push(next); return next; });
+    show(undefined, { floating }); await chatReady();
+    fireEvent.change(composer(), { target: { value: "已受理的原问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    await waitFor(() => expect(calls("/api/agent/turns/t1").length).toBeGreaterThan(0));
+    const failure = screen.getByText(SAFE_ERROR_MESSAGES.usage_pending).closest(".wb-agent-failure-card") as HTMLElement;
+    expect(snapshots.at(-1)?.activeTurn?.failure).toMatchObject({ code: "usage_pending", category: "execution_failed", awaitingVerification: true, retryable: false, canResendDraft: false });
+    expect(turns.t1.state).toBe("running"); expect(composer().disabled).toBe(true);
+    expect(screen.queryByText("回答完成")).toBeNull(); expect(failure.textContent).not.toMatch(/Bearer|synthetic|RAW_DIAGNOSTIC/);
+    expect(within(failure).getByText("t1")).toBeTruthy();
+    expect(within(failure).getByRole("button", { name: "刷新状态" }).textContent).toBe("刷新状态");
+    const writeText = vi.fn().mockResolvedValue(undefined); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    fireEvent.click(within(failure).getByRole("button", { name: "复制反馈信息" })); await flush();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("code=usage_pending\nturnId=t1");
+    expect(turnPosts()).toHaveLength(1); expect(screen.queryByRole("button", { name: /^(重试|明确重试|重新发送)$/ })).toBeNull();
+    const action = within(failure).getByRole("button", { name: "新建对话继续提问" }); await waitFor(() => expect((action as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(action); fireEvent.click(action); await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&draft=new"); expect(composer().value).toBe("");
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull(); expect(turnPosts()).toHaveLength(1);
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+  it.each([false, true])("rejects contradictory refreshed retry grants even when an injected API bypasses normalization: %s", async injected => {
+    const turn = recoveryTurn({ turnId: "fix1-retry", state: "failed", settlementState: "settled", errorCode: "usage_pending" });
+    turns[turn.turnId] = turn; details.s1.turns = [turn];
+    details.s1.messages = [{ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: "s1", role: "user", body: "不应重发的问题", sourceRefs: [], createdAt: stamp }];
+    let retry: ((turnId: string) => void) | undefined;
+    const component = fix1Conversation.default;
+    vi.spyOn(fix1Conversation, "default").mockImplementation(props => { retry = props.onRetryTurn; return component(props); });
+    show(); await ready();
+    Object.assign(turn, { retryable: true, retryInput: { message: "不应重发的问题", references: [] } });
+    if (injected) vi.spyOn(WorkbenchAgentApi.prototype, "getTurn").mockResolvedValue(turn);
+    const status = document.querySelector(`[data-turn-id="${turn.turnId}"]`) as HTMLElement;
+    fireEvent.click(within(status).getByRole("button", { name: "刷新状态" })); await flush();
+    expect(within(status).queryByRole("button", { name: /^重试/ })).toBeNull();
+    expect(retry).toBeTypeOf("function"); await act(async () => retry!(turn.turnId)); await flush();
+    expect(turnPosts()).toHaveLength(0);
+  });
+});

@@ -27,7 +27,7 @@ export function isAgentAbortError(error: unknown): boolean {
 }
 export type AgentApiErrorOptions = {
   failureCategory?: AgentFailureCategory; retryable?: boolean; authLost?: boolean;
-  requestId?: string; traceId?: string; retryAfterSeconds?: number; details?: Record<string, unknown>;
+  requestId?: string; traceId?: string; turnId?: string; retryAfterSeconds?: number; details?: Record<string, unknown>;
   dispatched?: boolean; write?: boolean;
 };
 export class AgentApiError extends Error {
@@ -36,6 +36,7 @@ export class AgentApiError extends Error {
   readonly authLost: boolean;
   readonly requestId?: string;
   readonly traceId?: string;
+  readonly turnId?: string;
   readonly retryAfterSeconds?: number;
   readonly details?: Record<string, unknown>;
   constructor(message: string, readonly code: string, readonly status: number, options: AgentApiErrorOptions = {}) {
@@ -47,6 +48,7 @@ export class AgentApiError extends Error {
       ?? (this.failureCategory !== "status_unknown" && (status === 0 || status === 429 || status >= 500)));
     this.requestId = options.requestId;
     this.traceId = options.traceId;
+    this.turnId = options.turnId;
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.details = options.details;
   }
@@ -130,6 +132,34 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
+const SAFE_DIAGNOSTIC_CODES = new Set([...Object.keys(SAFE_ERROR_MESSAGES),
+  "request_failed", "status_unknown", "execution_failed", "not_ready", "invalid_response", "validation_failed",
+  "network_error", "network_aborted", "stream_disconnected", "stream_failed", "frame_too_large",
+  "source_revoked", "source_deleted", "report_archived", "authentication_required", "auth_required",
+  "member_disabled", "member_not_allowed", "membership_revoked", "membership_required", "not_admitted",
+  "not_approved", "not_allowed", "member_inactive", "daily_limit", "daily_limit_exceeded", "daily_limit_reached",
+  "active_job_limit", "active_limit", "active_limit_reached", "context_mismatch", "temporarily_unavailable",
+  "binding_missing", "file_scope_unavailable", "location_unavailable", "parse_version_changed", "file_not_ready",
+  "file_too_large", "unsupported_format", "storage_quota_exceeded", "account_deleting", "session_expired",
+  "confirmation_mismatch", "already_confirmed", "memory_not_enabled", "content_gone", "readonly", "move_failed", "unavailable",
+  "account_bytes_exceeded", "account_files_exceeded", "encoding_unsupported", "invalid_content", "upload_in_progress", "csrf_failed",
+  "billing_unknown", "unknown_pending", "billing_reconciliation_required", "no_readable_material", "duplicate_evidence",
+  "stage_executor_unavailable", "access_lost", "manifest_revoked", "lease_lost",
+  "confirmation_required", "manifest_changed", "source_revision_changed", "dependencies_changed", "source_unavailable",
+  "confirmation_changed", "authorization_expired", "revision_conflict", "manifest_rebuild_required", "request_key_conflict",
+  // Generic rejection codes retained by the frozen typed client contracts.
+  "viewer_read_only", "rejected", "test_error",
+]);
+// Public diagnostic IDs are UUIDs or bounded legacy machine identifiers, never
+// paths, authorization values, event cursors or arbitrary provider strings.
+export function projectAgentDiagnostics(value: { code?: unknown; turnId?: unknown; traceId?: unknown }, fallback = "request_failed") {
+  const identifier = (id: unknown) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)
+    && !/^(?:bearer|basic|token|sk-|gh[pousr]_|github_pat_|auth|secret|password|api[_-]?key)/i.test(id) ? id : undefined;
+  const code = typeof value.code === "string" && SAFE_DIAGNOSTIC_CODES.has(value.code) ? value.code
+    : SAFE_DIAGNOSTIC_CODES.has(fallback) ? fallback : "request_failed";
+  const turnId = identifier(value.turnId), traceId = identifier(value.traceId);
+  return { code, ...(turnId ? { turnId } : {}), ...(traceId ? { traceId } : {}) };
+}
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
 // Execution tools may grow independently of the user-selectable skills.
 export type AgentToolName = AgentSkillName | (string & {});
@@ -211,7 +241,7 @@ export interface AgentSSEPayloads {
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };
   "usage.recorded": { usageId: string; inputTokens: number; outputTokens: number; cachedTokens: number; tokens: number;
     costNusd: number; currency: "USD"; priceVersion: string; state: "settled" };
-  "error": { code: string; message: string; retryable: boolean; traceId: string };
+  "error": { code: string; message: string; retryable: boolean; traceId?: string };
   "turn.completed": { status: "completed" | "cancelled" | "failed"; settlementState: AgentSettlementState };
 }
 export type AgentSSEEvent = { [K in AgentSSEEventType]: {

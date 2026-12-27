@@ -181,3 +181,73 @@ it.each([false, true])("distinguishes reading the material list from restoring a
   expect(view.result.current.loading).toBe(true); expect(view.result.current.restoringSelection).toBe(selected);
   expect(view.result.current.ready).toBe(false); expect(dispatch).not.toHaveBeenCalled(); view.unmount();
 });
+
+import { projectAgentDiagnostics } from "./workbench-agent-contracts";
+import { parseAgentApiError } from "./workbench-agent-http";
+import { AgentFailureCard } from "./WorkbenchAgentToolCard";
+import { agentFailure } from "./workbench-agent-state";
+
+describe("PR499 Fix1 shared diagnostic projection", () => {
+  it.each([undefined, "/synthetic/path", "synthetic\\path", "Bearer:synthetic-canary", "Bearer-canary", "Basic_canary",
+    "token-canary", "sk-canary", "ghp_canary", "auth-canary", " has-space", "line\nbreak"])("omits an invalid diagnostic ID at every boundary: %s", id => {
+    const projected = projectAgentDiagnostics({ code: "provider_unavailable", turnId: id, traceId: id });
+    expect(projected).toEqual({ code: "provider_unavailable" });
+    const http = parseAgentApiError(new Response(null, { status: 409 }), { detail: { code: "usage_pending", traceId: id } });
+    expect(http.traceId).toBeUndefined(); expect(http.details?.traceId).toBeUndefined();
+    const frame = event("error", 1, { code: "usage_pending", message: "RAW", traceId: id, retryable: true });
+    expect(frame.payload).toEqual({ code: "usage_pending", message: "RAW", retryable: false });
+    expect(normalizeAgentTurn({ ...receipt, traceId: id }).traceId).toBeUndefined();
+    render(<AgentFailureCard failure={agentFailure(http)} />);
+    expect(screen.queryByText(/synthetic|canary|has-space|line.*break/)).toBeNull();
+    cleanup(); render(conversation(stateFor({ turnId: id || "qa-turn", traceId: id })));
+    expect(within(card()).queryByText(/synthetic|canary|has-space|line.*break/)).toBeNull();
+  });
+  it.each(["dcaab58c-f048-4dba-8daf-66e9d49bc267", "trace-safe", "qa_123"])("retains documented UUID or short legacy identifiers: %s", id => {
+    expect(projectAgentDiagnostics({ code: "usage_pending", turnId: id, traceId: id })).toEqual({ code: "usage_pending", turnId: id, traceId: id });
+  });
+  it("replaces an unknown error code in HTTP, SSE, DTO, rendering and copy", async () => {
+    const unsafe = "unknown_synthetic_canary", writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const http = parseAgentApiError(new Response(null, { status: 409 }), { detail: { code: unsafe } });
+    expect(http.code).toBe("request_failed"); expect(http.details?.code).toBe("request_failed");
+    const frame = event("error", 1, { code: unsafe, message: "RAW", retryable: false });
+    expect((frame.payload as { code: string }).code).toBe("request_failed");
+    expect(normalizeAgentTurn({ ...receipt, errorCode: unsafe }).errorCode).toBe("request_failed");
+    render(<AgentFailureCard failure={{ ...agentFailure(http), code: unsafe, traceId: "Bearer:synthetic-canary" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "复制反馈信息" })); await screen.findByText("反馈信息已复制");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("code=request_failed");
+    expect(screen.getByRole("alert").textContent).not.toContain(unsafe);
+  });
+  it.each(["missing", "denied"])("provides selectable safe fields when clipboard is %s", async mode => {
+    if (mode === "denied") Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    const http = parseAgentApiError(new Response(null, { status: 409 }), { detail: { code: "usage_pending" } });
+    render(<AgentFailureCard failure={agentFailure(http)} />);
+    fireEvent.click(screen.getByRole("button", { name: "复制反馈信息" }));
+    await screen.findByText("复制失败，请手动选取上方编号。");
+    expect(screen.getByText("usage_pending").tagName).toBe("CODE"); expect(screen.queryByText(/任务编号/)).toBeNull();
+  });
+  it("rejects contradictory usage_pending retry grants in both normalization and the component", () => {
+    const contradictory: AgentTurn = { ...receipt, settlementState: "settled", errorCode: "usage_pending", retryable: true, retryInput: { message: "synthetic retry", references: [] } };
+    expect(normalizeAgentTurn(contradictory)).toMatchObject({ retryable: false, retryInput: null });
+    const onRetryTurn = vi.fn(); render(conversation(stateFor(contradictory), { onRetryTurn }));
+    expect(within(card()).queryByRole("button", { name: /^重试/ })).toBeNull(); expect(onRetryTurn).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["/synthetic/path", "Bearer:synthetic-canary", "auth-canary"])("rejects an unusable functional turn ID while omitting it from diagnostics: %s", turnId => {
+  expect(projectAgentDiagnostics({ turnId }).turnId).toBeUndefined();
+  expect(() => normalizeAgentTurn({ ...receipt, turnId })).toThrow();
+  expect(() => parseAgentSSEFrame(`id: ${turnId}:1\nevent: error\ndata: ${JSON.stringify({ v: 1, turnId, seq: 1, at, payload: { code: "usage_pending", message: "RAW" } })}\n\n`, turnId)).toThrow();
+});
+
+it("applies the shared busy lock to failure recovery without copying unsafe optional IDs", async () => {
+  const onStartNewSession = vi.fn(), onRefresh = vi.fn(), writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const failure = { ...agentFailure(parseAgentApiError(new Response(null, { status: 409 }), { detail: { code: "usage_pending" } })), turnId: "token-canary", traceId: "Bearer:synthetic-canary" };
+  const view = render(<AgentFailureCard failure={failure} onStartNewSession={onStartNewSession} onRefresh={onRefresh} disabled />);
+  for (const name of ["新建对话继续提问", "刷新状态"]) { const button = screen.getByRole("button", { name }); expect((button as HTMLButtonElement).disabled).toBe(true); fireEvent.click(button); }
+  expect(onStartNewSession).not.toHaveBeenCalled(); expect(onRefresh).not.toHaveBeenCalled();
+  view.rerender(<AgentFailureCard failure={failure} onStartNewSession={onStartNewSession} onRefresh={onRefresh} />);
+  fireEvent.click(screen.getByRole("button", { name: "复制反馈信息" })); await screen.findByText("反馈信息已复制");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("code=usage_pending"); expect(document.body.textContent).not.toMatch(/token-canary|Bearer|synthetic/);
+});
