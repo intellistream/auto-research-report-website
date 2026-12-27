@@ -17,6 +17,7 @@ from ..agent_storage.queries import EXECUTING_FOR_OWNER
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research_contracts import (
+    ResearchReference,
     SkillArtifact,
     SkillArtifactIndex,
     SkillRunView,
@@ -35,6 +36,18 @@ from .workflow_specs import WORKFLOWS
 
 def iso(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
+
+
+def _require_turn_base(db, checkpoint):
+    # Preserve the draft eligibility error before request-fingerprint checks,
+    # while malformed pseudo-turns still fail as routing identity conflicts.
+    try:
+        ref = ResearchReference.model_validate(checkpoint["turn"]["ref"])
+        if checkpoint.get("parents") != [[ref.runId, ref.artifactId, ref.revision]]:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise fail(409, "model_route_conflict") from None
+    paper_dossier.require_turn_base(db, checkpoint)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +244,8 @@ class ArtifactStore(MaterialManifestStore):
 
     def get_verification(self, identity, run_id, artifact, attempt, stage, content):
         with self.access(identity, run_id) as (db, _, row, _):
+            if stage == packets.CONFIRMATION_STAGE:
+                return None
             return stage_record.read(db, row, self.clock(), artifact, attempt, stage, content)
 
     def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
@@ -427,6 +442,13 @@ class ArtifactStore(MaterialManifestStore):
                 "INSERT INTO research_parent VALUES(?,?,?,?)",
                 [(run_id, *edge) for edge in checkpoint.get("parents", [])],
             )
+            if research:
+                packets.save_confirmation_binding(
+                    db,
+                    run_id,
+                    checkpoint["paper"],
+                    stage_record.cutoff(db, view.manifest, now, run_id),
+                )
             self._dependencies(db, view.manifest, "run", run_id, 1)
             return self._run_view(db, self.run_row(db, run_id), view.manifest), True
 
@@ -576,6 +598,8 @@ class ArtifactStore(MaterialManifestStore):
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
             if row["workflow_version"] == "research-v2":
+                if "turn" in checkpoint:
+                    _require_turn_base(db, checkpoint)
                 packets.checkpoint_route(self, db, row, manifest)
             binding = checkpoint.get("resumeKeys", {}).get(body.requestKey)
             if binding is not None:
@@ -589,8 +613,6 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "revision_conflict")
             if self._unknown(db, run_id):
                 raise fail(409, "billing_reconciliation_required")
-            if "turn" in checkpoint:
-                paper_dossier.require_turn_base(db, checkpoint)
             if checkpoint.get("errorCode") == "store_failed":
                 raise fail(409, "run_not_resumable")
             if row["state"] not in {"queued", "partial", "failed", "running"} or not checkpoint.get(
@@ -738,7 +760,7 @@ class ArtifactStore(MaterialManifestStore):
             if self._unknown(db, lease.run_id):
                 raise fail(409, "billing_reconciliation_required")
             if "turn" in checkpoint:
-                paper_dossier.require_turn_base(db, checkpoint)
+                _require_turn_base(db, checkpoint)
             if "_read_" in spec.stageKey and "requestBytes" in checkpoint.get("paper", {}):
                 # No attempt, reservation or dispatch for replay-only packets.
                 if not packets.build(self, db, manifest, row, spec)[0]:
@@ -816,6 +838,8 @@ class ArtifactStore(MaterialManifestStore):
             if not values:
                 raise fail(409, "source_revoked")
             cp = json.loads(values[2]["checkpoint_json"])
+            if "turn" in cp:
+                _require_turn_base(values[0], cp)
             packets.checkpoint_route(self, values[0], values[2], values[3])
             if "turn" in cp:
                 from dataclasses import replace

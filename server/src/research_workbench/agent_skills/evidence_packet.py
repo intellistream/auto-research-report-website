@@ -427,6 +427,48 @@ def checked_turn(store, db, row, cp, spec=None):
     return True
 
 
+CONFIRMATION_STAGE = "__nature_confirmation_v1__"
+CONFIRMATION_PART = -5
+
+
+def confirmation_snapshot(plan, *, required=False):
+    """A new routing envelope must retain both confirmation fields."""
+    snapshot = plan.get("previewSnapshot")
+    if required or "previewSnapshot" in plan or "previewSnapshotVersion" in plan:
+        if (
+            type(plan.get("previewSnapshotVersion")) is not int
+            or plan["previewSnapshotVersion"] != 1
+            or type(snapshot) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", snapshot)
+        ):
+            raise fail(409, "model_route_conflict")
+    return snapshot
+
+
+def save_confirmation_binding(db, run_id, plan, readable_until):
+    """One immutable-by-application record in the existing private record table.
+
+    This cross-checks local checkpoint/preview drift; it is not a defense against
+    an attacker who can rewrite the whole database, including this record.
+    """
+    if not ROUTE_FIELDS.intersection(plan):
+        return
+    snapshot = confirmation_snapshot(plan, required=True)
+    binding = dict(
+        version=1, snapshot=snapshot, route=route_identity(plan, paper=True), scope=plan["scope"]
+    )
+    db.execute(
+        "INSERT INTO research_stage_record VALUES(?,?,0,?,NULL,'verification',?,?)",
+        (
+            run_id,
+            CONFIRMATION_STAGE,
+            CONFIRMATION_PART,
+            json.dumps(binding, sort_keys=True, separators=(",", ":")),
+            readable_until,
+        ),
+    )
+
+
 def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
@@ -437,22 +479,41 @@ def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
         from .library_preview import verify_snapshot
 
         preview = metadata(store, db, manifest)
-        witness = plan.get("previewSnapshot")
-        if "previewSnapshotVersion" in plan or witness is not None:
-            if (
-                type(plan.get("previewSnapshotVersion")) is not int
-                or plan["previewSnapshotVersion"] != 1
-                or type(witness) is not str
-                or len(witness) != 64
-            ):
-                raise fail(409, "model_route_conflict")
+        # A local child inherits the confirmed parent paper. Its parent edge
+        # and original request identity have already been checked above.
+        confirmed_run = cp["turn"]["ref"]["runId"] if turn else row["run_id"]
+        stored = db.execute(
+            "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=0 AND part=?",
+            (confirmed_run, CONFIRMATION_STAGE, CONFIRMATION_PART),
+        ).fetchone()
+        required = bool(
+            ROUTE_FIELDS.intersection(plan) or ROUTE_FIELDS.intersection(preview) or stored
+        )
+        witness = confirmation_snapshot(plan, required=required)
+        if required and stored is None:
+            raise fail(409, "model_route_conflict")
+        if stored:
+            try:
+                binding = json.loads(stored[0])
+                if (
+                    type(binding) is not dict
+                    or set(binding) != {"version", "snapshot", "route", "scope"}
+                    or type(binding["version"]) is not int
+                    or binding["version"] != 1
+                    or binding["snapshot"] != witness
+                    or binding["route"] != route_identity(plan, paper=True)
+                    or binding["scope"] != manifest.digest
+                ):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError):
+                raise fail(409, "model_route_conflict") from None
         verify_snapshot(
             store,
             db,
             manifest,
             preview,
             expected=witness,
-            required=bool(ROUTE_FIELDS.intersection(plan)),
+            required=required,
         )
         recheck_final_draft_route(store, preview, config=config, turn=turn)
         if route_identity(plan, paper=True) != route_identity(preview):
