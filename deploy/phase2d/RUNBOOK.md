@@ -131,6 +131,16 @@ and its upstream at `127.0.0.1:18080`. `HTTPS_PROXY` alone does not wire these c
 The firewall blocks direct API egress; the gateway permits only the three named
 authorities and never falls back to a direct connection.
 
+If ordinary chat or SystemOne calls fail fast while `/healthz` and `/readyz` stay healthy,
+check the egress chain before changing application code: both opt-in gateway flags must
+be on the outer `workbench-egress-gateway` command, the inner bridge must listen on
+`127.0.0.1:18081`, and the upstream on `127.0.0.1:18080` must accept pinned numeric
+CONNECT authorities with the reviewed TLS sniffing route for `opencode.ai`. Gateway
+logs contain only `allowed|denied target=… status=…`; verify the OpenCode Go key,
+allowance and region policy separately. Proxy CONNECT rejection or connection failure
+before the tunnel reaches the provider is treated as provably unsent and does not
+leave a pending charge row.
+
 Track 3 Notes (#244) uses `WORKBENCH_NOTES_SECRETS_FILE` for a private HMAC file,
 or `WORKBENCH_NOTES_SECRETS_JSON` for inline secret JSON. Use the file for production
 and remove the unused inline placeholder. Set `WORKBENCH_NOTES_PULL_ENABLED = "0"`

@@ -695,6 +695,7 @@ def test_http_failures_are_single_delivery_without_model_fallback(
     "error_type,delivery,code",
     (
         (httpx.ConnectError, "not_sent", "transport_error"),
+        (httpx.ProxyError, "not_sent", "transport_error"),
         (httpx.ConnectTimeout, "not_sent", "timeout"),
         (httpx.PoolTimeout, "not_sent", "timeout"),
         (httpx.ReadTimeout, "sent_unknown", "timeout"),

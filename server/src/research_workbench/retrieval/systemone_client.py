@@ -636,7 +636,12 @@ class _Codec:
 
 
 def _transport_error(exc: Exception, model: str) -> SystemOneTransportError:
-    not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+    # ProxyError is raised when the HTTP proxy rejects or loses the CONNECT
+    # tunnel before any request bytes reach the provider.
+    not_sent = isinstance(
+        exc,
+        (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError),
+    )
     return SystemOneTransportError(
         "timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "transport_error",
         model=model,

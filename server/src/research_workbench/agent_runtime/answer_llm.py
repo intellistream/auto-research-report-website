@@ -410,6 +410,7 @@ class OpenAICompatibleAnswerLLMClient:
                 retries=0,
             )
             self._mock = isinstance(adapter, httpx.MockTransport)
+            self._trusted = self._mock or transport is None
             self._single_send = self._mock or (transport is None and not self.config.proxy)
             self._http = httpx.AsyncClient(
                 transport=adapter,
@@ -487,18 +488,26 @@ class OpenAICompatibleAnswerLLMClient:
             else None
         )
         start = time.monotonic()
+        proxy = bool(self.config.proxy)
 
-        tcp = "idle"
+        # Track transport phases without retaining exception text. A proxy
+        # CONNECT rejection or local proxy connection failure occurs before
+        # any provider request bytes, so it is provably unsent; a proxy tunnel
+        # that reaches the provider is not.
+        phase = "unknown"
 
         async def trace(name, info):
-            nonlocal tcp
-            if tcp == "idle" and name == "connection.connect_tcp.started":
-                tcp = "connecting"
-            elif tcp == "connecting" and name == "connection.connect_tcp.failed":
-                tcp = "failed"
-            else:
-                # Includes successful connect, TLS, HTTP, proxy and replay.
-                tcp = "ineligible"
+            nonlocal phase
+            if name == "connection.connect_tcp.started":
+                phase = "connecting"
+            elif name == "connection.connect_tcp.failed" and phase == "connecting":
+                phase = "connect_failed"
+            elif name == "connection.start_tls.started":
+                phase = "tls"
+            elif name == "connection.start_tls.complete":
+                phase = "tls_ready"
+            elif name.endswith("send_request_headers.started"):
+                phase = "connect_tunnel" if proxy and phase == "connecting" else "request"
 
         async def produce():
             failure = None
@@ -517,12 +526,36 @@ class OpenAICompatibleAnswerLLMClient:
                     error_kind=exc.error_kind,
                 )
             except Exception as exc:
-                unsent = (
+                direct_unsent = (
                     self._single_send
-                    and tcp in {"connecting", "failed"}
-                    and "http_status" not in receipt
+                    and phase in {"connecting", "connect_failed"}
                     and _transient_tcp_error(exc)
                 )
+                proxy_connect_unsent = isinstance(
+                    exc,
+                    (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, TimeoutError),
+                )
+                proxy_unsent = (
+                    self._trusted
+                    and proxy
+                    and (
+                        (phase in {"connecting", "connect_failed"} and proxy_connect_unsent)
+                        or (
+                            phase == "connect_tunnel"
+                            and isinstance(
+                                exc,
+                                (
+                                    httpx.ProxyError,
+                                    httpx.ConnectError,
+                                    httpx.ConnectTimeout,
+                                    httpx.PoolTimeout,
+                                    TimeoutError,
+                                ),
+                            )
+                        )
+                    )
+                )
+                unsent = "http_status" not in receipt and (direct_unsent or proxy_unsent)
                 timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException))
                 failure = AnswerLLMError(
                     "timeout" if timeout else "provider_unavailable",
