@@ -364,6 +364,24 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-run-details h5 { margin-block: 10px 6px; font-size: 13px; }
 .wb-receipt-materials, .wb-output-history { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-details-progress { display: flex; align-items: center; gap: 12px; }
+.wb-skill-run button.wb-verification-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
+  width: 100%; min-height: 30px; margin-block: 4px 8px; padding: 4px 8px; border: 0; border-radius: 6px;
+  background: var(--bg-subtle); color: var(--ink-secondary); font-size: 12px; text-align: left;
+}
+.wb-verification-notice > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-verification-notice > :last-child { flex: none; }
+.wb-skill-run button.wb-verification-notice:is(:hover,:focus-visible) { background: var(--bg-subtle); color: var(--ink-secondary); }
+.wb-skill-run button.wb-verification-notice[data-tone=warning] { background: var(--status-warn-bg); color: var(--status-warn-ink); }
+.wb-skill-run button.wb-verification-notice[data-tone=review] { background: var(--brand-soft); color: var(--brand-primary); }
+.wb-verification-notice:focus-visible, .wb-run-details > section:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
+.wb-verification { color: var(--ink-primary); overflow-wrap: anywhere; }
+.wb-verification-explanation { color: var(--ink-secondary); }
+.wb-recheck-locations { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 4px 8px; }
+.wb-recheck-locations > span { padding: 2px 6px; border: 1px solid var(--border-default); border-radius: 5px; color: var(--ink-secondary); }
+.wb-experiment-budget { padding: 2px 8px; border-left: 2px solid var(--border-strong); }
+.wb-experiment-budget[data-status=exceeded], .wb-experiment-budget[data-status=unknown] { border-color: var(--status-warn-ink); color: var(--status-warn-ink); }
+.wb-experiment-budget p { margin-block: 6px; }
 .wb-research-tabpanel .wb-details-progress .wb-refresh { position: static; }
 .wb-research-markdown > p { margin-block: .85em; }
 .wb-research-markdown > :is(h4,h5):not(:first-child) { margin-top: 1.4em; }

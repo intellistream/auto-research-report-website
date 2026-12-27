@@ -53,7 +53,7 @@ export function useReaderLayerControls(panel: RefObject<HTMLElement | null>, hea
       if (menu instanceof HTMLDetailsElement && menu.open && menu.closest(".wb-reading-tools")) closeSiblings(menu);
     };
     const keydown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       const menus = [...root.querySelectorAll<HTMLDetailsElement>(".wb-reading-tools details[open]")].filter(visible);
       const menu = menus.find(menu => event.target instanceof Node && menu.contains(event.target)) ?? menus.at(-1);
       const drawer = [...root.querySelectorAll<HTMLElement>(".wb-run-details:not([hidden])")].find(visible);
@@ -105,6 +105,7 @@ export function useDrawerFocus(layout: ReturnType<typeof useReaderLayout>, state
         && (item.checkVisibility?.({ visibilityProperty: true }) ?? true));
     (targets()[0] || element).focus();
     const keydown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if (event.key === "Escape") { event.preventDefault();
         if (state.memoryDrawerOpen || state.drawerOpen) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false, drawerOpen: false } });
         else closeReader();

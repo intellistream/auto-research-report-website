@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
-  verificationMessages, type StageVerification,
+  normalizeVerification, verificationMessages, verificationNotice, type StageVerification,
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
   type SkillRunInvalidation, type WorkbenchSkillRunsApi,
 } from "./workbench-skill-runs-api";
@@ -237,6 +237,9 @@ function needsMonitoring(run?: SkillRunView) {
 function isRevoked(view: SkillRunView) {
   return view.state === "revoked" || view.sourceRedacted || view.artifacts.some(index => index.state === "revoked");
 }
+function verificationVersion(run: SkillRunView, artifact: Pick<SkillArtifact, "id" | "revision" | "state">) {
+  return JSON.stringify([run.id, run.revision, run.state, artifact.id, artifact.revision, artifact.state]);
+}
 /** Normal completion and either scope's cancellation release the same timer/listeners. */
 export function waitForSkillRunReconnect(...signals: readonly AbortSignal[]): Promise<void> {
   return new Promise(resolve => {
@@ -261,9 +264,25 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   useReaderLayerControls(panel, headingTarget);
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState<Record<string, boolean>>({});
+  const verificationFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const target = verificationFocus.current && document.getElementById(verificationFocus.current);
+    if (!target || target.closest("[hidden]")) return;
+    verificationFocus.current = null;
+    const detail = target.querySelector<HTMLDetailsElement>(".wb-verification");
+    if (detail) detail.open = true;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest" });
+  }, [detailsOpen]);
   const [guard] = useState(createProjectEpochGuard);
   const [runs, setRuns] = useState<Record<string, SkillRunView>>({});
   const [checks, setChecks] = useState<Record<string, StageVerification>>({});
+  type ArtifactCheck = { runId: string; version: string; value: StageVerification | null };
+  const [artifactChecks, renderChecks] = useState<Record<string, ArtifactCheck>>({});
+  const loadedChecks = useRef(artifactChecks), readSequences = useRef<Record<string, number>>({});
+  function setArtifactChecks(update: (previous: typeof artifactChecks) => typeof artifactChecks) {
+    loadedChecks.current = update(loadedChecks.current); renderChecks(loadedChecks.current);
+  }
   const [drafts, setDrafts] = useState<Record<string, { markdown: string; readableUntil: number }>>({});
   useEffect(() => {
     const deadlines = Object.values(drafts).map(d => d.readableUntil * 1000);
@@ -301,6 +320,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   function erase(notice: SkillRunInvalidation) {
     guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; artifactIndexes.current = {}; busy.current.clear();
     setReadErrors({}); setDrafts({}); setChecks({}); select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
+    setArtifactChecks(() => ({}));
     invalidatedCallback.current?.(notice);
   }
   // A source can disappear between polls. Check the current index and
@@ -334,7 +354,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       erase({ reason: "source_revoked", runId: view.id }); return false;
     }
     const previous = currentRuns.current[view.id];
-    if (onlyChanges && previous?.revision === view.revision) return false;
+    if (onlyChanges && previous?.revision === view.revision && previous.state === view.state
+      && JSON.stringify(previous.artifacts) === JSON.stringify(view.artifacts)) return false;
     if ((previous?.revision ?? 0) > view.revision) return false;
     // A delayed GET must not revive an execution whose terminal event arrived first.
     if (previous?.revision === view.revision && !["queued", "running"].includes(previous.state)
@@ -346,6 +367,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       if ((artifactIndexes.current[index.id]?.revision ?? 0) <= index.revision) artifactIndexes.current[index.id] = { ...index, runId: view.id };
     }
     currentRuns.current = { ...currentRuns.current, [view.id]: view };
+    setArtifactChecks(old => Object.fromEntries(Object.entries(old).filter(([id, entry]) => entry.runId !== view.id
+      || view.artifacts.some(index => index.id === id && verificationVersion(view, index) === entry.version))));
     setRuns(currentRuns.current);
     // Remove indexes that have been redacted or disappeared from the durable snapshot.
     setArtifacts(previous => Object.fromEntries(Object.entries(previous).filter(([, artifact]) => artifact.runId !== view.id
@@ -363,6 +386,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
     currentRuns.current = Object.fromEntries(Object.entries(currentRuns.current).filter(([id]) => ids.includes(id)));
     setRuns(currentRuns.current);
     setArtifacts(previous => Object.fromEntries(Object.entries(previous).filter(([, artifact]) => ids.includes(artifact.runId))));
+    setArtifactChecks(old => Object.fromEntries(Object.entries(old).filter(([, entry]) => ids.includes(entry.runId))));
     setDrafts({});
     setChecks(previous => Object.fromEntries(Object.entries(previous).filter(([id]) =>
       ids.includes(artifactIndexes.current[id]?.runId))));
@@ -379,15 +403,26 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
     }
     const reading = new Set<string>();
     async function loadArtifact(runId: string, id: string) {
-      const revision = artifactIndexes.current[id]?.revision;
-      const state = artifactIndexes.current[id]?.state;
-      const key = id + "/" + revision + "/" + state + "/" + currentRuns.current[runId]?.revision;
+      const requested = artifactIndexes.current[id], run = currentRuns.current[runId];
+      if (!requested || !run) return;
+      const { revision, state } = requested;
+      const key = verificationVersion(run, { ...requested, id });
       if (reading.has(key)) return;
       reading.add(key);
+      const sequence = readSequences.current[id] = (readSequences.current[id] ?? 0) + 1;
+      const current = () => {
+        const latest = currentRuns.current[runId], index = artifactIndexes.current[id];
+        return active() && readSequences.current[id] === sequence && !!latest && !!index
+          && index.runId === runId && verificationVersion(latest, { ...index, id }) === key;
+      };
       try {
         let artifact = await api.getSkillArtifact(runId, id, options); check();
+        if (!current()) return;
         if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
-        const v = await api.getVerification(runId, id, options); check();
+        if (artifact.runId !== runId || artifact.id !== id || artifact.revision !== revision || artifact.state !== state) throw new Error("Artifact version mismatch");
+        const raw = await api.getVerification(runId, id, options); check();
+        if (!current()) return;
+        const v = raw === null ? null : normalizeVerification(raw);
         const firstLength = Array.from(artifact.markdown).length;
         // Legacy Nature reports were capped at 20k. A full page needs proof
         // even if both the length header and the verification rows disappeared.
@@ -397,21 +432,20 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         if (expected > 200_000) {
           if (!v || firstLength !== 200_000) throw new Error("Missing artifact metadata");
           const tail = await api.getStageContent(runId, id, v, options); check();
+          if (!current()) return;
           if (tail.readableUntil * 1000 <= Date.now()) { erase({ reason: "source_revoked", runId }); return; }
           artifact = { ...artifact, markdown: artifact.markdown + tail.markdown };
         }
         if (Array.from(artifact.markdown).length !== expected) throw new Error("Incomplete artifact");
-        const index = artifactIndexes.current[id];
-        if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision
-          || (artifact.revision === index.revision && artifact.state !== index.state)) return;
-        if (v) setChecks(old => ({ ...old, [id]: v }));
+        if (!current()) return;
+        setArtifactChecks(old => ({ ...old, [id]: { runId, version: key, value: v } }));
         setReadErrors(old => ({ ...old, [id]: 0 }));
         setArtifacts(previous => {
           if ((previous[id]?.revision ?? 0) > artifact.revision) return previous;
           return { ...previous, [id]: artifact };
         });
       } catch (error) {
-        if (active() && !isAgentAbortError(error) && artifactIndexes.current[id]?.revision === revision && artifactIndexes.current[id]?.state === state) {
+        if (current() && !isAgentAbortError(error)) {
           // Wait for an explicit read retry or a new snapshot before trying again.
           setArtifacts(old => {
             const remaining = { ...old };
@@ -419,10 +453,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             return remaining;
           });
           setReadErrors(old => ({ ...old, [id]: revision }));
-          return;
+          setArtifactChecks(old => { const next = { ...old }; delete next[id]; return next; });
         }
+      } finally {
+        reading.delete(key);
       }
-      reading.delete(key);
     }
     // Terminal streams can close before another tab deletes a source.
     const monitored = new Set<string>();
@@ -483,7 +518,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       const missing = view.artifacts.filter(index => {
         const loaded = loadedArtifacts.current[index.id];
         return index.state !== "revoked" && (!loaded || loaded.runId !== view.id
-          || loaded.revision < index.revision || (loaded.revision === index.revision && loaded.state !== index.state) || artifactUnavailable(loaded));
+          || loaded.revision !== index.revision || loaded.state !== index.state || artifactUnavailable(loaded)
+          || loadedChecks.current[index.id]?.version !== verificationVersion(view, index));
       });
       for (const index of missing) void loadArtifact(view.id, index.id);
     }
@@ -503,18 +539,15 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         if (frame.revision === previous.revision && !["queued", "running"].includes(previous.state)) return;
         const next = { ...previous, revision: frame.revision,
           ...(frame.type === "run.phase" ? { phase: frame.data.phase, state: "running" as const } : { heartbeatAt: frame.data.heartbeatAt }) };
-        liveFeed.current?.record(next);
-        currentRuns.current = { ...currentRuns.current, [frame.runId]: next }; setRuns(currentRuns.current);
+        receive(next);
       } else if (frame.type === "artifact.updated") {
         if ((artifactIndexes.current[frame.data.artifactId]?.revision ?? 0) > frame.data.artifactRevision) return;
-        artifactIndexes.current[frame.data.artifactId] = { runId: frame.runId, revision: frame.data.artifactRevision, state: frame.data.state };
-        void loadArtifact(frame.runId, frame.data.artifactId);
+        receive({ ...previous, revision: frame.revision, artifacts: previous.artifacts.map(index => index.id === frame.data.artifactId
+          ? { ...index, revision: frame.data.artifactRevision, state: frame.data.state } : index) });
       } else if (frame.type === "run.terminal") {
         // Terminal state is already durable. Show it even if the follow-up GET fails.
         const next = { ...previous, ...frame.data, revision: frame.revision };
-        liveFeed.current?.record(next);
-        currentRuns.current = { ...currentRuns.current, [frame.runId]: next }; setRuns(currentRuns.current);
-        if (next.state === "failed") void loadFailure(next).catch(() => undefined);
+        receive(next);
         void refresh(frame.runId).catch(report);
       }
       function report(error: unknown) {
@@ -652,8 +685,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const retry = v2 ? item?.nextAction !== "continue" : run.state === "failed" || !run.completedStages.length;
         const resumable = ["partial", "failed"].includes(run.state) && run.skillKey !== "deep_research" && run.errorCode !== "store_failed"
           && (!v2 || (item?.revision === run.revision && ["retry","confirm_cost","continue"].includes(item.nextAction)));
-        const outputs = run.artifacts.filter(index => artifacts[index.id]?.revision >= index.revision
-          && (artifacts[index.id].revision > index.revision || artifacts[index.id].state === index.state)
+        const outputs = run.artifacts.filter(index => artifacts[index.id]?.revision === index.revision
+          && artifacts[index.id].runId === run.id && artifacts[index.id].state === index.state
           && !readErrors[index.id]).map(index => artifacts[index.id]);
         const { primary, main, history } = groupSkillOutputs({ ...run, artifacts: run.artifacts.map(index => {
           const loaded = artifacts[index.id];
@@ -662,6 +695,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const selectedId = run.artifacts.find(item => item.id === selection[run.id])?.id ?? item?.accepted ?? primary?.id ?? main[0]?.id;
         const selectedReady = outputs.some(item => item.id === selectedId);
         const selectedArtifact = outputs.find(item => item.id === selectedId);
+        const selectedRecord = selectedArtifact && artifactChecks[selectedArtifact.id];
+        const selectedCheck = selectedArtifact && !artifactUnavailable(selectedArtifact) && !isRevoked(run)
+          && !feed?.options.signal.aborted && item?.state !== "revoked" && selectedRecord?.version === verificationVersion(run, selectedArtifact)
+          ? selectedRecord.value : undefined;
+        const notice = selectedCheck && verificationNotice(selectedCheck);
         const runStages: readonly string[] = workflows[run.skillKey];
         const drawerId = detailsId + "-" + run.id;
         const expanded = detailsOpen[run.id] ?? false;
@@ -702,6 +740,14 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           {blocked && <p role="alert" className="wb-stage-failure" title="系统不会自动重发。"><span>费用待核销，已禁止自动重跑</span> · 实际费用暂未知</p>}
           {!!item?.recheck?.length && <strong className="wb-stage-failure">全稿数字、引文和幻灯片待重检</strong>}
+          {notice && !blocked && !errors[run.id] && <button type="button" className="wb-verification-notice" data-tone={notice.tone}
+            aria-label={notice.label + " · 查看核验提醒"} aria-controls={drawerId + "-verification"} onClick={() => {
+              panel.current?.querySelectorAll<HTMLDetailsElement>(".wb-reading-tools details[open]").forEach(menu => { menu.open = false; });
+              // The existing details toggle also dismisses any open citation layer.
+              if (!expanded) document.getElementById(drawerId + "-toggle")?.click();
+              verificationFocus.current = drawerId + "-verification";
+              setDetailsOpen(previous => ({ ...previous, [run.id]: true }));
+            }}><span>{notice.label}</span><span>查看核验 ›</span></button>}
           <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情">
             <section aria-label="来源与阅读范围"><h4>来源与阅读范围</h4>
               {!!selectedArtifact?.readLimitations.length && <><h5>阅读局限</h5><ul className="wb-research-warning" aria-label="阅读局限">{selectedArtifact.readLimitations.map((text, i) => <li key={i}>{text}</li>)}</ul></>}
@@ -731,10 +777,10 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 {receipt.consumerStage && <p>消费阶段：{stages.get(receipt.consumerStage) ?? receipt.consumerStage}</p>}
               </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}
             </section>
-            <section aria-label="核验与历史版本"><h4>核验与历史版本</h4>
-              {selectedId && selectedReady && checks[selectedId] && <WorkbenchVerificationPanel check={checks[selectedId]}/>}
+            <section aria-label="核验与历史版本" id={drawerId + "-verification"} tabIndex={-1}><h4>核验与历史版本</h4>
+              {selectedCheck && <WorkbenchVerificationPanel check={selectedCheck}/>}
               {!!history.length && <div className="wb-output-history" role="group" aria-label="阶段与历史版本">{history.map(item => switchButton(item, true))}</div>}
-              {!history.length && !checks[selectedId ?? ""] && <p>暂无其他版本或核验记录。</p>}
+              {!history.length && !selectedCheck && <p>暂无其他版本或核验记录。</p>}
             </section>
           </section>
           {!selectedReady && <div className="wb-artifact-toolbar" data-header-row="reading">{outputSwitch}</div>}
