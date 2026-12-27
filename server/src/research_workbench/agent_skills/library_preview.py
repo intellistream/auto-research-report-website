@@ -314,7 +314,7 @@ def preview_library(store, actor, session, body):
                     packet.REQUEST_BYTES, getattr(config, "max_request_bytes", packet.REQUEST_BYTES)
                 )
                 stages = [workflow(skill, "research-v2") for skill in WORKFLOWS]
-                cost = packet.input_cost(excerpts)
+                cost = packet.planning_cost(db, manifest, {s["sid"]: s for s in excerpts})
                 calls = max(
                     len(group)
                     + packet.extra_reads(

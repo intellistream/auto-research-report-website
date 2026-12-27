@@ -6,10 +6,10 @@ from collections import Counter, defaultdict
 from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
-    STAGE_PROMPTS,
     _material_ids,
     _outside_code_fences,
     _substantive_body,
+    heading_contracts,
 )
 
 CAPACITY = 200_000
@@ -408,7 +408,8 @@ def complete_reading(markdown, spans):
     """Check visible prose, not the research appendix, metadata or code examples."""
     visible = text_nodes(markdown)
     headings = list(_H2.finditer(visible))
-    required = STAGE_PROMPTS["causal_chain_reading"].headings
+    contracts = heading_contracts("causal_chain_reading")
+    required = set().union(*contracts)
     intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
     bodies, titles = set(), []
     grounded = False
@@ -428,15 +429,14 @@ def complete_reading(markdown, spans):
             return False
         titles.append(title)
         bodies.add(prose)
-        if title in required[:2] and any(
+        if title in {"机制因果链", "实验与证据对照"} and any(
             sid in spans and spans[sid]["text"].strip() for sid in refs
         ):
             grounded = True
-    return grounded and tuple(titles) in (
-        (*intros[:2], *required),
-        (intros[2], *required),
-        (intros[3], *required),
-    )
+    accepted = [contracts[0]]
+    for contract in contracts:
+        accepted.extend(((*intros[:2], *contract), (intros[2], *contract), (intros[3], *contract)))
+    return grounded and tuple(titles) in accepted
 
 
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
@@ -610,7 +610,8 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     for index in material_parts:
         pieces[index] = SUFFIX.sub(unbind, pieces[index])
     sections = list(_H2.finditer(masked))
-    required = STAGE_PROMPTS[stage.stage.stageKey.split("_read_")[0]].headings
+    contracts = heading_contracts(stage.stage.stageKey)
+    required = set().union(*contracts)
     seen = []
     bodies = set()
     for i, heading in enumerate(sections):
@@ -627,7 +628,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             issue("thin_section", i + 1)
         bodies.add(body)
     if (
-        tuple(seen) != required
+        not any(tuple(h for h in seen if h in contract) == contract for contract in contracts)
         and markdown
         and not getattr(stage.stage, "turn", "")
         and "_read_" not in stage.stage.stageKey

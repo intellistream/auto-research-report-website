@@ -11,9 +11,10 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
-from .nature_skill_prompts import build_prompt, clip_utf8, span_input
+from .nature_skill_prompts import build_prompt, clip_utf8, coverage_input, span_input
 from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
+from .reader_text import readable_markdown
 from .workflow_specs import output_cap
 
 
@@ -116,16 +117,53 @@ def encoded_span(span):
     return json.dumps(span_input(span), ensure_ascii=False, separators=(",", ":"))
 
 
+def span_cost(span):
+    """Reserve at least the frozen transport profile, without exposing its IDs."""
+    projected = span_input(span)
+    previous = {k: v for k, v in projected.items() if k != "displayName"}
+    if "sourceKey" in span:
+        previous["sourceKey"] = span["sourceKey"]
+    versions = [
+        json.dumps(s, ensure_ascii=False, separators=(",", ":")) for s in (projected, previous)
+    ]
+    return max(size(s) + 2 for s in versions), max(content_tokens(s) + 1 for s in versions)
+
+
+def named_spans(db, manifest, spans):
+    """Add live reader labels to copies, never to the frozen physical index."""
+    names = {}
+    for n, material in enumerate((m for m in manifest.materials if m.selected), 1):
+        name = f"材料 {n}"
+        if material.sourceKey.startswith("local_file:"):
+            row = db.execute(
+                "SELECT f.filename FROM local_files f JOIN local_file_versions v ON f.file_id=v.file_id "
+                "WHERE f.file_id=? AND v.parse_version=? AND f.deleted_at IS NULL",
+                (material.sourceKey[11:], material.pinnedRevision),
+            ).fetchone()
+            if row and row[0]:
+                name = row[0]
+        names[material.evidenceId] = name
+    return {
+        sid: span | {"displayName": names.get(span["evidenceId"], "材料")}
+        for sid, span in spans.items()
+    }
+
+
 def input_cost(excerpts):
     # All skills start with one input pass. Leave room for the system prompt,
     # directory, overlap and prior claims before costing the terminal syntheses.
     wire = tokens = 0
     for span in excerpts:
         if span["text"] and span["kind"] != "axis":
-            raw = encoded_span(span)
-            wire += size(raw) + 2
-            tokens += content_tokens(raw) + 1
+            span_wire, span_tokens = span_cost(span)
+            wire += span_wire
+            tokens += span_tokens
     return wire, tokens
+
+
+def planning_cost(db, manifest, spans):
+    """Preview and confirmation reserve the same live display-name projection."""
+    return input_cost(named_spans(db, manifest, spans).values())
 
 
 def extra_reads(cost, query, window, request_bytes, output):
@@ -226,7 +264,7 @@ def frozen_spec(spec, plan):
 
 
 def _cost(items):
-    return sum(size(encoded_span(s)) + 2 for s in items)
+    return sum(span_cost(s)[0] for s in items)
 
 
 def _packet_directory(base, groups, items, fragments, gaps, limit):
@@ -258,7 +296,20 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
     )
 
     def fits():
-        return size(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= limit
+        result["directoryTruncated"] = bool(
+            result["omittedFigures"]
+            or result["omittedSections"]
+            or result["omittedGaps"]
+            or len(result["scannedPagesBySource"]) < len(scopes)
+        )
+        names = {s["sourceKey"]: s["displayName"] for s in items if s.get("displayName")}
+        return (
+            max(
+                size(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+                for data in (result, coverage_input(result, names))
+            )
+            <= limit
+        )
 
     if not fits():
         return None
@@ -278,12 +329,21 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
             if not fits():
                 result[field].pop()
                 result[omitted] += 1
-    result["directoryTruncated"] = bool(
-        result["omittedFigures"]
-        or result["omittedSections"]
-        or result["omittedGaps"]
-        or len(result["scannedPagesBySource"]) < len(scopes)
-    )
+    # Rejected entries restore their omission counters, so recheck that exact state.
+    while not fits():
+        for field, omitted in (
+            ("sourceGaps", "omittedGaps"),
+            ("sections", "omittedSections"),
+            ("figuresAndTables", "omittedFigures"),
+        ):
+            if result[field] and (field != "figuresAndTables" or not result[field][-1]["complete"]):
+                result[field].pop()
+                result[omitted] += 1
+                break
+        else:
+            if not result["scannedPagesBySource"]:
+                return None
+            result["scannedPagesBySource"].popitem()
     return result
 
 
@@ -297,6 +357,7 @@ def _select(
     source_calls=None,
     token_limit=None,
     replay=(),
+    validate=None,
 ):
     """Read new groups first and rotate sources by unique SIDs already sent.
 
@@ -334,10 +395,16 @@ def _select(
     costs, tokens = {}, {}
     for entry in entries:
         for span in entry["members"]:
-            raw = encoded_span(span)
-            costs[span["sid"]] = size(raw) + 2
+            if validate is None:
+                wire, tokens_used = span_cost(span)
+            else:
+                raw = encoded_span(span)
+                wire, tokens_used = size(raw) + 2, content_tokens(raw) + 1
+            costs[span["sid"]] = wire
             if token_limit is not None:
-                tokens[span["sid"]] = content_tokens(raw) + 1
+                tokens[span["sid"]] = tokens_used
+        if validate is not None:
+            entry["cost"] = sum(costs[s["sid"]] for s in entry["members"])
     large = set()
 
     def assemble(chosen):
@@ -378,13 +445,16 @@ def _select(
         meta = _packet_directory(base, memberships, items, fragments, gaps, limit)
         if meta is None:
             return None
-        raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        names = {s["sourceKey"]: s["displayName"] for s in items if s.get("displayName")}
+        raw = json.dumps(coverage_input(meta, names), ensure_ascii=False, separators=(",", ":"))
         if sum(costs[s["sid"]] for s in items) + size(raw) + 128 > available:
             return None
         if (
             token_limit is not None
             and sum(tokens[s["sid"]] for s in items) + content_tokens(raw) + 128 > token_limit
         ):
+            return None
+        if validate is not None and not validate(items, meta):
             return None
         return items, meta
 
@@ -628,11 +698,13 @@ def _draft_floors(parsed, sizes, allowance):
     return _waterfill(needs, [1] * len(needs), allowance - latest) + [latest], core
 
 
-def _prior_drafts(records, allowance):
+def _prior_drafts(records, allowance, names=None):
     drafts = [json.loads(record[0]) for record in records]
     if not drafts:
         return []
     texts = [compact_pages(d["markdown"]) for d in drafts]
+    if names is not None:
+        texts = [readable_markdown(text, names) for text in texts]
     parsed = [_draft_lines(text) for text in texts]
     sizes = [len(text.encode()) for text in texts]
     floors, core = _draft_floors(parsed, sizes, allowance)
@@ -676,6 +748,7 @@ def build(store, db, manifest, row, spec):
     spans, issues = index(store, db, manifest, plan["ranges"])
     if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
+    prompt_spans = named_spans(db, manifest, spans)
     previous = [
         json.loads(r[0])
         for r in db.execute(
@@ -724,7 +797,7 @@ def build(store, db, manifest, row, spec):
 
     if "turn" in cp:
         ids = cp["turn"]["spanIds"]
-        items = [spans[i] for i in ids if i in spans]
+        items = [prompt_spans[i] for i in ids if i in spans]
         if not items or len(items) != len(ids) or not fits(items):
             return [], None, spans, issues
         return items, packet(row["run_id"], spec.stageKey, 0, digest(plan), items), spans, issues
@@ -743,7 +816,12 @@ def build(store, db, manifest, row, spec):
         if spec.stageKey == "ppt_outline_synthesis":
             records = records[-1:]
         allowance = min(32000, max(0, available // 3), max(0, remaining // 3))
-        drafts = _prior_drafts(records, allowance)
+        names = {
+            key: s["displayName"]
+            for s in prompt_spans.values()
+            for key in (s["sourceKey"], s["evidenceId"])
+        }
+        drafts = _prior_drafts(records, allowance, names)
         draft_json = json.dumps(drafts, ensure_ascii=False, separators=(",", ":"))
         available -= size(draft_json) + 64
         remaining -= content_tokens(draft_json) + 64
@@ -815,7 +893,7 @@ def build(store, db, manifest, row, spec):
         members = []
         for sid in by_id[i]:
             seen.add(sid)
-            s = spans[sid].copy()
+            s = prompt_spans[sid].copy()
             for claim in history.get(sid, {}).values():
                 if claim["status"] == "supported" or set(claim["spanIds"]) == {sid}:
                     s.setdefault(
@@ -857,16 +935,36 @@ def build(store, db, manifest, row, spec):
         directory_info["rule"] += (
             f"历史已读文字块 {len(sent & readable)}/{len(readable)}，本包仅所列 sid 有原文，视觉另核。"
         )
-    items = _select(
-        candidates,
-        directory_info,
-        available,
-        sent,
-        groups=directory,
-        replay=replay,
-        source_calls=source_calls,
-        token_limit=remaining if "requestBytes" in plan else None,
-    )
+
+    def with_context(selected, meta):
+        if not selected:
+            return []
+        selected = [s.copy() for s in selected]
+        selected[0]["evidenceCoverage"] = meta
+        if drafts:
+            selected[0]["priorDrafts"] = drafts
+        return selected
+
+    def select(exact=False):
+        meta = directory_info.copy()
+        chosen = _select(
+            candidates,
+            meta,
+            available,
+            sent,
+            groups=directory,
+            replay=replay,
+            source_calls=source_calls,
+            token_limit=remaining if "requestBytes" in plan else None,
+            validate=(lambda selected, info: fits(with_context(selected, info))) if exact else None,
+        )
+        return with_context(chosen, meta)
+
+    items = select()
+    if not items or not fits(items):
+        # Retry whole groups/atomic rows with the actual serialized prompt at
+        # every proposal; one oversized proposal must not erase an affordable one.
+        items = select(exact=True)
     if not items:
         return [], None, spans, issues
     if (
@@ -875,9 +973,6 @@ def build(store, db, manifest, row, spec):
         and not any(s["sid"] not in sent and s["text"] and s["kind"] != "axis" for s in items)
     ):
         return [], None, spans, issues
-    items[0]["evidenceCoverage"] = directory_info
-    if drafts:
-        items[0]["priorDrafts"] = drafts
     if not fits(items):
         return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
@@ -904,7 +999,11 @@ def freeze(store, db, manifest, stages, preview):
     output = {s.stageKey: s.max_output_tokens for s in stages}
     request_bytes = min(REQUEST_BYTES, getattr(store, "paper_request_bytes", REQUEST_BYTES))
     extra = extra_reads(
-        input_cost(spans.values()), manifest.query, window, request_bytes, max(output.values())
+        planning_cost(db, manifest, spans),
+        manifest.query,
+        window,
+        request_bytes,
+        max(output.values()),
     )
     if len(stages) + extra > preview.get(
         "estimatedMaxCalls", 5 if "ranges" in preview else len(stages) + MAX_EXTRA

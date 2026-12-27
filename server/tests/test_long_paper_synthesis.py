@@ -130,7 +130,7 @@ def test_dense_reading(runs, env, paper, go, enabled):
     assert len({s["sid"] for packet in packets_sent[:-2] for s in packet}) == 1672
     replay = {s["sid"] for s in packets_sent[-2]}
     assert all(packet[0]["sid"] in replay for packet in packets_sent[:-2])
-    assert "历史已读文字块 1672/1672" in packets_sent[-2][0]["evidenceCoverage"]["rule"]
+    assert "历史已读文字块 1672/1672" in packets_sent[-2][0]["材料阅读提示"]["阅读提示"]
     drafts = packets_sent[-2][0]["priorDrafts"]
     assert len(drafts) == maximum - 2
     assert all(key in d["markdown"] for key, d in zip(go.calls[1:-2], drafts[1:], strict=True))

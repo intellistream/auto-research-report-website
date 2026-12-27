@@ -48,6 +48,8 @@ COST = 1234
 
 def body(stage_key):
     sections = {
+        "核心结论": "现有材料支持优先检验缓存复用是否减少容量损失，但尚不能确认端到端收益。应固定显存和请求分布，区分碎片与排队机制。只有中介量与端到端测量一致时，才能在该工况内支持性能结论。",
+        "适用范围与待核实": "当前缺少完整请求分布，无法估算高峰工况下的收益；尚未核查图形，不能根据图中趋势补写数值。",
         "材料范围与限制": "本次仅阅读用户选择的定位摘录，未选页面不在解释范围，完整实验设置仍需原文核查。",
         "背景": "固定显存下的缓存分配可能留下不能复用的空洞，使并发请求受到内存占用约束。",
         "核心问题": "显存固定时如何减少缓存浪费？",
@@ -231,6 +233,8 @@ def test_four_nature_skills_real_go_protocol_prompts_artifacts_and_ledgers(runs,
         excerpt = content["authorizedExcerpts"][0]
         assert excerpt["evidenceId"] == item["id"]
         assert excerpt["page"] == 1 and excerpt["locationId"] == payload["locator"]["locationId"]
+        assert "sourceKey" not in excerpt
+        assert excerpt["displayName"]
         assert excerpt["text"] == PRIVATE
     all_prompts = str(go.payloads)
     for marker in {
@@ -1399,7 +1403,8 @@ def test_short_citation_in_durable_artifacts_and_prior_context(runs, env, go, co
         assert content["materialIndex"] == [f"材料编号: M1 (evidenceId: {item['id']})"]
         assert len(content["durablePriorArtifacts"]) == index
         for prior in content["durablePriorArtifacts"]:
-            assert expected in prior["markdown"] and "[材料:M1" not in prior["markdown"]
+            assert "[材料:材料 1 p.1] [材料:材料 1]" in prior["markdown"]
+            assert item["id"] not in prior["markdown"]
     for artifact in final["artifacts"]:
         stored = pins.call(
             runs, "GET", f"/api/agent/skill-runs/{initial['id']}/artifacts/{artifact['id']}"
