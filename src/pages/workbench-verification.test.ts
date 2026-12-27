@@ -153,7 +153,7 @@ it("exports a short legacy report with no length header and null verification", 
   expect(resumeSkillRun).not.toHaveBeenCalled();
 });
 
-it.each(["1", "无"])("rechecks historical coverage in both receipt views, pending %s", async pending => {
+it.each(["1", "无"])("keeps historical coverage in the unified details, pending %s", async pending => {
   const reason = "程序扫描 1 页 · 实际已读 1 页（1/1 块） · 全文已读 · 视觉待核页 " + pending;
   const run = { ...skillRunPartialFixture, workflowVersion: "research-v2", artifacts: [],
     receipts: [{ ...skillRunPartialFixture.receipts[0], reason }] };
@@ -162,6 +162,10 @@ it.each(["1", "无"])("rechecks historical coverage in both receipt views, pendi
     api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true,
   }));
   await screen.findAllByText(/视觉待核页/);
-  expect(screen.queryAllByText(/全文已读/)).toHaveLength(pending === "无" ? 2 : 0);
-  expect(screen.queryAllByText(/仅核对文字层/)).toHaveLength(pending === "无" ? 0 : 2);
+  const drawer = screen.getByRole("button", { name: "溯源与详情" });
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(drawer);
+  expect(screen.queryAllByText(/全文已读/)).toHaveLength(pending === "无" ? 1 : 0);
+  expect(screen.queryAllByText(/仅核对文字层/)).toHaveLength(pending === "无" ? 0 : 1);
+  expect(screen.getByRole("region", { name: "来源与阅读范围" }).textContent).toContain("视觉待核页");
 });

@@ -43,7 +43,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     }
     await close?.();
   });
-  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false })));
+  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false })));
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false })));
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true })));
   it.each(cases)("keeps $state body compact at $width px under strict CSP (257 citations: $long, confirmation: $confirmation)", async ({width,height,state,long,confirmation}) => {
@@ -53,11 +53,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     const caseName = `${width}-${state}${long ? "-257" : confirmation ? "-confirmation" : ""}`;
     let revoked = false;
     const pages = [1,3,12], pdf = originalPagePdf();
-    const currentOutput = long ? { ...output, markdown: "# 正文首标题\n" + Array.from({length:257}, (_, i) => `依据[材料:paper p.${pages[i % pages.length]}]。`).join("") + "\n" + markdown.split("\n").slice(3).join("\n") } : output;
+    const currentOutput = { ...output, state: state === "completed" ? "ready" : "partial",
+      markdown: long ? "# 正文首标题\n" + Array.from({length:257}, (_, i) => `依据[材料:paper p.${pages[i % pages.length]}]。`).join("") + "\n" + markdown.split("\n").slice(3).join("\n") : output.markdown };
     const currentAnchors = long ? pages.map(page => ({...anchor,locationId:"page-"+page,location:{kind:"pdf",page}})) : [anchor];
     let previews = 0, starts = 0;
     const snapshot = { ...skillRunCompletedFixture, workflowVersion: "research-v2", state: state === "billing" ? "failed" : state,
-      artifacts: [{...skillRunCompletedFixture.artifacts[0],revision:2}, { ...skillRunCompletedFixture.artifacts[0],id:"older-note",revision:1 }], errorCode: state === "failed" ? "output_length" : state === "billing" ? "stage_timeout" : null };
+      artifacts: [{...skillRunCompletedFixture.artifacts[0],revision:2,state:currentOutput.state}, { ...skillRunCompletedFixture.artifacts[0],id:"older-note",revision:1 }], errorCode: state === "failed" ? "output_length" : state === "billing" ? "stage_timeout" : null };
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", msg => { if (/Content Security Policy|EvalError|compiling schema/i.test(msg.text())) errors.push(msg.text()); });
     await context.addInitScript(() => {
@@ -86,7 +87,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.endsWith("/research-cards")) return json({sessionId:"s1",cards:[]});
       if (p.endsWith("/research-turns")) return json({items:[{...snapshot, runId:snapshot.id, artifactRefs:snapshot.artifacts, createdAt:1, summary:"离线长稿验收", nextAction: state === "failed" ? "retry" : "read",
         verification: state === "billing" ? {nextAction:"reconcile",finish:"timeout"} : undefined,
-        anchors: revoked ? {} : {[output.id]:currentAnchors} }], cursor:null,writable:true});
+        anchors: revoked ? {} : {[output.id]:currentAnchors} }, ...(width === 1280 && state === "completed" ? [{...snapshot,id:"run-other",runId:"run-other",artifacts:[],artifactRefs:[],createdAt:0,summary:"另一项合成成果",nextAction:"read"} ] : [])].sort((a,b) => a.createdAt - b.createdAt), cursor:null,writable:true});
       if (p === "/api/agent/local-files") return json({files:[],total:0,offset:0,limit:100});
       if (p.endsWith("/limits")) return json({limits:{singleFileBytes:{pdf:1000000,txt:1000000,md:1000000,html:1000000},accountBytes:10000000,accountFiles:100},usage:{bytes:0,files:0},remaining:{bytes:10000000,files:100}});
       if (p === "/api/agent/usage") return json({ track1:{charged:0,dailyGenerationLimit:10,active:0,activeJobLimit:2,resetsAt:"2099-01-01T00:00:00Z"},track2:{configured:false,state:"unconfigured",limits:{turns:100,tokens:10000,costNusd:1000000,activeExecutions:2,activeStreams:2},used:{turns:0,tokens:0,costNusd:0,activeExecutions:0,activeStreams:0},resetsAt:"2099-01-01T00:00:00Z"} });
@@ -105,6 +106,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.includes("/verification")) return json(null);
       if (p.includes("/artifacts/")) return json(p.endsWith("/older-note") ? {...output,id:"older-note",revision:1,markdown:"# 旧版报告"} : currentOutput);
       if (p.endsWith("/events")) return route.fulfill({contentType:"text/event-stream",body:""});
+      if (p.endsWith("/skill-runs/run-other")) return json({...snapshot,id:"run-other",artifacts:[]});
       if (p.includes("/skill-runs/")) return json(snapshot);
       if (p.includes("/local-files/paper/reader")) return json({file:{fileId:"paper",filename:"Sarathi-Serve.pdf",format:"pdf",byteLength:1000,parseVersion:"v1",totalPages:123}});
       if (p.includes("/local-files/paper/locations/")) {
@@ -118,7 +120,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     });
     try {
       await page.goto(origin + "/research?project=p1&session=s1");
-      await page.getByRole("button", {name:"查看成果",exact:true}).click();
+      await page.getByRole("button", {name:"查看成果",exact:true}).last().click();
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
       await body.getByRole("heading", {name:"正文首标题",exact:true}).waitFor();
       await body.locator("button.wb-citation").first().waitFor();
@@ -129,6 +131,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
           paneOverflow:panel.scrollWidth-panel.clientWidth,bodyOverflow:el.scrollWidth-el.clientWidth,tableOverflow:table.scrollWidth-table.clientWidth};
       });
       results.push({width,height,state,long,confirmation,metrics});
+      const picker = page.getByRole("combobox", {name:"切换成果"});
+      expect(await picker.count()).toBe(width === 1280 && state === "completed" ? 1 : 0);
+      if (await picker.count()) expect(await picker.inputValue()).toBe(snapshot.id);
       // Reading starts without scrolling and wide tables scroll within their own frame.
       const citation = body.locator("button.wb-citation").first();
       expect(await citation.textContent()).toContain("Sarathi-Serve.pdf");
@@ -138,7 +143,18 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       })).toBe(true);
       expect(metrics.overflow).toBe(0); expect(metrics.paneOverflow).toBe(0); expect(metrics.bodyOverflow).toBe(0);
       expect(metrics.tableOverflow).toBeGreaterThan(0);
+      expect(metrics.top).toBeLessThan(height / 2);
+      if (state === "completed") {
+        const rows = await page.locator('[data-header-row]:visible').evaluateAll(elements => elements.map(el => {
+          const box = el.getBoundingClientRect(); return { row: el.getAttribute("data-header-row"), top: box.top, height: box.height };
+        }));
+        expect(rows.map(row => row.row)).toEqual(["primary", "reading"]);
+        expect(rows[0].height).toBeLessThan(55);
+        expect(rows[1].height).toBeLessThan(55);
+        results.push({width,height,state,rows});
+      }
       expect(await body.locator("button.wb-citation").count()).toBe(long ? 257 : 2);
+      await page.locator(".wb-export-menu > summary:visible").click();
       if (state !== "completed") {
         expect(await page.getByRole("button",{name:"PPTX（需完整成稿）"}).isDisabled()).toBe(true);
         expect(await page.getByText(/仅完整成稿支持逐段定点修订/).count()).toBeGreaterThan(0);
@@ -149,9 +165,13 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         expect(await warning.locator("..").textContent()).toContain("实际费用暂未知");
         expect(await page.getByText("执行已停止（超时）",{exact:true}).count()).toBeGreaterThan(0);
       }
+      expect(await page.getByRole("link", {name:"Markdown",exact:true}).getAttribute("href")).toContain("format=md");
+      if (state === "completed") expect(await page.getByRole("link", {name:"PPTX",exact:true}).getAttribute("href")).toContain("format=pptx");
+      await page.locator(".wb-export-menu > summary:visible").click();
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
       expect(await page.getByRole("list",{name:"研究进度"}).count()).toBe(0);
-      await page.locator(".wb-run-heading button[aria-expanded]").click();
+      expect(await page.locator(".wb-chip:visible").count()).toBe(0);
+      await page.getByRole("button",{name:"溯源与详情",exact:true}).click();
       expect(await page.getByRole("list",{name:"研究进度"}).count()).toBe(1);
       if (width === 1440 && state === "completed") {
         for (const key of ["Enter","Space"]) {

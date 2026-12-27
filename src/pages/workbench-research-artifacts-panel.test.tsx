@@ -17,6 +17,8 @@ import {
 } from "./workbench-skill-runs-fixtures";
 import type { SkillArtifact, SkillRunView } from "./workbench-research-contracts";
 import type { ResearchFeed } from "./workbench-research-turns";
+import WorkbenchReportPanel from "./WorkbenchReportPanel";
+import type { WorkbenchApi } from "./workbench-api";
 
 // Restore spies on fake timer functions before restoring the real clock.
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -53,6 +55,111 @@ const panelProps = (api: WorkbenchSkillRunsApi): WorkbenchResearchArtifactsPanel
 });
 const standalone = (api: WorkbenchSkillRunsApi) => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={api} canWrite />;
 const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+const openRunDetails = () => {
+  const toggle = screen.getByRole("button", { name: "溯源与详情" });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+  return toggle;
+};
+
+describe("two-row research header and unified provenance drawer", () => {
+  const ready = { ...artifact, state: "ready" as const, markdown: "## 核心结论\n直接回答研究问题。\n## 依据\n保留真实适用条件。" };
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...completed.artifacts[0], state: "ready" as const }] };
+
+  it("puts navigation and controls in one row and reading actions in the second", async () => {
+    const mock = server({ run, artifacts: [ready] });
+    const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)}
+      headerActions={<><button>全屏阅读</button><button>关闭报告栏</button></>} />);
+    await screen.findByRole("heading", { name: "核心结论" });
+    const primary = view.container.querySelector('[data-header-row="primary"]')!;
+    const reading = view.container.querySelector('[data-header-row="reading"]')!;
+    expect(view.container.querySelectorAll('[data-header-row="primary"]')).toHaveLength(1);
+    expect(view.container.querySelectorAll('[data-header-row="reading"]')).toHaveLength(1);
+    expect(within(primary as HTMLElement).getByRole("tab", { name: "当前成果" })).toBeTruthy();
+    expect(within(primary as HTMLElement).getByText("完整成稿")).toBeTruthy();
+    expect(within(primary as HTMLElement).getByRole("button", { name: "溯源与详情" })).toBeTruthy();
+    expect(within(primary as HTMLElement).getByRole("button", { name: "关闭报告栏" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "切换成果" })).toBeNull();
+    expect(within(reading as HTMLElement).getByRole("button", { name: "复制 Markdown" })).toBeTruthy();
+    expect(within(reading as HTMLElement).getByText("导出").closest("details")).toBeTruthy();
+    expect(view.container.querySelector(".wb-skill-artifact > .wb-draft-boundary")).toBeNull();
+    expect(screen.getAllByText("完整成稿")).toHaveLength(1);
+  });
+
+  it("keeps chips, reading limits, progress and receipts out of the closed header", async () => {
+    const mock = server({ run, artifacts: [ready] });
+    const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
+    await screen.findByRole("heading", { name: "核心结论" });
+    const toggle = screen.getByRole("button", { name: "溯源与详情" });
+    const drawer = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(drawer.hidden).toBe(true);
+    expect(view.container.querySelectorAll(".wb-chip").length).toBeGreaterThan(0);
+    for (const chip of view.container.querySelectorAll(".wb-chip")) expect(drawer.contains(chip)).toBe(true);
+    expect(toggle.querySelector(".wb-chip")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重新读取运行状态" })).toBeNull();
+    fireEvent.click(toggle);
+    for (const name of ["来源与阅读范围", "过程与费用", "核验与历史版本"]) expect(screen.getByRole("region", { name })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "阅读局限" }).textContent).toContain("视觉未核查");
+    expect(screen.getByRole("list", { name: "研究进度" })).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: "重新读取运行状态" }); refresh.focus();
+    fireEvent.keyDown(refresh, { key: "Escape" });
+    expect(drawer.hidden).toBe(true); expect(document.activeElement).toBe(toggle);
+    expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it.each(["partial", "failed", "cost_unknown"])("keeps %s visible while provenance is closed", async mode => {
+    const state = mode === "partial" ? "partial" : "failed";
+    const mock = server({ run: { ...run, state, errorCode: mode === "cost_unknown" ? mode : mode === "failed" ? "stage_timeout" : null }, artifacts: [ready] });
+    render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
+    await screen.findByRole("heading", { name: "核心结论" });
+    expect(screen.getByRole("button", { name: "溯源与详情" }).getAttribute("aria-expanded")).toBe("false");
+    const status = screen.getByText(mode === "partial" ? "阶段草稿" : "失败", { selector: "strong.wb-state" });
+    expect(status.closest("[hidden]")).toBeNull();
+    expect(screen.queryByText("完整成稿", { selector: "strong.wb-state" })).toBeNull();
+    if (mode !== "partial") expect(screen.getAllByRole("alert").some(alert => !alert.closest("[hidden]"))).toBe(true);
+    if (mode === "cost_unknown") expect(screen.getByText(/实际费用暂未知/).closest("[hidden]")).toBeNull();
+    expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("describes page-less text coverage using blocks, without a misleading zero pages", async () => {
+    const source = { ...data.evidence[2], displayName: "实验记录.txt", locator: { ...data.evidence[2].locator, page: null } };
+    const reason = "程序扫描 0 页 · 实际已读 0 页（2/2 块） · 模型引用 0 页 · 人工复核 0 页 · 全文已读 · 视觉待核页 无";
+    const mock = server({ run: { ...run, receipts: [{ ...run.receipts[2], reason }] }, artifacts: [ready] });
+    render(<WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={[run.id]} api={mock.api} evidence={[source]} />);
+    await screen.findByRole("heading", { name: "核心结论" }); openRunDetails();
+    const coverage = screen.getByRole("region", { name: "来源与阅读范围" });
+    expect(coverage.textContent).toContain("无固定页码"); expect(coverage.textContent).toContain("2/2 块");
+    expect(coverage.textContent).not.toMatch(/0\s*页/);
+  });
+
+  it("keeps tab keyboard navigation and a single multi-result picker in the first row", async () => {
+    const mock = server({ run: { ...run, artifacts: [] } });
+    vi.spyOn(mock.api, "getSkillRun").mockImplementation(async id => ({ ...run, id, artifacts: [] }));
+    render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: ["run-A", "run-B"] }} />);
+    await screen.findByRole("button", { name: "溯源与详情" });
+    expect(screen.getAllByRole("combobox", { name: "切换成果" })).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "切换成果" }).closest('[data-header-row="primary"]')).toBeTruthy();
+    for (const [key, from, to] of [["ArrowRight", "当前成果", "项目资料"], ["Home", "项目资料", "当前成果"], ["End", "当前成果", "项目资料"], ["ArrowLeft", "项目资料", "当前成果"]]) {
+      fireEvent.keyDown(screen.getByRole("tab", { name: from }), { key });
+      const next = screen.getByRole("tab", { name: to });
+      expect(next.getAttribute("aria-selected")).toBe("true"); expect(document.activeElement).toBe(next);
+      expect(screen.queryByRole("button", { name: "溯源与详情" }) !== null).toBe(to === "当前成果");
+    }
+  });
+
+  it("lets the traditional report own its heading and fullscreen controls", () => {
+    const mock = server();
+    render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} reportFocused
+      headerActions={<button>重复的外层控制</button>}
+      renderReportPanel={() => <WorkbenchReportPanel api={{} as WorkbenchApi} available context="传统深度研究" onClose={vi.fn()} onFullscreen={vi.fn()} />} />);
+    expect(screen.getByRole("heading", { name: "报告" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "研究成果" })).toBeNull();
+    expect(screen.queryByText("重复的外层控制")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "全屏阅读" })).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "当前成果" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "溯源与详情" })).toBeNull();
+  });
+});
 
 function citationProps(state: "ready" | "partial" = "ready") {
   const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
@@ -87,13 +194,13 @@ it("keeps completed-run drafts read-only until the same revision is published", 
   const props = citationProps("partial");
   render(<WorkbenchSkillRunPanel {...props}/>);
   await screen.findByRole("heading", { name: "真实正文" });
-  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Markdown" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
   expect(screen.queryByText("引用段落")).toBeNull();
   const fresh = { ...artifact, state: "ready" as const, markdown: "## 已发布的正文" };
   props.mock.setRun({ ...props.run, revision: props.run.revision + 1, artifacts: [{ ...props.run.artifacts[0], state: "ready" }] });
   vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(fresh);
-  fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+  openRunDetails(); fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
   await screen.findByRole("heading", { name: "已发布的正文" });
   expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
   expect(screen.getByText("引用段落")).toBeTruthy();
@@ -119,7 +226,7 @@ it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision fo
   render(<WorkbenchSkillRunPanel {...props}/>);
   await screen.findByRole("heading", { name: "真实正文" });
   expect((screen.getByRole("button", { name: "PPTX（需完整成稿）" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Markdown" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
   expect(screen.queryByText("引用段落")).toBeNull();
   expect(screen.getByText(/仅完整成稿支持逐段定点修订/)).toBeTruthy();
@@ -310,11 +417,15 @@ describe("synthetic owner A / project A golden flow", () => {
     expect(privateScope.textContent).toContain("未发送"); expect(privateScope.textContent).toContain("local_file:private-pdf");
     clickSkillTab();
     await screen.findByText("视觉未核查");
-    expect(screen.getByText("部分完成")).toBeTruthy();
-    expect(screen.getByText("ingest_evidence、causal_chain_reading")).toBeTruthy();
-    expect(screen.getAllByText("ppt_outline_synthesis").length).toBeGreaterThan(0);
+    expect(screen.getByText("阶段草稿", { selector: "strong" })).toBeTruthy();
+    openRunDetails();
+    expect(screen.getByText("提取证据、拆解因果链")).toBeTruthy();
+    expect(screen.getAllByText("组会提纲").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "继续下一阶段" }));
-    await screen.findByText("已完成"); await screen.findByText(outline.markdown);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
+    await screen.findByRole("button", { name: /组会 PPT/ });
+    fireEvent.click(screen.getByRole("button", { name: /组会 PPT/ }));
+    await screen.findByText(outline.markdown);
     expect(mock.stageCalls).toEqual(["ppt_outline_synthesis"]);
     const resume = mock.fetchImpl.mock.calls.find(([path]) => String(path).endsWith("/resume"))!;
     expect(JSON.parse(String(resume[1]?.body))).toMatchObject({ expectedRevision: 5, requestKey: expect.stringMatching(/^resume-/) });
@@ -328,7 +439,7 @@ describe("synthetic owner A / project A golden flow", () => {
     act(() => mock.streams[0].send(encode(event("run.heartbeat", { heartbeatAt: "2026-12-10T02:30:00Z" }, 6, 6))));
     await screen.findByText("2026-12-10T02:30:00Z");
     const phase = screen.getByText("当前阶段").parentElement!;
-    expect(phase.textContent).toContain("causal_chain_reading"); expect(phase.textContent).not.toContain("heartbeat");
+    expect(phase.textContent).toContain("拆解因果链"); expect(phase.textContent).not.toContain("heartbeat");
   });
   it.each(["billing_reconciliation_required", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
@@ -565,7 +676,7 @@ describe("independent rendering and narrow screens", () => {
   it.each(["problem_definition", "deep_research"] as const)("supports %s records", async skillKey => {
     const mock = server({ run: { ...partial, skillKey } }); render(standalone(mock.api));
     await screen.findByText(artifact.markdown.split("\n")[1]);
-    if (skillKey === "deep_research") { expect(screen.getByText("@深度研究（运行记录）")).toBeTruthy(); expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull(); }
+    if (skillKey === "deep_research") { expect(screen.getByRole("article", { name: "@深度研究（运行记录）" })).toBeTruthy(); expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull(); }
     else expect(screen.getByRole("button", { name: /继续下一阶段/ })).toBeTruthy();
   });
 });
@@ -760,7 +871,7 @@ describe("honest terminal and artifact projection", () => {
     await waitFor(() => expect(mock.streams.length).toBe(1));
     await act(async () => mock.streams[0].send(encode(event("run.phase", { phase: "ingest_evidence" }, 7, 6))
       + encode(event("run.phase", { phase: "ignored-replay" }, 7, 6))));
-    expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("ingest_evidence");
+    expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("提取证据");
     expect(screen.queryByText("ignored-replay")).toBeNull();
     vi.spyOn(mock.api, "getSkillRun").mockRejectedValueOnce(new Error("offline"));
     await act(async () => mock.streams[0].send(encode(event("run.terminal", { state: "cancelled", nextStage: null, errorCode: "cancelled" }, 8, 7))));
@@ -789,13 +900,11 @@ describe("versioned report reader", () => {
     const { container } = render(standalone(mock.api));
     const main = await screen.findByRole("button", { name: "阶段草稿 v2" });
     expect(main.getAttribute("aria-pressed")).toBe("true");
-    const progress = screen.getByRole("button", { name: /3\/3 阶段/ });
+    const progress = screen.getByRole("button", { name: "溯源与详情" });
     expect(container.querySelector(".wb-steps")).toBeNull();
     fireEvent.click(progress);
     expect(container.querySelectorAll(".wb-steps li")).toHaveLength(3);
-    const history = screen.getByText("阶段记录");
-    expect(history.closest("details")!.open).toBe(false);
-    fireEvent.click(history);
+    expect(screen.getByRole("group", { name: "阶段与历史版本" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /阶段草稿 v1/ }));
     expect(screen.getByRole("heading", { name: "合成精读笔记" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /组会 PPT/ }));
@@ -810,7 +919,7 @@ describe("versioned report reader", () => {
     expect(groupSkillOutputs(live).primary?.revision).toBe(3);
     expect(groupSkillOutputs({ ...live, artifacts: [items[2], { ...items[1], state: "ready" }, { ...items[0], state: "ready" }] }).primary?.revision).toBe(2);
     render(standalone(server({ run: { ...live, artifacts: [] } }).api));
-    const summary = await screen.findByRole("button", { name: /运行中.*阶段/ });
+    const summary = await screen.findByRole("button", { name: "溯源与详情" });
     expect(summary.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("list", { name: "研究进度" })).toBeNull();
     fireEvent.click(summary);
@@ -830,7 +939,7 @@ describe("versioned report reader", () => {
       fireEvent.click(toc);
       const target = screen.getByRole("heading", { name: "第二章" });
       target.scrollIntoView = scroll;
-      expect(within(screen.getByRole("navigation")).getAllByRole("button")).toHaveLength(2);
+      expect(within(screen.getByRole("navigation", { name: "章节目录" })).getAllByRole("button")).toHaveLength(2);
       fireEvent.click(screen.getByRole("button", { name: "第二章" }));
       expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
       expect(toc.closest("details")!.open).toBe(false);

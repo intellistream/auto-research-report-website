@@ -3903,7 +3903,7 @@ it("restores focus to a visible reader control when memory closes after a deskto
   fireEvent.keyDown(screen.getByRole("dialog", { name: "我的记忆" }), { key: "Escape" }); await flush();
   expect(reader.contains(document.activeElement)).toBe(true);
   expect(document.activeElement?.closest(".wb-agent-mobile-tabs, [inert], [hidden]")).toBeNull();
-  expect(within(reader).getByRole("button", { name: "全屏阅读" })).toBe(document.activeElement);
+  expect(within(reader).getByRole("tab", { name: "当前成果" })).toBe(document.activeElement);
 });
 
 describe("Issue 190 immutable selected skill badges", () => {
