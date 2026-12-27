@@ -64,6 +64,7 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
   }
   const retryable = boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
   return { turnId, sessionId, state: state as AgentTurn["state"], errorCode: nullableString("errorCode"), retryable,
+    ...(typeof value.traceId === "string" && /^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$/.test(value.traceId) ? { traceId: value.traceId } : {}),
     settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
     userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),
     ...(value.sourceNotices !== undefined ? { sourceNotices: (() => {

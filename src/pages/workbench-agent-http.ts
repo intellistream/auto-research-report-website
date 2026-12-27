@@ -1,7 +1,7 @@
 import { abortable, abortError, sleepWithAbort } from "../abort";
 import { fetchRead, RequestGroup } from "./workbench-requests";
 import { WorkbenchApi } from "./workbench-api";
-import { AgentApiError, createAgentAuthProvider, isAgentAbortError, type AgentClientAuthProvider } from "./workbench-agent-contracts";
+import { AgentApiError, agentTurnErrorMessage, createAgentAuthProvider, isAgentAbortError, type AgentClientAuthProvider } from "./workbench-agent-contracts";
 
 export interface AgentClientOptions {
   fetchImpl?: typeof fetch; onAuthLost?: (error: AgentApiError) => void;
@@ -45,7 +45,7 @@ export function parseAgentApiError(response: Response, body: unknown, options: {
     if (Number.isFinite(seconds)) retryAfterSeconds = Math.max(0, Math.ceil(seconds));
   }
   if (retryAfterSeconds !== undefined && (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds < 0)) retryAfterSeconds = undefined;
-  return new AgentApiError(code === "local_file_context_too_large" ? "所选内容超出本轮可处理范围，请缩小页码或问题范围；如勾选了多份文件，可适当减少选中文件。" : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
+  return new AgentApiError(["local_file_context_too_large", "usage_pending"].includes(code) ? agentTurnErrorMessage(code) : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
     ...options, retryAfterSeconds,
     retryable: typeof detail.retryable === "boolean" ? detail.retryable : undefined,
     requestId: typeof detail.requestId === "string" ? detail.requestId : response.headers.get("X-Request-ID") ?? undefined,

@@ -86,8 +86,10 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if ((envelope.id !== undefined && envelope.id !== id) || (envelope.event !== undefined && envelope.event !== event)) throw invalidFrame();
   const payload = envelope.payload;
   if (event === "thinking.delta" && (Object.keys(payload).length !== 2
-    || !["planning", "searching", "retrieving", "synthesizing", "verifying", "finalizing"].includes(String(payload.phase))
+    || typeof payload.phase !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(payload.phase)
     || !["started", "in_progress", "completed"].includes(String(payload.status)))) throw invalidFrame();
+  // Future phases keep their event cursor without exposing producer text.
+  if (event === "thinking.delta" && !["classifying", "planning", "searching", "retrieving", "synthesizing", "verifying", "finalizing"].includes(String(payload.phase))) payload.phase = "unknown";
   if (event === "turn.completed" && (Object.keys(payload).length !== 2
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();

@@ -14,6 +14,7 @@ import {
 } from "./workbench-agent-contracts";
 
 export const THINKING_PHASE_LABELS: Record<AgentThinkingPhase, string> = {
+  classifying: "正在分析问题意图", unknown: "助手处理中",
   planning: "规划研究步骤", searching: "搜索相关资料", retrieving: "检索知识来源",
   synthesizing: "综合研究材料", verifying: "核对来源与结论", finalizing: "整理回答",
 };
@@ -307,6 +308,7 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
 // reference metadata even if the execution snapshot itself is lagging.
 function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): AgentTurn {
   if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return incoming;
+  if (!incoming.traceId && known.traceId) incoming = { ...incoming, traceId: known.traceId };
   const settlementState = known.settlementState === "settled" ? "settled" : incoming.settlementState;
   if ((incoming.state === "prepared" || incoming.state === "running")
     && known.state !== "prepared" && known.state !== "running") {
@@ -460,6 +462,7 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
     settlementState: receipt.settlementState,
     ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false, streamRecoveryPending: false,
       failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
+        traceId: receipt.traceId || active.failure?.traceId,
         message: agentTurnErrorMessage(receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error")), retryable: receipt.retryable, canResendDraft: false } } : {}),
   } };
 }
@@ -573,7 +576,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
             ? [...(user.references ?? receipt?.references ?? [])] : state.composer.references,
           excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
       }
-      turn.failure = agentFailure(new AgentApiError(p.code === "local_file_context_too_large" ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
+      turn.failure = agentFailure(new AgentApiError(["local_file_context_too_large", "usage_pending"].includes(p.code) ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
       if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.bodyIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
       // An SSE error pauses activity; the same SDK handle can still reconnect.
       // Transport failures clear this flag and require a fresh connection.
@@ -587,6 +590,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
       const finalized = finalizeTurn(state, turn, event.at);
       return receipt ? turnStatus(finalized, { ...receipt, state: event.payload.status, settlementState: event.payload.settlementState,
+        traceId: turn.failure?.traceId || receipt.traceId,
         lastEventId: event.id, completedAt: event.at, errorCode: turn.failure?.code || (event.payload.status === "cancelled" ? "cancelled" : receipt.errorCode), retryable: false, retryInput: null }) : finalized;
   }
   return { ...state, activeTurn: turn };

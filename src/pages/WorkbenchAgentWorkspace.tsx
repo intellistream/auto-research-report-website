@@ -1768,6 +1768,24 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     setComposerNotice(turn.referencesUnavailable ? "部分引用已不可用，请重新选择资料后发送。" : "已填入原问题，请核对后发送。");
     focusComposer();
   }
+  function restoreTurnQuestion(turnId: string) {
+    const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
+    const live = selected.activeTurn?.turnId === turnId ? selected.activeTurn : undefined;
+    if (!canEditComposer() || isTurnStreaming(selected.activeTurn) || (turn?.sessionId ?? live?.sessionId) !== selected.activeSessionId
+      || !["failed", "cancelled"].includes(turn?.state ?? live?.terminalStatus ?? "")) return;
+    const message = selected.sessionDetail?.messages.find(item => item.role === "user" && !item.sourceRedacted
+      && (turn?.userMessageId ? item.messageId === turn.userMessageId : item.turnId === turnId));
+    const text = turn?.retryInput?.message || message?.body;
+    if (!text) return;
+    if (selected.composer.text && selected.composer.text !== text) {
+      setComposerNotice("输入框已有草稿，已保留。请先保存或清空后再恢复原问题。");
+      focusComposer(); return;
+    }
+    // Text only: do not replay a skill, material selection or billable request.
+    dispatch({ type: "COMPOSER", patch: { text } });
+    setComposerNotice("已恢复原问题到输入框，尚未发送。");
+    focusComposer();
+  }
   function researchLocked(callId?: string) {
     return !sessionConfirmed(current.current) || turnUncertain() || Object.values(current.current.pendingFailures).some(failure => !!callId && failure.callId === callId
       && (failure.category === "status_unknown" || failure.operationKind === "research_supersede"));
@@ -2485,6 +2503,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           sourcesDisabled={!props.available}
           floating={props.floating} sidebarId={sidebarId} readerId={readerId}
           onOpenLocalFile={openLocalFile}
+          onStartNewSession={() => void startNewSession(current.current.activeProjectId)}
+          onRestoreTurnQuestion={restoreTurnQuestion}
           knowledgeCount={[projectSettings.use_reports, projectSettings.use_notes, projectSettings.use_public_daily, projectSettings.use_global_memory].filter(Boolean).length} onAvailableSources={openSources} onRenameTitle={title => state.activeSessionId ? renameSession(state.activeSessionId, title) : Promise.resolve()}
           examples={props.floating ? suggestions : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
             projectName={state.activeProjectId ? state.projects.find(project => project.id === state.activeProjectId)?.name || state.activeProjectId : undefined}
@@ -2532,7 +2552,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             <button type="button" onClick={() => handlePendingQuestion(false)}>放弃新问题</button>
           </div>}
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
-          {materials.loading && <p className="wb-agent-composer-notice" role="status">正在恢复已选资料…</p>}
+          {materials.loading && <p className="wb-agent-composer-notice" role="status">{materials.restoringSelection ? "正在恢复已选资料…" : "正在加载资料清单…"}</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
           {materials.conflict && <div role="status" className="wb-agent-composer-notice">
             检测到会话资料已在其他位置更新

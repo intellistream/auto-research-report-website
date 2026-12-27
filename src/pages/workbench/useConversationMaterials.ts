@@ -32,6 +32,7 @@ export function useConversationMaterials(options: Options) {
   const latest = useRef(options); latest.current = options;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [restoringSelection, setRestoringSelection] = useState(false);
   const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, writeReady]);
   const syncEpoch = useRef(0);
   const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string } | undefined>(undefined);
@@ -65,7 +66,7 @@ export function useConversationMaterials(options: Options) {
     const authLifetime = authorization.current;
     observed.current = latest.current.workspace.current.composer.references;
     receipt.current = undefined; conflict.current = undefined; baseline.current = undefined; unverified.current = undefined;
-    setError(""); setLoading(false); sync.current = () => {};
+    setError(""); setLoading(false); setRestoringSelection(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
     function schedule(next?: Intent) {
       if (!id || controller.signal.aborted) return;
@@ -167,6 +168,7 @@ export function useConversationMaterials(options: Options) {
       void queued.finally(() => { if (queues.current.get(id) === queued) queues.current.delete(id); });
     }
     sync.current = schedule;
+    setRestoringSelection(observed.current.length > 0);
     setLoading(true);
     const initial = seed.current.filter(chip => observed.current.some(item => item.id === chip.id));
     seed.current = [];
@@ -204,7 +206,7 @@ export function useConversationMaterials(options: Options) {
     }
     if (revision !== previousRevision.current) { previousRevision.current = revision; sync.current(); }
   }, [refs, enabled, api, revision, id, studyId]);
-  return { loading, error, ready: isReady(), isReady,
+  return { loading, restoringSelection, error, ready: isReady(), isReady,
     conflict: conflict.current?.scope === scope,
     serverReferences: conflict.current?.scope === scope ? conflict.current.references : [],
     canResolve: writable() && !loading && !!baseline.current && !error,

@@ -4515,10 +4515,13 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
   });
 
-  it.each(["failed", "cancelled"] as const)("offers only status refresh while %s settlement is pending", async state => {
+  it.each(["failed", "cancelled"] as const)("offers local recovery and status refresh without billable retry while %s settlement is pending", async state => {
     const turn = seed({ state, settlementState: "pending", retryable: true, retryInput: { message: "恢复原问题", references: [] } });
     show(); await screen.findByText("结算确认中");
-    expect(within(statusCard()).getAllByRole("button")).toHaveLength(1);
+    expect(within(statusCard()).getAllByRole("button")).toHaveLength(4);
+    expect(within(statusCard()).getAllByRole("button").map(button => button.textContent)).toEqual(["恢复问题到输入框", "新建对话继续提问", "刷新状态", "复制反馈信息"]);
+    expect(within(statusCard()).queryByRole("button", { name: /^重试/ })).toBeNull();
+    expect(within(statusCard()).queryByRole("button", { name: "重新编辑" })).toBeNull();
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(0);
     Object.assign(turn, { settlementState: "settled" });
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByRole("button", { name: "重试" });
@@ -6946,5 +6949,87 @@ describe("PR487 Fix6 verifies the desired material set on every confirmation", (
     fireEvent.change(composer(), { target: { value: "PRIVATE_FIX6" } }); chooseInlineProject();
     await waitFor(() => expect(writes()).toHaveLength(1)); await ready();
     await locked([refs[0]]); expect(writes()).toHaveLength(1); expect(savedMaterials.new1).toEqual([refs[2]]);
+  });
+});
+
+describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
+  function seedFailure(patch: Partial<AgentTurn> = {}) {
+    const turn = recoveryTurn({ turnId: "qa-recovery", state: "failed", errorCode: "provider_unavailable", completedAt: stamp, ...patch });
+    turns[turn.turnId] = turn;
+    details.s1 = { ...details.s1, turns: [turn], turnsNextCursor: null, messages: [{ messageId: turn.userMessageId!, turnId: turn.turnId,
+      sessionId: "s1", role: "user", body: "  原问题逐字恢复\n保留第二行  ", sourceRefs: [], createdAt: stamp }] };
+    return turn;
+  }
+  it.each([
+    [false, "failed", "provider_unavailable"], [true, "failed", "provider_unavailable"],
+    [false, "cancelled", "cancelled"], [true, "cancelled", "cancelled"],
+    [false, "failed", "usage_pending"], [true, "failed", "usage_pending"],
+    [false, "failed", "tool_failed"],
+  ] as const)("starts a clean conversation in the same project without sending (floating=%s, state=%s, code=%s)", async (floating, state, errorCode) => {
+    seedFailure({ state, errorCode, ...(errorCode === "tool_failed" ? { settlementState: "settled" } : {}) });
+    show(undefined, { floating });
+    const action = await screen.findByRole("button", { name: "新建对话继续提问" });
+    await chatReady();
+    fireEvent.click(action); await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&draft=new");
+    expect(composer().value).toBe("");
+    expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each([
+    ["failed", "pending"], ["cancelled", "pending"], ["failed", "settled"],
+  ] as const)("restores only the question locally with no request for %s + %s", async (state, settlementState) => {
+    seedFailure({ state, settlementState, retryable: false, retryInput: null });
+    show(); await ready(); fetcher.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "恢复问题到输入框" }));
+    await flush();
+    expect(composer().value).toBe("  原问题逐字恢复\n保留第二行  ");
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    expect(fetcher).not.toHaveBeenCalled(); expect(turnPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^重试(上次问题)?$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
+  });
+  it("preserves an unsent draft and restores the original only after the user clears it", async () => {
+    seedFailure(); show(); await ready();
+    fireEvent.change(composer(), { target: { value: "必须保留的未发新草稿" } }); fetcher.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "恢复问题到输入框" })); await flush();
+    expect(composer().value).toBe("必须保留的未发新草稿");
+    expect(screen.getByText("输入框已有草稿，已保留。请先保存或清空后再恢复原问题。")).toBeTruthy();
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.change(composer(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "恢复问题到输入框" })); await flush();
+    expect(composer().value).toBe("  原问题逐字恢复\n保留第二行  "); expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^重试(上次问题)?$/ })).toBeNull();
+  });
+  it("labels the first empty material read as loading the list and keeps it read-only", async () => {
+    const response = deferred<Response>();
+    intercept = (path, init) => path === "/api/agent/sessions/s1/materials" && init.method !== "PATCH" ? response.promise : undefined;
+    show(); await screen.findByText("正在加载资料清单…");
+    expect(screen.queryByText("正在恢复已选资料…")).toBeNull();
+    expect(calls(/\/materials$/, "PATCH")).toHaveLength(0);
+    await act(async () => response.resolve(json({ studyId: "p1", references: [], pending: false }))); await ready();
+    expect(screen.queryByText("正在加载资料清单…")).toBeNull();
+    expect(calls(/\/materials$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps a completed answer and pending fees visible through refresh", async () => {
+    const turn = seedFailure({ state: "completed", errorCode: null });
+    details.s1.messages.push({ messageId: "qa-answer", turnId: turn.turnId, sessionId: "s1", role: "assistant", body: "已完成的实质回答", sourceRefs: [], createdAt: stamp });
+    show(); await ready();
+    const status = () => document.querySelector(`[data-turn-id="${turn.turnId}"]`) as HTMLElement;
+    expect(screen.getByText("已完成的实质回答")).toBeTruthy();
+    expect(within(status()).getByRole("heading", { name: "回答已完成" })).toBeTruthy();
+    expect(within(status()).getByText(/前置费用核对中/)).toBeTruthy();
+    const response = deferred<Response>(); intercept = path => path === `/api/agent/turns/${turn.turnId}` ? response.promise : undefined;
+    const refresh = within(status()).getByRole("button", { name: "刷新状态" }); fireEvent.click(refresh); fireEvent.click(refresh);
+    await flush(); expect(calls(`/api/agent/turns/${turn.turnId}`)).toHaveLength(1);
+    expect((within(status()).getByRole("button", { name: "刷新状态" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("已完成的实质回答")).toBeTruthy();
+    Object.assign(turn, { settlementState: "settled" });
+    await act(async () => response.resolve(json(turn))); await flush();
+    expect(screen.queryByText(/前置费用核对中/)).toBeNull(); expect(screen.getByText("已完成的实质回答")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
   });
 });
