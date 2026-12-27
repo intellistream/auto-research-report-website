@@ -15,27 +15,32 @@ export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skill
 };
 export type HistoryPage = { items: ResearchItem[]; cursor: string | null; writable: boolean };
 
+type TurnScope = Pick<ResearchItem, "runId" | "projectId" | "sessionId" | "skillKey">;
+function sameTurnScope(a: TurnScope, b: TurnScope) {
+  return a.runId === b.runId && a.projectId === b.projectId && a.sessionId === b.sessionId && a.skillKey === b.skillKey;
+}
+
 export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
   const map = new Map(items.map(i => [i.runId, i]));
   for (const item of updates) {
     const current = map.get(item.runId);
-    const next = current && current.revision > item.revision ? current : item;
-    const history = !item.provisional ? item : current && !current.provisional ? current : undefined;
-    const sameScope = history && next.runId === history.runId && next.projectId === history.projectId
-      && next.sessionId === history.sessionId && next.skillKey === history.skillKey;
-    const missingIdentity = (["intent", "ref", "spanIds", "summary", "createdAt"] as const)
-      .some(key => next[key] === undefined && history?.[key] !== undefined);
-    // History may fill creation-time identity only. Never copy its older execution,
-    // artifacts, answer/diff, acceptance, verification, successors or artifact anchors.
-    map.set(item.runId, sameScope && next !== history && (next.provisional || missingIdentity) ? {
-      ...next,
-      summary: next.provisional || next.summary === undefined ? history.summary : next.summary,
-      createdAt: next.provisional || next.createdAt === undefined ? history.createdAt : next.createdAt,
-      intent: next.intent === undefined ? history.intent : next.intent,
-      ref: next.ref === undefined ? history.ref : next.ref,
-      spanIds: next.spanIds === undefined ? history.spanIds : next.spanIds,
-      provisional: false,
-    } : next);
+    const winner = current && current.revision > item.revision ? current : item;
+    const other = winner === item ? current : item;
+    let merged = winner;
+    if (other && !other.provisional && sameTurnScope(winner, other)) {
+      // Either argument can carry authoritative identity. Keep all execution and
+      // output fields on the winner; fill only absent creation-time metadata.
+      const identity = {
+        summary: (winner.summary == null || winner.summary === "") && other.summary != null ? other.summary : winner.summary,
+        createdAt: (winner.createdAt == null || winner.createdAt === 0) && other.createdAt != null ? other.createdAt : winner.createdAt,
+        intent: winner.intent === undefined ? other.intent : winner.intent,
+        ref: winner.ref === undefined ? other.ref : winner.ref,
+        spanIds: winner.spanIds === undefined ? other.spanIds : winner.spanIds,
+      };
+      if (winner.provisional || (Object.keys(identity) as (keyof typeof identity)[]).some(key => identity[key] !== winner[key]))
+        merged = { ...winner, ...identity, provisional: false };
+    }
+    map.set(item.runId, merged);
   }
   return [...map.values()].sort((a,b) => a.createdAt - b.createdAt || a.runId.localeCompare(b.runId));
 }
@@ -101,6 +106,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
     if (signal.aborted || view.sessionId !== sid || view.projectId !== projectId || view.workflowVersion !== "research-v2") return;
     setItems(old => {
       const prior = old.find(i => i.runId === view.id);
+      if (prior && !sameTurnScope(prior, { runId: view.id, projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey })) return old;
       if (prior && prior.revision >= view.revision && prior.state === view.state) return old;
       return mergeTurns(old, [{ createdAt: 0, summary: "", provisional: !prior, ...prior,
         projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey, runId: view.id, errorCode: view.errorCode,

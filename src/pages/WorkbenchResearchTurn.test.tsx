@@ -341,3 +341,104 @@ it.each(["projectId","sessionId","skillKey"] as const)("does not hydrate private
   const foreign = {...item,revision:2,intent:"revise",[field]:"other-scope",summary:"foreign private question"} as ResearchItem;
   expect(mergeTurns([live],[foreign])).toEqual([live]);
 });
+
+function nonProvisionalTurnFixtures() {
+  const history: ResearchItem = {...item,revision:2,state:"running",stage:"old-stage",intent:"revise",ref,spanIds:["source-span"],
+    summary:"权威修订问题",createdAt:99,errorCode:"old-error",nextAction:"retry",
+    artifactRefs:[{id:"old-output",revision:2,kind:"reading_note",state:"partial"}],
+    diff:{op:"replace",blockId:"b3",before:"旧原文",after:"旧提案"},accepted:"old-accepted",answer:"旧答复",
+    verification:{finish:"timeout"} as StageVerification,recheck:["old-issue"],successors:{old:{runId:"old",revision:2}},anchors:{old:[]}};
+  const latest: ResearchItem = {...item,revision:3,state:"completed",stage:"live",provisional:false,
+    intent:undefined,ref:undefined,spanIds:undefined,summary:"较新问题",createdAt:100,errorCode:null,nextAction:"read",
+    artifactRefs:[{id:"live-output",revision:3,kind:"reading_note",state:"ready"}]};
+  return {history,latest};
+}
+
+it.each([false,true])("fills non-provisional identity in either argument order, reversed=%s", reversed => {
+  const {history,latest} = nonProvisionalTurnFixtures();
+  const merged = (reversed ? mergeTurns([latest],[history]) : mergeTurns([history],[latest]))[0];
+  expect(merged).toMatchObject({...latest,intent:"revise",ref,spanIds:["source-span"]});
+  expect(merged.revision).toBe(3);
+  expect(merged.state).toBe("completed");
+  expect(merged.artifactRefs).toBe(latest.artifactRefs);
+  for (const field of ["diff","accepted","answer","verification","recheck","successors","anchors"] as const)
+    expect(merged[field]).toBeUndefined();
+  const complete = {...latest,intent:"ask" as const,ref:{...ref,blockId:"b9"},spanIds:["new-span"]};
+  expect((reversed ? mergeTurns([complete],[history]) : mergeTurns([history],[complete]))[0]).toBe(complete);
+});
+
+it.each([false,true])("fills only empty question and zero time placeholders, reversed=%s", reversed => {
+  const {history,latest} = nonProvisionalTurnFixtures();
+  const missing = {...latest,summary:"",createdAt:0};
+  const merged = (reversed ? mergeTurns([missing],[history]) : mergeTurns([history],[missing]))[0];
+  expect(merged).toMatchObject({summary:history.summary,createdAt:history.createdAt,intent:history.intent,ref,revision:3});
+  const provisional = {...latest,provisional:true,intent:"ask" as const,ref:{...ref,blockId:"b9"},spanIds:["new-span"]};
+  expect((reversed ? mergeTurns([provisional],[history]) : mergeTurns([history],[provisional]))[0])
+    .toEqual({...provisional,provisional:false});
+});
+
+it("retains the existing incoming-record preference for an equal revision", () => {
+  const {history,latest} = nonProvisionalTurnFixtures();
+  const incoming = {...latest,intent:"ask" as const,ref,spanIds:["incoming"]};
+  expect(mergeTurns([{...history,revision:3}],[incoming])[0]).toBe(incoming);
+});
+
+it("hydrates operation identity through two real reloads without treating an unaccepted revision as an ordinary task", async () => {
+  const props = setup();
+  const {history,latest} = nonProvisionalTurnFixtures();
+  vi.spyOn(api,"researchTurns").mockResolvedValueOnce({items:[],writable:true,cursor:null})
+    .mockResolvedValueOnce({items:[latest],writable:true,cursor:null})
+    .mockResolvedValueOnce({items:[history],writable:true,cursor:null});
+  const invalidate = vi.fn();
+  let feed!: ResearchFeed;
+  function Task() {
+    feed = useResearchTurns(api,"p1","p1","s1",true,invalidate);
+    return <>{feed.items.map(row => <WorkbenchResearchTurn {...props} key={row.runId} item={row} feed={feed}/>)}</>;
+  }
+  const view = render(<Task/>);
+  await waitFor(() => expect(feed.writable).toBe(true));
+  await act(async () => {await feed.reload();});
+  expect(feed.items[0]).toBe(latest);
+  expect(screen.getByText("精读论文",{exact:true})).toBeTruthy();
+  await act(async () => {await feed.reload();});
+  const merged = feed.items[0];
+  expect(merged).toMatchObject({...latest,intent:"revise",ref,spanIds:["source-span"]});
+  expect(merged.diff).toBeUndefined();
+  expect(merged.accepted).toBeUndefined();
+  expect(!merged.intent).toBe(false);
+  expect(merged.accepted === latest.artifactRefs[0].id).toBe(false);
+  expect(screen.getByText("修订 · 已完成",{exact:true})).toBeTruthy();
+  expect(screen.queryByText("精读论文",{exact:true})).toBeNull();
+  expect(view.container.textContent).not.toContain("旧提案");
+  expect(view.container.textContent).not.toContain("旧答复");
+});
+
+it.each(["skillKey","projectId","sessionId"] as const)("rejects conflicting %s frames before reusing authoritative identity", async field => {
+  const {history} = nonProvisionalTurnFixtures();
+  vi.spyOn(api,"researchTurns").mockResolvedValue({items:[history],writable:true,cursor:null});
+  const invalidate = vi.fn();
+  const hook = renderHook(() => useResearchTurns(api,"p1","p1","s1",true,invalidate));
+  await waitFor(() => expect(hook.result.current.items).toHaveLength(1));
+  const prior = hook.result.current.items;
+  const frame = {...skillRunPartialFixture,id:history.runId,workflowVersion:"research-v2",revision:4,
+    state:"completed" as const,skillKey:"paper_reading" as const,phase:"fresh",errorCode:null};
+  const conflicting = {...frame,[field]:field==="skillKey" ? "method_design" : "other-scope"};
+  act(() => hook.result.current.record(conflicting));
+  expect(hook.result.current.items).toBe(prior);
+  expect(hook.result.current.items[0]).toBe(history);
+  expect(hook.result.current.items[0]).toMatchObject({skillKey:"paper_reading",summary:history.summary,intent:"revise",ref,spanIds:history.spanIds});
+  act(() => hook.result.current.record(frame));
+  expect(hook.result.current.items).toHaveLength(1);
+  expect(hook.result.current.items[0]).toMatchObject({revision:4,state:"completed",stage:"fresh",skillKey:"paper_reading",
+    summary:history.summary,intent:"revise",ref,spanIds:history.spanIds});
+});
+
+it.each(["skillKey","projectId","sessionId"] as const)("never copies fields across a conflicting %s in either merge order", field => {
+  const {history,latest} = nonProvisionalTurnFixtures();
+  const foreign = {...latest,summary:"",createdAt:0,[field]:field==="skillKey" ? "method_design" : "other-scope"} as ResearchItem;
+  expect(mergeTurns([history],[foreign])[0]).toBe(foreign);
+  expect(mergeTurns([foreign],[history])[0]).toBe(foreign);
+  expect(foreign.intent).toBeUndefined();
+  expect(foreign.ref).toBeUndefined();
+  expect(foreign.spanIds).toBeUndefined();
+});
