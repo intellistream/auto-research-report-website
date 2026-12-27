@@ -1,11 +1,21 @@
 import json
 import shutil
 import subprocess
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from research_workbench.agent_skills.claim_checks import budget, check, extract, research_block
+from research_workbench.agent_skills.claim_checks import (
+    _display_gpu_hours,
+    budget,
+    check,
+    experiment_budget,
+    extract,
+    research_block,
+)
+from research_workbench.agent_skills.output_verification import merge_claim_diagnostics, verify
 
 SARATHI = Path(__file__).parent / "fixtures" / "sarathi"
 
@@ -67,8 +77,12 @@ def test_counter_and_trend():
             ]
             == "disputed"
         )
-    assert "Major" not in extract("Major", spans, "review_diagnosis", 1, True)[0]
-    assert "未做外部查新" in extract("draft", spans, "problem_definition", 1, True)[0]
+    warnings = []
+    assert extract("Major", spans, "review_diagnosis", 1, True, warnings)[0] == "Major"
+    assert warnings == ["review_requires_confirmation"]
+    warnings = []
+    assert extract("draft", spans, "problem_definition", 1, True, warnings)[0] == "draft"
+    assert warnings == ["single_source_scope"]
 
 
 def test_decimal():
@@ -82,7 +96,7 @@ def test_decimal():
     small = row | dict(cards=1, cap=9)
     assert budget(plan | dict(rows=[small, small]))["status"] == "budget_exceeded"
     assert budget(plan | dict(once="0.1", rows=[small]))["gpuHours"] == "0.6"
-    assert "可执行" not in extract("可执行", {}, "method_design", 1, True)[0]
+    assert extract("可执行", {}, "method_design", 1, True)[0] == "可执行"
 
 
 def test_ambiguous_or_misaligned_cell_is_not_a_fact():
@@ -112,6 +126,7 @@ def test_counter_requires_same_conditions():
 
 def test_budget_diagnostic_and_missing_column():
     warnings = []
+    diagnostic = {}
     body, _ = extract(
         "可执行\n```research\n"
         + '{"budget":{"total":14,"once":0,"rows":[{"cards":32,"warmup":0,"measurement":10,"repeats":3,"configs":1,"cap":4}]}}'
@@ -121,13 +136,177 @@ def test_budget_diagnostic_and_missing_column():
         1,
         True,
         warnings,
+        verification=diagnostic,
     )
-    assert warnings == ["budget_exceeded"] and "可执行" not in body
-    assert "16" in body
-    assert "16 GPU·h" in body and "需缩减第 1 行" in body and '"executable"' not in body
+    assert warnings == ["budget_exceeded"] and body == "可执行"
+    assert diagnostic["experimentBudget"] == dict(
+        status="exceeded", executable=False, gpuHours="16", maxGpuHours="14", reduceRows=[1]
+    )
+    assert '"executable"' not in body
     assert (
         check(claim, {"a": dict(kind="locator_only", text=sentence)}, 1)["status"] == "unverified"
     )
+
+
+def diagnostic_for(text, data, skill="method_design", *, single=True):
+    details, warnings = {}, []
+    raw = text + "\n```research\n" + json.dumps(data) + "\n```"
+    body, claims = extract(raw, spans, skill, 1, single, warnings, verification=details)
+    stage = SimpleNamespace(
+        stage=SimpleNamespace(stageKey="minimal_experiment_plan", turn="revise"),
+        skillKey=skill,
+        workflowVersion="research-v2",
+        attempt=1,
+    )
+    body, diagnostic = verify(stage, body, ())
+    merge_claim_diagnostics(diagnostic, warnings, details)
+    return body, claims, diagnostic
+
+
+@pytest.mark.parametrize("total,status", [("16", "within_budget"), ("8", "exceeded")])
+def test_budget_details_keep_exact_prose_and_positive_state_has_no_warning(total, status):
+    plan = dict(
+        total=total,
+        once=0,
+        rows=[dict(cards=32, warmup=0, measurement=10, repeats=3, configs=1, cap=16)],
+    )
+    quote = "a plan is executable only after its full resource cost is checked. 本方案可执行。"
+    body, _, diag = diagnostic_for(quote, dict(budget=plan))
+    assert body == quote
+    assert diag["experimentBudget"] == dict(
+        status=status,
+        executable=status == "within_budget",
+        gpuHours="16",
+        maxGpuHours=total,
+        reduceRows=[] if status == "within_budget" else [1],
+    )
+    if status == "within_budget":
+        assert diag["codes"] == diag["issues"] == []
+        assert diag["flagged"] == 0 and diag["nextAction"] == "continue"
+    else:
+        assert diag["codes"] == [dict(code="budget_exceeded", count=1)]
+        assert diag["issues"][0]["code"] == "budget_exceeded"
+        assert diag["flagged"] == 1 and diag["nextAction"] == "review"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        dict(claims=[dict(budget=dict(total=8))]),
+        dict(budget=dict(total="9999999999999", once=0, rows=[])),
+        dict(
+            budget=dict(
+                total=8,
+                once=0,
+                rows=[
+                    dict.fromkeys(
+                        ["cards", "warmup", "measurement", "repeats", "configs", "cap"],
+                        "999999999999",
+                    )
+                ],
+            )
+        ),
+    ],
+)
+def test_unknown_or_unrepresentable_budget_stays_blocked(data):
+    body, _, diag = diagnostic_for("本方案可执行；executability must be checked.", data)
+    assert body == "本方案可执行；executability must be checked."
+    assert diag["experimentBudget"]["status"] == "unknown"
+    assert diag["experimentBudget"]["executable"] is False
+    assert diag["experimentBudget"]["gpuHours"] is None
+    assert diag["codes"] == [dict(code="budget_unknown", count=1)]
+
+
+def test_budget_details_bound_rows_and_decimal_display_without_changing_exact_check():
+    row = dict(cards=1, warmup=0, measurement=1, repeats=1, configs=1, cap=0)
+    plan = dict(total=8, once=8, rows=[row] * 70)
+    detail = experiment_budget(plan)
+    assert detail["reduceRows"] == list(range(1, 65))
+    assert len(detail["gpuHours"]) <= 32 and "E" not in detail["gpuHours"]
+    assert budget(plan)["status"] == "budget_exceeded" and detail["status"] == "exceeded"
+
+
+@pytest.mark.parametrize("measurement", ["0.01", "0.001", "0.000000000001"])
+@pytest.mark.parametrize("total", ["8", "0"])
+def test_small_budget_projection_preserves_nonzero_order_and_diagnostic_state(measurement, total):
+    plan = dict(
+        total=total,
+        once=0,
+        rows=[dict(cards=1, warmup=0, measurement=measurement, repeats=1, configs=1, cap=total)],
+    )
+    body, _, diag = diagnostic_for("draft", dict(budget=plan))
+    detail = diag["experimentBudget"]
+    assert body == "draft" and detail["maxGpuHours"] == total
+    assert 0 < Decimal(detail["gpuHours"]) and len(detail["gpuHours"]) <= 32
+    over = total == "0"
+    assert (Decimal(detail["gpuHours"]) > Decimal(total)) is over
+    assert budget(plan)["executable"] is (not over)
+    assert detail["status"] == ("exceeded" if over else "within_budget")
+    assert detail["executable"] is (not over) and detail["reduceRows"] == ([1] if over else [])
+    assert diag["codes"] == ([dict(code="budget_exceeded", count=1)] if over else [])
+    assert diag["flagged"] == int(over) and diag["nextAction"] == ("review" if over else "continue")
+
+
+@pytest.mark.parametrize("minutes", ["479.999999999999", "480", "480.000000000001"])
+def test_budget_projection_preserves_real_near_ceiling_comparison(minutes):
+    plan = dict(
+        total=8,
+        once=0,
+        rows=[dict(cards=1, warmup=0, measurement=minutes, repeats=1, configs=1, cap=8)],
+    )
+    _, _, diag = diagnostic_for("draft", dict(budget=plan))
+    detail = diag["experimentBudget"]
+    over = Decimal(minutes) > 480
+    assert (Decimal(detail["gpuHours"]) > Decimal(detail["maxGpuHours"])) is over
+    assert detail["status"] == ("exceeded" if over else "within_budget")
+    assert detail["executable"] is (not over)
+    assert diag["codes"] == ([dict(code="budget_exceeded", count=1)] if over else [])
+    assert diag["flagged"] == int(over) and diag["nextAction"] == ("review" if over else "continue")
+
+
+@pytest.mark.parametrize("value", ["1E-40", "1E+40"])
+def test_unrepresentable_gpu_hours_remain_unknown_without_stale_rows(monkeypatch, value):
+    from research_workbench.agent_skills import claim_checks
+
+    assert _display_gpu_hours(value, Decimal(8)) is None
+    # Test the projection's fail-closed branch independently of amount's
+    # stricter input grammar, retaining the original budget implementation.
+    monkeypatch.setattr(
+        claim_checks,
+        "budget",
+        lambda _: dict(status="budget_exceeded", executable=False, gpuHours=value, reduceRows=[1]),
+    )
+    _, _, diag = diagnostic_for("draft", dict(budget=dict(total=8)))
+    assert diag["experimentBudget"] == dict(
+        status="unknown", executable=False, gpuHours=None, maxGpuHours="8", reduceRows=[]
+    )
+    assert diag["codes"] == [dict(code="budget_unknown", count=1)]
+    assert diag["flagged"] == 1 and diag["nextAction"] == "review"
+
+
+@pytest.mark.parametrize("value", ["7." + "9" * 31, "8." + "0" * 30 + "1", "1E-30"])
+def test_decimal_projection_uses_available_places_without_crossing_ceiling(value):
+    shown = _display_gpu_hours(value, Decimal(8))
+    assert shown is not None and len(shown) <= 32 and Decimal(shown) > 0
+    assert (Decimal(shown) > 8) == (Decimal(value) > 8)
+
+
+def test_interval_condition_scope_and_review_diagnostics_do_not_edit_words():
+    text = "An untested FP4 setting is not by itself a major defect; majority 未发现重大缺陷。"
+    data = dict(claims=[claim | dict(ci=["-0.01", "0.04"]), claim | dict(statement="wrong")])
+    body, checked, diag = diagnostic_for(text, data, "review_diagnosis")
+    assert body == text and [c["status"] for c in checked] == ["insufficient", "unverified"]
+    assert {c["code"] for c in diag["codes"]} == {
+        "interval_insufficient",
+        "condition_mismatch",
+        "review_requires_confirmation",
+    }
+    assert all(i["blockId"] == "b0" for i in diag["issues"])
+    for single in (False, True):
+        body, _, diag = diagnostic_for("draft", {}, "problem_definition", single=single)
+        assert body == "draft"
+        assert diag["codes"] == ([dict(code="single_source_scope", count=1)] if single else [])
 
 
 @pytest.mark.parametrize(
@@ -538,6 +717,7 @@ def test_neutralized_evidence_in_workbench_and_micromark():
     script = """
         import {readFileSync} from 'node:fs';
         import {runInNewContext} from 'node:vm';
+        import {createRequire} from 'node:module';
         import ts from 'typescript';
         import React from 'react';
         import {renderToStaticMarkup} from 'react-dom/server';
@@ -548,14 +728,28 @@ def test_neutralized_evidence_in_workbench_and_micromark():
             module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.React, target:ts.ScriptTarget.ES2022
         }});
         const api={};
-        runInNewContext(outputText, {exports:api, React});
-        const anchors=new Map(['fake','real'].map(id=>['[材料:'+id+' p.1]',{label:id}]));
+        runInNewContext(outputText, {exports:api, React, require:createRequire(import.meta.url)});
+        const anchors=new Map(['fake','real'].map(id=>['[材料:'+id+' p.1]',{label:id,anchor:{
+            location:{kind:'pdf',page:1},locationId:id,parseVersion:'v1'
+        }}]));
         const input=readFileSync(0,'utf8');
         const nodes=api.renderSafeSkillMarkdown(input,{anchors,onOriginal(){}});
         const outputs=[renderToStaticMarkup(nodes),micromark(input)].map(html=>{
             const body=new JSDOM(html).window.document.body;
-            return [body.textContent.trim(), body.querySelectorAll('img,script,a,code,strong,pre').length,
-                    Array.from(body.querySelectorAll('button'), b=>b.getAttribute('aria-label'))];
+            const forbidden=body.querySelectorAll('img,script,a,code,strong,pre').length;
+            const buttons=Array.from(body.querySelectorAll('button'));
+            const labels=buttons.map(b=>b.getAttribute('aria-label'));
+            const normalized=body.cloneNode(true);
+            if(buttons.length){
+                // Verify the current citation UI, then compare its canonical
+                // marker below so all original injection assertions stay intact.
+                if(buttons.length!==1 || buttons[0].textContent!=='[1, p.1]' ||
+                   buttons[0].getAttribute('aria-label')!=='real · 第 1 页，查看来源')
+                    throw new Error('Unexpected material citation');
+                normalized.querySelector('button').textContent='[材料:real p.1]';
+            }
+            return [normalized.textContent.trim(), forbidden,
+                    labels.map(label=>label==='real · 第 1 页，查看来源'?'real':label)];
         });
         process.stdout.write(JSON.stringify(outputs));
     """

@@ -219,8 +219,116 @@ def test_absence_accusations_require_explicit_recheck(statement):
         stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
     )
     body, diag = verify(stage, statement, ())
-    assert body.startswith("【未核实/需回查原文】")
+    assert body == statement
     assert "unverified_absence" in {c["code"] for c in diag["codes"]}
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "unverified_absence") == 1
+    assert next(i for i in diag["issues"] if i["code"] == "unverified_absence")["blockId"] == "b1"
+    assert diag["nextAction"] == "review"
+
+
+@pytest.mark.parametrize(
+    "finish,action",
+    [("stop", "review"), ("billing_unknown", "reconcile"), ("output_length", "retry")],
+)
+def test_diagnostic_cap_preserves_counts_terminal_failure_and_claim_details(finish, action):
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    text = "缺少消融实验。\n" * 600
+    body, diag = verify(stage, text, (), finish=finish)
+    assert body == text and len(diag["issues"]) == 512
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "unverified_absence") == 600
+    total = diag["flagged"]
+    diag["warnings"] = ["legacy warning"]
+    details = dict(
+        experimentBudget=dict(
+            status="unknown", executable=False, gpuHours=None, maxGpuHours=None, reduceRows=[]
+        )
+    )
+    merge_claim_diagnostics(diag, ["review_requires_confirmation", "budget_unknown"], details)
+    assert len(diag["issues"]) == 512 and diag["flagged"] == total + 2
+    assert diag["flagged"] == sum(c["count"] for c in diag["codes"])
+    assert {"review_requires_confirmation", "budget_unknown"} <= {i["code"] for i in diag["issues"]}
+    if finish != "stop":
+        assert any(i["code"] == finish for i in diag["issues"])
+    assert diag["nextAction"] == action and diag["warnings"] == ["legacy warning"]
+    assert diag["experimentBudget"] == details["experimentBudget"]
+
+
+def test_legacy_diagnostic_merge_does_not_require_new_optional_fields():
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    old = dict(
+        codes=[dict(code="condition_mismatch", count=2)],
+        flagged=2,
+        finish="stop",
+        nextAction="review",
+    )
+    merge_claim_diagnostics(old, ["condition_mismatch"], {})
+    assert old["codes"] == [dict(code="condition_mismatch", count=3)] and old["flagged"] == 3
+    assert "experimentBudget" not in old and "recheckLocations" not in old["issues"][0]
+
+
+@pytest.mark.parametrize("lines", [510, 511, 512, 600])
+@pytest.mark.parametrize(
+    "finish,action",
+    [("stop", "review"), ("billing_unknown", "reconcile"), ("output_length", "retry")],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_full_issues_keep_every_code_representative_and_exact_totals(
+    lines, finish, action, reverse
+):
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["paper_reading"][0], skillKey="paper_reading", attempt=1
+    )
+    material = dict(evidenceId="e", sourceKey="source", page=3, text="Evidence.")
+    _, diag = verify(stage, "缺少消融实验。\n" * lines, (material,), finish=finish)
+    expected = dict(unverified_absence=lines, heading_missing=1, visual_unverified=1)
+    if finish == "stop":
+        expected["missing_citation"] = 1
+    else:
+        expected[finish] = 1
+    warnings = ["review_requires_confirmation", "interval_insufficient"]
+    if reverse:
+        warnings.reverse()
+    merge_claim_diagnostics(diag, warnings, {})
+    expected.update({code: 1 for code in warnings})
+    assert {c["code"]: c["count"] for c in diag["codes"]} == expected
+    assert len(diag["issues"]) == 512
+    assert {i["code"] for i in diag["issues"]} == set(expected)
+    assert diag["flagged"] == sum(expected.values()) and diag["nextAction"] == action
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_issue_retention_handles_arrival_order_and_prefers_located_representatives(reverse):
+    from collections import Counter
+
+    from research_workbench.agent_skills.output_verification import _retain_issue
+
+    codes = [
+        "unverified_absence",
+        "missing_citation",
+        "heading_missing",
+        "visual_unverified",
+        "review_requires_confirmation",
+        "interval_insufficient",
+        "billing_unknown",
+        "output_length",
+    ]
+    entries = [dict(code="unverified_absence", blockId=f"b{i}") for i in range(600)]
+    entries[0]["recheckLocations"] = [dict(sourceIndex=1, page=3, label="Table 3", complete=True)]
+    entries += [dict(code=code, blockId="b0") for code in codes[1:]]
+    if reverse:
+        entries.reverse()
+    issues = []
+    for entry in entries:
+        _retain_issue(issues, entry, "billing_unknown")
+    assert len(issues) == 512 and set(Counter(i["code"] for i in issues)) == set(codes)
+    assert any(i.get("recheckLocations") for i in issues if i["code"] == "unverified_absence")
 
 
 def test_supplementary_prompt_is_incremental_and_budget_is_relevant():

@@ -77,6 +77,11 @@ def absence_locations(text, materials):
         )
     )
 
+    def page_number(value):
+        return (
+            value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+        )
+
     def merge(entry, authoritative):
         title = entry.get("label", entry.get("title", ""))
         match = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", title, re.I)
@@ -86,21 +91,26 @@ def absence_locations(text, materials):
             else "section"
         )
         number = str(int(match[2])) if match else " ".join(title.casefold().split())
-        key = (entry["sourceKey"], entry.get("page"), kind, number)
+        raw_page = entry.get("page")
+        page = page_number(raw_page)
+        complete = bool(entry.get("complete", False)) and (raw_page is None or page is not None)
+        key = (entry["sourceKey"], page, kind, number)
         if key in records:
             if authoritative:
-                records[key]["complete"] |= entry.get("complete", False)
+                records[key]["complete"] &= complete
                 records[key]["topics"].update(entry.get("topics", []))
             return
         records[key] = dict(
             entry,
+            page=page,
             label=title,
-            complete=bool(entry.get("complete", False)),
+            complete=complete,
             topics=set(entry.get("topics", [])),
         )
 
-    # Merge the complete packet directory first. Individual caption fallbacks
-    # may add locations, but cannot contradict a directory's complete status.
+    # Explicit directory conflicts stay incomplete even after topics merge.
+    # Caption fallbacks have no completeness declaration and cannot downgrade
+    # or upgrade an existing authoritative directory record.
     for item in materials:
         coverage = item.get("evidenceCoverage", {})
         for entry in [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]:
@@ -124,12 +134,22 @@ def absence_locations(text, materials):
         key = (entry["sourceKey"], entry.get("page"), entry["label"])
         if key[0] not in sources:
             sources.append(key[0])
+        # Only public ordinal/page/table locators leave the private directory.
+        # Section titles can contain paths or internal identifiers; an unknown
+        # label is safer than publishing that arbitrary text.
+        label = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", key[2], re.I)
+        public_label = label[0].title() if label and len(label[0]) <= 80 else None
+        page = page_number(key[1])
+        lost_coordinate = (key[1] is not None and page is None) or (
+            bool(key[2]) and public_label is None
+        )
         loc = dict(
-            sourceKey=key[0],
-            source=sources.index(key[0]) + 1,
-            page=key[1],
-            label=key[2],
-            complete=entry.get("complete", False),
+            sourceIndex=sources.index(key[0]) + 1,
+            page=page,
+            label=public_label,
+            complete=bool(entry.get("complete", False))
+            and not lost_coordinate
+            and (page is not None or public_label is not None),
         )
         fallback.append(loc)
         entry_topics = set(entry.get("topics", []))
@@ -145,7 +165,14 @@ def absence_locations(text, materials):
             )
         ):
             locations.append(loc)
-    return (locations or fallback)[:4]
+    unique = {}
+    for loc in locations or fallback:
+        key = (loc["sourceIndex"], loc["page"], loc["label"])
+        if key in unique:
+            unique[key]["complete"] &= loc["complete"]
+        else:
+            unique[key] = loc
+    return list(unique.values())[:12]
 
 
 def is_destination(value):
@@ -439,6 +466,79 @@ def complete_reading(markdown, spans):
     return grounded and tuple(titles) in accepted
 
 
+def _retain_issue(issues, entry, finish):
+    """Bound detail storage while keeping each code and its useful locators."""
+    if len(issues) < 512:
+        issues.append(entry)
+        return
+    counts = Counter(item["code"] for item in issues)
+    code = entry["code"]
+    if counts[code]:
+        # A later locator can improve a stored representative of the same code.
+        if entry.get("recheckLocations"):
+            index = next(
+                (
+                    i
+                    for i in range(len(issues) - 1, -1, -1)
+                    if issues[i]["code"] == code and not issues[i].get("recheckLocations")
+                ),
+                None,
+            )
+            if index is not None:
+                issues[index] = entry
+        return
+
+    def priority(value):
+        if value == "billing_unknown":
+            return 2
+        return int(
+            value
+            in {
+                "output_length",
+                "transport_limit",
+                "stage_output_invalid",
+                "empty_output",
+                "provider_error",
+                "stage_timeout",
+                "source_revoked",
+            }
+            or value == finish
+            and finish != "stop"
+        )
+
+    duplicates = [i for i, item in enumerate(issues) if counts[item["code"]] > 1]
+    candidates = duplicates or [
+        i for i, item in enumerate(issues) if priority(item["code"]) < priority(code)
+    ]
+    if candidates:
+        index = min(
+            candidates,
+            key=lambda i: (
+                priority(issues[i]["code"]),
+                bool(issues[i].get("recheckLocations")),
+                -i,
+            ),
+        )
+        issues[index] = entry
+
+
+def merge_claim_diagnostics(diagnostic, warnings, details):
+    """Keep totals and review details without displacing a terminal failure."""
+    issues = diagnostic.setdefault("issues", [])
+    for code in warnings:
+        existing = next((c for c in diagnostic["codes"] if c["code"] == code), None)
+        if existing:
+            existing["count"] += 1
+        else:
+            diagnostic["codes"].append(dict(code=code, count=1))
+        entry = dict(blockId="b0", ordinal=0, code=code, validSpanIds=[])
+        _retain_issue(issues, entry, diagnostic["finish"])
+        diagnostic["flagged"] += 1
+        if diagnostic["finish"] == "stop":
+            diagnostic["nextAction"] = "review"
+    diagnostic.update(details)
+
+
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []
@@ -460,11 +560,10 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
 
     def issue(code, block=0, locations=None):
         counts[code] += 1
-        if len(issues) < 512:
-            entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
-            if locations:
-                entry["recheckLocations"] = locations
-            issues.append(entry)
+        entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
+        if locations:
+            entry["recheckLocations"] = locations
+        _retain_issue(issues, entry, finish)
 
     def append(value):
         nonlocal stored, finish
@@ -494,7 +593,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         "paper_reading",
     }:
         visible = text_nodes(markdown)
-        guarded = []
         offset = 0
         for block, raw_line in enumerate(markdown.splitlines(keepends=True), 1):
             text_line = visible[offset : offset + len(raw_line)]
@@ -503,18 +601,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             if ABSENCE.search(absence_text) and not re.search(r"未核实|需回查原文", text_line):
                 locations = absence_locations(text_line, materials)
                 issue("unverified_absence", block, locations)
-                hint = "；".join(
-                    f"来源 {loc['source']} p.{loc['page']} {loc['label'].title()}（{'本包已注入' if loc['complete'] else '未完整注入'}）"
-                    for loc in locations
-                )
-                notice = "【未核实/需回查原文" + ("：" + hint if hint else "") + "】"
-                prefix = re.match(
-                    r"[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|\|[ \t]*)?",
-                    raw_line,
-                ).end()
-                raw_line = raw_line[:prefix] + notice + raw_line[prefix:]
-            guarded.append(raw_line)
-        markdown = "".join(guarded)
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
     definitions = reference_lines(lines)
