@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -3597,7 +3597,7 @@ def _fix7_database_snapshot(db):
 def test_fix7_snapshot_preserves_schema_all_values_types_and_duplicate_rows():
     import sqlite3
 
-    with sqlite3.connect(":memory:") as db:
+    with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE parent(id)")
         db.execute("CREATE TABLE child(id REFERENCES parent(id),value)")
         db.execute('CREATE TABLE "typed values"(a,b,c,d,e)')

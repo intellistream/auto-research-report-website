@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from .agent_runtime.answer_llm import AnswerLLMConfig
 from .agent_runtime.memory_extraction import MemoryExtractionConfig
 from .agent_runtime.model_provider_policy import Gennova9470Settings
+from .agent_runtime.optional_classification import OptionalClassifierConfig
 from .archive_contract import ARTIFACT_DIRECTORY, ONLINE_REPORT_DAYS
 from .engine_protocol import EngineConfig
 from .local_files.config import LocalFilesConfig
@@ -373,6 +374,7 @@ class WorkbenchConfig:
     site_budget: SiteBudgetConfig = field(default_factory=SiteBudgetConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     systemone: SystemOneSettings = field(default_factory=SystemOneSettings)
+    optional_classifier: OptionalClassifierConfig = field(default_factory=OptionalClassifierConfig)
     answer_llm: AnswerLLMConfig = field(default_factory=AnswerLLMConfig)
     gennova_9470: Gennova9470Settings = field(default_factory=Gennova9470Settings)
     memory_extraction: MemoryExtractionConfig = field(default_factory=MemoryExtractionConfig)
@@ -502,6 +504,13 @@ class WorkbenchConfig:
             nature_skill_output_tokens=tuple(configured_outputs(env).items()),
             nature_skill_final_draft_model=env.get("WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL", ""),
             gennova_9470=Gennova9470Settings.from_env(env),
+            optional_classifier=_section(
+                env,
+                OptionalClassifierConfig,
+                "WORKBENCH_OPTIONAL_CLASSIFIER_",
+                numbers=("region_cooldown_seconds", "backoff_seconds", "max_backoff_seconds"),
+                integers=("max_unreconciled_calls", "main_answer_tokens", "main_answer_cost_nusd"),
+            ),
             memory_extraction=_section(
                 env, MemoryExtractionConfig, "WORKBENCH_MEMORY_EXTRACTION_", flags=("enabled",)
             ),

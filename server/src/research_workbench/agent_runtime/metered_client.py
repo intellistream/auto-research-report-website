@@ -10,6 +10,12 @@ from ..retrieval.systemone_client import (
     validate_model,
 )
 from .ledger import integer
+from .optional_classification import (
+    BLOCKING_AGENT_CALL,
+    OptionalClassifierConfig,
+    record_failure,
+    region_circuit_open,
+)
 from .retrieval_round import ReadFailure, current_read, retrieval_guard
 from .sse import AgentRuntimeError
 
@@ -21,6 +27,15 @@ class MeteredSystemOneClient:
         self.context, self.client = context, client
         self.model = client.model
         self.call_id = None
+        self.classifier_probe = None
+
+    async def check_availability(self):
+        """Shared region circuit, also checked before DecisionRAG navigation."""
+        service = self.context.runtime.service
+        if await self.context.run_sync(
+            lambda ctx: region_circuit_open(service.control_store, service.clock()), content=False
+        ):
+            raise SystemOneError("circuit_open")
 
     async def noul(self, *args, **kwargs):
         return await self._call("noul", *args, **kwargs)
@@ -45,6 +60,7 @@ class MeteredSystemOneClient:
         context, service = self.context, self.context.runtime.service
         state = context.state
         await context.checkpoint()
+        await self.check_availability()
         if current_read.get() is not None:
             from .answer_policy import check_accounting
             from .retrieval_round import can_assist
@@ -73,7 +89,8 @@ class MeteredSystemOneClient:
                 unresolved = {
                     row[0]
                     for row in db.execute(
-                        "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                        "SELECT c.call_id FROM wb_agent_calls c WHERE c.turn_id=? AND "
+                        + BLOCKING_AGENT_CALL,
                         (state.turn_id,),
                     )
                 }
@@ -84,10 +101,24 @@ class MeteredSystemOneClient:
             cost_bound = spec.estimate_cost_nusd(token_bound)
             # Extend for every call; the initial turn reservation remains an
             # additional safety margin and is released at definitive settlement.
-            service.ledger.extend_turn_reservation(
-                state.turn_id, additional_tokens=token_bound, additional_cost_nusd=cost_bound
+            if self.classifier_probe is None:
+                service.ledger.extend_turn_reservation(
+                    state.turn_id, additional_tokens=token_bound, additional_cost_nusd=cost_bound
+                )
+            prepare_call = (
+                service.ledger.prepare_call
+                if self.classifier_probe is None
+                else service.ledger.prepare_classifier_call
             )
-            call = service.ledger.prepare_call(
+            optional = (
+                {}
+                if self.classifier_probe is None
+                else dict(
+                    probe=self.classifier_probe,
+                    config=getattr(service, "classifier_config", OptionalClassifierConfig()),
+                )
+            )
+            call = prepare_call(
                 state.turn_id,
                 state.call_index,
                 site_tokens=token_bound,
@@ -95,6 +126,7 @@ class MeteredSystemOneClient:
                 model_id=spec.model_id,
                 canonical_id=spec.canonical_id,
                 price_version=turn["price_version"],
+                **optional,
             )
             if not call["created"]:
                 raise SystemOneError("usage_unreconciled")
@@ -153,6 +185,14 @@ class MeteredSystemOneClient:
         except (asyncio.CancelledError, AgentRuntimeError, ReadFailure):
             raise
         except SystemOneError as exc:
+            if self.classifier_probe is None and exc.code == "region_restricted":
+                await settle(
+                    record_failure,
+                    service.control_store,
+                    service.clock(),
+                    getattr(service, "classifier_config", OptionalClassifierConfig()),
+                    exc,
+                )
             # Decode/usage failures can occur after delivery. A default error
             # field cannot turn an ambiguous call into a zero-cost receipt.
             if (

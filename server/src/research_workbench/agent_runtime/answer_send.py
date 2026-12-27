@@ -211,10 +211,13 @@ def _grant(service, state, call_id, answer_input):
                         db=db,
                         control=control,
                     )
+                    from .optional_classification import BLOCKING_AGENT_CALL
+
                     if (
                         getattr(state, "answer_tool", None) == "auto_retrieval"
                         and control.execute(
-                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND call_id<>? AND state IN ('prepared','sent_unknown')",
+                            "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? "
+                            "AND c.call_id<>? AND " + BLOCKING_AGENT_CALL,
                             (state.turn_id, call_id),
                         ).fetchone()
                     ):

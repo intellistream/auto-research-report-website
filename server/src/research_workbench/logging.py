@@ -122,6 +122,11 @@ class MetadataOnlyFormatter(logging.Formatter):
             "missing_go_billing_metadata",
             "empty_answer",
             "truncated_empty_answer",
+            "region_restricted",
+            "http_error",
+            "transport_error",
+            "unsupported_content_encoding",
+            "total_timeout",
         },
     }
     SCALAR_VALUES["error_kind"] = SCALAR_VALUES["error_code"] | {

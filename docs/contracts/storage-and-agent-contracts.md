@@ -224,13 +224,21 @@ data: {"v":1,"turnId":"<turn_uuid>","seq":12,"at":"<UTC ISO8601 Z>","payload":{"
 
 固定 error taxonomy：`invalid_request`、`unauthenticated`、`forbidden`、`authz_stale`、
 `not_found`、`quota_exceeded`、`rate_limited`、`stream_conflict`、`stream_resume_unavailable`、
-`cancelled`、`provider_unavailable`、`tool_failed`、`internal_error`。
+`cancelled`、`provider_unavailable`、`usage_pending`、`tool_failed`、`internal_error`。
 错误消息用服务端固定映射，不拼接异常文本。跨 owner 固定 404/not_found；
 响应头前 HTTP 映射：400 `invalid_request`；401 `unauthenticated/authz_stale`；403 `forbidden`；
-404 `not_found`；409 `stream_conflict/stream_resume_unavailable`；429 `quota_exceeded/rate_limited`；
+404 `not_found`；409 `stream_conflict/stream_resume_unavailable/usage_pending`；429 `quota_exceeded/rate_limited`；
 502 `provider_unavailable/tool_failed`；500 `internal_error`。`cancelled` 仅为流内事件。
 开始流后用 error 再 turn.completed；
 授权已失效则直接关闭，不再向失效主体发送内容事件。安全 traceId 只关联无内容运维元数据。
+
+`usage_pending` 的流前错误为 HTTP 409，`detail.retryable=false`；流中先写固定中文 `error`
+（`retryable=false`），再写 `turn.completed(status="failed")`，不写提示正文或伪造 first token。
+可选前置分类开始/结束分别发出 `thinking.delta(phase="planning",status="started/completed")`；
+phase 沿用现有前后端枚举，不引入 `classifying`。回答状态与结算状态独立：答案已完成而前置分类
+费用未知时，终事件为 `status="completed",settlementState="pending"`，公开 turn DTO 为
+`state="completed",settlementState="pending"`。界面可据此提示“回答已完成，前置分类费用核对中”；
+本契约不代表已实现该界面文案，也不代表费用已核实为零。
 
 创建普通问答因额度被拒时，HTTP 429 保留 `detail.code=quota_exceeded`，并在 `detail.reason` 返回具体原因。每日次数、token 或费用预算不足时返回 `daily_quota_limit`；预算充足但执行槽已满时返回 `active_execution_limit`。执行结束并释放槽后，待核对费用仍计入预算。回答流连接触发短时频控时返回 `rate_limited`，客户端稍后可重新连接原 turn。
 

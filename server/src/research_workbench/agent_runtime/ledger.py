@@ -677,6 +677,7 @@ class AgentLedgerManager:
         site_tokens=0,
         site_cost_nusd=0,
         _db=None,
+        site_headroom=None,
     ):
         identity = self.call_identity(turn_id, call_index)
         with (
@@ -709,7 +710,16 @@ class AgentLedgerManager:
 
                 try:
                     wallet.reserve(
-                        identity, tokens=site_tokens, cost_nusd=site_cost_nusd, track="agent", db=db
+                        identity,
+                        tokens=site_tokens,
+                        cost_nusd=site_cost_nusd,
+                        track="agent",
+                        db=db,
+                        **(
+                            {"minimum_remaining": site_headroom}
+                            if site_headroom is not None
+                            else {}
+                        ),
                     )
                 except SiteBudgetError as exc:
                     raise fail(exc.code) from None
@@ -726,6 +736,51 @@ class AgentLedgerManager:
                 db=db,
             )
             return row | {"created": True}
+
+    def prepare_classifier_call(
+        self,
+        turn_id,
+        call_index,
+        *,
+        probe,
+        config,
+        site_tokens,
+        site_cost_nusd,
+        model_id,
+        canonical_id,
+        price_version,
+    ):
+        """Two wallet reservations and role marker commit together, or not at all."""
+        from .optional_classification import ClassificationSkipped, mark_classifier_call
+
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            self.extend_turn_reservation(
+                turn_id, additional_tokens=site_tokens, additional_cost_nusd=site_cost_nusd, _db=db
+            )
+            try:
+                call = self.prepare_call(
+                    turn_id,
+                    call_index,
+                    site_tokens=site_tokens,
+                    site_cost_nusd=site_cost_nusd,
+                    model_id=model_id,
+                    canonical_id=canonical_id,
+                    price_version=price_version,
+                    site_headroom=dict(
+                        tokens=config.main_answer_tokens, cost_nusd=config.main_answer_cost_nusd
+                    ),
+                    _db=db,
+                )
+            except AgentRuntimeError as exc:
+                if exc.code == "site_budget_exhausted":
+                    raise ClassificationSkipped("optional_budget_unavailable") from None
+                raise
+            if not call["created"]:
+                raise ClassificationSkipped("usage_unreconciled")
+            mark_classifier_call(
+                self.control_store, call["call_id"], token=probe, now=self.clock(), _db=db
+            )
+            return call
 
     def prepare_optional_call(
         self,
@@ -898,8 +953,11 @@ class AgentLedgerManager:
                     except_id = first["call_id"]
                 elif first["state"] != "not_started":
                     raise fail("provider_unavailable")
+            from .optional_classification import BLOCKING_AGENT_CALL
+
             pending = db.execute(
-                "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                "SELECT c.call_id FROM wb_agent_calls c WHERE c.turn_id=? "
+                "AND " + BLOCKING_AGENT_CALL,
                 (turn_id,),
             ).fetchall()
             if any(row[0] != except_id for row in pending):
@@ -1203,7 +1261,9 @@ class AgentLedgerManager:
 
         return result
 
-    def extend_turn_reservation(self, turn_id, *, additional_tokens=0, additional_cost_nusd=0):
+    def extend_turn_reservation(
+        self, turn_id, *, additional_tokens=0, additional_cost_nusd=0, _db=None
+    ):
         integer(additional_tokens)
         integer(additional_cost_nusd)
         with lock_scope(_LEDGER_LOCK):
@@ -1212,6 +1272,7 @@ class AgentLedgerManager:
                 turn_id,
                 additional_tokens=additional_tokens,
                 additional_cost_nusd=additional_cost_nusd,
+                **({"db": _db} if _db is not None else {}),
             )
 
     def _finalize_optional_call(self, turn_id, provably_unsent):

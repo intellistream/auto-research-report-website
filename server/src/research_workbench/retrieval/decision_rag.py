@@ -1074,6 +1074,10 @@ class DecisionRAGEngine:
             try:
                 if self.client is None:
                     raise SystemOneError("missing_client")
+                # Runtime metered clients share the durable region circuit.
+                # Standalone clients retain their existing local breaker.
+                if check := getattr(self.client, "check_availability", None):
+                    await check()
                 # Retrieval itself is always strict ZDR, even with an explicitly
                 # opted-out client used elsewhere in the application.
                 spec = validate_model(self.client.model)
