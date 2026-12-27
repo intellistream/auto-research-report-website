@@ -17,6 +17,7 @@ SLOW_MODULE_WEIGHT = {
     "test_turn_loop_unified.py": 300,
     "test_long_paper_synthesis.py": 240,
     "test_agent_runtime_and_sse.py": 180,
+    "test_agent_answer_policy.py": 120,
     "test_phase2b_fault_matrix_e2e.py": 160,
     "test_local_file_context_p0.py": 150,
     "test_notes_hardening_regressions.py": 130,
