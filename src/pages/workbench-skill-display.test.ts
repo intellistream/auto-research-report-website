@@ -52,3 +52,37 @@ it("falls back to code points if Segmenter is unavailable", () => {
     expect(summarizeResearchQuestion("🚀".repeat(65))).toMatchObject({preview:"🚀".repeat(64) + "…",expandable:true});
   } finally { vi.unstubAllGlobals(); }
 });
+
+it.each(["e\u0301", "e\u0301\u0327", "👩‍🔬", "👨‍👩‍👧‍👦", "👩🏽‍🔬", "🇨🇳", "1️⃣", "1\u20e3", "#️⃣", "✈︎", "✈️", "a\u{e0100}"])(
+  "keeps the whole fallback grapheme %s with and without an extra final character", grapheme => {
+    vi.stubGlobal("Intl", {Segmenter:undefined});
+    try {
+      const boundary = "a".repeat(63) + grapheme;
+      expect(summarizeResearchQuestion(boundary)).toMatchObject({preview:boundary,expandable:false});
+      expect(summarizeResearchQuestion(boundary+"x")).toMatchObject({preview:boundary+"…",expandable:true});
+    } finally {vi.unstubAllGlobals();}
+  });
+
+it("pairs fallback regional indicators instead of joining an entire flag run", () => {
+  vi.stubGlobal("Intl", {Segmenter:undefined});
+  try {
+    const boundary = "a".repeat(63) + "🇨🇳";
+    expect(summarizeResearchQuestion(boundary+"🇺🇸")).toMatchObject({preview:boundary+"…",expandable:true});
+    expect(summarizeResearchQuestion(boundary+"🇺")).toMatchObject({preview:boundary+"…",expandable:true});
+  } finally {vi.unstubAllGlobals();}
+});
+
+it("handles 20,000 rockets and long combining or ZWJ chains without Segmenter", () => {
+  vi.stubGlobal("Intl", {Segmenter:undefined});
+  try {
+    const rockets = "🚀".repeat(20_000);
+    const preview = summarizeResearchQuestion(rockets);
+    expect(preview).toMatchObject({preview:"🚀".repeat(64)+"…",excerpt:rockets,expandable:true});
+    expect(preview.preview).not.toMatch(/[\ud800-\udfff]/u);
+    const combining = "a" + "\u0301".repeat(20_000);
+    expect(summarizeResearchQuestion(combining)).toMatchObject({preview:combining,expandable:false});
+    const chain = "👩" + "‍🔬".repeat(20_000);
+    expect(summarizeResearchQuestion(chain)).toMatchObject({preview:chain,expandable:false});
+    expect(summarizeResearchQuestion(" \n \t ")).toMatchObject({preview:"",missing:true,expandable:false});
+  } finally {vi.unstubAllGlobals();}
+});

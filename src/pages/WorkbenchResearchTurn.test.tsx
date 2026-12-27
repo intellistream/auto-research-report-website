@@ -271,3 +271,73 @@ it.each(["sent_unknown", "pending", "billing_reconciliation_required"])("separat
   expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
   expect(view.container.textContent).not.toContain("$0");
 });
+
+it.each([
+  {intent:"revise" as const, title:"修订 · 已完成"},
+  {intent:"follow_up" as const, title:"追问 · 已完成"},
+  {intent:"ask" as const, title:"追问 · 已完成"},
+  {intent:undefined, title:"精读论文"},
+])("hydrates late $intent history identity without restoring old execution data", async ({intent,title}) => {
+  const props = setup();
+  let finish!: (page:HistoryPage) => void;
+  vi.spyOn(api,"researchTurns").mockResolvedValueOnce({items:[],writable:true,cursor:null})
+    .mockImplementationOnce(() => new Promise(resolve => {finish=resolve;}));
+  const invalidate = vi.fn();
+  let feed!: ResearchFeed;
+  function Task() {
+    feed = useResearchTurns(api,"p1","p1","s1",true,invalidate);
+    return <>{feed.items.map(row => <WorkbenchResearchTurn {...props} key={row.runId} item={row} feed={feed}/>)}</>;
+  }
+  const view = render(<Task/>);
+  await waitFor(() => expect(feed.writable).toBe(true));
+  const artifacts = [{id:"live-output",revision:3,kind:"reading_note" as const,state:"ready" as const}];
+  for (const revision of [1,2,3]) act(() => feed.record({...skillRunPartialFixture,
+    id:item.runId,workflowVersion:"research-v2",revision,state:revision===3 ? "completed" : "running",
+    phase:"live",errorCode:null,artifacts}));
+  expect(feed.items[0]).toMatchObject({revision:3,state:"completed",stage:"live",provisional:true});
+  let reload!: Promise<void>;
+  act(() => {reload=feed.reload();});
+  await act(async () => {
+    finish({items:[{...item,revision:2,state:"running",stage:"old-phase",intent,ref:intent ? ref : undefined,
+      spanIds:intent ? ["creation-span"] : [],summary:"历史中的操作问题",createdAt:99,
+      artifactRefs:[{id:"old-output",revision:2,kind:"reading_note",state:"partial"}],
+      diff:{op:"replace",blockId:"b3",before:"旧底稿",after:"旧版提案"},accepted:"old-accepted",
+      answer:"旧版答复",errorCode:"old-error",nextAction:"retry",recheck:["old-issue"],
+      verification:{finish:"timeout"} as StageVerification, successors:{old:{runId:"old",revision:2}},anchors:{old:[]}}],writable:true,cursor:null});
+    await reload;
+  });
+  const merged = feed.items[0];
+  expect(merged).toMatchObject({revision:3,state:"completed",stage:"live",provisional:false,
+    summary:"历史中的操作问题",createdAt:99,errorCode:null,nextAction:"read",artifactRefs:artifacts});
+  expect(merged.intent).toBe(intent);
+  expect(merged.ref).toEqual(intent ? ref : undefined);
+  expect(merged.spanIds).toEqual(intent ? ["creation-span"] : []);
+  for (const key of ["diff","accepted","answer","verification","recheck","successors","anchors"] as const)
+    expect(merged[key]).toBeUndefined();
+  expect(screen.getByText(title,{exact:true})).toBeTruthy();
+  if (intent) {
+    expect(screen.queryByText("精读论文",{exact:true})).toBeNull();
+    expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
+    expect(screen.getByRole("button",{name:intent==="revise" ? "查看成果" : "查看答复"})).toBeTruthy();
+  }
+  expect(view.container.textContent).not.toContain("旧版提案");
+  expect(view.container.textContent).not.toContain("旧版答复");
+});
+
+it("fills missing identity on a non-provisional live row without replacing existing identity or proposal data", () => {
+  const history: ResearchItem = {...item,revision:2,intent:"revise",spanIds:["history-span"],summary:"历史问题",createdAt:99,
+    diff:{op:"replace",blockId:"b3",before:"旧原文",after:"旧提案"},accepted:"old",state:"running",stage:"old"};
+  const live: ResearchItem = {...item,revision:3,intent:undefined,ref:undefined,spanIds:undefined,provisional:false,
+    summary:"较新问题",createdAt:100,state:"completed",stage:"live",
+    diff:{op:"insert",blockId:"b4",before:"新原文",after:"新提案"},accepted:"live-accepted"};
+  const result = mergeTurns([live],[history])[0];
+  expect(result).toMatchObject({...live,intent:"revise",ref,spanIds:["history-span"]});
+  const identified: ResearchItem = {...live,intent:"ask",ref:{...ref,blockId:"b9"},spanIds:["live-span"]};
+  expect(mergeTurns([identified],[history])[0]).toMatchObject(identified);
+});
+
+it.each(["projectId","sessionId","skillKey"] as const)("does not hydrate private metadata across a different %s", field => {
+  const live: ResearchItem = {...item,revision:3,provisional:true,summary:"",createdAt:0,ref:undefined};
+  const foreign = {...item,revision:2,intent:"revise",[field]:"other-scope",summary:"foreign private question"} as ResearchItem;
+  expect(mergeTurns([live],[foreign])).toEqual([live]);
+});

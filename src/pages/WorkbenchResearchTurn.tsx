@@ -56,6 +56,8 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   const [busy, pending] = useState(false);
   const [query, write] = useState("");
   const [intent, choose] = useState<ResearchTurnInput["intent"]>("ask");
+  // History can use follow_up; new submissions still use the wire intent ask.
+  const displayIntent = item.intent === "follow_up" ? "ask" : item.intent;
   const intentQuestion = item.intent ? summarizeResearchQuestion(item.summary) : undefined;
   const winner = item.ref && feed.items?.find(i => i.runId === item.ref?.runId)?.successors?.[item.ref.artifactId];
   const current = winner && feed.items.find(i => i.runId === winner.runId);
@@ -87,14 +89,14 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   }
   if (item.state === "revoked") return null;
   return <article className="wb-research-turn" data-state={item.state}>
-    {item.intent ? <><strong>{intents[item.intent]} · {labels[item.state]}</strong><p>{intentQuestion?.missing ? "问题未提供" : intentQuestion?.excerpt}</p></> : <SkillHeading item={item} />}
+    {displayIntent ? <><strong>{intents[displayIntent]} · {labels[item.state]}</strong><p>{intentQuestion?.missing ? "问题未提供" : intentQuestion?.excerpt}</p></> : <SkillHeading item={item} />}
     {item.answer && <p>{item.answer}</p>}
     {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
       ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
     {billingPending && <p role="alert">费用待核销（系统不会自动重发），实际费用暂未知。</p>}
     {item.state !== "completed" && <p>仅完整成稿支持逐段定点修订，避免误入普通聊天读不到底稿。</p>}
     {item.state === "completed" && item.intent && !!item.spanIds?.length && <small>依据已授权原文 {item.spanIds.length} 段</small>}
-    <button type="button" onClick={() => { feed.focus(item.runId); open(); }}>查看{item.intent === "ask" || item.intent === "challenge" ? "答复" : "成果"}</button>
+    <button type="button" onClick={() => { feed.focus(item.runId); open(); }}>查看{displayIntent === "ask" || displayIntent === "challenge" ? "答复" : "成果"}</button>
     <Difference diff={item.diff}/>
     {winner && !item.accepted && current?.diff && <details open><summary>已采纳的 v{winner.revision}</summary>
       <Difference diff={current.diff}/></details>}

@@ -5,7 +5,7 @@ import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } f
 
 export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode"> & {
   runId: string; createdAt: number; summary: string; stage: string | null;
-  intent?: ResearchTurnInput["intent"]; ref?: ResearchReference; accepted?: string; provisional?: boolean;
+  intent?: ResearchTurnInput["intent"] | "follow_up"; ref?: ResearchReference; accepted?: string; provisional?: boolean;
   artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
   nextAction: "read" | "cancel" | "retry" | "confirm_cost" | "continue";
   recheck?: string[]; diff?: { op: "replace" | "insert"; before: string; after: string; blockId: string };
@@ -21,9 +21,21 @@ export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
     const current = map.get(item.runId);
     const next = current && current.revision > item.revision ? current : item;
     const history = !item.provisional ? item : current && !current.provisional ? current : undefined;
-    // A newer live frame can preserve execution state while history supplies real metadata.
-    map.set(item.runId, next.provisional && history
-      ? { ...next, summary: history.summary, createdAt: history.createdAt, provisional: false } : next);
+    const sameScope = history && next.runId === history.runId && next.projectId === history.projectId
+      && next.sessionId === history.sessionId && next.skillKey === history.skillKey;
+    const missingIdentity = (["intent", "ref", "spanIds", "summary", "createdAt"] as const)
+      .some(key => next[key] === undefined && history?.[key] !== undefined);
+    // History may fill creation-time identity only. Never copy its older execution,
+    // artifacts, answer/diff, acceptance, verification, successors or artifact anchors.
+    map.set(item.runId, sameScope && next !== history && (next.provisional || missingIdentity) ? {
+      ...next,
+      summary: next.provisional || next.summary === undefined ? history.summary : next.summary,
+      createdAt: next.provisional || next.createdAt === undefined ? history.createdAt : next.createdAt,
+      intent: next.intent === undefined ? history.intent : next.intent,
+      ref: next.ref === undefined ? history.ref : next.ref,
+      spanIds: next.spanIds === undefined ? history.spanIds : next.spanIds,
+      provisional: false,
+    } : next);
   }
   return [...map.values()].sort((a,b) => a.createdAt - b.createdAt || a.runId.localeCompare(b.runId));
 }
