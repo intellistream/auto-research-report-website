@@ -2485,6 +2485,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           sourcesDisabled={!props.available}
           floating={props.floating} sidebarId={sidebarId} readerId={readerId}
           onOpenLocalFile={openLocalFile}
+          onNewSession={() => void startNewSession(state.activeProjectId)}
           knowledgeCount={[projectSettings.use_reports, projectSettings.use_notes, projectSettings.use_public_daily, projectSettings.use_global_memory].filter(Boolean).length} onAvailableSources={openSources} onRenameTitle={title => state.activeSessionId ? renameSession(state.activeSessionId, title) : Promise.resolve()}
           examples={props.floating ? suggestions : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
             projectName={state.activeProjectId ? state.projects.find(project => project.id === state.activeProjectId)?.name || state.activeProjectId : undefined}

@@ -304,9 +304,15 @@ Agent 触发 Deep Research 必须另取 owner 明确确认并独立通过 Track 
 模型注册项必须带 provider、model_id、canonical_id、endpoint、ZDR/retention 属性、
 授权版本及价格版本；未知隐私属性按不允许发送处理。allowlist 不等于用户同意。
 调用状态为 prepared → sent_unknown → completed；可证明未开始才 not_started。
-网络超时、进程退出、provider 缺少 usage 都不是未发送证据。重启保留 reservation，
+网络超时、进程退出、provider 缺少 usage 都不是未发送证据；但本地出口代理在
+CONNECT 隧道阶段明确拒绝或无法建立连接时，provider 尚未收到任何请求字节，
+属于可证明未发送。重启保留 reservation，
 通过同一个 provider usage_identity 对账，禁止换 call ID 重发或静默切换非 ZDR provider。
 只有 definitive usage/未开始证据才结算或释放；所有对账日志只有固定状态码与数值。
+可选的回答策略分类器若在发送后失败，仍保留其 `sent_unknown` 账务行及预算占用等待对账，
+但不阻断同一请求的答案模型调用或该会话的后续用户请求；分类器进入进程内短期冷却，
+冷却结束后才重新尝试。其它付费调用（检索、扩展、回答、记忆）的未知费用仍按原规则阻断后续发送；
+命中该类阻断时，新的普通请求以 `usage_pending` 失败并提示新建对话，不再用已完成的本地提示词冒充回答。
 
 ## 6. Phase 2A 数据面实现约定与验收
 

@@ -410,6 +410,7 @@ class OpenAICompatibleAnswerLLMClient:
                 retries=0,
             )
             self._mock = isinstance(adapter, httpx.MockTransport)
+            self._trusted = self._mock or transport is None
             self._single_send = self._mock or (transport is None and not self.config.proxy)
             self._http = httpx.AsyncClient(
                 transport=adapter,
@@ -487,18 +488,32 @@ class OpenAICompatibleAnswerLLMClient:
             else None
         )
         start = time.monotonic()
+        proxy = bool(self.config.proxy)
 
-        tcp = "idle"
+        # Track transport phases without retaining exception text. A proxy
+        # CONNECT rejection or local proxy connection failure occurs before
+        # any provider request bytes, so it is provably unsent; a proxy tunnel
+        # that reaches the provider is not.
+        phase = "unknown"
 
         async def trace(name, info):
-            nonlocal tcp
-            if tcp == "idle" and name == "connection.connect_tcp.started":
-                tcp = "connecting"
-            elif tcp == "connecting" and name == "connection.connect_tcp.failed":
-                tcp = "failed"
-            else:
-                # Includes successful connect, TLS, HTTP, proxy and replay.
-                tcp = "ineligible"
+            nonlocal phase
+            if name == "connection.connect_tcp.started":
+                phase = "connecting"
+            elif name == "connection.connect_tcp.failed" and phase == "connecting":
+                phase = "connect_failed"
+            elif name == "connection.connect_tcp.complete" and phase == "connecting":
+                phase = "connected"
+            elif name == "connection.start_tls.started":
+                phase = "tls"
+            elif name == "connection.start_tls.complete":
+                phase = "tls_ready"
+            elif name.endswith("send_request_headers.started"):
+                phase = (
+                    "connect_tunnel"
+                    if proxy and phase in {"connecting", "connected"}
+                    else "request"
+                )
 
         async def produce():
             failure = None
@@ -517,12 +532,39 @@ class OpenAICompatibleAnswerLLMClient:
                     error_kind=exc.error_kind,
                 )
             except Exception as exc:
-                unsent = (
+                direct_unsent = (
                     self._single_send
-                    and tcp in {"connecting", "failed"}
-                    and "http_status" not in receipt
+                    and phase in {"connecting", "connect_failed"}
                     and _transient_tcp_error(exc)
                 )
+                proxy_connect_unsent = isinstance(
+                    exc,
+                    (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, TimeoutError),
+                )
+                proxy_unsent = (
+                    self._trusted
+                    and proxy
+                    and (
+                        (
+                            phase in {"connecting", "connected", "connect_failed"}
+                            and proxy_connect_unsent
+                        )
+                        or (
+                            phase == "connect_tunnel"
+                            and isinstance(
+                                exc,
+                                (
+                                    httpx.ProxyError,
+                                    httpx.ConnectError,
+                                    httpx.ConnectTimeout,
+                                    httpx.PoolTimeout,
+                                    TimeoutError,
+                                ),
+                            )
+                        )
+                    )
+                )
+                unsent = "http_status" not in receipt and (direct_unsent or proxy_unsent)
                 timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException))
                 failure = AnswerLLMError(
                     "timeout" if timeout else "provider_unavailable",
@@ -1075,10 +1117,15 @@ def build_answer_generator(client, *, allow_fallback=True):
                     )
                     snapshot.inflight_calls.add(prepared["call_id"])
                     return prepared
+                from .optional_classification import CLASSIFIER_MARKER_PREFIX
+
                 with worker.control_store.connection() as db:
                     if db.execute(
-                        "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                        (snapshot.turn_id,),
+                        "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? "
+                        "AND c.state IN ('prepared','sent_unknown') "
+                        "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                        "WHERE w.key=?||c.call_id)",
+                        (snapshot.turn_id, CLASSIFIER_MARKER_PREFIX),
                     ).fetchone():
                         raise fail("provider_unavailable")
                 snapshot.call_index += 1

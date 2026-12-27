@@ -22,7 +22,7 @@ export interface WorkbenchAgentConversationProps {
   readerOpen?: boolean; floating?: boolean; sidebarId?: string; readerId?: string; examples: ReactNode;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
   sourcesDisabled?: boolean;
-  onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
+  onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void; onNewSession?: () => void;
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
   onNextFeedback?: (callId: string) => void;
   onNextNotes?: (callId: string) => void; onReferenceNote?: (callId: string, noteId: string) => void;
@@ -97,6 +97,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
       {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>{turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}</button>}
       {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
+      {(!settled || turn.errorCode === "usage_pending") && props.onNewSession && <button aria-label="新建对话继续提问" disabled={blocked} onClick={() => props.onNewSession?.()}>新建对话</button>}
     </>}
     {(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") &&
       <button type="button" className={pendingAnswer ? "wb-agent-refresh-answer" : "wb-agent-icon-button"} aria-label="刷新状态" title="刷新状态"

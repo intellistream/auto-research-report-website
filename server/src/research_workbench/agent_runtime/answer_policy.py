@@ -6,6 +6,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..retrieval.systemone_client import SystemOneError, SystemOneTransportError
+from .optional_classification import (
+    CLASSIFIER_COOLDOWN_SECONDS,
+    CLASSIFIER_MARKER_PREFIX,
+    mark_classifier_call,
+)
 from .sse import fail
 
 GENERAL = "general_methodology"
@@ -104,8 +109,15 @@ def session_has_pending_send(ctx):
             db.execute(
                 "SELECT 1 FROM wb_agent_usage_ledger l JOIN wb_agent_calls c ON c.turn_id=l.turn_id "
                 "WHERE l.owner_user_id=? AND l.session_id=? AND l.turn_id!=? "
-                "AND c.state IN ('prepared','sent_unknown') LIMIT 1",
-                (ctx.owner_user_id, ctx.session_id, ctx.turn_id),
+                "AND c.state IN ('prepared','sent_unknown') "
+                "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                "WHERE w.key=?||c.call_id) LIMIT 1",
+                (
+                    ctx.owner_user_id,
+                    ctx.session_id,
+                    ctx.turn_id,
+                    CLASSIFIER_MARKER_PREFIX,
+                ),
             ).fetchone()
             is not None
         )
@@ -113,12 +125,20 @@ def session_has_pending_send(ctx):
 
 def check_accounting(ctx, call_id=None, expected=None):
     with ctx.runtime.service.control_store.connection() as db:
-        rows = dict(
-            db.execute("SELECT call_id,state FROM wb_agent_calls WHERE turn_id=?", (ctx.turn_id,))
-        )
-    if any(s not in {"completed", "not_started"} for s in rows.values()) or (
-        expected and rows.get(call_id) != expected
-    ):
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in db.execute(
+                "SELECT c.call_id,c.state,"
+                "EXISTS(SELECT 1 FROM wb_runtime_meta w WHERE w.key=?||c.call_id) "
+                "FROM wb_agent_calls c WHERE c.turn_id=?",
+                (CLASSIFIER_MARKER_PREFIX, ctx.turn_id),
+            )
+        }
+    blocking = any(
+        state not in {"completed", "not_started"} and not classifier
+        for state, classifier in rows.values()
+    )
+    if blocking or (expected and (call_id not in rows or rows[call_id][0] != expected)):
         raise fail("provider_unavailable")
 
 
@@ -127,14 +147,19 @@ async def classify(context, query):
     from .answer_llm import AnswerLLMConfig, validate_answer_model
 
     await context.checkpoint()
-    config = getattr(context.runtime.service.answer_generator, "config", None)
+    service = context.runtime.service
+    control_store = service.control_store
+    if service.clock() < getattr(control_store, "classification_unavailable_until", 0.0):
+        context.state.retrieval_model_blocked = True
+        return AnswerPolicy(HYBRID)
+    config = getattr(service.answer_generator, "config", None)
     if isinstance(config, AnswerLLMConfig):
         validate_answer_model(config)
     await context.run_sync(check_accounting, content=False)
     kinds = sorted({chip["kind"] for chip in context.state.references})
     client = context.runtime.metered_client(context)
     if client is None:
-        if context.runtime.service.systemone_client is not None:
+        if service.systemone_client is not None:
             raise fail("provider_unavailable")
         return AnswerPolicy(HYBRID)
     try:
@@ -149,20 +174,36 @@ async def classify(context, query):
             text, refs, retained = previous
             with_history = _input(query, kinds, [text], spec)
             if with_history is not None:
-                context.runtime.service.track_sources(context.state, refs, retained)
+                service.track_sources(context.state, refs, retained)
                 state = with_history
         result = await client.noul(state=state, questions=QUESTIONS)
     except SystemOneError as exc:
-        if not (
+        if (
             isinstance(exc, SystemOneTransportError)
             and exc.code == "transport_error"
             and exc.delivery_state == "not_sent"
         ):
-            raise fail("provider_unavailable") from None
-        await context.run_sync(
-            lambda ctx: check_accounting(ctx, client.call_id, "not_started"), content=False
-        )
-        return AnswerPolicy(HYBRID)
+            await context.run_sync(
+                lambda ctx: check_accounting(ctx, client.call_id, "not_started"),
+                content=False,
+            )
+            return AnswerPolicy(HYBRID)
+        # Configuration/policy rejections happen before a ledger call exists.
+        # Once a request may have reached the provider, retain its accounting
+        # row but degrade the optional routing decision to the local default:
+        # the user's answer and later turns must not become permanently stuck
+        # behind an unavailable classifier.
+        if client.call_id is not None:
+            await context.run_sync(
+                lambda ctx: mark_classifier_call(ctx.runtime.service.control_store, client.call_id),
+                content=False,
+            )
+            control_store.classification_unavailable_until = (
+                service.clock() + CLASSIFIER_COOLDOWN_SECONDS
+            )
+            context.state.retrieval_model_blocked = True
+            return AnswerPolicy(HYBRID)
+        raise fail("provider_unavailable") from None
     await context.run_sync(
         lambda ctx: check_accounting(ctx, client.call_id, "completed"), content=False
     )

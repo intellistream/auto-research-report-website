@@ -4515,10 +4515,11 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
   });
 
-  it.each(["failed", "cancelled"] as const)("offers only status refresh while %s settlement is pending", async state => {
+  it.each(["failed", "cancelled"] as const)("offers status refresh and a fresh conversation while %s settlement is pending", async state => {
     const turn = seed({ state, settlementState: "pending", retryable: true, retryInput: { message: "恢复原问题", references: [] } });
     show(); await screen.findByText("结算确认中");
-    expect(within(statusCard()).getAllByRole("button")).toHaveLength(1);
+    expect(within(statusCard()).getAllByRole("button")).toHaveLength(2);
+    expect(within(statusCard()).getByRole("button", { name: "新建对话继续提问" })).toBeTruthy();
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(0);
     Object.assign(turn, { settlementState: "settled" });
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByRole("button", { name: "重试" });
