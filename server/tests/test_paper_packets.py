@@ -266,7 +266,9 @@ def first_packet(
     )
     row = dict(checkpoint_json=json.dumps(dict(paper=plan)), run_id="r", skill_key="paper_reading")
     db = SimpleNamespace(execute=lambda *args: [])
-    items, cursor, _, _ = packets.build(None, db, SimpleNamespace(query=query), row, spec)
+    items, cursor, _, _ = packets.build(
+        None, db, SimpleNamespace(query=query, materials=()), row, spec
+    )
     return items, cursor
 
 

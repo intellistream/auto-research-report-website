@@ -168,7 +168,7 @@ def simulated_packet(monkeypatch, spans, issues, *, window, sent=(), tokens=1228
         else []
     )
     items, cursor, _, _ = packets.build(
-        None, db, SimpleNamespace(query="Review workloads and ablations"), row, spec
+        None, db, SimpleNamespace(query="Review workloads and ablations", materials=()), row, spec
     )
     assert row["checkpoint_json"] == checkpoint
     return items, cursor

@@ -277,7 +277,14 @@ def test_pdf_to_artifacts(site, pdf, skill):
         assert [e["text"] for e in excerpts] == [s["text"] for s in expected]
         assert [e["page"] for e in excerpts] == [s["location"]["page"] for s in expected]
         assert "Observed latency" in excerpts[0]["text"]
-        content = excerpts[0]["text"] if exact else canonical(excerpts)
+        # Receipt digests bind the original authorized envelope, before the
+        # display-only model projection drops its raw source key.
+        original = [
+            {k: v for k, v in e.items() if k != "displayName"}
+            | {"sourceKey": "local_file:" + pdf["segments"][0]["fileId"]}
+            for e in excerpts
+        ]
+        content = excerpts[0]["text"] if exact else canonical(original)
         assert (
             final["receipts"][0]["consumedDigest"] == hashlib.sha256(content.encode()).hexdigest()
         )
@@ -608,7 +615,7 @@ def test_whole_paper_page_ranges_and_confirmation(site, bibliography):
         if bibliography:
             content = json.loads(payload["messages"][1]["content"])
             for prior in content["durablePriorArtifacts"]:
-                assert f"[材料:{parts[0]['evidenceId']} p.3]" in prior["markdown"]
+                assert f"[材料:{parts[0]['displayName']} p.3]" in prior["markdown"]
             pages = {x["page"]: x["text"] for x in parts}
             assert "2.0 req/s   52.8%   51.0%   deviation 1.8 percentage points" in pages[13]
             assert (

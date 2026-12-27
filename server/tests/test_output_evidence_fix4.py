@@ -153,7 +153,9 @@ def test_fix4_cumulative_replay_leaves_new_rows_and_rotates_sources(
     served = {s: 0 for s in small}
     for _ in range(5):
         sent = {i for p in previous for i in p["spanIds"]}
-        items, cursor, _, _ = packets.build(None, db, SimpleNamespace(query=query), row, spec)
+        items, cursor, _, _ = packets.build(
+            None, db, SimpleNamespace(query=query, materials=()), row, spec
+        )
         assert cursor and items and (set(cursor["spanIds"]) - sent) & table_rows
         selected = set(cursor["spanIds"])
         for source, ids in small_ids.items():

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
-from .nature_skill_prompts import build_prompt, clip_utf8, span_input
+from .nature_skill_prompts import build_prompt, clip_utf8, coverage_input, span_input
 from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .workflow_specs import output_cap
@@ -114,6 +114,26 @@ def context_fits(messages, output, window):
 
 def encoded_span(span):
     return json.dumps(span_input(span), ensure_ascii=False, separators=(",", ":"))
+
+
+def named_spans(db, manifest, spans):
+    """Add live reader labels to copies, never to the frozen physical index."""
+    names = {}
+    for n, material in enumerate((m for m in manifest.materials if m.selected), 1):
+        name = f"材料 {n}"
+        if material.sourceKey.startswith("local_file:"):
+            row = db.execute(
+                "SELECT f.filename FROM local_files f JOIN local_file_versions v ON f.file_id=v.file_id "
+                "WHERE f.file_id=? AND v.parse_version=? AND f.deleted_at IS NULL",
+                (material.sourceKey[11:], material.pinnedRevision),
+            ).fetchone()
+            if row and row[0]:
+                name = row[0]
+        names[material.evidenceId] = name
+    return {
+        sid: span | {"displayName": names.get(span["evidenceId"], "材料")}
+        for sid, span in spans.items()
+    }
 
 
 def input_cost(excerpts):
@@ -258,7 +278,14 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
     )
 
     def fits():
-        return size(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= limit
+        names = {s["sourceKey"]: s["displayName"] for s in items if s.get("displayName")}
+        return (
+            max(
+                size(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+                for data in (result, coverage_input(result, names))
+            )
+            <= limit
+        )
 
     if not fits():
         return None
@@ -378,7 +405,8 @@ def _select(
         meta = _packet_directory(base, memberships, items, fragments, gaps, limit)
         if meta is None:
             return None
-        raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        names = {s["sourceKey"]: s["displayName"] for s in items if s.get("displayName")}
+        raw = json.dumps(coverage_input(meta, names), ensure_ascii=False, separators=(",", ":"))
         if sum(costs[s["sid"]] for s in items) + size(raw) + 128 > available:
             return None
         if (
@@ -676,6 +704,7 @@ def build(store, db, manifest, row, spec):
     spans, issues = index(store, db, manifest, plan["ranges"])
     if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
+    prompt_spans = named_spans(db, manifest, spans)
     previous = [
         json.loads(r[0])
         for r in db.execute(
@@ -724,7 +753,7 @@ def build(store, db, manifest, row, spec):
 
     if "turn" in cp:
         ids = cp["turn"]["spanIds"]
-        items = [spans[i] for i in ids if i in spans]
+        items = [prompt_spans[i] for i in ids if i in spans]
         if not items or len(items) != len(ids) or not fits(items):
             return [], None, spans, issues
         return items, packet(row["run_id"], spec.stageKey, 0, digest(plan), items), spans, issues
@@ -815,7 +844,7 @@ def build(store, db, manifest, row, spec):
         members = []
         for sid in by_id[i]:
             seen.add(sid)
-            s = spans[sid].copy()
+            s = prompt_spans[sid].copy()
             for claim in history.get(sid, {}).values():
                 if claim["status"] == "supported" or set(claim["spanIds"]) == {sid}:
                     s.setdefault(
@@ -904,7 +933,11 @@ def freeze(store, db, manifest, stages, preview):
     output = {s.stageKey: s.max_output_tokens for s in stages}
     request_bytes = min(REQUEST_BYTES, getattr(store, "paper_request_bytes", REQUEST_BYTES))
     extra = extra_reads(
-        input_cost(spans.values()), manifest.query, window, request_bytes, max(output.values())
+        input_cost(named_spans(db, manifest, spans).values()),
+        manifest.query,
+        window,
+        request_bytes,
+        max(output.values()),
     )
     if len(stages) + extra > preview.get(
         "estimatedMaxCalls", 5 if "ranges" in preview else len(stages) + MAX_EXTRA

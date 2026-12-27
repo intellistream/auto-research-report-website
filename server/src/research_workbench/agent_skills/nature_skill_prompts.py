@@ -8,6 +8,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .reader_text import readable_markdown
+
 MATERIAL_BYTES = 56_000
 EXCERPT_BYTES = 12_000
 PRIOR_BYTES = 24_000
@@ -33,7 +35,7 @@ STAGE_PROMPTS = {
         "把输入条件→方法动作→中间机制→观测结果逐边拆开；每条因果边给材料定位/页码，"
         "区分作者解释、实测支持与自己的推断；对照实验设置、硬软件、精度、工况、预算、"
         "基线调参、指标、可重复性、结果与反证；未核查图表的坐标/单位和数字明确标未知。",
-        ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制"),
+        ("核心结论", "机制因果链", "实验与证据对照", "反证与未知", "适用范围与待核实"),
     ),
     "ppt_outline_synthesis": StagePrompt(
         "综合前序已落盘笔记，按背景→核心问题→机制→证据→局限安排组会汇报 PPT 大纲；"
@@ -53,9 +55,10 @@ STAGE_PROMPTS = {
         ("限制墙", "近邻与三向反证", "机制推导", "撤回或继续的条件"),
     ),
     "route_card_drafting": StagePrompt(
-        "只选一个最值得推进的可证伪问题，七节各写 2–3 条要点，不铺陈平行路线。输出六字段破局路线卡，六项不能被实验的 baseline/metric 替换。"
+        "只选一个最值得推进的可证伪问题，问题与路线卡各节写 2–3 条要点，不铺陈平行路线。输出六字段破局路线卡，六项不能被实验的 baseline/metric 替换。"
         "证据缺失要明确待查，不能编造页码；另给可证伪问题及继续/撤回决定。",
         (
+            "核心结论",
             "可证伪问题",
             "近邻后续工作缝隙",
             "原文页码证据",
@@ -63,6 +66,7 @@ STAGE_PROMPTS = {
             "核心壁垒",
             "仍待验证临界条件",
             "撤回假设条件",
+            "适用范围与待核实",
         ),
     ),
     "falsification_hypothesis": StagePrompt(
@@ -74,7 +78,16 @@ STAGE_PROMPTS = {
         "仅选一项最小干预、一个同预算强基线和一项主要指标，明确失效条件。给最小先否证实验计划，先挑战最脆弱的机制前提；明确基线、干预变量、指标、"
         "决策规则与撤回判据，包含重复测量、不确定性、停止条件及资源上限。"
         "未经实测严禁编造“提升 X%”，也不得把计划写成已经执行的实验。",
-        ("最小先否证实验计划", "基线", "干预变量", "指标", "决策规则", "撤回判据"),
+        (
+            "核心结论",
+            "最小先否证实验计划",
+            "基线",
+            "干预变量",
+            "指标",
+            "决策规则",
+            "撤回判据",
+            "适用范围与待核实",
+        ),
     ),
     "claim_evidence_audit": StagePrompt(
         "做主张-证据逐条盘点，逐条列作者主张、支持/反证定位、适用条件及"
@@ -86,12 +99,48 @@ STAGE_PROMPTS = {
         "指控重大或致命矛盾前，必须核对指标是否来自同一模型规模与同一基线，严禁把跨基线或跨规模的区间最大值绑定到单一配置。"
         "正式意见含摘要、优点、主要/次要问题、作者问题、建议与置信度，每条意见链接证据与待复核事实。"
         "回应建议给最小补证动作；未指定会议不得猜测量表分数，不杜撰新增实验。",
-        ("论证漏洞与基线薄弱诊断", "正式审稿意见", "回应建议", "证据边界与未知"),
+        ("核心结论", "论证漏洞与基线薄弱诊断", "正式审稿意见", "回应建议", "适用范围与待核实"),
     ),
 }
 
+# Old artifacts and in-flight frozen plans remain readable and verifiable.
+LEGACY_HEADINGS = {
+    "causal_chain_reading": ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制"),
+    "route_card_drafting": STAGE_PROMPTS["route_card_drafting"].headings[1:-1],
+    "minimal_experiment_plan": STAGE_PROMPTS["minimal_experiment_plan"].headings[1:-1],
+    "weakness_and_rebuttal_diagnosis": (
+        "论证漏洞与基线薄弱诊断",
+        "正式审稿意见",
+        "回应建议",
+        "证据边界与未知",
+    ),
+}
+
+
+def heading_contracts(stage_key):
+    key = stage_key.split("_read_")[0]
+    current = STAGE_PROMPTS[key].headings
+    return (current, LEGACY_HEADINGS[key]) if key in LEGACY_HEADINGS else (current,)
+
+
+FINAL_REPORT_CONTRACT = (
+    "\n本阶段交付独立完整成稿。开篇直接写 ## 核心结论，用 3–5 句简明中文回答用户问题，"
+    "讲清核心机制、主要结论与最关键的适用条件。证据不足时直说现有材料能确认什么、尚不能确认什么，不凑数、不编造。"
+    "不要以材料范围、阅读深度、缺页或覆盖审计表开场；不要在摘要、正文、表格与文末重复同一句免责声明。"
+    "关键数字就近绑定实验、负载、基线与单位，不把决定结论的前提全挪到文末。"
+    "文末 ## 适用范围与待核实 只列 2–3 条真正影响判断的实际限制，用自然中文说明缺什么、影响什么；"
+    "不足两条不硬凑，也不能为简短隐瞒关键风险。视觉未核查等实际限制只在相关位置清楚说明一次。"
+)
+
+READER_LANGUAGE = (
+    "\n正文使用 displayName 给出的人类可读材料名称与本阶段规定的短引用。"
+    "禁止把 local_file:、UUID、裸 16 位 sid 块哈希或 sourceKey、evidenceCoverage、scannedPagesBySource、"
+    "figuresAndTables、sourceGaps、directoryTruncated 等内部标识与 JSON 键名写进读者正文。"
+    "research-v2 的真实 sid 只能用于方括号短引用和结构化附录，不作材料名称；其他阶段沿用材料短编号。"
+)
+
 SKILL_METHODS = {
-    "paper_reading": "背景→核心问题→机制因果链（材料定位/页码）→实验与证据对照→组会汇报 PPT 大纲。"
+    "paper_reading": "分析背景、核心问题、机制因果链（材料定位/页码）、实验与证据，并据成稿组织组会汇报 PPT 大纲；具体输出顺序以本阶段标题为准。"
     "readLimitations 必须保留“视觉未核查”；没有实际看原图，不推测图表数字。本期不直接生成 .pptx。",
     "problem_definition": "paper-desk：现实边界线（线左=已核实事实；线右=待验证假设）；"
     "限制墙（资源/平台/工况/近邻覆盖不足）；六字段破局路线卡：近邻后续工作缝隙、原文页码证据、"
@@ -140,9 +189,45 @@ def _material_ids(materials):
     return aliases
 
 
-def span_input(s):
+def coverage_input(coverage, names):
+    """Readable model hints only; the original diagnostic stays server-side."""
+    sources = coverage.get("scannedPagesBySource", {})
+    labels = {source: names.get(source, f"来源 {n}") for n, source in enumerate(sources, 1)}
+
+    def entries(field, fields):
+        return [
+            {"材料": labels.get(entry.get("sourceKey"), names.get(entry.get("sourceKey"), "材料"))}
+            | {label: entry[key] for key, label in fields.items() if key in entry}
+            for entry in coverage.get(field, [])
+        ]
+
+    result = {
+        "扫描页码": [
+            f"{labels[source]}：" + ",".join(map(str, pages)) for source, pages in sources.items()
+        ],
+        "图表目录": entries(
+            "figuresAndTables",
+            {"page": "页码", "label": "图表", "title": "标题", "complete": "本包原文完整"},
+        ),
+        "章节目录": entries("sections", {"page": "页码", "title": "标题"}),
+        "表格摘录": entries(
+            "tableFragments",
+            {"totalRows": "总行数", "selectedRows": "本包行数", "remainingRows": "待补行数"},
+        ),
+        "材料缺口": entries("sourceGaps", {"remainingRows": "待补行数", "deferred": "仍需补读"}),
+        "阅读提示": coverage.get(
+            "rule", "目录扫描不等于实际阅读，未注入原文不能证明作者没有做实验。"
+        ),
+    }
+    if coverage.get("directoryTruncated"):
+        result["目录说明"] = "目录有省略，未列出的内容不能据此判断为不存在。"
+    return {key: value for key, value in result.items() if value}
+
+
+def span_input(s, names=None):
     """Keep raw coordinates and hashes server-side for deterministic rechecking."""
-    return {
+    names = names or {}
+    result = {
         k: v
         for k, v in s.items()
         if k
@@ -156,8 +241,20 @@ def span_input(s):
             "parseVersion",
             "locationId",
             "evidenceId",
+            "sourceKey",
+            "evidenceCoverage",
+            "priorDrafts",
         }
     }
+    result["displayName"] = s.get("displayName") or names.get(s.get("sourceKey"), "材料")
+    if "evidenceCoverage" in s:
+        result["材料阅读提示"] = coverage_input(s["evidenceCoverage"], names)
+    if "priorDrafts" in s:
+        result["priorDrafts"] = [
+            draft | {"markdown": readable_markdown(draft["markdown"], names)}
+            for draft in s["priorDrafts"]
+        ]
+    return result
 
 
 def build_prompt(stage):
@@ -174,6 +271,11 @@ def build_prompt(stage):
     )
     limit = stage.stage.max_output_tokens
     supplement = "_read_" in stage.stage.stageKey
+    final_report = (
+        stage.stage.stageKey in LEGACY_HEADINGS
+        and not supplement
+        and not getattr(stage.stage, "turn", "")
+    )
     body = min(1200 if supplement else limit, limit * 52 // 100)
     appendix = min(600 if supplement else limit, limit * 12 // 100) if research else 0
     # Small frozen plans cannot afford a seven-token research appendix.
@@ -196,6 +298,11 @@ def build_prompt(stage):
         "严格区分当前摘录被裁剪或未注入与作者未做实验。未见原文论证时，严禁反推算法或通信复杂度阶数（如线性或二次）。\n"
         + citation_rules
         + SKILL_METHODS[stage.skillKey]
+        + (
+            READER_LANGUAGE
+            if final_report
+            else "\n材料用 displayName，正文不写内部标识，保留规定短引用。"
+        )
         + "\n当前阶段："
         + stage.stage.stageKey
         + "\n"
@@ -208,6 +315,8 @@ def build_prompt(stage):
         "每节必须有具体分析或明确的材料缺口，不能只重复标题和套话。补充说明优先写入对应必需章节的 ### 三级小节，不随意新增二级标题。按顺序使用以下二级标题：\n"
         + "\n".join("## " + heading for heading in template.headings)
     )
+    if final_report:
+        system += FINAL_REPORT_CONTRACT
     if getattr(stage.stage, "turn", ""):
         task = {
             "ask": "回答所问，分清已证实与未知",
@@ -227,8 +336,8 @@ def build_prompt(stage):
             system += "\npriorDrafts 是按修订顺序提供的前序草稿，truncated 表示节选。整合每轮发现和反证，历史覆盖只表示前序已读，按后续补读纠正已解决的旧‘本包未注入’声明。只以本包原文作证，缺原文仍标待查，图表视觉待核须保留。"
             if stage.stage.stageKey == "causal_chain_reading":
                 system += (
-                    "本阶段交付独立完整精读报告，按五节组织，避免重复铺陈。先写 ## 背景与核心问题，再按上述标题完成因果链、"
-                    "实验对照、反证与阅读限制；在实验对照中分节说明硬件、负载、SLO、基线和关键结果。"
+                    "本阶段交付独立完整精读报告，按上述五节组织，先写核心结论，再完成因果链、"
+                    "实验对照、反证与适用范围；在实验对照中分节说明硬件、负载、SLO、基线和关键结果。"
                     "每节写出独立分析。机制或实验正文必须引用本包真实 sid，条件缺失须说明缺少什么及影响。不得只返回补读增量。"
                 )
             elif stage.stage.stageKey == "ppt_outline_synthesis":
@@ -245,8 +354,8 @@ def build_prompt(stage):
             "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
             "正文引用格式示例 [a1b2c3d4e5f60718]；必须替换成真实 sid，禁止照抄示例或占位符。"
             "不自行填写页码。数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；缺条件时标未核实，不能跨配置拼接。"
-            "正文用读者能理解的名称描述证据覆盖、已扫描页码和目录是否截断，保留具体数值与限制，不抄内部键名、文件标识或 UUID。引用和附录仍须使用规定的编号。"
-            "欲指控论文缺少消融实验或某类负载，必须对照 evidenceCoverage 的全文已扫描页面及图表目录回查。"
+            "材料阅读提示只用于核查，不必逐项复述扫描统计。引用和附录仍须使用规定的编号。"
+            "欲指控论文缺少消融实验或某类负载，必须对照材料阅读提示中的扫描页码及图表目录回查。"
             "目录扫描不等于已读；相关证据组未完整注入时，必须标注‘未核实/需回查原文’，严禁由未注入推出作者没做。"
             "\n末尾输出一个以独立行 ```research 开始、独立行 ``` 结束的紧凑 JSON。"
             + ("" if supplement else "优先保证完整闭合 JSON 附录，")
@@ -273,6 +382,13 @@ def build_prompt(stage):
                 if supplement
                 else "极小预算：先留足完整附录，正文只写最短可核结论或具体缺口。"
             ) + "没有可完整列出的主张时用空 claims 数组，必需的预算未知时如实标 null，禁止编造。"
+        names = {
+            key: s["displayName"]
+            for s in stage.materials
+            if s.get("displayName")
+            for key in (s.get("sourceKey"), s.get("evidenceId"))
+            if key
+        }
         return PromptContext(
             [
                 dict(role="system", content=system),
@@ -281,7 +397,7 @@ def build_prompt(stage):
                     content=json.dumps(
                         dict(
                             query=stage.query,
-                            authorizedExcerpts=[span_input(s) for s in stage.materials],
+                            authorizedExcerpts=[span_input(s, names) for s in stage.materials],
                         ),
                         ensure_ascii=False,
                         separators=(",", ":"),
@@ -291,6 +407,15 @@ def build_prompt(stage):
             stage.materials,
         )
     materials = _prompt_materials(stage)
+    aliases = _material_ids(materials)
+    short_ids = {identity: alias for alias, identity in aliases.items()}
+    names = {
+        key: m.get("displayName") or f"材料 {alias[1:]}"
+        for m in materials
+        if (alias := short_ids.get(m["evidenceId"]))
+        for key in (m["evidenceId"], m.get("sourceKey"))
+        if key
+    }
     prior, remaining = [], PRIOR_BYTES
     # Prefer the latest durable synthesis; never use another run's artifacts.
     for artifact in reversed(stage.completedArtifacts):
@@ -302,10 +427,9 @@ def build_prompt(stage):
         remaining -= len(text.encode())
         prior.append(
             dict(
-                id=artifact.id,
                 revision=artifact.revision,
                 kind=artifact.kind,
-                markdown=text,
+                markdown=readable_markdown(text, names),
                 truncated=text != artifact.markdown,
                 readLimitations=artifact.readLimitations,
             )
@@ -316,10 +440,13 @@ def build_prompt(stage):
             query=query,
             queryTruncated=query != stage.query,
             materialIndex=[
-                f"材料编号: {key} (evidenceId: {identity})"
-                for key, identity in _material_ids(materials).items()
+                f"材料编号: {key} (evidenceId: {identity})" for key, identity in aliases.items()
             ],
-            authorizedExcerpts=materials,
+            authorizedExcerpts=[
+                {k: v for k, v in m.items() if k != "sourceKey"}
+                | {"displayName": names[m["evidenceId"]]}
+                for m in materials
+            ],
             durablePriorArtifacts=list(reversed(prior)),
             coverage="仅列出的摘录和产物已注入；缺少原文时只给受限分析，不宣称已核查全文。",
         ),
@@ -444,13 +571,20 @@ def normalize_output(stage, markdown, *, materials=None):
         return None
     # Validate exactly the canonical sections that will be stored and reused.
     sections = list(_H2.finditer(_outside_code_fences(normalized)))
-    required = STAGE_PROMPTS[stage.stage.stageKey].headings
     headings = [(match[1] or match[2] or "").strip() for match in sections]
+    required = next(
+        (
+            contract
+            for contract in heading_contracts(stage.stage.stageKey)
+            if tuple(h for h in headings if h in contract) == contract
+        ),
+        None,
+    )
     if (
-        len(headings) > len(required) + 3
+        required is None
+        or len(headings) > len(required) + 3
         or not all(headings)
         or len(set(headings)) != len(headings)
-        or tuple(h for h in headings if h in required) != required
     ):
         return None
     bodies = []
