@@ -254,19 +254,38 @@ def test_reader_names_do_not_change_physical_sid_or_frozen_index():
     )
 
 
-def test_new_reading_contract_real_executor_keeps_authorized_sid_binding(runs, paper, go, enabled):
-    def answer(key):
-        if key != "causal_chain_reading":
-            return fx.answer(go, key)
-        excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
-        sid = excerpts[0]["sid"]
-        body = fx.fx.nature.body(key).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
-        return fx.fx.nature.response(body + '\n```research\n{"claims":[]}\n```')
+def conclusion_first_answer(go, key):
+    if key != "causal_chain_reading":
+        return fx.answer(go, key)
+    excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+    sid = excerpts[0]["sid"]
+    body = fx.fx.nature.body(key).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
+    return fx.fx.nature.response(body + '\n```research\n{"claims":[]}\n```')
 
-    go.failure = answer
+
+def test_final_mock_really_returns_conclusion_first_and_current_sid():
+    go = SimpleNamespace(
+        payloads=[
+            dict(messages=[{}, dict(content=json.dumps(dict(authorizedExcerpts=[dict(sid=SID)])))])
+        ]
+    )
+    response = conclusion_first_answer(go, "causal_chain_reading")
+    body = "".join(
+        json.loads(line[6:])["choices"][0].get("delta", {}).get("content", "")
+        for line in response.text.splitlines()
+        if line.startswith("data: {") and json.loads(line[6:]).get("choices")
+    )
+    assert body.startswith("## 核心结论") and f"[{SID}]" in body
+    assert complete_reading(body, {SID: {"text": "Fixed load."}})
+
+
+def test_new_reading_contract_real_executor_keeps_authorized_sid_binding(runs, paper, go, enabled):
+    go.failure = lambda key: conclusion_first_answer(go, key)
     _, run = fx.run_skill(runs, paper, "paper_reading")
     assert run["state"] == "completed", run
-    note = run["artifacts"][-2]
+    note = next(
+        a for a in run["artifacts"] if a["kind"] == "reading_note" and a["state"] == "ready"
+    )
     artifact = fx.call(
         runs, "GET", f"/api/agent/skill-runs/{run['id']}/artifacts/{note['id']}"
     ).json()

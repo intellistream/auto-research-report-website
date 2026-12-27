@@ -278,12 +278,9 @@ def test_pdf_to_artifacts(site, pdf, skill):
         assert [e["page"] for e in excerpts] == [s["location"]["page"] for s in expected]
         assert "Observed latency" in excerpts[0]["text"]
         # Receipt digests bind the original authorized envelope, before the
-        # display-only model projection drops its raw source key.
-        original = [
-            {k: v for k, v in e.items() if k != "displayName"}
-            | {"sourceKey": "local_file:" + pdf["segments"][0]["fileId"]}
-            for e in excerpts
-        ]
+        # display-only model projection adds a human-readable name. The packer
+        # envelope never contained a sourceKey to reconstruct.
+        original = [{k: v for k, v in e.items() if k != "displayName"} for e in excerpts]
         content = excerpts[0]["text"] if exact else canonical(original)
         assert (
             final["receipts"][0]["consumedDigest"] == hashlib.sha256(content.encode()).hexdigest()
