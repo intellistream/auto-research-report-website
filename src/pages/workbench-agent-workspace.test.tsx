@@ -6431,3 +6431,109 @@ describe("PR487 Fix2 move conflicts, creation failures and access fences", () =>
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(paid()).toHaveLength(0);
   });
 });
+
+describe("PR487 Fix3 confirmed drafts are independent of move attempts", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix3-second", filename: "Fix3 第二份.txt" },
+    { ...inlinePaper, fileId: "fix3-third", filename: "Fix3 第三份.txt" }];
+  const refs = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file" as const, label: file.filename, fileId: file.fileId, parseVersion: "v1" }));
+  const primary = { text: "目标稿", selectedSkill: "review_diagnosis" as const, references: [refs[0]] };
+  const third = { text: "A 原有第三稿", selectedSkill: "problem_definition" as const, references: [refs[2]] };
+  async function start() {
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: primary },
+      { projectId: "p1", page: "session:solo", composer: third }], pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    localFileFixtures = files; savedMaterials.solo = [refs[0]];
+    const view = show("/research?session=solo", { composerDraftStore: store }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "来源稿" } }); chooseInlineProject(); await ready();
+    expect(composer().value).toBe(primary.text); await rotate(); expect(composer().value).toBe("来源稿");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后" } });
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@设计方法" }));
+    searchMention("文件："); fireEvent.click(await screen.findByRole("option", { name: "@文件：Fix3 第二份.txt" }));
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(2)); await rotate();
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(1));
+    return { store, view };
+  }
+  async function rotate() { fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); }
+  function assertDraft(text: string) {
+    expect(composer().value).toBe(text);
+    const label = text.startsWith(primary.text) ? "审稿诊断" : text === third.text ? "定义问题" : "设计方法";
+    expect(screen.getByRole("button", { name: `移除技能：${label}` })).toBeTruthy();
+    const selected = text.startsWith(primary.text) ? [refs[0]] : text === third.text ? [refs[2]] : [refs[0], refs[1]];
+    expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(selected.map(ref => ref.id).sort());
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  }
+  function requestMove() {
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+  }
+  async function failMove(status: number | "network") {
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH"
+      ? status === "network" ? Promise.reject(new TypeError("offline")) : json({ detail: { code: "move_failed" } }, status) : undefined;
+    requestMove(); await waitFor(() => expect((screen.getByRole("button", { name: "取消移动" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "取消移动" })); await ready();
+  }
+  it.each([400, 404, 409])("retains the edited alternate after a definite second move failure and a remount: %s", async status => {
+    const { store, view } = await start(); await failMove(status);
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); await rotate();
+    view.unmount();
+    const saved = store.read(store.epoch())!;
+    expect(saved.pendingSessionMoves?.solo).toBeUndefined();
+    expect(saved.retainedSessionDrafts?.solo.projectId).toBe("p2");
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+  });
+  it.each([[500, "p2"], ["network", "p2"], [500, "p1"], ["network", "p1"]] as const)("retains confirmed drafts while an unknown move is reconciled to %s / %s", async (status, owner) => {
+    const { store, view } = await start(); await failMove(status);
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); await rotate();
+    if (owner === "p1") fireEvent.change(composer(), { target: { value: "目标稿在结果未知时继续编辑" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    view.unmount(); expect(store.read(store.epoch())!.pendingSessionMoves?.solo.phase).toBe("unknown");
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: owner } : item); details.solo = { ...details.solo, studyId: owner };
+    show(`/research?project=${owner}&session=solo`, { composerDraftStore: store }); await ready();
+    if (owner === "p2") { assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); }
+    else { assertDraft(third.text); await rotate(); assertDraft("目标稿在结果未知时继续编辑"); await rotate(); assertDraft("来源稿编辑后"); await rotate(); assertDraft(third.text); }
+  });
+  it.each([409, 500])("can explicitly retry a failed second move and cycle all three complete drafts: %s", async status => {
+    const { store, view } = await start(); await failMove(status); intercept = undefined;
+    requestMove(); await waitFor(() => expect(screen.queryByRole("dialog", { name: "移入项目" })).toBeNull()); await ready();
+    assertDraft(third.text); await rotate(); assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后再编辑" } }); await rotate(); assertDraft(third.text);
+    view.unmount(); show("/research?project=p1&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(third.text); await rotate(); assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后再编辑");
+  });
+  it.each([401, 403])("clears both confirmed drafts and an in-flight attempt on real access loss: %s", async status => {
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    await start(); const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    requestMove(); expect(captured.retainedSessionDrafts.solo.drafts).toHaveLength(1); expect(captured.pendingSessionMoves.solo).toBeTruthy();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)
+      : path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.retainedSessionDrafts).toEqual({}); expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]);
+    await act(async () => patch.resolve(json({ ...details.solo, studyId: "p1" })));
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it("bounds scoped draft cleanup and ignores an obsolete move failure", () => {
+    let state: AgentWorkspaceState = { ...createInitialAgentWorkspaceState(), retainedSessionDrafts: {
+      solo: { projectId: "p2", drafts: [{ composer: primary }] }, s3: { projectId: "p2", drafts: [{ composer: third }] },
+    } };
+    state = agentWorkspaceReducer(state, { type: "PATCH", patch: { activeSessionId: "s3", activeProjectId: "p2", composer: third } });
+    state = agentWorkspaceReducer(state, { type: "RECORD_SESSION_MOVE", sessionId: "s3", sourceProjectId: "p2", targetProjectId: "p1", attemptId: "new-attempt" });
+    state = agentWorkspaceReducer(state, { type: "CLEAR_SESSION_MOVE", sessionId: "s3", attemptId: "old-attempt" });
+    expect(state.pendingSessionMoves.s3.attemptId).toBe("new-attempt");
+    state = agentWorkspaceReducer(state, { type: "FORGET_DRAFTS", projectId: "p2", pages: new Set(["session:solo"]) });
+    expect(state.retainedSessionDrafts.solo).toBeUndefined(); expect(state.retainedSessionDrafts.s3.drafts[0].composer).toBe(third);
+    expect(state.pendingSessionMoves.s3.attemptId).toBe("new-attempt");
+    state = agentWorkspaceReducer(state, { type: "RECONCILE_SESSION_MOVE", sessionId: "s3", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_MOVE_UNKNOWN", sessionId: "s3", attemptId: "new-attempt" });
+    expect(state.pendingSessionMoves.s3.phase).toBe("confirmed");
+  });
+});
