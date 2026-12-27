@@ -111,8 +111,8 @@ class ArtifactStore(MaterialManifestStore):
                 except HTTPException:
                     raise fail(409, "source_unavailable") from None
             if (
-                (row["lease_until"] or 0) > self.clock()
-                or _output_route_valid(self, db, row, manifest)
+                (row["lease_until"] or 0) <= self.clock()
+                and _output_route_valid(self, db, row, manifest)
             ) and stage_record.reconcile(self, db, control, row, identity.owner):
                 manifest = self._valid(
                     self._row(db, row["manifest_id"]),

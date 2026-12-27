@@ -3515,7 +3515,7 @@ def test_fix6_stale_worker_cannot_write_failure_or_terminal(fix3_production_case
             db.execute(
                 "UPDATE agent_skill_stage_attempts SET state='completed' WHERE run_id=?", (rid,)
             )
-        before = list(db.iterdump())
+        before = _fix7_database_snapshot(db)
     kwargs = dict(
         state="failed",
         error_code="billing_unknown",
@@ -3530,7 +3530,7 @@ def test_fix6_stale_worker_cannot_write_failure_or_terminal(fix3_production_case
         with pytest.raises(HTTPException):
             ArtifactStore.stop_stage(case.store, case.identity, lease, spec, attempt, **kwargs)
     with sql_env.kb.connection(OWNER) as db:
-        assert list(db.iterdump()) == before
+        assert _fix7_database_snapshot(db) == before
 
 
 @pytest.mark.parametrize("database_error", ["OperationalError", "DatabaseError"])
@@ -3551,7 +3551,7 @@ def test_fix6_validation_database_error_propagates_and_rolls_back(
     spec = case.store.paper_plan(case.identity, lease, WORKFLOWS["paper_reading"])[0]
     attempt, _ = case.store.start_stage(case.identity, lease, spec)
     with sql_env.kb.connection(OWNER) as db:
-        before = list(db.iterdump())
+        before = _fix7_database_snapshot(db)
 
     def broken(*args, **kwargs):
         raise getattr(sqlite3, database_error)("synthetic database fault")
@@ -3571,4 +3571,201 @@ def test_fix6_validation_database_error_propagates_and_rolls_back(
             draft="No database fallback",
         )
     with sql_env.kb.connection(OWNER) as db:
-        assert list(db.iterdump()) == before
+        assert _fix7_database_snapshot(db) == before
+
+
+def _fix7_database_snapshot(db):
+    """Compare schema and all cells/types/duplicates without dump side effects."""
+    schema = tuple(
+        tuple(r)
+        for r in db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name,tbl_name,sql"
+        )
+    )
+    tables = []
+    for (name,) in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+    ).fetchall():
+        quoted = '"' + name.replace('"', '""') + '"'
+        cursor = db.execute("SELECT * FROM " + quoted)
+        columns = tuple(c[0] for c in cursor.description)
+        rows = tuple(sorted(tuple((type(v).__name__, repr(v)) for v in row) for row in cursor))
+        tables.append((name, columns, rows))
+    return schema, tuple(tables)
+
+
+def test_fix7_snapshot_preserves_schema_all_values_types_and_duplicate_rows():
+    import sqlite3
+
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE parent(id)")
+        db.execute("CREATE TABLE child(id REFERENCES parent(id),value)")
+        db.execute('CREATE TABLE "typed values"(a,b,c,d,e)')
+        db.executemany(
+            'INSERT INTO "typed values" VALUES(?,?,?,?,?)',
+            [(None, 1, 1.5, "literal", b"bytes")] * 2,
+        )
+        db.commit()
+        commands = []
+        db.set_trace_callback(commands.append)
+        db.set_authorizer(
+            lambda action, *args: sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_PRAGMA
+            else sqlite3.SQLITE_OK
+        )
+        original = _fix7_database_snapshot(db)
+        assert original == _fix7_database_snapshot(db)
+        assert len(next(t[2] for t in original[1] if t[0] == "typed values")) == 2
+        db.execute('UPDATE "typed values" SET d=? WHERE rowid=1', ("changed",))
+        assert _fix7_database_snapshot(db) != original
+        db.rollback()
+        assert _fix7_database_snapshot(db) == original
+        db.execute("INSERT INTO \"typed values\" VALUES(NULL,1,1.5,'literal',?)", (b"bytes",))
+        assert _fix7_database_snapshot(db) != original
+        db.rollback()
+        db.execute('CREATE TABLE "extra table"(new_column)')
+        assert _fix7_database_snapshot(db) != original
+        db.execute('DROP TABLE "extra table"')
+        assert _fix7_database_snapshot(db) == original
+        assert not any("PRAGMA" in c.upper() for c in commands)
+
+
+@pytest.mark.parametrize(
+    "damage", ["binding-missing", "direct", "binding-bad", "ancestor-partial", "valid"]
+)
+@pytest.mark.parametrize("endpoint", ["verification", "stage-content"])
+def test_fix7_expiry_crossing_cannot_bypass_route_gate(
+    fix3_production_case, sql_env, monkeypatch, damage, endpoint
+):
+    import inspect
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from research_workbench.agent_skills import skill_run_api
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    accepted = _fix4_accept(case, sql_env, _fix4_root_ref(case), "expiry-parent")
+    rid = _fix4_turn(case, accepted, "challenge", "expiry-target")
+    case.bound_root = case.parent
+    runner, observed = _fix6_runner(case, sql_env, rid, damage, False)
+    interrupted = []
+
+    def interrupted_stop(*args, **kwargs):
+        # The real missing-usage response already committed unknown debt and -1.
+        # Model a worker lost before it could persist its failure receipt.
+        interrupted.append(kwargs)
+        return False
+
+    case.store.stop_stage = interrupted_stop
+    asyncio.run(runner.execute(case.identity, rid))
+    assert len(interrupted) == 1 and interrupted[0]["billing_unknown"]
+    with sql_env.kb.connection(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        assert row["state"] == "running" and row["lease_token"]
+        until = row["lease_until"]
+        revision = row["revision"]
+        phase = row["phase"]
+        assert (
+            db.execute(
+                "SELECT count(*) FROM research_stage_record WHERE run_id=? AND part=-1", (rid,)
+            ).fetchone()[0]
+            == 1
+        )
+        assert not db.execute(
+            "SELECT 1 FROM research_stage_record WHERE run_id=? AND record_kind IN ('verification','partial_draft','content_part')",
+            (rid,),
+        ).fetchone()
+        before = _fix7_database_snapshot(db)
+    turn = "nature-skill:" + case.store.model_call_key(OWNER, rid, "research-v2", phase, 1)
+    finance = _fix5_finance(sql_env, turn)
+    assert finance == observed.finance
+
+    class CrossingClock:
+        def __init__(self):
+            self.now, self.crossed, self.trace = until - 1, False, []
+
+        def __call__(self):
+            caller = inspect.currentframe().f_back.f_code.co_name
+            value = self.now
+            self.trace.append((caller, value))
+            if caller == "_checked_run" and not self.crossed:
+                self.crossed = True
+                self.now = until + 1
+            return value
+
+    clock = CrossingClock()
+    case.store.clock = clock
+    monkeypatch.setattr(skill_run_api, "ArtifactStore", lambda *args: case.store)
+    case.store.identity = lambda *args, **kwargs: case.identity
+    app = FastAPI()
+    app.include_router(
+        skill_run_api.build_skill_run_router(
+            access=None, resolver=None, member_dependency=lambda: None
+        )
+    )
+    with TestClient(app) as client:
+        first = client.get(f"/api/agent/skill-runs/{rid}/{endpoint}")
+        assert first.status_code == 200 and first.json() is None
+        assert clock.crossed and clock.now == until + 1
+        assert ("_checked_run", until - 1) in clock.trace
+        assert not any(name == "reconcile" for name, _ in clock.trace)
+        assert any(value == until + 1 for _, value in clock.trace)
+        assert [t for _, t in clock.trace] == sorted(t for _, t in clock.trace)
+        with sql_env.kb.connection(OWNER) as db:
+            assert _fix7_database_snapshot(db) == before
+
+        later = [
+            client.get(f"/api/agent/skill-runs/{rid}/{name}")
+            for name in ("verification", "stage-content")
+        ]
+        assert all(r.status_code == 200 for r in later)
+        with sql_env.kb.connection(OWNER) as db:
+            row = case.store.run_row(db, rid)
+            records = db.execute(
+                "SELECT record_kind FROM research_stage_record WHERE run_id=? AND record_kind IN ('verification','partial_draft','content_part')",
+                (rid,),
+            ).fetchall()
+            if damage == "valid":
+                assert later[0].json()["finish"] == "billing_unknown"
+                assert later[1].json()["markdown"] == ""
+                assert [r[0] for r in records] == ["verification"]
+                assert row["state"] == "failed" and row["lease_token"] is None
+                assert any(name == "reconcile" for name, _ in clock.trace)
+            else:
+                assert all(r.json() is None for r in later)
+                assert not records and row["state"] == "running" and row["lease_token"]
+                assert row["revision"] == revision
+                assert _fix7_database_snapshot(db) == before
+                assert not any(name == "reconcile" for name, _ in clock.trace)
+            attempt = db.execute(
+                "SELECT state,billing_state,cost_units FROM agent_skill_stage_attempts WHERE run_id=?",
+                (rid,),
+            ).fetchall()
+            assert [tuple(r) for r in attempt] == [("running", "unknown_pending", 0)]
+            assert not db.execute(
+                "SELECT 1 FROM agent_skill_artifacts WHERE run_id=?", (rid,)
+            ).fetchone()
+            assert not db.execute(
+                "SELECT 1 FROM research_dossier WHERE run_id=?", (rid,)
+            ).fetchone()
+            assert not db.execute(
+                "SELECT 1 FROM agent_skill_run_events WHERE run_id=? AND event_type IN ('artifact.updated','run.terminal')",
+                (rid,),
+            ).fetchone()
+        assert [t for _, t in clock.trace] == sorted(t for _, t in clock.trace)
+    assert _fix5_finance(sql_env, turn) == finance
+    assert len(case.state.requests) == 2  # accepted revision and this one target
+    with pytest.raises(HTTPException) as error:
+        ArtifactStore.resume_run(
+            case.store,
+            case.identity,
+            rid,
+            SimpleNamespace(
+                requestKey="resume-expiry",
+                expectedRevision=case.store.get_run(case.identity, rid).revision,
+            ),
+        )
+    assert error.value.detail["code"] == "billing_reconciliation_required"
