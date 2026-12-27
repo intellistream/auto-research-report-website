@@ -502,12 +502,18 @@ class OpenAICompatibleAnswerLLMClient:
                 phase = "connecting"
             elif name == "connection.connect_tcp.failed" and phase == "connecting":
                 phase = "connect_failed"
+            elif name == "connection.connect_tcp.complete" and phase == "connecting":
+                phase = "connected"
             elif name == "connection.start_tls.started":
                 phase = "tls"
             elif name == "connection.start_tls.complete":
                 phase = "tls_ready"
             elif name.endswith("send_request_headers.started"):
-                phase = "connect_tunnel" if proxy and phase == "connecting" else "request"
+                phase = (
+                    "connect_tunnel"
+                    if proxy and phase in {"connecting", "connected"}
+                    else "request"
+                )
 
         async def produce():
             failure = None
@@ -539,7 +545,10 @@ class OpenAICompatibleAnswerLLMClient:
                     self._trusted
                     and proxy
                     and (
-                        (phase in {"connecting", "connect_failed"} and proxy_connect_unsent)
+                        (
+                            phase in {"connecting", "connected", "connect_failed"}
+                            and proxy_connect_unsent
+                        )
                         or (
                             phase == "connect_tunnel"
                             and isinstance(
