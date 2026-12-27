@@ -1075,10 +1075,15 @@ def build_answer_generator(client, *, allow_fallback=True):
                     )
                     snapshot.inflight_calls.add(prepared["call_id"])
                     return prepared
+                from .optional_classification import CLASSIFIER_MARKER_PREFIX
+
                 with worker.control_store.connection() as db:
                     if db.execute(
-                        "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                        (snapshot.turn_id,),
+                        "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? "
+                        "AND c.state IN ('prepared','sent_unknown') "
+                        "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                        "WHERE w.key=?||c.call_id)",
+                        (snapshot.turn_id, CLASSIFIER_MARKER_PREFIX),
                     ).fetchone():
                         raise fail("provider_unavailable")
                 snapshot.call_index += 1

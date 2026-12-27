@@ -307,6 +307,9 @@ Agent 触发 Deep Research 必须另取 owner 明确确认并独立通过 Track 
 网络超时、进程退出、provider 缺少 usage 都不是未发送证据。重启保留 reservation，
 通过同一个 provider usage_identity 对账，禁止换 call ID 重发或静默切换非 ZDR provider。
 只有 definitive usage/未开始证据才结算或释放；所有对账日志只有固定状态码与数值。
+可选的回答策略分类器若在发送后失败，仍保留其 `sent_unknown` 账务行及预算占用等待对账，
+但不阻断同一请求的答案模型调用或该会话的后续用户请求；分类器进入进程内短期冷却，
+冷却结束后才重新尝试。其它付费调用（检索、扩展、回答、记忆）的未知费用仍按原规则阻断后续发送。
 
 ## 6. Phase 2A 数据面实现约定与验收
 

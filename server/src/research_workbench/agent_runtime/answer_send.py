@@ -211,11 +211,16 @@ def _grant(service, state, call_id, answer_input):
                         db=db,
                         control=control,
                     )
+                    from .optional_classification import CLASSIFIER_MARKER_PREFIX
+
                     if (
                         getattr(state, "answer_tool", None) == "auto_retrieval"
                         and control.execute(
-                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND call_id<>? AND state IN ('prepared','sent_unknown')",
-                            (state.turn_id, call_id),
+                            "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? "
+                            "AND c.call_id<>? AND c.state IN ('prepared','sent_unknown') "
+                            "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                            "WHERE w.key=?||c.call_id)",
+                            (state.turn_id, call_id, CLASSIFIER_MARKER_PREFIX),
                         ).fetchone()
                     ):
                         raise fail("provider_unavailable")

@@ -102,12 +102,17 @@ async def run_unified_tail(state, callback):
 
 
 def _unresolved(service, turn_id, except_call=None, *, sent_only=False):
+    from .optional_classification import CLASSIFIER_MARKER_PREFIX
+
     with service.control_store.connection() as db:
         return any(
             call != except_call and (not sent_only or status == "sent_unknown")
             for call, status in db.execute(
-                "SELECT call_id,state FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                (turn_id,),
+                "SELECT c.call_id,c.state FROM wb_agent_calls c WHERE c.turn_id=? "
+                "AND c.state IN ('prepared','sent_unknown') "
+                "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                "WHERE w.key=?||c.call_id)",
+                (turn_id, CLASSIFIER_MARKER_PREFIX),
             )
         )
 

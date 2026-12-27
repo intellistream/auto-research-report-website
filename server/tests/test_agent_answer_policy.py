@@ -444,12 +444,13 @@ def test_unverified_facts(offline, query, case):
     )
     status = site.send(query)
     if case == "unknown":
-        assert status == "failed" and site.order == ["classify"]
-        assert (
-            site.ledger[0][1] == "sent_unknown"
-            and site.events[-1]["payload"]["settlementState"] == "pending"
-        )
-        assert "retrieving" not in site.response.text
+        # The optional classifier failed after sending; its held accounting row
+        # remains pending, but it degrades to HYBRID and does not block answer.
+        assert status == "completed", site.response.text
+        assert site.order[0] == "classify" and site.order[-1] == "answer"
+        assert site.ledger[0][1] == "sent_unknown" and site.ledger[-1][1] == "completed"
+        assert site.events[-1]["payload"]["settlementState"] == "pending"
+        assert "通用建议" in site.body
         return
     assert status == "completed", site.response.text
     general_route = case == "low_a"
@@ -645,7 +646,7 @@ def test_safe_fallback(offline, case):
 @pytest.mark.parametrize(
     "case", ["unknown", "bad_decode", "bad_usage", "zdr", "model", "quota", "provider_error"]
 )
-def test_classification_stops(offline, case, monkeypatch):
+def test_classification_failures_degrade_or_fail_closed(offline, case, monkeypatch):
     from research_workbench.agent_runtime.sse import fail
     from research_workbench.retrieval.systemone_client import (
         SystemOneTransportError,
@@ -678,12 +679,14 @@ def test_classification_stops(offline, case, monkeypatch):
             raise fail("quota_exceeded")
 
         monkeypatch.setattr(type(site.world.ledger), "extend_turn_reservation", deny)
-    assert site.send() == "failed", site.response.text
-    assert not site.body or "费用待核对" in site.body
+    status = site.send()
     if case in {"zdr", "quota", "model"}:
+        assert status == "failed" and not site.body
         assert not site.order and not site.ledger
     else:
-        assert site.order == ["classify"] and site.ledger[0][1] == "sent_unknown"
+        assert status == "completed", site.response.text
+        assert site.order[0] == "classify" and site.order[-1] == "answer"
+        assert site.ledger[0][1] == "sent_unknown" and site.ledger[-1][1] == "completed"
         assert site.events[-1]["payload"]["settlementState"] == "pending"
     assert "PRIVATE" not in site.response.text
 
@@ -1106,8 +1109,9 @@ def test_systemone_wire_and_decode(offline, valid):
         if valid:
             assert status == "completed" and site.order == ["answer"]
         else:
-            assert status == "failed" and site.order == []
-            assert site.ledger[0][1] == "sent_unknown"
+            assert status == "completed" and site.order == ["answer"]
+            assert site.ledger[0][1] == "sent_unknown" and site.ledger[-1][1] == "completed"
+            assert site.events[-1]["payload"]["settlementState"] == "pending"
     finally:
         asyncio.run(client.aclose())
 
@@ -1498,8 +1502,10 @@ def test_ambiguous_decode_does_not_clear_send_intent(offline, error):
 
     site = offline
     site.scores = SystemOneError(error)
-    assert site.send() == "failed"
-    assert site.order == ["classify"] and site.ledger[0][1] == "sent_unknown"
+    assert site.send() == "completed", site.response.text
+    assert site.order[0] == "classify" and site.order[-1] == "answer"
+    assert site.ledger[0][1] == "sent_unknown" and site.ledger[-1][1] == "completed"
+    assert site.events[-1]["payload"]["settlementState"] == "pending"
 
 
 def test_invalid_answer_endpoint_denied_before_classification(offline):
@@ -1518,8 +1524,9 @@ def test_no_admission_past_pending_call():
     from research_workbench.agent_runtime.sse import AgentRuntimeError
 
     with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE wb_agent_calls(turn_id TEXT, call_id TEXT, state TEXT)")
-        db.execute("INSERT INTO wb_agent_calls VALUES('turn', 'prior', 'prepared')")
+        db.execute("CREATE TABLE wb_agent_calls(call_id TEXT, turn_id TEXT, state TEXT)")
+        db.execute("CREATE TABLE wb_runtime_meta(key TEXT, value TEXT)")
+        db.execute("INSERT INTO wb_agent_calls VALUES('prior', 'turn', 'prepared')")
         store = SimpleNamespace(connection=lambda: db)
         ctx = SimpleNamespace(
             turn_id="turn", runtime=SimpleNamespace(service=SimpleNamespace(control_store=store))
@@ -1612,42 +1619,65 @@ def test_414_no_invented_inputs_in_fresh_session(offline):
 
 
 @pytest.mark.parametrize("delivery", ["not_sent", "sent_unknown"])
-def test_414_timeout_does_not_start_expansion_or_another_model(offline, delivery):
+def test_414_timeout_degrades_classifier_and_keeps_answer_available(offline, delivery):
     from research_workbench.retrieval.systemone_client import SystemOneTransportError
 
     site = offline
     site.scores = SystemOneTransportError("timeout", delivery_state=delivery)
-    assert site.send(CALCULATION[0], session=site.world.new_session(studyId=None)) == "failed"
-    assert site.order == ["classify"] and len(site.ledger) == 1
+    session = site.world.new_session(studyId=None)
+    assert site.send(CALCULATION[0], session=session) == "completed", site.response.text
+    assert site.order[0] == "classify" and site.order[-1] == "answer"
+    assert len(site.ledger) == 2
     assert site.ledger[0][1] == ("sent_unknown" if delivery == "sent_unknown" else "not_started")
+    assert site.ledger[1][1] == "completed"
     if delivery == "sent_unknown":
         assert site.events[-1]["payload"]["settlementState"] == "pending"
-        assert site.body.count("费用待核对") == 1 and "手动重试" in site.body
     else:
-        assert "费用待核对" not in site.body
-    assert not any(s in site.response.text for s in ("retrieving", "tool.called", "MiB"))
+        assert site.events[-1]["payload"]["settlementState"] == "settled"
+    assert "费用待核对" not in site.body and "MiB" not in site.body
+    tid = site.turn["turnId"]
     site.world.request("GET", site.turn["eventsUrl"])
-    assert site.order == ["classify"]
+    assert site.order[0] == "classify" and site.order[-1] == "answer"
     if delivery == "sent_unknown":
-        # A late authoritative receipt may be processed twice. Neither that nor
-        # reading the failed turn authorizes a new provider request.
-        tid = site.turn["turnId"]
+        # The classifier receipt can still be reconciled later, idempotently.
         rows = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
         for _ in range(2):
             settled = site.world.ledger.reconcile_call_usage(
                 rows[0]["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
             )
             assert settled["settlement_state"] == "settled"
-        assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 294
+        assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 100294
         assert (
             site.world.request("GET", f"/api/agent/turns/{tid}").json()["settlementState"]
             == "settled"
         )
-        assert site.order == ["classify"]
-        site.scores = dict(A=0.02, B=0.98, C=0.03, D=0.02, E=0.09)
-        site.result = general("2 × 32 × 8 × 128 × 2048 × 2 = 268,435,456 字节 = 256 MiB。")
-        assert site.send(CALCULATION[0], session=site.turn["sessionId"]) == "completed"
-        assert site.order == ["classify", "classify", "answer"] and "256 MiB" in site.body
+    # During the cooldown, the next turn skips the classifier and answers.
+    site.calls.clear()
+    site.scores = AssertionError("classifier cooldown must skip SystemOne")
+    site.result = general("2 × 32 × 8 × 128 × 2048 × 2 = 268,435,456 字节 = 256 MiB。")
+    assert site.send(CALCULATION[0], session=site.turn["sessionId"]) == "completed"
+    assert site.order == ["answer"] and "256 MiB" in site.body
+
+
+def test_classifier_cooldown_expires_and_retries_classification(offline):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site = offline
+    session = site.world.new_session(studyId=None)
+    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    assert site.send(CALCULATION[0], session=session) == "completed"
+    assert site.order == ["classify", "answer"]
+    site.calls.clear()
+    site.scores = AssertionError("classifier cooldown must skip SystemOne")
+    site.result = general("cooldown answer")
+    assert site.send(CALCULATION[1], session=session) == "completed"
+    assert site.order == ["answer"] and "cooldown answer" in site.body
+    site.world.clock.value += 301
+    site.calls.clear()
+    site.scores = SCORES
+    site.result = general("after cooldown")
+    assert site.send(CALCULATION[0], session=session) == "completed"
+    assert site.order == ["classify", "answer"] and "after cooldown" in site.body
 
 
 def test_414_generation_timeout_preserves_the_classification_receipt(offline):
@@ -1896,10 +1926,8 @@ def test_local_kv_size_is_computed_before_any_provider(offline, monkeypatch, his
 
 
 @pytest.mark.parametrize("history", [True, False])
-def test_pending_continuations_and_explicit_retry_charge_once(offline, history):
+def test_pending_answer_continuations_and_explicit_retry_charge_once(offline, history):
     from dataclasses import replace
-
-    from research_workbench.retrieval.systemone_client import SystemOneTransportError
 
     site = offline
     session = site.world.new_session(studyId=None)
@@ -1907,40 +1935,46 @@ def test_pending_continuations_and_explicit_retry_charge_once(offline, history):
         site.client.config = site.world.runtime.answer_generator.config = replace(
             site.client.config, history_max_turns=0
         )
-    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+
+    def timeout(data):
+        raise httpx.ReadTimeout("offline answer timeout")
+
+    site.result = timeout
     assert site.send(CALCULATION[0], session=session) == "failed"
     tid = site.turn["turnId"]
     url = f"/api/agent/turns/{tid}"
-    (row,) = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
-    site.scores = SCORES
+    rows = site.world.rows(
+        "SELECT call_id,model_id FROM wb_agent_calls WHERE turn_id=? ORDER BY rowid", (tid,)
+    )
+    assert [row["model_id"] for row in rows] == ["jev-1.14", "deepseek-v4.1-flash"]
+    answer_call_id = rows[1]["call_id"]
+    site.result = general("256 MiB。")
     for prompt in ("继续", CALCULATION[1]):
         assert site.send(prompt, session=session) == "completed"
-        assert site.order == ["classify"] and not site.ledger and "核对" in site.body
+        assert site.order == ["classify", "answer"] and not site.ledger and "核对" in site.body
         pending = site.world.request("GET", url).json()
         assert pending["settlementState"] == "pending" and not pending.get("retryInput")
     for _ in range(2):
         result = site.world.ledger.reconcile_call_usage(
-            row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+            answer_call_id, input_tokens=30, output_tokens=20, cost_nusd=100000
         )
         assert result["settlement_state"] == "settled"
-        assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 294
+        assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 100294
     retry = site.world.request("GET", url).json()["retryInput"]
     assert retry and retry["message"] == CALCULATION[0]
-    assert site.order == ["classify"]
+    assert site.order == ["classify", "answer"]
     site.result = general("256 MiB。")
     assert site.send(retry.pop("message"), session=session, **retry) == "completed"
-    assert site.order == ["classify", "classify", "answer"]
+    assert site.order == ["classify", "answer", "classify", "answer"]
     assert site.turn["turnId"] != tid
     assert site.events[-1]["payload"]["settlementState"] == "settled"
     assert site.world.ledger.turn(site.turn["turnId"])["actual_cost_nusd"] == 100294
-    assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 294
+    assert site.world.ledger.turn(tid)["actual_cost_nusd"] == 100294
 
 
 def test_settled_retry_does_not_revive_a_removed_question(offline):
-    from research_workbench.retrieval.systemone_client import SystemOneTransportError
-
     site = offline
-    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    site.result = lambda data: (_ for _ in ()).throw(httpx.ReadTimeout("offline answer timeout"))
     assert site.send(CALCULATION[0]) == "failed"
     tid = site.turn["turnId"]
     with site.world.kb.transaction(matrix.OWNER) as db:
@@ -1949,14 +1983,17 @@ def test_settled_retry_does_not_revive_a_removed_question(offline):
             "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
             (tid + ":user", site.world.clock()),
         )
-    (row,) = site.world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+    (row,) = site.world.rows(
+        "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND model_id='deepseek-v4.1-flash'",
+        (tid,),
+    )
     result = site.world.ledger.reconcile_call_usage(
-        row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+        row["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000
     )
     assert result["settlement_state"] == "settled"
     status = site.world.request("GET", f"/api/agent/turns/{tid}").json()
     assert not status.get("retryable") and status.get("retryInput") is None
-    assert site.order == ["classify"]
+    assert site.order == ["classify", "answer"]
 
 
 def test_formula_only_is_classified(offline):
@@ -1995,15 +2032,17 @@ def test_kv_input_contract():
 
 def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode):
     from research_workbench.agent_storage.revocation_log import record_revocation
-    from research_workbench.retrieval.systemone_client import SystemOneTransportError
 
     world, chip = private.selected(worlds)
     site = Offline(world)
-    site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    site.result = lambda data: (_ for _ in ()).throw(httpx.ReadTimeout("offline answer timeout"))
     try:
         assert site.send("核对选文", references=[chip]) == "failed"
         tid = site.turn["turnId"]
-        (row,) = world.rows("SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (tid,))
+        (row,) = world.rows(
+            "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state='sent_unknown'",
+            (tid,),
+        )
         record_revocation(
             world.kb.data_dir, kind="report", owner_user_id=matrix.OWNER, target_id=chip["reportId"]
         )
@@ -2012,13 +2051,14 @@ def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode
             assert not site.ledger and "核对" in site.body
         for _ in range(2):
             world.ledger.reconcile_call_usage(
-                row["call_id"], input_tokens=7, output_tokens=0, cost_nusd=294
+                row["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000
             )
         status = world.request("GET", f"/api/agent/turns/{tid}").json()
         assert status["settlementState"] == "settled"
         assert status["referencesUnavailable"] and not status.get("retryInput")
         assert not status["retryable"] and chip["reportId"] not in str(status)
-        assert site.order == ["classify"] and world.ledger.turn(tid)["actual_cost_nusd"] == 294
+        assert site.order == ["classify", "expand", "answer"]
+        assert world.ledger.turn(tid)["actual_cost_nusd"] == 200294
     finally:
         asyncio.run(site.client.aclose())
 
@@ -2026,7 +2066,6 @@ def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode
 def test_optional_replay_failure_cannot_prevent_terminal_accounting(offline, monkeypatch):
     from research_workbench.agent_runtime.engine import AgentRuntimeService
     from research_workbench.agent_storage.revocation_log import RevocationReplayError
-    from research_workbench.retrieval.systemone_client import SystemOneTransportError
 
     emit = AgentRuntimeService._emit_checked
     attempts = []
@@ -2038,10 +2077,11 @@ def test_optional_replay_failure_cannot_prevent_terminal_accounting(offline, mon
         return emit(self, state, event_type, payload, *args, **kwargs)
 
     monkeypatch.setattr(AgentRuntimeService, "_emit_checked", interrupt)
-    offline.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    offline.result = lambda data: (_ for _ in ()).throw(httpx.ReadTimeout("offline answer timeout"))
     assert offline.send(CALCULATION[0]) == "failed"
     assert attempts == ["message.delta"] and not offline.body
-    assert offline.order == ["classify"] and offline.ledger[0][1] == "sent_unknown"
+    assert offline.order == ["classify", "answer"]
+    assert offline.ledger[0][1] == "completed" and offline.ledger[1][1] == "sent_unknown"
     tid = offline.turn["turnId"]
     status = offline.world.request("GET", f"/api/agent/turns/{tid}").json()
     assert status["state"] == "failed" and status["settlementState"] == "pending"

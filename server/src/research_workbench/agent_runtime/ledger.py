@@ -898,9 +898,14 @@ class AgentLedgerManager:
                     except_id = first["call_id"]
                 elif first["state"] != "not_started":
                     raise fail("provider_unavailable")
+            from .optional_classification import CLASSIFIER_MARKER_PREFIX
+
             pending = db.execute(
-                "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
-                (turn_id,),
+                "SELECT c.call_id FROM wb_agent_calls c WHERE c.turn_id=? "
+                "AND c.state IN ('prepared','sent_unknown') "
+                "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta w "
+                "WHERE w.key=?||c.call_id)",
+                (turn_id, CLASSIFIER_MARKER_PREFIX),
             ).fetchall()
             if any(row[0] != except_id for row in pending):
                 raise fail("provider_unavailable")
