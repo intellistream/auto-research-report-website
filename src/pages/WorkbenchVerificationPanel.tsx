@@ -1,6 +1,7 @@
-import { verificationBudget, verificationExplanations, verificationLocations, verificationMessages, verificationSummary, type StageVerification } from "./workbench-skill-runs-api";
+import { normalizeVerification, verificationBudget, verificationExplanations, verificationLocations, verificationMessages, verificationSummary, type StageVerification } from "./workbench-skill-runs-api";
 
 export function WorkbenchVerificationPanel({ check }: { check: StageVerification }) {
+  check = normalizeVerification(check);
   const budget = verificationBudget(check);
   const explanations = [...new Set([...check.codes, ...check.issues].map(item => item.code))]
     .flatMap(code => verificationExplanations.has(code) ? [verificationExplanations.get(code)!] : []);

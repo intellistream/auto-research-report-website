@@ -127,34 +127,73 @@ export const verificationExplanations = new Map(Object.entries({
 }));
 
 const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+function diagnosticCode(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const code = value.trim();
+  return verificationMessages.has(code.toLowerCase()) ? code.toLowerCase() : code.length <= 80 ? code : "unknown_diagnostic";
+}
+/** Bound both scanning and output, including malformed historical/private metadata. */
+export function normalizeVerification(check: StageVerification): StageVerification {
+  const counts = new Map<string, number>();
+  const codes = Array.isArray(check.codes) ? check.codes : [];
+  for (let i = 0; i < Math.min(codes.length, 256); i++) {
+    const item: unknown = codes[i];
+    if (!record(item) || !positiveInteger(item.count)) continue;
+    const code = diagnosticCode(item.code);
+    if (code && (counts.has(code) || counts.size < 64)) counts.set(code, Math.min(Number.MAX_SAFE_INTEGER, (counts.get(code) ?? 0) + item.count));
+  }
+  const covered = new Set(counts.keys()), issues: StageVerificationIssue[] = [];
+  const raw = Array.isArray(check.issues) ? check.issues : [];
+  for (let i = 0; i < Math.min(raw.length, 512) && issues.length < 128; i++) {
+    const item: unknown = raw[i];
+    if (!record(item) || typeof item.blockId !== "string" || !/^b\d{1,12}$/.test(item.blockId)
+      || (item.ordinal !== undefined && (!Number.isSafeInteger(item.ordinal) || (item.ordinal as number) < 0))) continue;
+    const code = diagnosticCode(item.code);
+    if (!code) continue;
+    issues.push({ blockId: item.blockId, ordinal: item.ordinal === undefined ? 0 : item.ordinal as number, code,
+      validSpanIds: Array.isArray(item.validSpanIds) ? item.validSpanIds.slice(0, 64).filter((id): id is string => typeof id === "string" && id.length <= 128) : [],
+      recheckLocations: item.recheckLocations as StageVerificationIssue["recheckLocations"] });
+    if (!covered.has(code) && (counts.has(code) || counts.size < 64)) counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  return { ...check, codes: [...counts].map(([code, count]) => ({ code, count })), issues };
+}
 /** Only reader-facing coordinates are projected; never render arbitrary metadata as a label. */
 export function verificationLocations(issue: StageVerificationIssue): string[] {
   if (!Array.isArray(issue.recheckLocations)) return [];
-  return issue.recheckLocations.flatMap(location => {
-    if (!location || !positiveInteger(location.sourceIndex) || typeof location.complete !== "boolean") return [];
+  const result: string[] = [];
+  for (let i = 0; i < Math.min(issue.recheckLocations.length, 96) && result.length < 12; i++) {
+    const location = issue.recheckLocations[i];
+    if (!location || !positiveInteger(location.sourceIndex) || typeof location.complete !== "boolean") continue;
     const parts = ["来源 " + location.sourceIndex];
     if (positiveInteger(location.page)) parts.push("p." + location.page);
     const label = typeof location.label === "string" ? location.label.trim() : "";
-    if (label.length <= 80 && /^(?:(?:table|figure|fig\.?|section|appendix|algorithm|eq\.?)\s*(?:[1-9]\d{0,5}(?:\.\d{1,5})*(?:[a-z]|\([a-z]\))?|[a-z])|[表图节]\s*[1-9]\d{0,5}(?:[a-z]|\([a-z]\))?)$/i.test(label)) parts.push(label);
+    if (label.length <= 80 && /^(?:(?:table|tab\.?|figure|fig\.?|section|appendix|algorithm|eq\.?)\s*(?:[1-9]\d{0,5}(?:\.\d{1,5})*(?:[a-z]|\([a-z]\))?|[a-z])|[表图节]\s*[1-9]\d{0,5}(?:[a-z]|\([a-z]\))?)$/i.test(label)) parts.push(label);
     if (!location.complete) parts.push("部分定位");
-    return [parts.join(" · ")];
-  });
+    result.push(parts.join(" · "));
+  }
+  return result;
 }
 
 export function verificationBudget(check: StageVerification) {
-  const codes = new Set([...check.codes, ...check.issues].map(item => item.code));
+  const codes = new Set(normalizeVerification(check).codes.map(item => item.code));
   const budget = check.experimentBudget;
   if (!budget && !codes.has("budget_exceeded") && !codes.has("budget_unknown")) return null;
   const status = codes.has("budget_exceeded") || budget?.status === "exceeded" ? "exceeded"
     : codes.has("budget_unknown") || budget?.status !== "within_budget" ? "unknown" : "within_budget";
   const hours = (value: unknown) => typeof value === "string" && value.length <= 40 && /^\d+(?:\.\d+)?$/.test(value) ? value : null;
+  const reduceRows = new Set<number>();
+  if (Array.isArray(budget?.reduceRows)) for (let i = 0; i < Math.min(budget.reduceRows.length, 512) && reduceRows.size < 64; i++) {
+    if (positiveInteger(budget.reduceRows[i])) reduceRows.add(budget.reduceRows[i]);
+  }
   return { status, executable: status === "within_budget" && budget?.executable === true,
     gpuHours: hours(budget?.gpuHours), maxGpuHours: hours(budget?.maxGpuHours),
-    reduceRows: Array.isArray(budget?.reduceRows) ? [...new Set(budget.reduceRows.filter(positiveInteger))] : [] };
+    reduceRows: [...reduceRows] };
 }
 
 export function verificationNotice(check: StageVerification) {
-  const codes = [...new Set([...check.codes.filter(item => item.count > 0), ...check.issues].map(item => item.code))];
+  check = normalizeVerification(check);
+  const codes = [...new Set(check.codes.map(item => item.code))];
   const budget = verificationBudget(check);
   if (budget && budget.status !== "within_budget") codes.push(budget.status === "exceeded" ? "budget_exceeded" : "budget_unknown");
   if (check.finish !== "stop") codes.push(check.finish);
@@ -299,8 +338,8 @@ export class WorkbenchSkillRunsApi {
       if (value === null) return null;
       const v = value as StageVerification;
       if (!v || ![v.attempt, v.atoms, v.located, v.charsStored].every(n => Number.isSafeInteger(n) && n >= 0)
-        || v.located > v.atoms || !Array.isArray(v.codes) || !v.codes.every(c => c && Number.isSafeInteger(c.count))) throw invalidResponse();
-      return v;
+        || v.located > v.atoms) throw invalidResponse();
+      return normalizeVerification(v);
     }, runId);
   }
   getStageContent(runId: string, artifactId: string | null, v: StageVerification, options: SkillRunRequestOptions) {

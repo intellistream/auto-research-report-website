@@ -639,7 +639,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("structured diagnosti
       expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
       const original = await body.textContent(), toggle = page.getByRole("button", { name: "溯源与详情", exact: true });
       expect(await toggle.getAttribute("aria-expanded")).toBe("false");
-      const notice = page.getByRole("button", { name: "查看核验提醒", exact: true });
+      const notice = page.getByRole("button", { name: new RegExp((status === "exceeded" ? "超出实验预算" : status === "unknown" ? "实验预算信息不足" : status === "single_source_scope" ? "仅基于当前单篇材料" : "") + ".*查看核验提醒$"), exact: true });
       if (status === "within_budget") { expect(await notice.count()).toBe(0); await toggle.click(); }
       else {
         expect(await notice.getAttribute("data-tone")).toBe(status === "single_source_scope" ? "neutral" : "warning");
@@ -686,5 +686,160 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("structured diagnosti
         billingPriority: true, revocationCleared: true, bodyUnchanged: true, errors, violations });
     } catch (error) { await page.screenshot({ path: path.join(evidenceDir, `${width}-${theme}-${status}-failure.png`) }); throw error; }
     finally { await context.close(); }
+  }, 30_000);
+});
+
+describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Fix1 versioned diagnostics / sealed Chromium workbench", () => {
+  let browser: Browser, origin: string, csp: string, close: () => Promise<void>;
+  const results: unknown[] = [];
+  const evidenceDir = path.join(process.env.ITEM130_EVIDENCE_DIR ?? path.join(os.tmpdir(), "item130-panel-browser"), "fix1");
+  beforeAll(async () => {
+    ({ browser, base: origin, csp, close } = await openReader());
+    await mkdir(evidenceDir, { recursive: true });
+  }, 30_000);
+  afterAll(async () => {
+    if (browser) await writeFile(path.join(evidenceDir, "fix1-results.json"), JSON.stringify({ browser: browser.version(), csp, results }, null, 2));
+    await close?.();
+  });
+  const cases = [1440, 390].flatMap(width => ["null-ready", "null-revision", "late", "retry", "missing-issues", "missing-codes", "dirty", "non-arrays", "ime"]
+    .map(mode => ({ width, theme: width === 390 ? "dark" : "light", mode })));
+  it.each(cases)("protects $mode at $width px", async ({ width, theme, mode }) => {
+    const status: string = String("exceeded");
+    const context = await browser.newContext({ bypassCSP: false, viewport: { width, height: 900 }, hasTouch: width === 390 });
+    const page = await context.newPage(), errors: string[] = [], unexpected: string[] = [];
+    page.setDefaultTimeout(6000);
+    await context.addInitScript(theme => {
+      localStorage.setItem("sage-research-theme", theme);
+      const state = window as typeof window & { diagnosticsCsp: string[] };
+      state.diagnosticsCsp = [];
+      document.addEventListener("securitypolicyviolation", event => state.diagnosticsCsp.push(event.effectiveDirective));
+    }, theme);
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const stamp = "2026-12-28T00:00:00Z";
+    const session = { sessionId: "s1", studyId: "p1", title: "诊断验收", memoryMode: "confirm_first", createdAt: stamp };
+    const project = { id: "p1", name: "诊断验收", description: "", createdAt: stamp, updatedAt: stamp, reportCount: 0, activeJobCount: 0 };
+    const source = { ...researchArtifactsFixture.evidence[0], kind: "local_file", sourceKey: "local_file:diagnostics-paper", pinnedRevision: "v1", displayName: "核验材料.pdf" };
+    const markdown = ["# 诊断正文", `作者的可执行结论保持原样[材料:${source.id} p.7]。`, "## 实验条件",
+      "|" + Array.from({ length: 12 }, (_, i) => "条件" + i).join("|") + "|", "|" + "---|".repeat(12),
+      "|" + "固定负载与硬件|".repeat(12)].join("\n");
+    const artifact = { ...skillRunArtifactFixture, revision: 2, state: "ready", evidenceIds: [source.id], markdown };
+    const run = { ...skillRunCompletedFixture, workflowVersion: "research-v2", artifacts: [{ ...skillRunCompletedFixture.artifacts[0], revision: 2, state: "ready" }] };
+    const check: any = { attempt: 1, stage: "causal_chain_reading", finish: "stop", charsInBody: markdown.length, charsStored: markdown.length,
+      elapsedMs: 1, groups: 1, atoms: 1, located: 1, supported: 0, flagged: 0, nextAction: "review",
+      codes: status === "within_budget" ? [] : [{ code: status === "single_source_scope" ? status : "budget_" + (status === "exceeded" ? "exceeded" : "unknown"), count: 1 }],
+      issues: status === "within_budget" ? [] : [{ code: "interval_insufficient", blockId: "b1", ordinal: 1, validSpanIds: [], recheckLocations: [
+        { sourceIndex: 1, page: 7, label: "Table 3", complete: true, sourceKey: "local_file:never-render-this" },
+        { sourceIndex: 1, page: null, complete: false }, { sourceIndex: 0, label: "/tmp/never-render-this", complete: false }] }],
+      experimentBudget: status === "single_source_scope" ? undefined : { status, executable: status === "within_budget",
+        gpuHours: status === "unknown" ? null : status === "exceeded" ? "16" : "3.0", maxGpuHours: status === "unknown" ? null : "8", reduceRows: status === "exceeded" ? [1] : [] } };
+    if (status === "single_source_scope") check.issues = [];
+    let blocked = false, revoked = false, generation = 0, calls = 0, release: (() => void) | undefined;
+    let retryFailed = false;
+    const transition = mode.startsWith("null-") || mode === "late";
+    artifact.state = transition ? "partial" : "ready";
+    run.artifacts[0].state = artifact.state;
+    check.issues[0].recheckLocations[0].label = "Tab. 3";
+    if (mode === "missing-issues") { delete check.issues; delete check.experimentBudget; }
+    if (mode === "missing-codes") { delete check.codes; delete check.experimentBudget; check.issues[0].code = "budget_exceeded"; }
+    if (mode === "dirty") { check.codes = [null, 123, {}, {code:" BUDGET_EXCEEDED ",count:2}, {code:"budget_exceeded",count:3}]; check.issues.unshift(null, 123, {}); }
+    if (mode === "non-arrays") { check.codes = {}; check.issues = 123; delete check.experimentBudget; }
+
+    await page.route("**/api/**", async route => {
+      const pathname = new URL(route.request().url()).pathname, json = (value: unknown) => route.fulfill({ json: value });
+      if (pathname === "/api/session") return json({ authenticated: true, csrf_token: "offline", expires_at: "2099-01-01T00:00:00Z", member: {
+        user_id: "owner-A", username: "owner-A", display_name: "Owner", auth_provider: "local", github_id: null, github_login: null,
+        is_admin: false, status: "active", authz_version: 1, role: "researcher", daily_generation_limit: 10, active_job_limit: 2 } });
+      if (pathname === "/api/agent/workspace") return json({ projects: [project], sessions: [session], nextCursor: null });
+      if (pathname === "/api/research/studies") return json({ studies: [project], total: 1, offset: 0, limit: 20 });
+      if (pathname.endsWith("/jobs")) return json({ jobs: [], total: 0, offset: 0, limit: 20 });
+      if (pathname === "/api/agent/sessions") return json({ sessions: [session], total: 1, hasMore: false });
+      if (pathname === "/api/agent/sessions/s1") return json({ ...session, messages: [], turns: [] });
+      if (pathname.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
+      if (pathname.endsWith("/materials")) return json({ studyId: "p1", references: [], pending: false });
+      if (pathname.endsWith("/research-cards")) return json({ sessionId: "s1", cards: [] });
+      const liveArtifact = generation ? {...artifact, revision:mode === "null-ready" ? 2 : 3, state:"ready", markdown:mode === "null-ready" ? markdown : markdown.replace("诊断正文", "更新正文")} : artifact;
+      const snapshot = { ...run, revision:run.revision + generation,
+        artifacts:[{...run.artifacts[0],revision:liveArtifact.revision,state:liveArtifact.state}], state: revoked ? "revoked" : blocked ? "failed" : run.state, sourceRedacted: revoked,
+        errorCode: blocked ? "billing_unknown" : null };
+      if (pathname.endsWith("/research-turns")) return json({ items: [{ ...snapshot, runId: run.id, artifactRefs: run.artifacts, createdAt: 1,
+        summary: "诊断验收", nextAction: "read" }], cursor: null, writable: true });
+      if (pathname === "/api/agent/local-files") return json({ files: [], total: 0, offset: 0, limit: 100 });
+      if (pathname.endsWith("/limits")) return json({ limits: { singleFileBytes: { pdf: 1000000, txt: 1000000, md: 1000000, html: 1000000 }, accountBytes: 10000000, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 10000000, files: 100 } });
+      if (pathname === "/api/agent/usage") return json({ track1: { charged: 0, dailyGenerationLimit: 10, active: 0, activeJobLimit: 2, resetsAt: "2099-01-01T00:00:00Z" }, track2: { configured: false, state: "unconfigured", limits: { turns: 100, tokens: 10000, costNusd: 1000000, activeExecutions: 2, activeStreams: 2 }, used: { turns: 0, tokens: 0, costNusd: 0, activeExecutions: 0, activeStreams: 0 }, resetsAt: "2099-01-01T00:00:00Z" } });
+      if (pathname.endsWith("/evidence")) return json({ items: revoked ? [] : [source], nextCursor: null });
+      if (pathname.endsWith("/judgments")) return json({ items: [], nextCursor: null });
+      if (pathname.endsWith("/mechanism-matrix")) return json({ projectId: "p1", items: [], nextCursor: null, evidenceSections: {} });
+      if (pathname.includes("/verification")) {
+        calls++;
+        if (mode === "retry" && !retryFailed) { retryFailed = true; return route.fulfill({status:500,json:{detail:{code:"offline"}}}); }
+        if (mode === "late" && calls === 1) { await new Promise<void>(done => { release = done; }); return json(check).catch(() => {}); }
+        return json(generation ? null : check);
+      }
+      if (pathname.includes("/artifacts/")) return json(liveArtifact);
+      if (pathname.endsWith("/events")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+      if (pathname.includes("/skill-runs/")) return json(snapshot);
+      unexpected.push(pathname); return route.fulfill({ status: 500, json: {} });
+    });
+    try {
+      await page.goto(origin + "/research?project=p1&session=s1");
+      await page.getByRole("button", { name: "查看成果", exact: true }).last().click();
+      const toggle = page.getByRole("button", { name: "溯源与详情", exact: true });
+      const notice = page.getByRole("button", { name: /超出实验预算.*查看核验提醒$/ });
+      const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
+      if (mode === "late") {
+        await expect.poll(() => !!release).toBe(true);
+        generation = 1; await toggle.click(); await page.getByRole("button", {name:"重新读取运行状态"}).click();
+        await body.getByRole("heading", {name:"更新正文",exact:true}).waitFor();
+        release!();
+        await expect.poll(() => calls).toBeGreaterThanOrEqual(2);
+      } else {
+        if (mode === "retry") {
+          await page.getByText("仅重试读取正文", {exact:true}).click();
+        }
+        await body.getByRole("heading", {name:"诊断正文",exact:true}).waitFor();
+        if (mode !== "non-arrays") {
+          await notice.click();
+          expect(await page.getByRole("region", {name:"核验与历史版本"}).evaluate(node => node === document.activeElement)).toBe(true);
+          if (mode === "dirty") expect(await page.locator(".wb-verification").textContent()).toContain("超出实验预算 × 5");
+          if (transition) {
+            expect(await page.locator(".wb-experiment-budget").textContent()).toContain("16 / 8");
+            generation = 1;
+            await page.getByRole("button", {name:"重新读取运行状态"}).click();
+            await body.getByRole("heading", {name:mode === "null-ready" ? "诊断正文" : "更新正文",exact:true}).waitFor();
+            await expect.poll(() => calls).toBeGreaterThanOrEqual(2);
+            expect(await page.getByText("完整成稿", {exact:true}).count()).toBe(1);
+          }
+        }
+      }
+      if (transition || mode === "non-arrays") {
+        expect(await page.getByRole("button", {name:/查看核验提醒$/}).count()).toBe(0);
+        expect(await page.locator(".wb-experiment-budget").count()).toBe(0);
+        expect(await page.locator(".wb-run-details").textContent()).not.toContain("建议优先缩减");
+      }
+      if (mode === "ime") {
+        const target = page.getByRole("region", {name:"核验与历史版本"}), workspace = page.locator(".wb-agent-workspace");
+        for (const variant of ["composing", "229", "prevented"]) {
+          await target.evaluate((node, variant) => {
+            const event = new KeyboardEvent("keydown", {key:"Escape",bubbles:true,cancelable:true,isComposing:variant === "composing",keyCode:variant === "229" ? 229 : 27});
+            if (variant === "prevented") event.preventDefault(); node.dispatchEvent(event);
+          }, variant);
+          expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+          expect(await workspace.getAttribute("data-reader-open")).toBe("true");
+        }
+        await target.focus(); await page.keyboard.press("Escape");
+        expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await toggle.evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await workspace.getAttribute("data-reader-open")).toBe("true");
+        await page.keyboard.press("Escape");
+        expect(await workspace.getAttribute("data-reader-open")).toBe(width === 390 ? "false" : "true");
+      }
+      const violations = await page.evaluate(() => (window as typeof window & {diagnosticsCsp:string[]}).diagnosticsCsp);
+      const relevantErrors = mode === "retry" ? errors.filter(text => !/500/.test(text)) : errors;
+      expect(relevantErrors).toEqual([]); expect(violations).toEqual([]); expect(unexpected).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+      await page.screenshot({path:path.join(evidenceDir,`${width}-${mode}.png`)});
+      results.push({width,theme,mode,calls,bodyReadable:true,oldBudgetCleared:transition,errors:relevantErrors,violations});
+    } finally { release?.(); await context.close(); }
   }, 30_000);
 });

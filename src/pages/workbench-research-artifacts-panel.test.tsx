@@ -1,11 +1,13 @@
 import sparse from "./__fixtures__/quality-diag-report.json";
+import { useRef } from "react";
+import { useDrawerFocus } from "./workbench-reader-state";
 import { parseStructuredReport } from "./workbench-report-model";
 import { WorkbenchStructuredReport } from "./WorkbenchStructuredReport";
 import WorkbenchNoteEditor from "./WorkbenchNoteEditor";
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken, type StageVerification } from "./workbench-skill-runs-api";
+import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken, type StageVerification, verificationMessages } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
 import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
@@ -1286,7 +1288,7 @@ describe("structured diagnostics outside the report body", () => {
 
   it("shows a compact warning outside Markdown and opens and focuses verification without changing the two header rows", async () => {
     const view = setup();
-    const notice = await screen.findByRole("button", { name: "查看核验提醒" });
+    const notice = await screen.findByRole("button", { name: /超出实验预算.*查看核验提醒$/ });
     expect(notice.getAttribute("data-tone")).toBe("warning");
     expect(notice.textContent).toContain("超出实验预算");
     expect(notice.closest(".wb-research-markdown")).toBeNull();
@@ -1311,7 +1313,7 @@ describe("structured diagnostics outside the report body", () => {
 
   it.each(["budget_unknown", "heading_missing", "output_length", "interval_insufficient", "review_requires_confirmation", "single_source_scope", "future_code"])("keeps %s discoverable with the appropriate priority", async code => {
     setup({ ...check, codes: [{ code, count: 1 }], experimentBudget: undefined });
-    const notice = await screen.findByRole("button", { name: "查看核验提醒" });
+    const notice = await screen.findByRole("button", { name: (name: string) => name.includes(verificationMessages.get(code) ?? "待复核 / 请对照原文") && name.endsWith("查看核验提醒") });
     expect(notice.getAttribute("data-tone")).toBe(["budget_unknown", "heading_missing", "output_length"].includes(code) ? "warning" : code === "single_source_scope" ? "neutral" : "review");
     if (code === "future_code") expect(notice.textContent).toContain("待复核 / 请对照原文");
   });
@@ -1319,7 +1321,7 @@ describe("structured diagnostics outside the report body", () => {
   it("keeps a within-budget report quiet while retaining budget details in the closed drawer", async () => {
     setup({ ...check, codes: [], experimentBudget: { status: "within_budget", executable: true, gpuHours: "3.0", maxGpuHours: "8" } });
     await screen.findByRole("heading", { name: "核心结论" });
-    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /查看核验提醒$/ })).toBeNull();
     expect(screen.getByRole("button", { name: "溯源与详情" }).getAttribute("aria-expanded")).toBe("false");
     openRunDetails();
     expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("预算内 · 预计 3.0 / 8 GPU·h · 可执行");
@@ -1329,7 +1331,7 @@ describe("structured diagnostics outside the report body", () => {
     setup(check, { ...run, state: "failed", errorCode: "billing_unknown" });
     await screen.findByRole("heading", { name: "核心结论" });
     expect(screen.getByText("费用待核销，已禁止自动重跑").closest("[role=alert]")?.textContent).toContain("实际费用暂未知");
-    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /查看核验提醒$/ })).toBeNull();
     expect(screen.getAllByRole("alert").length).toBeGreaterThanOrEqual(2);
   });
 
@@ -1339,7 +1341,90 @@ describe("structured diagnostics outside the report body", () => {
     vi.spyOn(mock.api, "getVerification").mockImplementation(async () => { if (mode === "read-failed") throw new Error("offline"); return check; });
     const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
     await screen.findByText(mode === "read-failed" ? /正文或核验信息读取失败/ : /已撤销/);
-    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /查看核验提醒$/ })).toBeNull();
     expect(view.container.textContent).not.toContain("预计 16 / 8 GPU·h");
+  });
+});
+
+describe("Fix1 verification versions and reader resilience", () => {
+  const initial = { ...artifact, markdown: "## 旧版正文\n原始结论。" };
+  const budget: StageVerification = { attempt: 1, stage: "causal_chain_reading", finish: "stop", charsInBody: initial.markdown.length,
+    charsStored: initial.markdown.length, elapsedMs: 1, atoms: 0, groups: 0, located: 0, supported: 0, flagged: 1,
+    codes: [{ code: "budget_exceeded", count: 1 }], issues: [], nextAction: "review",
+    experimentBudget: { status: "exceeded", executable: false, gpuHours: "16", maxGpuHours: "8", reduceRows: [1] } };
+  function setup() {
+    let run = { ...partial, artifacts: [partial.artifacts[0]] }, body = initial;
+    let verification: StageVerification | null = budget;
+    let snapshot!: (view: SkillRunView) => void;
+    const api = { getSkillRun: vi.fn(async () => run), getSkillArtifact: vi.fn(async () => body),
+      getVerification: vi.fn(async () => verification),
+      streamSkillRunEvents: vi.fn((_id, options) => { snapshot = options.onSnapshot; return new Promise(() => {}); }) } as unknown as WorkbenchSkillRunsApi;
+    const mount = () => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={[run.id]} api={api} />;
+    return { api, mount, emit: () => act(() => snapshot(run)), update(revision: number, state: "ready" | "partial", replace = false) {
+      body = { ...body, revision, state, markdown: replace ? "## 新版正文\n已更新的结论。" : body.markdown };
+      run = { ...run, revision: run.revision + 1, state: "completed", artifacts: [{ ...run.artifacts[0], revision, state }] };
+      verification = null;
+    } };
+  }
+
+  it.each(["ready", "replace"])("clears old budget and reduction rows when %s receives explicit null", async mode => {
+    const mock = setup(); render(mock.mount());
+    const notice = await screen.findByRole("button", { name: /超出实验预算.*查看核验提醒/ }); fireEvent.click(notice);
+    expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("16 / 8");
+    mock.update(mode === "replace" ? 2 : 1, "ready", mode === "replace"); mock.emit();
+    expect(screen.queryByRole("button", { name: /查看核验提醒/ })).toBeNull();
+    await screen.findByText("完整成稿");
+    await screen.findByRole("heading", { name: mode === "replace" ? "新版正文" : "旧版正文" });
+    expect(screen.queryByRole("region", { name: "实验预算核验" })).toBeNull();
+    expect(document.body.textContent).not.toContain("建议优先缩减");
+  });
+
+  it("drops a delayed old verification after the new null response and recovers on explicit retry", async () => {
+    const mock = setup(); let resolve!: (v: StageVerification) => void;
+    vi.mocked(mock.api.getVerification).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    render(mock.mount()); await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    mock.update(2, "ready", true); mock.emit();
+    await screen.findByRole("heading", { name: "新版正文" });
+    await act(async () => resolve(budget));
+    expect(screen.queryByRole("button", { name: /查看核验提醒/ })).toBeNull();
+    vi.mocked(mock.api.getVerification).mockRejectedValueOnce(new Error("offline"));
+    mock.update(3, "ready"); mock.emit();
+    await screen.findByText(/正文或核验信息读取失败/);
+    vi.mocked(mock.api.getVerification).mockResolvedValue({ ...budget, charsStored: "## 新版正文\n已更新的结论。".length });
+    fireEvent.click(screen.getByText("仅重试读取正文"));
+    await screen.findByRole("button", { name: /超出实验预算.*查看核验提醒/ });
+  });
+
+  it.each(["codes", "issues", "dirty"])("reads the body with defensive %s collections", async mode => {
+    const mock = setup();
+    const issue = { code: "budget_exceeded", blockId: "b1", ordinal: 1, validSpanIds: [] };
+    vi.mocked(mock.api.getVerification).mockResolvedValue({ ...budget, experimentBudget: undefined,
+      codes: mode === "issues" ? undefined : mode === "dirty" ? [null, 123, {}, { code: "budget_exceeded", count: 1 }] : budget.codes,
+      issues: mode === "codes" ? undefined : mode === "dirty" ? [null, 123, {}, issue] : [issue] } as unknown as StageVerification);
+    render(mock.mount()); await screen.findByRole("heading", { name: "旧版正文" });
+    fireEvent.click(screen.getByRole("button", { name: /超出实验预算.*查看核验提醒/ }));
+    expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("预算明细未知");
+  });
+
+  it("ignores composing, 229 and prevented Escape in both actual reader hooks", async () => {
+    const mock = setup(), close = vi.fn();
+    function Reader() {
+      const readerRef = useRef<HTMLDivElement>(null), textareaRef = useRef<HTMLTextAreaElement>(null);
+      useDrawerFocus({ readerRef, textareaRef, sidebarRef: readerRef, memoryDrawerRef: readerRef,
+        memoryReturnFocusRef: useRef<HTMLElement | null>(null) } as Parameters<typeof useDrawerFocus>[0],
+      { memoryDrawerOpen: false, drawerOpen: false } as Parameters<typeof useDrawerFocus>[1], true, useRef(false), vi.fn(), close);
+      return <div className="wb-agent-reader" ref={readerRef} tabIndex={-1}>{mock.mount()}<textarea ref={textareaRef}/></div>;
+    }
+    render(<Reader/>); fireEvent.click(await screen.findByRole("button", { name: /超出实验预算.*查看核验提醒/ }));
+    const section = screen.getByRole("region", { name: "核验与历史版本" }), toggle = screen.getByRole("button", { name: "溯源与详情" });
+    for (const init of [{ isComposing: true }, { keyCode: 229 }, {}]) {
+      const key = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+      if (!Object.keys(init).length) key.preventDefault();
+      act(() => { section.dispatchEvent(key); });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true"); expect(close).not.toHaveBeenCalled();
+    }
+    fireEvent.keyDown(section, { key: "Escape" }); expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle); expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(toggle, { key: "Escape" }); expect(close).toHaveBeenCalledOnce();
   });
 });

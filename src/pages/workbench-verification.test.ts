@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunPanel } from "./WorkbenchSkillRunPanel";
 import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
-import { verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
+import { WorkbenchSkillRunsApi as VerificationApi, normalizeVerification, verificationBudget, verificationLocations, verificationNotice, verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import type { ResearchFeed } from "./workbench-research-turns";
 
@@ -236,4 +236,70 @@ it("omits absent legacy budgets and rejects invalid budget values and unsafe row
   expect(view.container.textContent).toContain("预算明细未知 · 暂不可直接执行");
   expect(view.container.textContent).toContain("建议优先缩减第 1 行");
   expect(view.container.textContent).not.toMatch(/secret|第 0 行|第 2 行|第 -1 行/);
+});
+
+it.each([
+  { codes: [{ code: "budget_exceeded", count: 1 }] },
+  { issues: [{ code: "budget_unknown", blockId: "b1", ordinal: 1 }] },
+  { codes: [null, 1, {}, { code: "heading_missing", count: 1 }], issues: [null, 2, {}, { code: "missing_citation", blockId: "b1", ordinal: 1 }] },
+  { codes: {}, issues: 123 },
+])("normalizes missing and dirty collections at the HTTP boundary and in direct render: %j", async collections => {
+  const raw = { ...projection, codes: undefined, issues: undefined, ...collections } as unknown as StageVerification;
+  const api = new VerificationApi({ getCsrfToken: () => "csrf" }, { fetchImpl: vi.fn(async () => new Response(JSON.stringify(raw))) });
+  const parsed = await api.getVerification("run-A", "reading-A", {});
+  expect(parsed?.codes).toEqual(normalizeVerification(raw).codes);
+  expect(Array.isArray(parsed?.issues)).toBe(true);
+  const view = render(createElement(WorkbenchVerificationPanel, { check: raw }));
+  expect(view.container.querySelector("details")).toBeTruthy();
+  expect(() => verificationNotice(raw)).not.toThrow();
+});
+
+it("normalizes known keys, merges positive counts and fills only missing codes from issues", () => {
+  const check = { ...projection, codes: [
+    { code: " BUDGET_EXCEEDED ", count: 2 }, { code: "budget_exceeded", count: 3 },
+    ...[0, -1, 1.5, Infinity, NaN].map(count => ({ code: "budget_unknown", count })),
+    { code: " unknown_future ", count: 1 },
+  ], issues: ["budget_exceeded", "CONDITION_MISMATCH", " condition_mismatch "].map(code => ({ code, ordinal: 1, blockId: "b1", validSpanIds: [] })) };
+  expect(normalizeVerification(check).codes).toEqual([
+    { code: "budget_exceeded", count: 5 }, { code: "unknown_future", count: 1 }, { code: "condition_mismatch", count: 2 },
+  ]);
+  expect(verificationBudget(check)?.status).toBe("exceeded");
+  const view = render(createElement(WorkbenchVerificationPanel, { check }));
+  expect(view.container.textContent).toContain("超出实验预算 × 5");
+  expect(view.container.textContent).toContain("比较条件不一致 × 2");
+  expect(view.container.textContent).not.toContain("unknown_future");
+  expect(verificationBudget({ ...projection, codes: [{ code: "budget_exceeded", count: 0 }] })).toBeNull();
+  expect(verificationNotice({ ...projection, codes: [{ code: "budget_exceeded", count: 0 }] })).toBeNull();
+});
+
+it("accepts Tab locators while rejecting paths, UUIDs, scripts and long labels", () => {
+  const issue = { blockId: "b1", ordinal: 1, code: "unverified_absence", validSpanIds: [], recheckLocations:
+    ["Tab. 3", "Tab 3", "Tab. 3 /tmp/private", "<script>alert(1)</script>", "12345678-1234-1234-1234-123456789abc", "Tab 3" + "x".repeat(100)]
+      .map(label => ({ sourceIndex: 1, page: 7, label, complete: true })) };
+  expect(verificationLocations(issue)).toEqual(["来源 1 · p.7 · Tab. 3", "来源 1 · p.7 · Tab 3", ...Array(4).fill("来源 1 · p.7")]);
+});
+
+it("bounds scanning and rendering for 100000 diagnostic entries, coordinates and budget rows", () => {
+  const limited = <T,>(values: T[], limit: number) => new Proxy(values, { get(target, key, receiver) {
+    if (typeof key === "string" && /^\d+$/.test(key) && Number(key) >= limit) throw new Error("unbounded scan");
+    return Reflect.get(target, key, receiver);
+  } });
+  const issue = { code: "interval_insufficient", blockId: "b1", ordinal: 1, validSpanIds: [],
+    recheckLocations: limited(Array.from({ length: 100000 }, (_, i) => ({ sourceIndex: i + 1, complete: true })), 96) };
+  const check = { ...projection,
+    codes: limited(Array.from({ length: 100000 }, (_, i) => ({ code: "future_" + i, count: 1 })), 256),
+    issues: limited(Array(100000).fill(issue), 512),
+    experimentBudget: { status: "exceeded" as const, executable: false,
+      reduceRows: limited(Array.from({ length: 100000 }, (_, i) => i + 1), 512) } };
+  const start = performance.now(), normalized = normalizeVerification(check);
+  expect(normalized.codes).toHaveLength(64); expect(normalized.issues).toHaveLength(128);
+  expect(verificationLocations(issue)).toHaveLength(12); expect(verificationBudget(check)?.reduceRows).toHaveLength(64);
+  expect(verificationLocations({ ...issue, recheckLocations: limited(Array(100000).fill(null), 96) })).toEqual([]);
+  const invalid = limited(Array(100000).fill(null), 512);
+  expect(normalizeVerification({ ...projection, codes: invalid, issues: invalid }).codes).toEqual([]);
+  expect(verificationBudget({ ...check, experimentBudget: { status: "unknown", executable: false, reduceRows: invalid } })?.reduceRows).toEqual([]);
+  const view = render(createElement(WorkbenchVerificationPanel, { check }));
+  expect(view.container.querySelectorAll(".wb-recheck-locations > span")).toHaveLength(128 * 12);
+  expect(view.container.textContent?.length).toBeLessThan(50000);
+  expect(performance.now() - start).toBeLessThan(2000);
 });
