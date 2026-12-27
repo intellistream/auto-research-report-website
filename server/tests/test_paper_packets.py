@@ -109,6 +109,54 @@ def test_packet_rechecked_before_send(paper, runs, monkeypatch, go):
     assert not go.calls
 
 
+@pytest.mark.parametrize("initial,current", [("kimi-k2.5", ""), ("", "kimi-k2.5")])
+def test_final_route_preview_drift_rolls_back_confirmation_without_charge(
+    paper, runs, monkeypatch, go, initial, current
+):
+    monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+    runs.manifests.packet_config = runs.runner.executor.config
+    runs.runs.final_draft_model = runs.manifests.final_draft_model = initial
+    preview = lib.post(runs, [paper]).json()
+    assert (preview["finalDraftRoute"] is not None) == bool(initial)
+    runs.runs.final_draft_model = runs.manifests.final_draft_model = current
+    result = lib.confirm(runs, preview, workflowVersion="research-v2")
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "model_route_conflict"
+    assert not go.calls and not nature.calls(runs)
+    with runs.env.kb.connection(lib.OWNER) as db:
+        assert not db.execute("SELECT 1 FROM agent_skill_runs").fetchone()
+        assert (
+            db.execute(
+                "SELECT state FROM agent_material_manifests WHERE manifest_id=?",
+                (preview["manifestId"],),
+            ).fetchone()[0]
+            == "draft"
+        )
+
+
+def test_final_route_resume_drift_rejected_without_new_call(paper, runs, monkeypatch, go):
+    monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+    runs.manifests.packet_config = runs.runner.executor.config
+    runs.runs.final_draft_model = runs.manifests.final_draft_model = "kimi-k2.5"
+    go.failure = lambda key: nature.response("", usage=True)
+    initial = lib.confirm(
+        runs, lib.post(runs, [paper]).json(), workflowVersion="research-v2"
+    ).json()
+    failed = lib.wf.get(runs, initial).json()
+    assert failed["state"] == "failed", failed
+    before = nature.calls(runs)
+    assert len(before) == 1 and before[0]["state"] == "completed"
+    runs.runs.final_draft_model = runs.manifests.final_draft_model = ""
+    result = lib.pins.call(
+        runs,
+        "POST",
+        f"/api/agent/skill-runs/{failed['id']}/resume",
+        json=dict(expectedRevision=failed["revision"], requestKey="resume-route-drift"),
+    )
+    assert result.status_code == 409 and result.json()["detail"]["code"] == "model_route_conflict"
+    assert nature.calls(runs) == before and len(go.calls) == 1
+
+
 def test_bounded_cursors(paper, runs, env, monkeypatch, go):
     monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
     runs.runs.paper_window = 23000

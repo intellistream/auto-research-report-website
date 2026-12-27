@@ -379,6 +379,9 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "local_skill_manifest_required")
             if prior:
                 if prior["workflow_version"] == "research-v2":
+                    packets.recheck_final_draft_route(
+                        self, json.loads(prior["checkpoint_json"])["paper"]
+                    )
                     self._verify_dependencies(db, prior, view.manifest)
                     paper_dossier.validate(self, db, control, identity, prior, view.manifest)
                 return self._run_view(db, prior, view.manifest), False
@@ -572,6 +575,8 @@ class ArtifactStore(MaterialManifestStore):
             checkpoint = json.loads(row["checkpoint_json"])
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
+            if row["workflow_version"] == "research-v2":
+                packets.recheck_final_draft_route(self, checkpoint["paper"])
             binding = checkpoint.get("resumeKeys", {}).get(body.requestKey)
             if binding is not None:
                 if binding != body.expectedRevision:
@@ -811,6 +816,7 @@ class ArtifactStore(MaterialManifestStore):
             if not values:
                 raise fail(409, "source_revoked")
             cp = json.loads(values[2]["checkpoint_json"])
+            packets.recheck_final_draft_route(self, cp["paper"])
             if "turn" in cp:
                 from dataclasses import replace
 
@@ -852,6 +858,8 @@ class ArtifactStore(MaterialManifestStore):
             if values is None:
                 raise fail(409, "source_revoked")
             db, control, row, _ = values
+            if row["workflow_version"] == "research-v2":
+                packets.recheck_final_draft_route(self, json.loads(row["checkpoint_json"])["paper"])
             self._attempt(db, row, lease, spec, attempt)
             self._quota(control, identity.owner, db, exclude=lease.run_id)
             return row["session_id"]
@@ -868,7 +876,8 @@ class ArtifactStore(MaterialManifestStore):
             db, control, row, manifest = values
             self._attempt(db, row, lease, spec, attempt)
             paid = control.execute(
-                "SELECT c.state,l.owner_user_id,l.session_id,l.authz_version FROM wb_agent_calls c "
+                "SELECT c.state,c.provider,c.model_id,c.canonical_id,c.price_version,"
+                "l.owner_user_id,l.session_id,l.authz_version FROM wb_agent_calls c "
                 "JOIN wb_agent_usage_ledger l ON l.turn_id=c.turn_id WHERE c.call_id=? AND c.turn_id=?",
                 (call["call_id"], call["turn_id"]),
             ).fetchone()
@@ -889,6 +898,13 @@ class ArtifactStore(MaterialManifestStore):
                 self.control.extend_turn_reservation, call["turn_id"], db=control
             )
             if row["workflow_version"] == "research-v2":
+                route = packets.stage_final_draft_route(
+                    self, json.loads(row["checkpoint_json"])["paper"], spec
+                )
+                if route and tuple(
+                    paid[k] for k in ("provider", "model_id", "canonical_id", "price_version")
+                ) != (route["provider"], route["model"], route["canonical"], route["priceVersion"]):
+                    raise fail(409, "model_route_conflict")
                 rebuilt, packet, _, _ = packets.build(self, db, manifest, row, spec)
                 valid = (
                     bool(packet)

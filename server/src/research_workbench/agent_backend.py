@@ -84,7 +84,13 @@ def open_clients(life: WorkbenchLifetime, config: WorkbenchConfig, options: Agen
 def skill_executor(service, config):
     from .agent_skills.nature_skill_executor import NatureSkillExecutor
 
-    return NatureSkillExecutor(service, config.answer_llm, **_provider_options(config))
+    model = getattr(config, "nature_skill_final_draft_model", "")
+    return NatureSkillExecutor(
+        service,
+        config.answer_llm,
+        **({"final_draft_model": model} if model else {}),
+        **_provider_options(config),
+    )
 
 
 async def _outbox_loop(config, worker, interval):
@@ -144,12 +150,16 @@ def _mount_projects(app, runtime, options, config, member_dependency):
     app.include_router(build_project_evidence_router(**shared))
     app.include_router(build_project_judgments_router(**shared))
     executor = options.stage_executor
-    app.include_router(
-        build_material_manifest_router(
-            **shared,
-            packet_config=getattr(executor, "config", config.answer_llm),
-        )
+    manifests = build_material_manifest_router(
+        **shared,
+        packet_config=getattr(executor, "config", config.answer_llm),
     )
+    manifests.service.final_draft_model = getattr(
+        getattr(executor, "store", None),
+        "final_draft_model",
+        getattr(config, "nature_skill_final_draft_model", ""),
+    )
+    app.include_router(manifests)
     routes = build_skill_run_router(**shared, executor=None if executor is False else executor)
     if executor is None and config.answer_llm.configured:
         routes.runner.executor = skill_executor(routes.service, config)

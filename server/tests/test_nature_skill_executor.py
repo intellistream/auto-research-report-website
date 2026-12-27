@@ -46,6 +46,90 @@ SECRET = "mock-secret-must-never-appear-91782"
 COST = 1234
 
 
+@pytest.mark.parametrize("model", ["unapproved", "moonshotai/kimi-k2.5", "glm-5.3", " "])
+def test_final_draft_configuration_fails_closed_without_reviewed_profile(tmp_path, model):
+    from research_workbench.config import WorkbenchConfig
+
+    with pytest.raises(ValueError, match="invalid Nature final draft model"):
+        WorkbenchConfig("https://example.com", tmp_path, nature_skill_final_draft_model=model)
+
+
+def test_final_draft_configuration_default_and_explicit_environment(tmp_path):
+    from research_workbench.config import WorkbenchConfig
+
+    env = {"WORKBENCH_ORIGIN": "https://example.com", "WORKBENCH_DATA_DIR": str(tmp_path)}
+    assert WorkbenchConfig.from_env(env).nature_skill_final_draft_model == ""
+    assert (
+        WorkbenchConfig.from_env(
+            env | {"WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL": ""}
+        ).nature_skill_final_draft_model
+        == ""
+    )
+    config = WorkbenchConfig.from_env(
+        env | {"WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL": "kimi-k2.5"}
+    )
+    assert config.nature_skill_final_draft_model == "kimi-k2.5"
+    assert config.answer_llm.model == "deepseek-v4.1-flash"
+    assert not config.answer_llm.configured
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        AnswerLLMConfig(strict_zdr=False),
+        AnswerLLMConfig(base_url="https://example.com/v1", strict_zdr=False),
+        AnswerLLMConfig(context_window_tokens=4096),
+        AnswerLLMConfig(include_usage=False),
+    ],
+)
+def test_final_draft_configuration_requires_zdr_pair_and_window(tmp_path, answer):
+    from research_workbench.config import WorkbenchConfig
+
+    with pytest.raises(ValueError, match="invalid Nature final draft"):
+        WorkbenchConfig(
+            "https://example.com",
+            tmp_path,
+            nature_skill_final_draft_model="kimi-k2.5",
+            answer_llm=answer,
+        )
+
+
+def test_runner_final_route_and_exact_existing_budget_overrides_survive(tmp_path, monkeypatch):
+    from research_workbench.runner import CONFIG_KEYS, load_configuration, runtime_environment
+
+    settings = dict(
+        WORKBENCH_WEB_DIR=str(tmp_path),
+        WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL="kimi-k2.5",
+        NATURE_SKILL_MAX_OUTPUT_TOKENS="16384",
+        NATURE_SKILL_STAGE_TIMEOUT_S="220",
+        NATURE_SKILL_REQUEST_BUDGET_S="690",
+        **{
+            f"NATURE_SKILL_{s.stageKey.upper()}_MAX_OUTPUT_TOKENS": "8192"
+            for specs in WORKFLOWS.values()
+            for s in specs
+        },
+    )
+    path = tmp_path / "configuration.json"
+    path.write_text(json.dumps(settings))
+    path.chmod(0o600)
+    monkeypatch.setenv("NATURE_SKILL_UNREVIEWED", "must not survive")
+    monkeypatch.setenv("WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL", "ambient must not survive")
+    loaded = load_configuration(str(path))
+    child = runtime_environment(loaded)
+    assert all(child[k] == v and k in CONFIG_KEYS for k, v in settings.items())
+    assert "NATURE_SKILL_UNREVIEWED" not in child
+    for key in (
+        "WORKBENCH_GENNOVA_9470_MODE",
+        "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
+        "WORKBENCH_ANSWER_LLM_BASE_URL",
+        "WORKBENCH_ANSWER_LLM_MODEL",
+        "WORKBENCH_ANSWER_LLM_CONTEXT_WINDOW_TOKENS",
+        "WORKBENCH_ANSWER_LLM_MAX_REQUEST_BYTES",
+        "WORKBENCH_ANSWER_LLM_STRICT_ZDR",
+    ):
+        assert key in CONFIG_KEYS
+
+
 def body(stage_key):
     sections = {
         "核心结论": "现有材料支持优先检验缓存复用是否减少容量损失，但尚不能确认端到端收益。应固定显存和请求分布，区分碎片与排队机制。只有中介量与端到端测量一致时，才能在该工况内支持性能结论。",

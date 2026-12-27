@@ -11,11 +11,17 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
-from .nature_skill_prompts import build_prompt, clip_utf8, coverage_input, span_input
+from .nature_skill_prompts import (
+    FINAL_DRAFT_STAGES,
+    build_prompt,
+    clip_utf8,
+    coverage_input,
+    span_input,
+)
 from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .reader_text import readable_markdown
-from .workflow_specs import output_cap
+from .workflow_specs import WORKFLOWS, output_cap, workflow
 
 
 def enabled():
@@ -93,6 +99,85 @@ MAX_EXTRA = 9
 REQUEST_BYTES = 128 * 1024
 FRAME_BYTES = 1024
 FRAME_TOKENS = 1024
+
+
+def final_draft_route(config, model):
+    """Non-secret identity for the one reviewed same-stage Go profile.
+
+    Keep the existing conservative 128K/128KiB/16K envelope (not the
+    provider's larger advertised window). Actual cost remains the Go receipt's
+    list_cost; this version identifies that existing metering contract.
+    """
+    if model == "":
+        return None
+    from ..agent_runtime.answer_llm import ZDR_BASE_URLS, ZDR_MODELS
+
+    if (
+        model != "kimi-k2.5"
+        or model not in ZDR_MODELS
+        or config is None
+        or config.base_url not in ZDR_BASE_URLS
+        or not config.strict_zdr
+        or not config.include_usage
+    ):
+        raise ValueError("invalid Nature final draft route")
+    outputs = {
+        s.stageKey: s.max_output_tokens
+        for skill in WORKFLOWS
+        for s in workflow(skill, "research-v2")
+        if s.stageKey in FINAL_DRAFT_STAGES
+    }
+    if min(128000, config.context_window_tokens) <= max(outputs.values()) + FRAME_TOKENS:
+        raise ValueError("invalid Nature final draft window")
+    return dict(
+        version="nature-final-draft-go-v1",
+        provider="opencode",
+        model=model,
+        canonical="moonshotai/kimi-k2.5",
+        priceVersion="opencode-go-list-cost-v1",
+        baseUrl=config.base_url,
+        strictZdr=True,
+        window=min(128000, config.context_window_tokens),
+        requestBytes=min(REQUEST_BYTES, config.max_request_bytes),
+        maxOutputTokens=16384,
+        outputs=outputs,
+        reasoningEffort=config.reasoning_effort,
+    )
+
+
+def current_final_draft_route(store, *, config=None):
+    return final_draft_route(
+        config if config is not None else getattr(store, "packet_config", None),
+        getattr(store, "final_draft_model", ""),
+    )
+
+
+def recheck_final_draft_route(store, plan, *, config=None):
+    # Missing is a historical plan, never an invitation to upgrade it. Null
+    # explicitly freezes a new plan with the opt-in disabled.
+    if "finalDraftRoute" not in plan:
+        return None
+    try:
+        current = current_final_draft_route(store, config=config)
+    except (ValueError, AttributeError):
+        raise fail(409, "model_route_conflict") from None
+    if plan["finalDraftRoute"] != current:
+        raise fail(409, "model_route_conflict")
+    return current
+
+
+def stage_final_draft_route(store, plan, spec, *, config=None):
+    route = recheck_final_draft_route(store, plan, config=config)
+    if (
+        not route
+        or "requestBytes" not in plan
+        or spec.turn
+        or spec.stageKey not in FINAL_DRAFT_STAGES
+    ):
+        return None
+    if spec.max_output_tokens != route["outputs"][spec.stageKey]:
+        raise fail(409, "model_route_conflict")
+    return route
 
 
 def token_bound(text):
@@ -745,6 +830,7 @@ def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
     spec = frozen_spec(spec, plan)
+    route = stage_final_draft_route(store, plan, spec)
     spans, issues = index(store, db, manifest, plan["ranges"])
     if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
@@ -780,6 +866,9 @@ def build(store, db, manifest, row, spec):
         plan.get("requestBytes", REQUEST_BYTES),
         getattr(store, "paper_request_bytes", REQUEST_BYTES),
     )
+    if route:
+        window = min(window, route["window"])
+        request_bytes = min(request_bytes, route["requestBytes"])
     empty = build_prompt(stage).messages
     available = request_bytes - size(empty) - FRAME_BYTES
     remaining = window - spec.max_output_tokens - message_tokens(empty)
@@ -991,6 +1080,7 @@ def build(store, db, manifest, row, spec):
 
 
 def freeze(store, db, manifest, stages, preview):
+    route = recheck_final_draft_route(store, preview)
     ranges = preview.get("ranges", {})
     spans, issues = index(store, db, manifest, ranges)
     if not order(spans, manifest.query):
@@ -1010,6 +1100,7 @@ def freeze(store, db, manifest, stages, preview):
     ):
         raise fail(409, "version_conflict")
     return dict(
+        **({"finalDraftRoute": route} if "finalDraftRoute" in preview else {}),
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,

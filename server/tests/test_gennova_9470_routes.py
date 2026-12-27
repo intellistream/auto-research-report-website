@@ -9,6 +9,7 @@ import asyncio
 import errno
 import hashlib
 import json
+import os
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -338,7 +339,7 @@ def test_memory_single_optional_group_total_deadline_and_cancel_blocks_fallback(
 
 
 @pytest.mark.parametrize("skill", list(WORKFLOWS))
-@pytest.mark.parametrize("cap", [4096, 12288])
+@pytest.mark.parametrize("cap", [4096, 8192, 8193, 12288])
 @pytest.mark.parametrize("fault", ["none", "refusal", "cf", "tcp"])
 def test_four_skills_route_after_restoring_frozen_output_budget(
     sql_env, monkeypatch, skill, cap, fault
@@ -448,6 +449,285 @@ def test_four_skills_route_after_restoring_frozen_output_budget(
         if fault == "tcp" or (cap <= 8192 and fault == "none")
         else 7
     )
+
+
+@pytest.fixture
+def final_draft_case(sql_env, monkeypatch):
+    """Exercise the real executor, Go SSE parser and production accounting SQL.
+
+    Only source fences and output quality are stubbed; this proves routing and
+    payment semantics, never the quality of a model's final manuscript.
+    """
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    requests, records, grants = [], [], []
+
+    class Store:
+        control, ledger = sql_env.control, sql_env.ledger
+        hook = None
+
+        @contextmanager
+        def fenced(self, *args):
+            yield (None, None, {"checkpoint_json": json.dumps({"paper": self.plan})}, None)
+
+        def model_call_key(self, *args):
+            return hashlib.sha256(json.dumps(args).encode()).hexdigest()
+
+        def model_context(self, identity, lease, stage, attempt):
+            packets.recheck_final_draft_route(self, self.plan)
+            key = self.model_call_key(identity.owner, "run", "research-v2", stage.stageKey, attempt)
+            with sql_env.kb.transaction(OWNER) as db:
+                db.execute(
+                    "INSERT OR IGNORE INTO agent_turns VALUES(?,'completed','session')",
+                    ("nature-skill:" + key,),
+                )
+            return "session"
+
+        def admit_model_request(self, *args):
+            if self.hook:
+                self.hook(self)
+            packets.recheck_final_draft_route(self, self.plan)
+            grants.append(args[4]["call_id"])
+            return ()
+
+        def record_model_billing(self, *args, **kwargs):
+            records.append(kwargs)
+
+    monkeypatch.setattr(nature, "extract", lambda raw, *args, **kwargs: (raw, []))
+    monkeypatch.setattr(nature, "complete_reading", lambda *args: True)
+    monkeypatch.setattr(nature, "normalize_output", lambda stage, raw, **kwargs: raw)
+    monkeypatch.setattr(
+        nature,
+        "verify",
+        lambda stage, raw, materials, **kw: (
+            raw,
+            dict(finish=kw["finish"], located=1, codes=[], flagged=0),
+        ),
+    )
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("live transport forbidden")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", forbidden)
+
+    def setup(
+        skill="method_design",
+        key="minimal_experiment_plan",
+        *,
+        model="kimi-k2.5",
+        version="research-v2",
+        historical=False,
+        turn="",
+        fault="none",
+        hook=None,
+        messages=MESSAGES,
+    ):
+        base = key.split("_read_")[0]
+        spec = next(s for s in WORKFLOWS[skill] if s.stageKey == base)
+        spec = replace(
+            spec,
+            stageKey=key,
+            turn=turn,
+            max_output_tokens=int(
+                os.getenv(f"NATURE_SKILL_{base.upper()}_MAX_OUTPUT_TOKENS", "12288")
+            ),
+        )
+        store = Store()
+        store.hook = hook
+        sent_event = asyncio.Event()
+
+        async def dispatch(req):
+            requests.append(req)
+            await req.extensions["trace"]("connection.connect_tcp.started", {})
+            assert req.url.host == "opencode.ai"
+            if fault == "gateway":
+                return cf_response()
+            if fault == "quota":
+                return httpx.Response(429, json={"error": {"code": "limit"}})
+            if fault == "cancel":
+                sent_event.set()
+                await asyncio.Event().wait()
+            return go_response("controlled manuscript", usage=fault != "unknown")
+
+        executor = nature.NatureSkillExecutor(
+            store,
+            AnswerLLMConfig(api_key="test-only"),
+            final_draft_model=model,
+            gennova_9470=active_settings(),
+            client_factory=lambda cfg: OpenAICompatibleAnswerLLMClient(
+                cfg, transport=httpx.MockTransport(dispatch)
+            ),
+        )
+        store.plan = dict(
+            extra=1,
+            output={base: spec.max_output_tokens},
+            requestBytes=packets.REQUEST_BYTES,
+            finalDraftRoute=packets.current_final_draft_route(store),
+        )
+        if historical:
+            store.plan.pop("finalDraftRoute")
+        stage = StageInput(
+            "run",
+            version,
+            spec,
+            1,
+            "query",
+            (),
+            (),
+            skillKey=skill,
+            identity=SimpleNamespace(owner=OWNER, epoch=1),
+            lease=SimpleNamespace(),
+            deadline=time.monotonic() + 5,
+        )
+        monkeypatch.setattr(
+            nature, "build_prompt", lambda _: SimpleNamespace(messages=messages, materials=())
+        )
+        return SimpleNamespace(
+            executor=executor,
+            stage=stage,
+            store=store,
+            requests=requests,
+            records=records,
+            grants=grants,
+            sent_event=sent_event,
+        )
+
+    return setup
+
+
+@pytest.mark.parametrize(
+    "skill,key",
+    [(skill, spec.stageKey) for skill, specs in WORKFLOWS.items() for spec in specs],
+)
+def test_final_draft_exact_stage_matrix_and_physical_prices(final_draft_case, sql_env, skill, key):
+    from research_workbench.agent_skills.nature_skill_prompts import FINAL_DRAFT_STAGES
+
+    case = final_draft_case(skill, key)
+    result = asyncio.run(case.executor(case.stage))
+    assert result.cost_units == 7
+    assert len(case.requests) == len(case.grants) == 1
+    expected = "kimi-k2.5" if key in FINAL_DRAFT_STAGES else "deepseek-v4.1-flash"
+    assert json.loads(case.requests[0].content)["model"] == expected
+    with sql_env.control.connection() as db:
+        rows = db.execute("SELECT * FROM wb_agent_calls").fetchall()
+        turn = db.execute("SELECT * FROM wb_agent_usage_ledger").fetchone()
+    assert len(rows) == 1 and rows[0]["model_id"] == expected
+    assert rows[0]["canonical_id"] == (
+        "moonshotai/kimi-k2.5" if expected == "kimi-k2.5" else "opencode/" + expected
+    )
+    assert rows[0]["price_version"] == turn["price_version"] == "opencode-go-list-cost-v1"
+    assert rows[0]["state"] == "completed" and rows[0]["cost_nusd"] == 7
+    assert case.records[-1]["cost"] == 7
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"turn": "revise"},
+        {"version": "v1"},
+        {"historical": True},
+        {"model": ""},
+        {"key": "falsification_hypothesis_read_1"},
+    ],
+)
+def test_final_route_never_upgrades_other_calls(final_draft_case, options):
+    case = final_draft_case(**options)
+    assert asyncio.run(case.executor(case.stage)).cost_units == 7
+    assert len(case.requests) == 1
+    assert json.loads(case.requests[0].content)["model"] == "deepseek-v4.1-flash"
+
+
+@pytest.mark.parametrize("cap", [8192, 8193])
+def test_kimi_ignores_flash_output_boundary(final_draft_case, monkeypatch, cap):
+    monkeypatch.setenv("NATURE_SKILL_MINIMAL_EXPERIMENT_PLAN_MAX_OUTPUT_TOKENS", str(cap))
+    case = final_draft_case()
+    asyncio.run(case.executor(case.stage))
+    assert len(case.requests) == 1 and case.requests[0].url.host == "opencode.ai"
+    sent = json.loads(case.requests[0].content)
+    assert sent["model"] == "kimi-k2.5" and sent["max_tokens"] == cap
+
+
+@pytest.mark.parametrize("fault", ["gateway", "quota", "unknown", "cancel"])
+def test_kimi_failure_never_falls_back_and_preserves_debt(final_draft_case, sql_env, fault):
+    case = final_draft_case(fault=fault)
+
+    async def run():
+        task = asyncio.create_task(case.executor(case.stage))
+        if fault == "cancel":
+            await asyncio.wait_for(case.sent_event.wait(), 3)
+            task.cancel()
+        return await task
+
+    with pytest.raises((StageExecutionError, asyncio.CancelledError)):
+        asyncio.run(run())
+    assert len(case.requests) == len(case.grants) == 1
+    assert json.loads(case.requests[0].content)["model"] == "kimi-k2.5"
+    with sql_env.control.connection() as db:
+        row = db.execute("SELECT * FROM wb_agent_calls").fetchone()
+    assert row["model_id"] == "kimi-k2.5"
+    if fault in {"unknown", "cancel"}:
+        assert row["state"] == "sent_unknown"
+        assert case.records[-1]["cost"] is None
+        assert sql_env.wallet.summary()["reserved"]["cost_nusd"] > 0
+
+
+def test_kimi_route_drift_after_reservation_releases_without_sending(final_draft_case, sql_env):
+    case = final_draft_case(hook=lambda store: setattr(store, "final_draft_model", ""))
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(case.stage))
+    assert not case.requests and not case.grants
+    with sql_env.control.connection() as db:
+        row = db.execute("SELECT * FROM wb_agent_calls").fetchone()
+    assert row["state"] == "not_started"
+    assert case.records[-1]["cost"] == 0 and case.records[-1]["not_sent"]
+    assert sql_env.wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+def test_kimi_route_drift_before_execution_has_no_reservation(final_draft_case, sql_env):
+    case = final_draft_case()
+    case.store.final_draft_model = ""
+    with pytest.raises(StageExecutionError) as error:
+        asyncio.run(case.executor(case.stage))
+    assert error.value.cost_units == 0
+    assert not case.requests and not case.records
+    with sql_env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls").fetchone()
+        assert not db.execute("SELECT 1 FROM wb_agent_usage_ledger").fetchone()
+
+
+@pytest.mark.parametrize("excess", [0, 1])
+def test_kimi_input_window_boundary_is_checked_before_reserving(
+    final_draft_case, sql_env, monkeypatch, excess
+):
+    monkeypatch.setenv("NATURE_SKILL_MINIMAL_EXPERIMENT_PLAN_MAX_OUTPUT_TOKENS", "8192")
+    case = final_draft_case(
+        messages=[dict(role="user", content="x" * (128000 - 8192 - 1024 + excess))]
+    )
+    if excess:
+        with pytest.raises(StageExecutionError):
+            asyncio.run(case.executor(case.stage))
+        assert not case.requests
+        with sql_env.control.connection() as db:
+            assert not db.execute("SELECT 1 FROM wb_agent_usage_ledger").fetchone()
+    else:
+        assert asyncio.run(case.executor(case.stage)).cost_units == 7
+        assert len(case.requests) == 1
+        assert json.loads(case.requests[0].content)["model"] == "kimi-k2.5"
+
+
+@pytest.mark.parametrize("excess", [0, 1])
+def test_flash_exact_input_boundary_cannot_select_a_kimi_stage(excess):
+    from research_workbench.agent_runtime.model_provider_policy import choose_route
+
+    args = dict(
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        max_output_tokens=8192,
+        input_tokens=131072 - 8192 + excess,
+    )
+    flash = choose_route(active_settings(), model="deepseek-v4.1-flash", **args)
+    final = choose_route(active_settings(), model="kimi-k2.5", **args)
+    assert flash.use_primary == (excess == 0)
+    assert not final.use_primary and final.skip_reason == "original_route"
 
 
 def feedback_fixture(env, client):

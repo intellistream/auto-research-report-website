@@ -188,6 +188,7 @@ def _projection(store, db, manifest, ranges=None):
 
 
 def verify_preview(store, db, manifest, metadata):
+    packet.recheck_final_draft_route(store, metadata)
     if (
         store.clock() >= metadata["expiresAt"]
         or digest(_projection(store, db, manifest, metadata.get("ranges"))) != metadata["snapshot"]
@@ -323,6 +324,11 @@ def preview_library(store, actor, session, body):
                     for group in stages
                 )
             metadata = dict(
+                **(
+                    {"finalDraftRoute": packet.current_final_draft_route(store)}
+                    if ranges is not None
+                    else {}
+                ),
                 estimatedMaxCalls=calls,
                 **({"ranges": ranges} if ranges is not None else {}),
                 request=request_digest,
@@ -340,6 +346,11 @@ def preview_library(store, actor, session, body):
             files=files,
             estimatedMaxCalls=metadata.get("estimatedMaxCalls", 5 if "ranges" in metadata else 3),
             **({"workflowVersion": "research-v2"} if "ranges" in metadata else {}),
+            **(
+                {"finalDraftRoute": metadata["finalDraftRoute"]}
+                if "finalDraftRoute" in metadata
+                else {}
+            ),
             expiresAt=metadata["expiresAt"],
             view=view,
         )

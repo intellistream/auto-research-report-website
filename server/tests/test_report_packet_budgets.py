@@ -76,6 +76,65 @@ def packet_setup(
     return store, db, manifest, row, specs, plan
 
 
+def test_final_route_preview_freeze_identity_is_separate_from_manifest_digest(monkeypatch):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(2)
+    store, db, manifest, _, specs, _ = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    route = packets.current_final_draft_route(store)
+    preview = dict(estimatedMaxCalls=100, finalDraftRoute=route)
+    plan, _ = packets.freeze(store, db, manifest, specs, preview)
+    assert plan["scope"] == manifest.digest == "fixed-manifest-digest"
+    assert plan["finalDraftRoute"] == route
+    assert route["canonical"] == "moonshotai/kimi-k2.5"
+    assert route["priceVersion"] == "opencode-go-list-cost-v1"
+    assert "api_key" not in canonical(route)
+    # Both the preliminary reader and PPT keep their original route.
+    assert packets.stage_final_draft_route(store, plan, specs[0]) is None
+    assert packets.stage_final_draft_route(store, plan, specs[1]) == route
+    assert packets.stage_final_draft_route(store, plan, specs[2]) is None
+    assert packets.stage_final_draft_route(store, plan, replace(specs[1], turn="revise")) is None
+    store.final_draft_model = ""
+    with pytest.raises(HTTPException) as error:
+        packets.freeze(store, db, manifest, specs, preview)
+    assert error.value.detail["code"] == "model_route_conflict"
+
+
+@pytest.mark.parametrize("field", ["model", "window", "requestBytes", "priceVersion", "outputs"])
+def test_frozen_final_route_tampering_rejected_before_packet_selection(monkeypatch, field):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, row, specs, plan = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    plan["finalDraftRoute"] = packets.current_final_draft_route(store) | {field: "tampered"}
+    row["checkpoint_json"] = json.dumps(dict(paper=plan))
+    with pytest.raises(HTTPException) as error:
+        packets.build(store, db, manifest, row, specs[1])
+    assert error.value.detail["code"] == "model_route_conflict"
+
+
+def test_old_packet_plan_does_not_acquire_new_final_route(monkeypatch):
+    from research_workbench.agent_runtime.answer_llm import AnswerLLMConfig
+
+    spans, issues = paper_spans(1)
+    store, db, manifest, row, specs, plan = packet_setup(monkeypatch, spans, issues)
+    store.packet_config = AnswerLLMConfig()
+    store.final_draft_model = "kimi-k2.5"
+    assert "finalDraftRoute" not in plan
+    assert packets.stage_final_draft_route(store, plan, specs[1]) is None
+    frozen, _ = packets.freeze(store, db, manifest, specs, {"estimatedMaxCalls": 100})
+    assert "finalDraftRoute" not in frozen
+    assert packets.build(store, db, manifest, row, specs[1])[0]
+
+
 @pytest.mark.parametrize("request_limit", [131072, 16384])
 @pytest.mark.parametrize("repeats", [12, 30])
 @pytest.mark.parametrize("table", [False, True])
