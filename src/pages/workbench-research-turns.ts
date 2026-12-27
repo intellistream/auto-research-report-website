@@ -5,7 +5,7 @@ import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } f
 
 export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode"> & {
   runId: string; createdAt: number; summary: string; stage: string | null;
-  intent?: ResearchTurnInput["intent"]; ref?: ResearchReference; accepted?: string;
+  intent?: ResearchTurnInput["intent"]; ref?: ResearchReference; accepted?: string; provisional?: boolean;
   artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
   nextAction: "read" | "cancel" | "retry" | "confirm_cost" | "continue";
   recheck?: string[]; diff?: { op: "replace" | "insert"; before: string; after: string; blockId: string };
@@ -18,7 +18,12 @@ export type HistoryPage = { items: ResearchItem[]; cursor: string | null; writab
 export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
   const map = new Map(items.map(i => [i.runId, i]));
   for (const item of updates) {
-    if ((map.get(item.runId)?.revision ?? 0) <= item.revision) map.set(item.runId, item);
+    const current = map.get(item.runId);
+    const next = current && current.revision > item.revision ? current : item;
+    const history = !item.provisional ? item : current && !current.provisional ? current : undefined;
+    // A newer live frame can preserve execution state while history supplies real metadata.
+    map.set(item.runId, next.provisional && history
+      ? { ...next, summary: history.summary, createdAt: history.createdAt, provisional: false } : next);
   }
   return [...map.values()].sort((a,b) => a.createdAt - b.createdAt || a.runId.localeCompare(b.runId));
 }
@@ -85,7 +90,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
     setItems(old => {
       const prior = old.find(i => i.runId === view.id);
       if (prior && prior.revision >= view.revision && prior.state === view.state) return old;
-      return mergeTurns(old, [{ createdAt: Date.now()/1000, summary: "科研分析", ...prior,
+      return mergeTurns(old, [{ createdAt: 0, summary: "", provisional: !prior, ...prior,
         projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey, runId: view.id, errorCode: view.errorCode,
         revision: view.revision, stage: view.phase, state: view.state, artifactRefs: view.artifacts,
         nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);

@@ -16,7 +16,9 @@ function SkillHeading({ item }: { item: ResearchItem }) {
   const skill = getResearchSkillDisplay(item.skillKey);
   const Icon = icons[skill.icon];
   const question = summarizeResearchQuestion(item.summary);
-  const artifacts = item.artifactRefs.filter(artifact => artifact.state !== "revoked");
+  const artifactsKnown = Array.isArray(item.artifactRefs) && item.artifactRefs.every(artifact =>
+    artifact && typeof artifact === "object" && ["ready", "partial", "revoked"].includes(artifact.state));
+  const artifacts = artifactsKnown ? item.artifactRefs.filter(artifact => artifact.state !== "revoked") : [];
   const partial = artifacts.filter(artifact => artifact.state === "partial").length;
   const date = new Date(item.createdAt * 1000);
   return <>
@@ -24,16 +26,20 @@ function SkillHeading({ item }: { item: ResearchItem }) {
       <strong className="wb-turn-skill"><Icon size={17} aria-hidden="true" />{skill.label}</strong>
       <span className="wb-turn-state">{labels[item.state]}</span>
     </header>
-    {question.expandable ? <details className="wb-turn-question" key={`${item.projectId}:${item.sessionId}:${item.runId}`}>
+    {item.provisional ? <p className="wb-turn-question">正在同步任务详情…</p> : question.missing
+      ? <p className="wb-turn-question">问题未提供</p>
+      : question.expandable ? <details className="wb-turn-question" key={`${item.projectId}:${item.sessionId}:${item.runId}`}>
       <summary>
-        <span className="wb-turn-question-preview"><span className="wb-turn-question-label">原问题</span>{question.preview}</span>
+        <span className="wb-turn-question-preview"><span className="wb-turn-question-label">原问题节选</span><span>{question.preview}</span></span>
         <span className="wb-turn-question-toggle" aria-hidden="true"><span className="wb-turn-question-expand">展开</span><span className="wb-turn-question-collapse">收起</span></span>
       </summary>
-      <p className="wb-turn-question-full" tabIndex={0} aria-label="完整原问题">{item.summary}</p>
-    </details> : <p className="wb-turn-question"><span className="wb-turn-question-label">原问题</span>{question.preview || "未提供"}</p>}
+      <p className="wb-turn-question-full" tabIndex={0} aria-label="原问题节选">{question.excerpt}</p>
+    </details> : <p className="wb-turn-question"><span className="wb-turn-question-label">原问题</span><span>{question.preview}</span></p>}
+    {!item.provisional && !question.missing && question.possiblyTruncated &&
+      <small className="wb-turn-question-label">原问题节选（历史接口最多返回前 120 字，完整内容可能已截断）</small>}
     <div className="wb-turn-meta">
-      <span>{artifacts.length ? `${artifacts.length} 项产物${partial ? `（${partial} 项待完善）` : ""}` : "尚无产物"}</span>
-      {item.createdAt > 0 && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>发起于 {createdTime.format(date)}</time>}
+      <span>{!artifactsKnown ? "产物状态待同步" : artifacts.length ? `${artifacts.length} 项产物${partial ? `（${partial} 项待完善）` : ""}` : "尚无产物"}</span>
+      {!item.provisional && item.createdAt > 0 && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>发起于 {createdTime.format(date)}</time>}
     </div>
   </>;
 }
@@ -50,6 +56,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   const [busy, pending] = useState(false);
   const [query, write] = useState("");
   const [intent, choose] = useState<ResearchTurnInput["intent"]>("ask");
+  const intentQuestion = item.intent ? summarizeResearchQuestion(item.summary) : undefined;
   const winner = item.ref && feed.items?.find(i => i.runId === item.ref?.runId)?.successors?.[item.ref.artifactId];
   const current = winner && feed.items.find(i => i.runId === winner.runId);
   const complete = item.state === "completed" && (!item.intent || !!item.accepted);
@@ -80,7 +87,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   }
   if (item.state === "revoked") return null;
   return <article className="wb-research-turn" data-state={item.state}>
-    {item.intent ? <><strong>{intents[item.intent]} · {labels[item.state]}</strong><p>{item.summary}</p></> : <SkillHeading item={item} />}
+    {item.intent ? <><strong>{intents[item.intent]} · {labels[item.state]}</strong><p>{intentQuestion?.missing ? "问题未提供" : intentQuestion?.excerpt}</p></> : <SkillHeading item={item} />}
     {item.answer && <p>{item.answer}</p>}
     {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
       ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}

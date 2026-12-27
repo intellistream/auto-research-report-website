@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { getResearchSkillDisplay, summarizeResearchQuestion } from "./workbench-skill-display";
 
 it("distinguishes the four research skills with labels and icon identifiers", () => {
@@ -12,13 +12,43 @@ it.each(["deep_research", "future_skill", "__proto__", "constructor", "", null, 
 });
 
 it("compacts whitespace in a short question without claiming a finding", () => {
-  expect(summarizeResearchQuestion("  KV 缓存\n有什么限制？  ")).toEqual({ preview: "KV 缓存 有什么限制？", expandable: false });
-  expect(summarizeResearchQuestion(" \n ")).toEqual({ preview: "", expandable: false });
+  expect(summarizeResearchQuestion("  KV 缓存\n有什么限制？  ")).toMatchObject({ preview: "KV 缓存 有什么限制？", expandable: false, missing: false });
+  expect(summarizeResearchQuestion(" \n ")).toMatchObject({ preview: "", expandable: false, missing: true });
 });
 
 it("offers expansion only beyond the preview boundary and preserves Unicode code points", () => {
-  expect(summarizeResearchQuestion("问".repeat(64))).toEqual({ preview: "问".repeat(64), expandable: false });
+  expect(summarizeResearchQuestion("问".repeat(64))).toMatchObject({ preview: "问".repeat(64), expandable: false });
   const question = "🚀".repeat(65);
-  expect(summarizeResearchQuestion(question)).toEqual({ preview: "🚀".repeat(64) + "…", expandable: true });
+  expect(summarizeResearchQuestion(question)).toMatchObject({ preview: "🚀".repeat(64) + "…", expandable: true });
   expect(question).toHaveLength(130);
+});
+
+it.each([null, undefined, 42, {}])("treats %s as missing instead of converting it into a question", question => {
+  expect(summarizeResearchQuestion(question)).toMatchObject({ preview:"", excerpt:"", missing:true, expandable:false, possiblyTruncated:false });
+});
+
+it("warns at the raw history code point limit, independently of grapheme count", () => {
+  expect(summarizeResearchQuestion("问".repeat(119)).possiblyTruncated).toBe(false);
+  expect(summarizeResearchQuestion("问".repeat(120)).possiblyTruncated).toBe(true);
+  expect(summarizeResearchQuestion("🚀".repeat(120)).possiblyTruncated).toBe(true);
+  expect(summarizeResearchQuestion("e\u0301".repeat(60))).toMatchObject({ expandable:false, possiblyTruncated:true });
+});
+
+it.each(["e\u0301", "👩‍🔬", "👨‍👩‍👧‍👦"])("keeps the %s grapheme intact at the preview boundary", grapheme => {
+  const boundary = "a".repeat(63) + grapheme;
+  expect(summarizeResearchQuestion(boundary)).toMatchObject({preview:boundary,expandable:false});
+  expect(summarizeResearchQuestion(boundary + "z")).toMatchObject({preview:boundary + "…",expandable:true});
+});
+
+it("bounds a 20,000-emoji preview without losing the supplied excerpt", () => {
+  const question = "🚀".repeat(20_000);
+  expect(summarizeResearchQuestion(question)).toEqual({preview:"🚀".repeat(64) + "…",expandable:true,
+    excerpt:question,missing:false,possiblyTruncated:true});
+});
+
+it("falls back to code points if Segmenter is unavailable", () => {
+  vi.stubGlobal("Intl", {Segmenter:undefined});
+  try {
+    expect(summarizeResearchQuestion("🚀".repeat(65))).toMatchObject({preview:"🚀".repeat(64) + "…",expandable:true});
+  } finally { vi.unstubAllGlobals(); }
 });
