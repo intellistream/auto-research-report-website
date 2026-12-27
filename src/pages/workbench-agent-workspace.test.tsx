@@ -6325,3 +6325,109 @@ describe("PR487 Fix1 synchronization and move recovery", () => {
     expect((within(projectGuide()).getByRole("textbox", { name: "新项目名称" }) as HTMLInputElement).value).toBe("");
   });
 });
+
+describe("PR487 Fix2 move conflicts, creation failures and access fences", () => {
+  const reference: StructuredReferenceChip = { id: "local:inline-paper", kind: "local_file", fileId: "inline-paper", parseVersion: "v1", label: inlinePaper.filename };
+  const previews = () => calls(/research-materials\/preview$/, "POST");
+  const paid = () => calls(/confirm-and-start$/, "POST");
+  async function card(provider = false) {
+    localFileFixtures = [inlinePaper]; savedMaterials.solo = [reference]; intercept = inlinePreview;
+    const view = provider ? showResearch("/research?session=solo") : show("/research?session=solo");
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "PRIVATE_FIX2_QUESTION" } });
+    chooseInlineProject(); await screen.findByRole("region", { name: "材料确认清单" });
+    return view;
+  }
+  it("preserves both drafts on a normal move and through another move, then rechecks the chosen draft", async () => {
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "目标稿", selectedSkill: null, references: [] } }],
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    savedMaterials.solo = [reference]; localFileFixtures = [inlinePaper]; intercept = inlinePreview;
+    show("/research?session=solo", { composerDraftStore: store }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "来源稿" } }); chooseInlineProject(); await ready();
+    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后" } });
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("目标稿");
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" })); await ready();
+    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿编辑后");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previews()).toHaveLength(1); expect(paid()).toHaveLength(0);
+  });
+  it.each(["500", "network"])("stops session creation after one attempt and keeps the original identity for explicit retries: %s", async failure => {
+    let failing = true;
+    intercept = (path, init) => path === "/api/agent/sessions" && init.method === "POST" && failing
+      ? failure === "500" ? json({ detail: { code: "unavailable" } }, 500) : Promise.reject(new TypeError("offline")) : inlinePreview(path, init);
+    show("/research", { initialSelection: { id: "fix2-create", quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "保留创建失败的原稿" } }); chooseInlineProject();
+    await screen.findByRole("button", { name: "重试创建对话" }); await flush(); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
+    const key = JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body)).draftId;
+    expect(key).toBeTruthy(); expect(composer().value).toBe("保留创建失败的原稿");
+    expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试创建对话" }));
+    await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(2)); await flush(); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(2); expect(previews()).toHaveLength(0);
+    failing = false; fireEvent.click(await screen.findByRole("button", { name: "重试创建对话" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(3);
+    expect(calls("/api/agent/sessions", "POST").map(([, init]) => JSON.parse(String(init?.body)).draftId)).toEqual([key, key, key]);
+    expect(previews()).toHaveLength(1); expect(paid()).toHaveLength(0);
+  });
+  it.each([false, true])("clears private content and confirmations on a current materials 403 (provider=%s)", async provider => {
+    await card(provider);
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: "forbidden" } }, 403) : inlinePreview(path, init);
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull());
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX2_QUESTION"); expect(document.body.textContent).not.toContain(inlinePaper.filename);
+    expect(screen.queryByRole("button", { name: "重试创建对话" })).toBeNull(); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(paid()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("ignores an old account materials 403 after the new account starts a private draft", async () => {
+    await card(true); const old = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? old.promise : inlinePreview(path, init);
+    const before = calls("/api/agent/sessions/solo/materials", "GET").length;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/materials", "GET").length).toBeGreaterThan(before));
+    intercept = inlinePreview; serverSession = login("owner-b"); act(() => sessionState!.acceptSession(serverSession!)); await ready();
+    fireEvent.change(composer(), { target: { value: "新账号自己的草稿" } });
+    await act(async () => old.resolve(json({ detail: { code: "forbidden" } }, 403)));
+    expect(composer().value).toBe("新账号自己的草稿"); expect(paid()).toHaveLength(0);
+  });
+  it("fences a focus event and confirmation click in the same task", async () => {
+    await card(); const read = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? read.promise : inlinePreview(path, init);
+    const confirm = screen.getByRole("button", { name: "确认并开始分析" });
+    act(() => { window.dispatchEvent(new Event("focus")); fireEvent.click(confirm); });
+    await flush(); expect(paid()).toHaveLength(0);
+    await act(async () => read.resolve(json({ studyId: "p2", references: [reference], pending: false })));
+    await waitFor(() => expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(paid()).toHaveLength(0);
+  });
+  it("clears pending move records and parked private drafts when materials revocation resets the workspace", async () => {
+    let captured = createInitialAgentWorkspaceState();
+    const original = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = original(state, action); captured = next; return next;
+    });
+    await card();
+    // Record a real pending move, switch away, then revoke the active materials.
+    const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : inlinePreview(path, init);
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+    expect(captured.pendingSessionMoves.solo).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    intercept = path => path.endsWith("/s1/materials") ? json({ detail: { code: "forbidden" } }, 403) : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]); expect(captured.composer.references).toEqual([]);
+    await act(async () => patch.resolve(json({ ...details.solo, studyId: "p1" })));
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(paid()).toHaveLength(0);
+  });
+});

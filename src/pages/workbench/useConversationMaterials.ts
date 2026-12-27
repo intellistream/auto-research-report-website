@@ -12,6 +12,7 @@ type Options = {
   create: () => Promise<void>;
   deferCreate: boolean;
   pauseRefresh?: boolean;
+  onError?: (error: unknown) => boolean;
 };
 
 // Serialize small deltas for each conversation. A late read must never undo a
@@ -69,6 +70,7 @@ export function useConversationMaterials(options: Options) {
       receipt.current = undefined; renderReceipt(value => value + 1);
       clearTimeout(timer);
       const live = () => !controller.signal.aborted && ticket === serial && !writeSignal.aborted &&
+        latest.current.auth === auth &&
         latest.current.workspace.current.activeSessionId === id && latest.current.workspace.current.activeProjectId === studyId;
       const work = async () => {
         let changes = (failed.current.get(id) ?? []).filter(item => item.studyId === studyId);
@@ -96,7 +98,8 @@ export function useConversationMaterials(options: Options) {
             receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
             renderReceipt(value => value + 1);
           }
-        } catch {
+        } catch (cause) {
+          if (live() && latest.current.onError?.(cause)) return;
           if (!writeSignal.aborted && changes.length) failed.current.set(id, changes);
           if (live()) setError(changes.length ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
         } finally {
@@ -112,11 +115,16 @@ export function useConversationMaterials(options: Options) {
     const initial = seed.current.filter(chip => observed.current.some(item => item.id === chip.id));
     seed.current = [];
     schedule(initial.length ? { studyId, add: initial, remove: [] } : undefined);
-    const refresh = () => queueMicrotask(() => {
+    const refresh = () => {
       if (controller.signal.aborted) return;
-      if (latest.current.pauseRefresh) deferredFocus.current = true;
-      else schedule();
-    });
+      // Fence a same-task confirmation before React or a microtask can run.
+      receipt.current = undefined; renderReceipt(value => value + 1);
+      queueMicrotask(() => {
+        if (controller.signal.aborted) return;
+        if (latest.current.pauseRefresh) deferredFocus.current = true;
+        else schedule();
+      });
+    };
     window.addEventListener("focus", refresh);
     return () => {
       controller.abort(); clearTimeout(timer);

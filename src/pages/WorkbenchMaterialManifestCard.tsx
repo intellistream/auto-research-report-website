@@ -17,6 +17,7 @@ export interface WorkbenchMaterialManifestCardProps {
   onConfirm: (manifest: ResearchRunMaterialManifest) => Promise<void>;
   onRebuild: () => void | Promise<void>;
   disabled?: boolean;
+  rebuildDisabled?: boolean;
 }
 
 const reasons: Record<string, string> = {
@@ -40,7 +41,7 @@ export function ScopeComparison({ previous, current }: { previous: ScopeLine[]; 
   </section>;
 }
 
-function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
+function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm, onRebuild, disabled, rebuildDisabled = disabled }: WorkbenchMaterialManifestCardProps) {
   const [pending, setPending] = useState(false), [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -124,7 +125,7 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
     {invalid ? <div role="alert" className="wb-material-warning">
       <p>材料或权限已更新，此确认卡已失效，请重建后重新确认。</p>
       {preview && view.state !== "revoked" && <ScopeComparison previous={previewScope(preview)} />}
-      <button disabled={disabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
+      <button disabled={rebuildDisabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
     </div> : manifest && <>
       {previous && preview && <ScopeComparison previous={previous} current={previewScope(preview)} />}
       {preview?.workflowVersion === "research-v2" && <p>{historyReuseNotice}</p>}

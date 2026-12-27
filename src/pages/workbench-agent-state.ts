@@ -171,7 +171,8 @@ export interface AgentWorkspaceState {
   quarantinedSessions: ReadonlySet<string>;
   parkedDrafts: { projectId: string | null; page: string; draftId?: string; composer: AgentWorkspaceState["composer"] }[];
   pendingSessionMoves: Record<string, { sessionId: string; sourceProjectId: string | null; sourceBucket: string; targetProjectId: string | null;
-    draftId?: string; snapshot: AgentWorkspaceState["composer"]; confirmed?: boolean; recovered?: boolean }>;
+    draftId?: string; snapshot: AgentWorkspaceState["composer"]; confirmed?: boolean; recovered?: boolean;
+    retained?: { draftId?: string; composer: AgentWorkspaceState["composer"] }[] }>;
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; projectId: string | null; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
@@ -641,11 +642,16 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "RECORD_SESSION_MOVE": {
       const page = `session:${action.sessionId}`;
-      const source = collectComposerDrafts(state).find(item => item.page === page && item.projectId === action.sourceProjectId);
+      const source = state.activeSessionId === action.sessionId && state.activeProjectId === action.sourceProjectId
+        ? { composer: state.composer, draftId: state.draftId }
+        : collectComposerDrafts(state).find(item => item.page === page && item.projectId === action.sourceProjectId);
       if (!source) return state;
+      const previous = state.pendingSessionMoves[action.sessionId];
+      const retained = previous && !previous.recovered ? [{ draftId: previous.draftId, composer: previous.snapshot }, ...(previous.retained ?? [])]
+        .filter(item => item.composer !== source.composer && hasComposerDraft(item.composer)) : [];
       return { ...state, pendingSessionMoves: { ...state.pendingSessionMoves, [action.sessionId]: {
         sessionId: action.sessionId, sourceProjectId: action.sourceProjectId, sourceBucket: page, targetProjectId: action.targetProjectId,
-        draftId: source.draftId, snapshot: source.composer,
+        draftId: source.draftId, snapshot: source.composer, retained,
       } } };
     }
     case "CLEAR_SESSION_MOVE": {
@@ -662,23 +668,28 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const destination = drafts.find(item => item.page === move.sourceBucket && item.projectId === move.targetProjectId);
       const pendingSessionMoves = { ...state.pendingSessionMoves };
       // Keep both versions reachable if the destination already has another draft.
-      const conflict = destination && destination.composer !== move.snapshot && hasComposerDraft(destination.composer);
-      if (conflict) pendingSessionMoves[move.sessionId] = { ...move, confirmed: true };
+      const chosen = destination && hasComposerDraft(destination.composer) ? destination : { draftId: move.draftId, composer: move.snapshot };
+      const alternatives = [{ draftId: move.draftId, composer: move.snapshot }, ...(move.retained ?? [])]
+        .filter((item, index, all) => item.composer !== chosen.composer && hasComposerDraft(item.composer)
+          && all.findIndex(other => other.composer === item.composer) === index);
+      const conflict = alternatives.length > 0;
+      if (conflict) pendingSessionMoves[move.sessionId] = { ...move, confirmed: true,
+        snapshot: alternatives[0].composer, draftId: alternatives[0].draftId, retained: alternatives.slice(1) };
       else pendingSessionMoves[move.sessionId] = { ...move, confirmed: true, recovered: true };
-      const parkedDrafts = drafts.filter(item => item !== source && (conflict || item !== destination));
-      if (!conflict) parkedDrafts.push({ projectId: move.targetProjectId, page: move.sourceBucket,
-        draftId: move.draftId, composer: move.snapshot });
+      const parkedDrafts = drafts.filter(item => item !== source && item !== destination);
+      parkedDrafts.push({ projectId: move.targetProjectId, page: move.sourceBucket, draftId: chosen.draftId, composer: chosen.composer });
       const atDestination = active && state.activeProjectId === move.targetProjectId;
       return { ...state, pendingSessionMoves,
-        ...(atDestination && !conflict ? { composer: move.snapshot, draftId: move.draftId } : {}),
+        ...(atDestination ? { composer: chosen.composer, draftId: chosen.draftId } : {}),
         ...(active && state.activeProjectId === move.sourceProjectId && source ? { composer: { text: "", selectedSkill: null, references: [] }, draftId: undefined } : {}),
-        parkedDrafts: atDestination && !conflict ? parkedDrafts.filter(item => item.page !== move.sourceBucket || item.projectId !== move.targetProjectId) : parkedDrafts };
+        parkedDrafts: atDestination ? parkedDrafts.filter(item => item.page !== move.sourceBucket || item.projectId !== move.targetProjectId) : parkedDrafts };
     }
     case "RECOVER_SESSION_MOVE_DRAFT": {
       const move = state.pendingSessionMoves[action.sessionId];
       if (!move?.confirmed || state.activeSessionId !== move.sessionId || state.activeProjectId !== move.targetProjectId) return state;
       const pendingSessionMoves = { ...state.pendingSessionMoves };
-      if (hasComposerDraft(state.composer)) pendingSessionMoves[move.sessionId] = { ...move, snapshot: state.composer, draftId: state.draftId };
+      const retained = [...(move.retained ?? []), ...(hasComposerDraft(state.composer) ? [{ composer: state.composer, draftId: state.draftId }] : [])];
+      if (retained.length) pendingSessionMoves[move.sessionId] = { ...move, snapshot: retained[0].composer, draftId: retained[0].draftId, retained: retained.slice(1) };
       else delete pendingSessionMoves[move.sessionId];
       return { ...state, composer: move.snapshot, draftId: move.draftId, pendingSessionMoves };
     }
@@ -699,6 +710,11 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const page = `session:${action.sessionId}`;
       const researchComposerSources = Object.fromEntries(Object.entries(state.researchComposerSources).map(([callId, source]) =>
         [callId, source.sessionId === action.sessionId ? { ...source, projectId: action.projectId } : source]));
+      const move = state.pendingSessionMoves[action.sessionId];
+      if (move && move.targetProjectId === action.projectId) {
+        const next = agentWorkspaceReducer(state, { type: "RECONCILE_SESSION_MOVE", sessionId: action.sessionId, projectId: action.projectId });
+        return { ...(state.activeSessionId === action.sessionId ? selectContext(next, action.projectId, action.sessionId) : next), researchComposerSources };
+      }
       if (state.activeSessionId === action.sessionId) {
         const next = selectContext(state, action.projectId, action.sessionId);
         return { ...next, composer: state.composer, researchComposerSources, parkedDrafts: next.parkedDrafts.filter(draft => draft.page !== page) };

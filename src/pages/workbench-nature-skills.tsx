@@ -559,7 +559,8 @@ export function useWorkbenchNatureSkills(options: Options) {
       <p key={item.id}>{item.label} · 当前技能暂不支持，仍保留在已选资料中。</p>)}
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available
       || !!options.materials && !(outstanding?.manifestId === pending.preview.manifestId && outstanding.payload.requestKey === pending.requestKey)
-        && (!options.materials.ready || pending.materialsVersion !== options.materials.version)}
+        && ((!options.materials.ready && !options.routineRevalidating) || pending.materialsVersion !== options.materials.version)}
+      rebuildDisabled={!options.canWrite || !available}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,

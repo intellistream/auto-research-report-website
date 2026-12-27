@@ -130,7 +130,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const inlineProjectFlight = useRef<symbol | null>(null);
   const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
   const [projectContinuation, setProjectContinuation] = useState<{
-    projectId: string; sessionId: string | null; context: number; generation: number; draft: string;
+    projectId: string; sessionId: string | null; context: number; generation: number; draft: string; phase?: "creating" | "failed";
   } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
@@ -275,7 +275,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${props.sessionValidation?.loginGeneration ?? 0}`,
     revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}`,
     pauseRefresh: props.routineRevalidating,
-    deferCreate: !!params.overview || overviewDismissed || !!state.reader.jobId || !!props.initialSelection,
+    onError: error => {
+      // An obscured domain lookup is unknown access, not an account revocation.
+      if (authLoss(error) && !(error instanceof AgentApiError && error.status === 403 && error.code === "not_found" && !error.authLost)) {
+        authLostRef.current(error); return true;
+      }
+      return false;
+    },
+    deferCreate: !!params.overview || overviewDismissed || !!state.reader.jobId || !!props.initialSelection || !!projectContinuation,
     create: () => perform(async signal => { await ensureSession(signal); })
   });
   const nature = useWorkbenchNatureSkills({
@@ -2203,7 +2210,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
     // A moved conversation must finish its authoritative detail/material read first.
     if (!props.available || !sessionReady || busy || writeLock.current) return;
-    if (!selected.activeSessionId) { void perform(async signal => { await ensureSession(signal); }); return; }
+    if (!selected.activeSessionId) {
+      if (projectContinuation.phase) return;
+      const intent = projectContinuation;
+      setProjectContinuation({ ...intent, phase: "creating" });
+      void perform(async signal => { await ensureSession(signal); }, () => {
+        setProjectContinuation({ ...intent, phase: "failed" });
+      });
+      return;
+    }
     if (!materials.ready || !materials.isReady()) return;
     setProjectContinuation(null);
     void sendTurn();
@@ -2340,6 +2355,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (newProjectName) invalidateIndex();
       }
       const next = current.current;
+      if (next.activeSessionId && next.pendingSessionMoves[next.activeSessionId]?.confirmed
+        && !next.pendingSessionMoves[next.activeSessionId]?.recovered) { focusComposer(); return; }
       if (natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
         setProjectContinuation({ projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
           generation: generation.current, draft: JSON.stringify(next.composer) });
@@ -2484,6 +2501,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
           {materials.loading && <p className="wb-agent-composer-notice" role="status">正在恢复已选资料…</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
+          {projectContinuation?.phase === "failed" && <p className="wb-agent-composer-notice" role="status">创建对话未确认，草稿已保留。
+            <button type="button" disabled={busy || !canWrite()} onClick={() => setProjectContinuation(previous => previous && ({ ...previous, phase: undefined }))}>重试创建对话</button></p>}
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}
           {state.activeSessionId && state.pendingSessionMoves[state.activeSessionId]?.confirmed && !state.pendingSessionMoves[state.activeSessionId]?.recovered && sessionReady && <p role="status" className="wb-agent-composer-notice">
             此对话还有一份保留草稿。<button type="button" disabled={!canEditComposer()} onClick={() => {

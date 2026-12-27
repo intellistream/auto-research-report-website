@@ -55,10 +55,19 @@ async function mount(preview: () => Response | Promise<Response> = success, conf
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   vi.spyOn(api, "jobs").mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20 });
   const posted: { path: string; body: Record<string, unknown> }[] = [];
+  let materials: import("./workbench-agent-contracts").StructuredReferenceChip[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, "https://offline.test").pathname;
     if (path === "/api/agent/workspace") return json({ projects, sessions: [session], nextCursor: null });
     if (init.method === "POST") posted.push({ path, body: JSON.parse(String(init.body)) });
+    if (path.endsWith("/sessions/s1/materials")) {
+      if (init.method === "PATCH") {
+        const change = JSON.parse(String(init.body));
+        materials = [...materials.filter(item => !change.remove.includes(item.id)
+          && !change.add.some((next: { id: string }) => next.id === item.id)), ...change.add];
+      }
+      return json({ studyId: session.studyId, references: materials, pending: false });
+    }
     if (path.endsWith("/sessions/s1")) return json({ ...session, messages: [], turns: [] });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
     if (path.endsWith("/local-files")) return json({ files: [paper, { ...paper, fileId: "other", filename: "其他.pdf" }], total: 2 });
