@@ -3174,3 +3174,401 @@ def test_fix5_save_time_invalid_parent_or_route_finishes_without_losing_billing(
             error.value.status_code == 409
             and error.value.detail["code"] == "billing_reconciliation_required"
         )
+
+
+def _fix6_production_access(case):
+    from types import MethodType
+
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    store = case.store
+    store._authorize = lambda *args, **kwargs: None
+    store._checked_run = MethodType(ArtifactStore._checked_run, store)
+    store._fence = MethodType(ArtifactStore._fence, store)
+    store.access = MethodType(ArtifactStore.access, store)
+    store.fenced = MethodType(ArtifactStore.fenced, store)
+    store.get_verification = MethodType(ArtifactStore.get_verification, store)
+
+    def row(db, mid):
+        found = db.execute(
+            "SELECT * FROM agent_material_manifests WHERE manifest_id=?", (mid,)
+        ).fetchone()
+        if found is None:
+            raise HTTPException(404)
+        return found
+
+    def valid(raw, *args):
+        if raw["manifest_id"] != case.manifest.id or raw["state"] != "confirmed":
+            raise HTTPException(409, dict(code="source_unavailable"))
+        return case.manifest
+
+    store._row, store._valid = row, valid
+
+
+def _fix6_mutate(case, sql_env, rid, damage):
+    with sql_env.kb.transaction(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        cp = json.loads(row["checkpoint_json"])
+        if damage == "valid":
+            return
+        if damage in {"binding-missing", "binding-bad", "binding-array", "binding-text"}:
+            original = case.parent
+            case.parent = case.bound_root
+            values = {"binding-bad": dict(version=True), "binding-array": [], "binding-text": "{"}
+            _fix4_change_binding(case, db, values.get(damage), remove=damage == "binding-missing")
+            case.parent = original
+        elif damage in {"fingerprint", "fake-turn"}:
+            if damage == "fingerprint":
+                cp["requestDigest"] = "f" * 64
+            else:
+                cp["turn"] = dict(intent="challenge", kind="reading_note")
+            db.execute(
+                "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+                (json.dumps(cp), rid),
+            )
+        elif damage == "cross-session":
+            db.execute("INSERT OR IGNORE INTO agent_sessions VALUES('foreign',NULL)")
+            db.execute(
+                "UPDATE agent_skill_runs SET session_id='foreign' WHERE run_id=?", (case.parent,)
+            )
+        elif damage in {"ancestor-partial", "direct"}:
+            aid = (
+                case.ready[0][0]
+                if damage == "ancestor-partial"
+                else cp["turn"]["ref"]["artifactId"]
+            )
+            db.execute(
+                "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                (aid,),
+            )
+        elif damage == "edge":
+            db.execute("DELETE FROM research_parent WHERE child_run=?", (rid,))
+        elif damage == "cross-scope":
+            foreign = "60000000-1111-4222-8333-444444444444"
+            db.execute(
+                "INSERT INTO agent_material_manifests SELECT ?,study_id,session_id,revision,digest,authz_version,body_json,state,created_at FROM agent_material_manifests WHERE manifest_id=?",
+                (foreign, case.manifest.id),
+            )
+            db.execute("UPDATE agent_skill_runs SET manifest_id=? WHERE run_id=?", (foreign, rid))
+        else:
+            raise AssertionError(damage)
+
+
+def _fix6_runner(case, sql_env, rid, damage, usage):
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    runner, _ = _fix5_runner(case, sql_env, rid, "direct", usage)
+    _fix6_production_access(case)
+    case.store.stop_stage = lambda *args, **kwargs: ArtifactStore.stop_stage(
+        case.store, *args, **kwargs
+    )
+    observed = SimpleNamespace(finance=None, stops=0, draft=None)
+    original_stop = case.store.stop_stage
+
+    def stop(*args, **kwargs):
+        observed.stops += 1
+        return original_stop(*args, **kwargs)
+
+    case.store.stop_stage = stop
+
+    class FailureExecutor:
+        billable = True
+        manages_admission = True
+
+        async def __call__(self, stage):
+            try:
+                result = await case.executor(stage)
+            except StageExecutionError as caught:
+                assert not usage and caught.billing_unknown and caught.draft
+                error = caught
+            else:
+                assert usage and result.cost_units == 7
+                error = StageExecutionError(
+                    "verification_failed",
+                    cost_units=result.cost_units,
+                    verification=result.verification,
+                    draft=result.markdown,
+                )
+                error.verification["finish"] = "verification_failed"
+            error.verification.update(
+                stage=stage.stage.stageKey,
+                attempt=stage.attempt,
+                issues=[],
+                elapsedMs=0,
+                charsInBody=len(error.draft),
+                charsStored=len(error.draft),
+                groups=0,
+                atoms=0,
+                supported=0,
+                nextAction="reconcile" if not usage else "retry",
+            )
+            observed.draft = error.draft
+            turn = "nature-skill:" + case.store.model_call_key(
+                OWNER, rid, "research-v2", stage.stage.stageKey, stage.attempt
+            )
+            observed.finance = _fix5_finance(sql_env, turn)
+            _fix6_mutate(case, sql_env, rid, damage)
+            raise error
+
+    runner.executor = FailureExecutor()
+    return runner, observed
+
+
+def _fix6_queries(case, rid, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from research_workbench.agent_skills import skill_run_api
+
+    monkeypatch.setattr(skill_run_api, "ArtifactStore", lambda *args: case.store)
+    case.store.identity = lambda *args, **kwargs: case.identity
+    router = skill_run_api.build_skill_run_router(
+        access=None, resolver=None, member_dependency=lambda: None
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        responses = [
+            client.get(f"/api/agent/skill-runs/{rid}/{name}")
+            for name in ("verification", "stage-content")
+        ]
+    return responses
+
+
+def _fix6_assert_failure(case, sql_env, rid, damage, usage, observed, monkeypatch):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    revoked = damage in {"edge", "cross-scope"}
+    allowed = damage == "valid"
+    responses = _fix6_queries(case, rid, monkeypatch)
+    with sql_env.kb.connection(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        cp = json.loads(row["checkpoint_json"])
+        assert row["state"] == ("revoked" if revoked else "failed")
+        if not revoked:
+            assert cp["errorCode"] == ("verification_failed" if usage else "billing_unknown")
+        assert row["lease_token"] is None and row["lease_until"] is None
+        attempt = db.execute(
+            "SELECT * FROM agent_skill_stage_attempts WHERE run_id=?", (rid,)
+        ).fetchall()
+        assert len(attempt) == 1 and attempt[0]["state"] == ("revoked" if revoked else "failed")
+        assert attempt[0]["billing_state"] == ("settled" if usage else "unknown_pending")
+        assert attempt[0]["cost_units"] == (7 if usage else 0)
+        phase = row["phase"]
+        turn = "nature-skill:" + case.store.model_call_key(OWNER, rid, "research-v2", phase, 1)
+        assert not db.execute(
+            "SELECT 1 FROM agent_skill_artifacts WHERE run_id=?", (rid,)
+        ).fetchone()
+        assert not db.execute("SELECT 1 FROM research_dossier WHERE run_id=?", (rid,)).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM agent_skill_run_events WHERE run_id=? AND event_type='artifact.updated'",
+            (rid,),
+        ).fetchone()
+        records = db.execute(
+            "SELECT record_kind,body_json FROM research_stage_record WHERE run_id=? AND record_kind IN ('verification','partial_draft','content_part')",
+            (rid,),
+        ).fetchall()
+        if allowed:
+            assert {r[0] for r in records} == {"verification", "partial_draft"}
+            assert responses[0].status_code == responses[1].status_code == 200
+            assert responses[0].json()["finish"] == (
+                "verification_failed" if usage else "billing_unknown"
+            )
+            assert responses[1].json()["markdown"] == observed.draft
+        else:
+            assert not records
+            assert all(
+                r.status_code in {200, 409} and (r.status_code == 409 or r.json() is None)
+                for r in responses
+            )
+            assert observed.draft not in row["checkpoint_json"]
+        events = db.execute(
+            "SELECT event_type,payload_json FROM agent_skill_run_events WHERE run_id=? AND event_type IN ('run.terminal','source.revoked')",
+            (rid,),
+        ).fetchall()
+        assert len(events) == 1
+        assert observed.draft not in events[0][1]
+        revision = row["revision"]
+    assert observed.stops == 1
+    assert _fix5_finance(sql_env, turn) == observed.finance
+    if not usage:
+        assert sql_env.wallet.summary()["reserved"]["cost_nusd"] > 0
+        with pytest.raises(HTTPException) as error:
+            ArtifactStore.resume_run(
+                case.store,
+                case.identity,
+                rid,
+                SimpleNamespace(requestKey="resume-failed-stop", expectedRevision=revision),
+            )
+        assert error.value.detail["code"] == (
+            "source_revoked" if revoked else "billing_reconciliation_required"
+        )
+
+
+@pytest.mark.parametrize("usage", [False, True])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "valid",
+        "binding-missing",
+        "binding-bad",
+        "binding-array",
+        "binding-text",
+        "fingerprint",
+        "fake-turn",
+        "cross-session",
+        "ancestor-partial",
+        "direct",
+        "edge",
+        "cross-scope",
+    ],
+)
+def test_fix6_natural_failure_never_persists_unvalidated_draft(
+    fix3_production_case, sql_env, monkeypatch, usage, damage
+):
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    accepted = _fix4_accept(case, sql_env, _fix4_root_ref(case), "stop-parent")
+    rid = _fix4_turn(case, accepted, "challenge", "stop-target")
+    case.bound_root = case.parent
+    before = len(case.state.requests)
+    runner, observed = _fix6_runner(case, sql_env, rid, damage, usage)
+    asyncio.run(runner.execute(case.identity, rid))
+    assert len(case.state.requests) == before + 1
+    _fix6_assert_failure(case, sql_env, rid, damage, usage, observed, monkeypatch)
+
+
+@pytest.mark.parametrize("skill", list(WORKFLOWS))
+@pytest.mark.parametrize("damage", ["valid", "binding-missing", "binding-bad"])
+def test_fix6_four_root_skills_guard_natural_unknown_draft(
+    fix3_production_case, sql_env, monkeypatch, skill, damage
+):
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+    from research_workbench.research_contracts import CreateSkillRun
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    view, created = ArtifactStore.create_run(
+        case.store,
+        case.identity,
+        "session",
+        CreateSkillRun(
+            skillKey=skill,
+            workflowVersion="research-v2",
+            manifestId=case.manifest.id,
+            requestKey="root-failure-" + skill,
+        ),
+    )
+    assert created
+    rid = view.run_id
+    case.bound_root = rid
+    key = "causal_chain_reading" if skill == "paper_reading" else WORKFLOWS[skill][-1].stageKey
+    with sql_env.kb.transaction(OWNER) as db:
+        cp = json.loads(case.store.run_row(db, rid)["checkpoint_json"])
+        cp.update(
+            nextStage=key,
+            completedStages=[
+                s.stageKey
+                for s in WORKFLOWS[skill]
+                if s.order < next(x.order for x in WORKFLOWS[skill] if x.stageKey == key)
+            ],
+        )
+        db.execute(
+            "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?", (json.dumps(cp), rid)
+        )
+    runner, observed = _fix6_runner(case, sql_env, rid, damage, False)
+    asyncio.run(runner.execute(case.identity, rid))
+    assert len(case.state.requests) == 1
+    _fix6_assert_failure(case, sql_env, rid, damage, False, observed, monkeypatch)
+
+
+@pytest.mark.parametrize("stale", ["expired", "replaced", "revoked", "attempt-completed"])
+def test_fix6_stale_worker_cannot_write_failure_or_terminal(fix3_production_case, sql_env, stale):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+    from research_workbench.agent_skills.run_revocation import revoke_runs
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    rid = case.create_turn()
+    _fix5_runner(case, sql_env, rid, "direct", False)
+    _fix6_production_access(case)
+    lease = case.store.acquire_lease(case.identity, rid)
+    spec = case.store.paper_plan(case.identity, lease, WORKFLOWS["paper_reading"])[0]
+    attempt, _ = case.store.start_stage(case.identity, lease, spec)
+    with sql_env.kb.transaction(OWNER) as db:
+        if stale == "expired":
+            db.execute("UPDATE agent_skill_runs SET lease_until=1 WHERE run_id=?", (rid,))
+        elif stale == "replaced":
+            db.execute(
+                "UPDATE agent_skill_runs SET lease_epoch=lease_epoch+1,lease_token='other' WHERE run_id=?",
+                (rid,),
+            )
+        elif stale == "revoked":
+            revoke_runs(db, [rid], reason="source_deleted", now=case.state.now)
+        else:
+            db.execute(
+                "UPDATE agent_skill_stage_attempts SET state='completed' WHERE run_id=?", (rid,)
+            )
+        before = list(db.iterdump())
+    kwargs = dict(
+        state="failed",
+        error_code="billing_unknown",
+        verification=dict(stage=spec.stageKey, attempt=attempt),
+        draft="Never store stale draft",
+    )
+    if stale == "revoked":
+        assert not ArtifactStore.stop_stage(
+            case.store, case.identity, lease, spec, attempt, **kwargs
+        )
+    else:
+        with pytest.raises(HTTPException):
+            ArtifactStore.stop_stage(case.store, case.identity, lease, spec, attempt, **kwargs)
+    with sql_env.kb.connection(OWNER) as db:
+        assert list(db.iterdump()) == before
+
+
+@pytest.mark.parametrize("database_error", ["OperationalError", "DatabaseError"])
+def test_fix6_validation_database_error_propagates_and_rolls_back(
+    fix3_production_case, sql_env, monkeypatch, database_error
+):
+    import sqlite3
+
+    from research_workbench.agent_skills import evidence_packet as packets
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    rid = case.create_turn()
+    _fix5_runner(case, sql_env, rid, "direct", False)
+    _fix6_production_access(case)
+    lease = case.store.acquire_lease(case.identity, rid)
+    spec = case.store.paper_plan(case.identity, lease, WORKFLOWS["paper_reading"])[0]
+    attempt, _ = case.store.start_stage(case.identity, lease, spec)
+    with sql_env.kb.connection(OWNER) as db:
+        before = list(db.iterdump())
+
+    def broken(*args, **kwargs):
+        raise getattr(sqlite3, database_error)("synthetic database fault")
+
+    monkeypatch.setattr(packets, "checkpoint_route", broken)
+    with pytest.raises(getattr(sqlite3, database_error)):
+        ArtifactStore.stop_stage(
+            case.store,
+            case.identity,
+            lease,
+            spec,
+            attempt,
+            state="failed",
+            error_code="billing_unknown",
+            billing_unknown=True,
+            verification=dict(stage=spec.stageKey, attempt=attempt),
+            draft="No database fallback",
+        )
+    with sql_env.kb.connection(OWNER) as db:
+        assert list(db.iterdump()) == before

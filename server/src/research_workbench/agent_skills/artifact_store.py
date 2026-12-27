@@ -50,6 +50,25 @@ def _require_turn_base(db, checkpoint):
     paper_dossier.require_turn_base(db, checkpoint)
 
 
+def _require_output_route(store, db, row, manifest, spec=None):
+    """Shared read-only gate for successful, failed and recovered output."""
+    if row["workflow_version"] == "research-v2":
+        checkpoint = json.loads(row["checkpoint_json"])
+        if "turn" in checkpoint:
+            _require_turn_base(db, checkpoint)
+        packets.checkpoint_route(store, db, row, manifest, spec=spec)
+
+
+def _output_route_valid(store, db, row, manifest, spec=None):
+    try:
+        _require_output_route(store, db, row, manifest, spec)
+    except (HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        # Invalid persisted identities suppress text, never financial cleanup.
+        # Database errors intentionally propagate to the existing retry path.
+        return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class RunIdentity:
     owner: str
@@ -91,7 +110,10 @@ class ArtifactStore(MaterialManifestStore):
                     paper_dossier.validate(self, db, control, identity, row, manifest)
                 except HTTPException:
                     raise fail(409, "source_unavailable") from None
-            if stage_record.reconcile(self, db, control, row, identity.owner):
+            if (
+                (row["lease_until"] or 0) > self.clock()
+                or _output_route_valid(self, db, row, manifest)
+            ) and stage_record.reconcile(self, db, control, row, identity.owner):
                 manifest = self._valid(
                     self._row(db, row["manifest_id"]),
                     db,
@@ -1082,8 +1104,7 @@ class ArtifactStore(MaterialManifestStore):
             if research:
                 checkpoint = json.loads(row["checkpoint_json"])
                 try:
-                    if "turn" in checkpoint:
-                        _require_turn_base(db, checkpoint)
+                    _require_output_route(self, db, row, manifest, spec)
                     cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
                     _, packet, spans, issues = packets.build(self, db, manifest, row, spec)
                 except HTTPException as error:
@@ -1299,7 +1320,13 @@ class ArtifactStore(MaterialManifestStore):
             if values is None:
                 return False
             db, _, row, manifest = values
-            if verification and attempt is not None:
+            if attempt is not None:
+                self._attempt(db, row, lease, spec, attempt)
+            if (
+                verification
+                and attempt is not None
+                and _output_route_valid(self, db, row, manifest, spec)
+            ):
                 stage_record.save(
                     db,
                     lease.run_id,
@@ -1308,7 +1335,6 @@ class ArtifactStore(MaterialManifestStore):
                     stage_record.cutoff(db, manifest, self.clock(), lease.run_id),
                 )
             if attempt is not None:
-                self._attempt(db, row, lease, spec, attempt)
                 db.execute(
                     "UPDATE agent_skill_stage_attempts SET state=?,billing_state=CASE "
                     "WHEN billing_state='settled' THEN 'settled' "
