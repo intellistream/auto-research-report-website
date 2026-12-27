@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("structures notes and keeps references, calls to action and code distinct", () => {
   const text = [
@@ -36,17 +36,24 @@ const anchors = new Map([[token, { anchor, number: 1, displayName: "论文甲", 
 it("renders all 266 authorized occurrences as native keyboard accessible buttons", () => {
   const onOriginal = vi.fn();
   const markdown = "## 正文\n" + Array.from({ length: 266 }, (_, n) => `${n}. 结果 ${token}`).join("\n");
+  const started = performance.now();
   const { container } = render(<>{renderSafeSkillMarkdown(markdown, { anchors, onOriginal })}</>);
-  const buttons = screen.getAllByRole("button", { name: "论文甲 · 第 123 页，查看来源" });
+  const buttons = container.querySelectorAll<HTMLButtonElement>("button.wb-citation");
   expect(buttons).toHaveLength(266);
   buttons.forEach(button => {
     expect(button.getAttribute("type")).toBe("button");
+    expect(button.getAttribute("aria-label")).toBe("论文甲 · 第 123 页，查看来源");
     fireEvent.click(button);
     expect(button.textContent).toBe("[1, p.123]");
-    fireEvent.click(container.querySelector<HTMLButtonElement>(".wb-citation-popover button")!);
+    const dialog = document.getElementById(button.getAttribute("aria-controls")!)!;
+    const action = dialog.querySelector<HTMLButtonElement>("button")!;
+    expect(action.textContent).toBe("打开原文");
+    expect(document.activeElement).toBe(action);
+    fireEvent.click(action);
   });
   expect(onOriginal).toHaveBeenCalledTimes(266);
   expect(onOriginal.mock.calls.every(([value]) => value === anchor)).toBe(true);
+  console.info("PR491_FIX1_266_MS=" + (performance.now() - started).toFixed(1));
 });
 
 it("binds headings, bold prose, list items and table cells without active URLs or HTML", () => {
@@ -76,7 +83,7 @@ it("uses artifact order for historical UUIDs, deduplicates adjacent same pages a
   })}</>);
   expect(container.querySelectorAll("sup button")).toHaveLength(1);
   expect(container.textContent).toBe("[4, p.123] [?]");
-  fireEvent.mouseEnter(screen.getByRole("button"));
+  fireEvent.mouseMove(screen.getByRole("button"));
   expect(screen.getByRole("dialog").textContent).toContain(materials.get(id)!.displayName);
   expect(screen.getByRole("dialog").textContent).not.toContain("unknown");
   expect(onOriginal).not.toHaveBeenCalled();
@@ -105,16 +112,16 @@ it("supports focus, click toggle, outside close, hover and Escape before native 
   const onOriginal = vi.fn();
   const view = render(<div className="wb-agent-reader"><button>外部</button>{renderSafeSkillMarkdown(token, { anchors, onOriginal })}</div>);
   const trigger = screen.getByRole("button", { name: /论文甲/ }), closed = vi.fn();
-  view.container.firstElementChild!.addEventListener("keydown", closed);
+  view.container.firstElementChild!.addEventListener("keydown", event => { if ((event as KeyboardEvent).key === "Escape") closed(); });
   fireEvent.focus(trigger);
   expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.click(trigger);
   expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.click(trigger);
   expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.mouseEnter(trigger);
+  fireEvent.keyDown(trigger, { key: "Enter" });
   const action = within(screen.getByRole("dialog")).getByRole("button", { name: "打开原文" });
-  action.focus();
+  expect(document.activeElement).toBe(action);
   fireEvent.keyDown(action, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
@@ -144,4 +151,109 @@ it("splits table delimiters around escaped pipes and matched single or multiple 
   expect(rows.map(row => within(row).queryAllByRole("cell").length)).toEqual([0, 3, 3]);
   expect(screen.getAllByRole("cell").map(cell => cell.textContent)).toEqual(["A|B", "a | b", "32.5 ms / batch=16", "C", "a ` | b", "2.7×（同设备）"]);
   expect(screen.getByRole("table").querySelectorAll("code")).toHaveLength(2);
+});
+
+it.each(["Enter", " "])("moves keyboard activation %s into the first and middle reference actions without manual action focus", key => {
+  const second = "[材料:second p.3]", secondAnchor = { ...anchor, locationId: "p3", location: { kind: "pdf" as const, page: 3 } };
+  const onOriginal = vi.fn();
+  const view = render(<>{renderSafeSkillMarkdown(`${token} ${second} [材料:notes]`, {
+    anchors: new Map([...anchors, [second, { anchor: secondAnchor, number: 2, displayName: "第二篇", label: "第二篇" }]]),
+    materials: new Map([["notes", { number: 3, displayName: "笔记.txt", noFixedPage: true }]]), onOriginal,
+  })}</>);
+  const triggers = view.container.querySelectorAll<HTMLButtonElement>("button.wb-citation");
+  for (let i = 0; i < 2; i++) {
+    triggers[i].focus(); fireEvent.keyDown(triggers[i], { key });
+    const action = document.activeElement as HTMLButtonElement;
+    expect(action.textContent).toBe("打开原文");
+    // jsdom does not perform the native button default click; Chromium covers that path.
+    fireEvent.click(action);
+    expect(onOriginal).toHaveBeenLastCalledWith(i ? secondAnchor : anchor);
+  }
+  triggers[2].focus(); fireEvent.keyDown(triggers[2], { key });
+  expect((document.activeElement as HTMLElement).getAttribute("aria-label")).toBe("关闭来源");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(document.activeElement).toBe(triggers[2]);
+});
+
+it("never moves keyboard focus for hover or replaces an explicitly focused action on hover", () => {
+  const onOriginal=vi.fn();
+  const view=render(<><button>阅读前控件</button>{renderSafeSkillMarkdown(token+" "+token,{anchors,onOriginal})}</>);
+  const outside=screen.getByRole("button",{name:"阅读前控件"});outside.focus();
+  const triggers=view.container.querySelectorAll<HTMLButtonElement>("button.wb-citation");
+  fireEvent.mouseMove(triggers[0]);expect(document.activeElement).toBe(outside);
+  fireEvent.click(triggers[0]);const action=document.activeElement;
+  fireEvent.mouseMove(triggers[1]);expect(document.activeElement).toBe(action);
+  expect(triggers[0].getAttribute("aria-expanded")).toBe("true");
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("false");
+  fireEvent.keyDown(document.activeElement!,{key:"Escape"});
+  fireEvent.mouseEnter(triggers[0]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.mouseMove(triggers[0]);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+it.each(["missing", "show-throws", "hide-throws", "probe-throws"])("keeps the body and usable fallback mounted when native popover is %s", mode => {
+  const show = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover"), hide = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "hidePopover");
+  Object.defineProperty(HTMLElement.prototype, "showPopover", {configurable:true,value: mode === "missing" ? undefined : () => { if (mode === "show-throws") throw new DOMException("fixture", "InvalidStateError"); }});
+  Object.defineProperty(HTMLElement.prototype, "hidePopover", {configurable:true,value: mode === "missing" ? undefined : () => { if (mode === "hide-throws") throw new DOMException("fixture", "InvalidStateError"); }});
+  if (mode === "probe-throws") Object.defineProperty(HTMLElement.prototype,"showPopover",{configurable:true,get:()=>{throw new DOMException("fixture","InvalidStateError");}});
+  try {
+    const onOriginal = vi.fn();
+    const view = render(<>{renderSafeSkillMarkdown("## 正文\n" + token + " " + token, { anchors, onOriginal })}</>);
+    const triggers = view.container.querySelectorAll<HTMLButtonElement>("button.wb-citation");
+    fireEvent.click(triggers[0]);
+    if (mode !== "hide-throws") expect(screen.getByRole("dialog").hasAttribute("popover")).toBe(false);
+    fireEvent.click(screen.getByRole("button", {name:"打开原文"}));
+    expect(onOriginal).toHaveBeenCalledWith(anchor);
+    fireEvent.click(triggers[1]);
+    expect(screen.getByRole("dialog").hasAttribute("popover")).toBe(false);
+    expect(view.container.querySelectorAll("button.wb-citation")).toHaveLength(2);
+    expect(screen.getByRole("heading", {name:"正文"})).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, {key:"Escape"});
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    cleanup();
+    if (show) Object.defineProperty(HTMLElement.prototype,"showPopover",show); else delete (HTMLElement.prototype as Partial<HTMLElement>).showPopover;
+    if (hide) Object.defineProperty(HTMLElement.prototype,"hidePopover",hide); else delete (HTMLElement.prototype as Partial<HTMLElement>).hidePopover;
+  }
+});
+
+it("yields Escape to 229 composition and upper menus, and suppresses passive modal focus return", async () => {
+  const onOriginal = vi.fn();
+  const view = render(<>{renderSafeSkillMarkdown(token, {anchors,onOriginal})}</>);
+  const trigger = view.container.querySelector<HTMLButtonElement>("button.wb-citation")!;
+  fireEvent.mouseMove(trigger);
+  const composing = new KeyboardEvent("keydown",{key:"Escape",keyCode:229,bubbles:true,cancelable:true});
+  document.dispatchEvent(composing);
+  expect(composing.defaultPrevented).toBe(false); expect(screen.getByRole("dialog")).toBeTruthy();
+  const menu = document.createElement("div"); menu.setAttribute("role","menu"); document.body.append(menu);
+  const escape = new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true});
+  document.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(false); expect(screen.getByRole("dialog")).toBeTruthy(); menu.remove();
+  const modal = document.createElement("dialog"); modal.open=true; modal.tabIndex=-1; document.body.append(modal);
+  fireEvent.focusIn(modal);
+  expect(screen.queryByRole("dialog",{name:"来源 [1]"})).toBeNull();
+  modal.remove(); trigger.focus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(trigger,{key:"Enter"}); expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+it.each([
+  ["| a \\` | b \\` |", ["a `","b `"]],
+  ["| a\\|b | c |", ["a|b","c"]],
+  ["| a\\\\| b |", ["a\\\\","b"]],
+  ["| a\\\\\\|b | c |", ["a\\\\|b","c"]],
+  ["| `a | b` | c |", ["a | b","c"]],
+  ["| ``a | `b` | c`` | d |", ["a | `b` | c","d"]],
+])("keeps table escape and delimiter rules aligned for %s", (row, expected) => {
+  render(<>{renderSafeSkillMarkdown("| 条件 | 数值 |\n| --- | --- |\n" + row)}</>);
+  expect(screen.getAllByRole("cell").map(cell=>cell.textContent)).toEqual(expected);
+});
+it("pads short rows and retains every character of inconsistent or over-wide tables", () => {
+  const view = render(<>{renderSafeSkillMarkdown("| 条件 | 数值 |\n| --- | --- |\n| 32.5 ms |")}</>);
+  expect(screen.getAllByRole("cell").map(cell=>cell.textContent)).toEqual(["32.5 ms",""]);
+  for (const markdown of ["| a | b |\n| --- | --- | --- |\n| 1 | 2 |", "| a | b |\n| --- | --- |\n| 32.5 ms | batch=16 | 2.7× |"] ) {
+    view.rerender(<>{renderSafeSkillMarkdown(markdown)}</>);
+    expect(screen.queryByRole("table")).toBeNull(); expect(view.container.textContent).toBe(markdown);
+  }
 });

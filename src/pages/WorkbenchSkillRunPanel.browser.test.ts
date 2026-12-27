@@ -79,6 +79,88 @@ async function checkReaderLayers(page: Page, width: number, results: unknown[]) 
   }
 }
 
+async function checkFix1(page: Page, fix: string, locations: string[], results: unknown[]) {
+  const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown"), triggers = body.locator("button.wb-citation");
+  const popup = page.locator(".wb-citation-popover"), first = triggers.first();
+  if (fix === "keyboard") {
+    const tabTo = async (index: number) => {
+      // Start from the actual current focus and use trusted Tab input only.
+      for (let i=0; i<60; i++) {
+        await page.keyboard.press("Tab");
+        if (await triggers.nth(index).evaluate(node=>node === document.activeElement)) return;
+      }
+      throw new Error("Tab did not reach citation " + index);
+    };
+    for (const [index,key,pageNumber] of [[0,"Enter",123],[1,"Space",3]] as const) {
+      if (index) { await page.reload(); await page.getByRole("button",{name:"查看成果",exact:true}).last().click(); await first.waitFor(); }
+      await tabTo(index); await page.keyboard.press(key);
+      expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
+      await page.keyboard.press(key);
+      await page.getByLabel(`原件第 ${pageNumber} 页`,{exact:true}).waitFor();
+      await expect.poll(()=>page.getByLabel(`PDF 第 ${pageNumber} 页`,{exact:true}).getAttribute("aria-busy")).toBe("false");
+      await expect.poll(()=>page.getByLabel(`原件第 ${pageNumber} 页`,{exact:true}).evaluate(node=>(node as HTMLCanvasElement).width)).toBeGreaterThan(0);
+      expect(locations.at(-1)).toContain("page-"+pageNumber);
+    }
+    await page.reload(); await page.getByRole("button",{name:"查看成果",exact:true}).last().click(); await first.waitFor();
+    await tabTo(2); await page.keyboard.press("Enter");
+    expect(await popup.getByRole("button",{name:"关闭来源"}).evaluate(node=>node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape"); expect(await triggers.nth(2).evaluate(node=>node === document.activeElement)).toBe(true);
+    results.push({fix,keyboardOnly:true,pages:[123,3],pageLessFocus:true,locations}); return;
+  }
+  if (fix === "scroll") {
+    const panel = page.locator(".wb-research-tabpanel:has(.wb-skill-runs)");
+    await panel.evaluate(node=>{ const el=node as HTMLElement; el.style.height="320px";el.style.flex="none";el.style.overflow="auto"; });
+    await first.click(); await popup.waitFor();
+    await panel.evaluate(node=>{node.scrollTop=500;});
+    await expect.poll(()=>popup.count()).toBe(0);
+    expect(await panel.evaluate(node=>node.scrollTop)).toBe(500);
+    expect(await first.evaluate(node=>node.getBoundingClientRect().top)).toBeLessThan(0);
+    results.push({fix,scrollTop:500,popupClosed:true,noScrollBack:true}); return;
+  }
+  if (fix === "layers") {
+    await page.evaluate(()=>{(window as typeof window & {hoverFocus:Element|null}).hoverFocus=document.activeElement;});
+    await first.hover(); await popup.waitFor();
+    expect(await page.evaluate(()=>document.activeElement === (window as typeof window & {hoverFocus:Element|null}).hoverFocus)).toBe(true);
+    const preserved = await page.evaluate(()=> {
+      const event=new KeyboardEvent("keydown",{key:"Escape",keyCode:229,bubbles:true,cancelable:true});
+      document.dispatchEvent(event); return !event.defaultPrevented;
+    });
+    expect(preserved).toBe(true); expect(await popup.isVisible()).toBe(true);
+    await page.evaluate(()=> {
+      const menu=document.createElement("div");menu.setAttribute("role","menu"); menu.textContent="上层菜单";menu.style.cssText="position:fixed;z-index:9999;top:10px;left:10px;background:white";document.body.append(menu);
+      const key=(event:KeyboardEvent)=>{if(event.key==="Escape"){(window as typeof window & {menuEscape:boolean}).menuEscape=!event.defaultPrevented;menu.remove();document.removeEventListener("keydown",key);}};
+      document.addEventListener("keydown",key);
+    });
+    await page.keyboard.press("Escape"); expect(await page.getByRole("menu").count()).toBe(0); expect(await popup.isVisible()).toBe(true);
+    expect(await page.evaluate(()=>(window as typeof window & {menuEscape:boolean}).menuEscape)).toBe(true);
+    await page.keyboard.press("Escape"); expect(await popup.count()).toBe(0);
+    // Passive native dialog return to a focused trigger must not reopen provenance.
+    await first.focus(); await page.mouse.move(1,1); await first.hover(); await popup.waitFor();
+    await page.evaluate(()=> {
+      const dialog=document.createElement("dialog"), button=document.createElement("button");button.textContent="关闭测试对话框";button.onclick=()=>dialog.close();dialog.append(button);document.body.append(dialog);dialog.showModal();
+    });
+    await expect.poll(()=>popup.count()).toBe(0);
+    await page.keyboard.press("Enter");
+    expect(await first.evaluate(node=>node === document.activeElement)).toBe(true);
+    expect(await popup.count()).toBe(0);
+    await page.keyboard.press("Enter"); expect(await popup.isVisible()).toBe(true);
+    results.push({fix,composition229:true,upperMenuFirst:true,modalClosedCitation:true,passiveReturnSuppressed:true}); return;
+  }
+  await first.click(); await popup.waitFor();
+  if (fix === "hide-throws") { await page.keyboard.press("Escape"); await first.click(); await popup.waitFor(); }
+  expect(await popup.getAttribute("popover")).toBeNull(); expect(await popup.isVisible()).toBe(true);
+  expect(await triggers.count()).toBe(3);
+  expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
+  await page.keyboard.press("Escape");
+  expect(await popup.count()).toBe(0); expect(await first.evaluate(node=>node === document.activeElement)).toBe(true);
+  await first.click(); await popup.waitFor();
+  await page.keyboard.press("Enter");
+  await expect.poll(()=>locations.length).toBe(1);
+  expect(locations[0]).toContain("page-123");
+  expect(await triggers.count()).toBe(3); expect(await body.getByRole("heading",{name:"正文首标题",exact:true}).count()).toBe(1);
+  results.push({fix,fallbackVisible:true,triggersPreserved:3,originalAction:true,escapeFocus:true});
+}
+
 describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromium layout and citations", () => {
   let close: () => Promise<void>, browser: Browser, origin: string, csp: string;
   const results: unknown[] = [];
@@ -104,19 +186,22 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     }
     await close?.();
   });
-  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false })));
-  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false })));
-  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true })));
-  it.each(cases)("keeps $state body compact at $width px under strict CSP (257 citations: $long, confirmation: $confirmation)", async ({width,height,state,long,confirmation}) => {
+  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false, fix: "" })));
+  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false, fix: "" })));
+  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true, fix: "" })));
+  cases.push(...["keyboard", "missing", "show-throws", "hide-throws", "layers", "scroll"].map(fix => ({width:1280,height:800,state:"completed",long:false,confirmation:false,fix})));
+  it.each(cases)("keeps $state body compact at $width px under strict CSP (257 citations: $long, confirmation: $confirmation, fix: $fix)", async ({width,height,state,long,confirmation,fix}) => {
     const context = await browser.newContext({ bypassCSP: false, hasTouch: width === 390, viewport: {width,height} });
     const page = await context.newPage(), errors: string[] = [], unexpected: string[] = [], locations: string[] = [];
     page.setDefaultTimeout(5_000);
-    const caseName = `${width}-${state}${long ? "-257" : confirmation ? "-confirmation" : ""}`;
+    const caseName = `${width}-${state}${long ? "-257" : confirmation ? "-confirmation" : ""}${fix ? "-" + fix : ""}`;
     let revoked = false;
     const pages = [1,3,12], pdf = originalPagePdf();
     const currentOutput = { ...output, state: state === "completed" ? "ready" : "partial",
       markdown: long ? "# 正文首标题\n" + Array.from({length:257}, (_, i) => `依据[材料:${source.id} p.${pages[i % pages.length]}]。`).join("") + "\n" + markdown.split("\n").slice(3).join("\n") : output.markdown };
+    if (fix === "keyboard") currentOutput.markdown = currentOutput.markdown.replace(`重复[材料:${source.id} p.123]`, `重复[材料:${source.id} p.3]`);
     const currentAnchors = long ? pages.map(page => ({...anchor,locationId:"page-"+page,location:{kind:"pdf",page}})) : [anchor];
+    if (fix === "keyboard") currentAnchors.push({...anchor,locationId:"page-3",location:{kind:"pdf",page:3}});
     let previews = 0, starts = 0;
     const snapshot = { ...skillRunCompletedFixture, workflowVersion: "research-v2", state: state === "billing" ? "failed" : state,
       artifacts: [{...skillRunCompletedFixture.artifacts[0],revision:2,state:currentOutput.state}, { ...skillRunCompletedFixture.artifacts[0],id:"older-note",revision:1 }], errorCode: state === "failed" ? "output_length" : state === "billing" ? "stage_timeout" : null };
@@ -126,6 +211,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       const w = window as typeof window & { violations: string[] };
       w.violations = []; document.addEventListener("securitypolicyviolation", e => w.violations.push(e.effectiveDirective));
     });
+    if (["missing", "show-throws", "hide-throws"].includes(fix)) await context.addInitScript(mode => {
+      if (mode === "missing") for (const key of ["showPopover","hidePopover"]) Object.defineProperty(HTMLElement.prototype,key,{configurable:true,value:undefined});
+      else Object.defineProperty(HTMLElement.prototype,mode === "show-throws" ? "showPopover" : "hidePopover",{
+        configurable:true,value:() => { throw new DOMException("Synthetic native API failure", "InvalidStateError"); },
+      });
+    },fix);
     const chosen = new Map<string, { id: string }>();
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url()), p = url.pathname;
@@ -172,7 +263,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.includes("/local-files/paper/reader")) return json({file:{fileId:"paper",filename:"Sarathi-Serve.pdf",format:"pdf",byteLength:1000,parseVersion:"v1",totalPages:123}});
       if (p.includes("/local-files/paper/locations/")) {
         locations.push(p);
-        if (!long) return route.fulfill({status:410,json:{detail:{code:"location_unavailable"}}});
+        if (!long && !["keyboard","missing","show-throws","hide-throws"].includes(fix)) return route.fulfill({status:410,json:{detail:{code:"location_unavailable"}}});
         const target = currentAnchors.find(a => p.endsWith("/" + a.locationId))!;
         return json({ segment: {...target,representation:"native",text:"Synthetic original page"} });
       }
@@ -186,6 +277,13 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
       await body.getByRole("heading", {name:"正文首标题",exact:true}).waitFor();
       await body.locator("button.wb-citation").first().waitFor();
+      if (fix) {
+        await checkFix1(page, fix, locations, results);
+        expect(errors).toEqual([]); expect(unexpected).toEqual([]);
+        expect(await page.evaluate(() => (window as typeof window & {violations:string[]}).violations)).toEqual([]);
+        await page.screenshot({path:path.join(evidenceDir,`fix1-${fix}.png`)});
+        return;
+      }
       const metrics = await body.evaluate(el => {
         const heading = el.querySelector("h4,h5")!, panel = el.closest(".wb-research-tabpanel")!;
         const table = el.querySelector(".wb-paper-table")!;
@@ -252,7 +350,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         expect(await detailsToggle.getAttribute("aria-expanded")).toBe("true");
         await citation.focus(); await page.keyboard.press("Enter"); await popup.waitFor();
         expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
-        await popup.getByRole("button", {name:"打开原文"}).focus();
+        expect(await popup.getByRole("button", {name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
         const bounds = await popup.evaluate(node => {
           const box = node.getBoundingClientRect(), panel = document.querySelector(".wb-research-tabpanel:has(.wb-skill-runs)")!;
           const body = document.querySelector(".wb-skill-artifact:not([hidden]) .wb-research-markdown")!;
@@ -300,7 +398,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
           const count = locations.length;
           await body.locator("button.wb-citation").first().focus();
           await page.keyboard.press(key);
-          await page.getByRole("dialog", {name:"来源 [1]",exact:true}).getByRole("button", {name:"打开原文"}).focus();
+          expect(await page.getByRole("dialog", {name:"来源 [1]",exact:true}).getByRole("button", {name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
           await page.keyboard.press(key);
           await expect.poll(() => locations.length).toBe(count+1);
           expect(locations.at(-1)).toContain("page-123");

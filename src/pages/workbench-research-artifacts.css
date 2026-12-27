@@ -307,9 +307,11 @@ details[open] > .wb-condition::after { content: " −"; }
   font-size: 13px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere;
 }
 .wb-citation-popover p { margin: 6px 0; color: var(--ink-secondary); }
-.wb-research-tabpanel[data-report-panel=false] .wb-citation-popover button {
-  min-height: 32px; padding: 4px 8px; margin-top: 4px; font-size: 13px;
+.wb-citation-popover button {
+  min-height: 32px; padding: 4px 8px; margin: 4px 8px 0 0; font-size: 13px; border: 0; border-radius: 6px;
+  background: var(--brand-soft); color: var(--brand-primary); cursor: pointer;
 }
+.wb-table-literal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wb-citation-popover button:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
 @media (min-width: 640px) {
   .wb-skill-runs .wb-research-markdown > :first-child { margin-top: 0; }
