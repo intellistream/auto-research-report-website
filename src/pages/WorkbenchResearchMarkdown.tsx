@@ -47,10 +47,38 @@ function visibleOverlay(node: HTMLElement) {
   const style = getComputedStyle(node);
   return !node.closest('[hidden], [inert], [aria-hidden="true"]') && style.display !== "none" && style.visibility !== "hidden";
 }
+// Weak keys do not retain detached layers; capture beforetoggle for synchronous
+// activation order and use toggle only as a fallback on older implementations.
+const nativeLayerOrder = new WeakMap<HTMLElement, number>();
+let nextLayerOrder = 0;
+function nativeLayerOpen(node: HTMLElement) {
+  try { return node.matches(":popover-open"); } catch { return false; }
+}
+function trackNativeLayers() {
+  document.querySelectorAll<HTMLElement>("[popover]").forEach(node => {
+    if (nativeLayerOpen(node) && !nativeLayerOrder.has(node)) nativeLayerOrder.set(node, ++nextLayerOrder);
+  });
+  const track = (event: Event) => {
+    const node = event.target;
+    if (!(node instanceof HTMLElement) || !node.hasAttribute("popover")) return;
+    const state = (event as ToggleEvent).newState;
+    if (state === "open" && (event.type === "beforetoggle" || nativeLayerOpen(node))) {
+      if (event.type === "beforetoggle" || !nativeLayerOrder.has(node)) nativeLayerOrder.set(node, ++nextLayerOrder);
+    } else if (state === "closed" && (event.type === "beforetoggle" || !nativeLayerOpen(node))) nativeLayerOrder.delete(node);
+  };
+  document.addEventListener("beforetoggle", track, true); document.addEventListener("toggle", track, true);
+  return () => { document.removeEventListener("beforetoggle", track, true); document.removeEventListener("toggle", track, true); };
+}
 function upperOverlay(popup: HTMLElement, trigger: HTMLElement) {
   return [...document.querySelectorAll<HTMLElement>('[role="menu"], [role="dialog"], dialog[open], [popover]')].some(node => {
     if (node === popup || popup.contains(node) || node.contains(trigger) || node.contains(popup) || !visibleOverlay(node)) return false;
     if (node instanceof HTMLDialogElement && node.open) return true;
+    if (nativeLayerOpen(node)) {
+      // An untracked open native layer is conservatively above us when an engine
+      // omits toggle events. Known layers use activation order, never DOM order.
+      return !nativeLayerOpen(popup) || !nativeLayerOrder.has(node)
+        || nativeLayerOrder.get(node)! > (nativeLayerOrder.get(popup) ?? -1);
+    }
     return node.contains(document.activeElement) || Number(getComputedStyle(node).zIndex) > Number(getComputedStyle(popup).zIndex)
       || !!(popup.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
   });
@@ -86,7 +114,7 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
   }, [cancelClose]);
   const open = useCallback((token: string, trigger: HTMLButtonElement, reason: "hover" | "focus" | "click") => {
     if (reason === "focus" && passiveReturn.current === trigger) return;
-    if (reason === "hover" && popup.current?.contains(document.activeElement)) return;
+    if (reason === "hover" && document.activeElement?.closest(".wb-citation-popover")) return;
     passiveReturn.current = null; cancelClose();
     if (live.current?.trigger === trigger && live.current.reason === "click" && reason === "click") { close(); return; }
     if (live.current?.trigger === trigger && live.current.reason === "click") return;
@@ -106,6 +134,7 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
   useLayoutEffect(() => {
     if (!active || !info) return;
     const node = popup.current!;
+    const stopTrackingLayers = trackNativeLayers();
     const position = () => {
       const box = visibleAnchor(active.trigger);
       if (!active.trigger.isConnected || active.trigger.closest("[hidden], [inert]") || !box) {
@@ -122,13 +151,23 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
     };
     if (native) {
       try { node.showPopover(); } catch { node.removeAttribute("popover"); setFallback(true); }
+      if (nativeLayerOpen(node) && !nativeLayerOrder.has(node)) nativeLayerOrder.set(node, ++nextLayerOrder);
     }
     active.trigger.setAttribute("aria-expanded", "true"); active.trigger.setAttribute("aria-controls", id);
     position();
     if (active.reason === "click" && live.current === active) node.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+    let internalPointer = false;
     const outside = (event: Event) => {
+      if (event.type === "pointerdown") internalPointer = event.target instanceof Node && (node.contains(event.target) || active.trigger.contains(event.target));
+      if (event.type === "focusin" && internalPointer) return;
       if (event.target instanceof Node && !active.trigger.contains(event.target) && !node.contains(event.target)) close();
     };
+    const pointerUp = () => { internalPointer = false; };
+    const focusOut = (event: FocusEvent) => {
+      if (internalPointer || (event.relatedTarget instanceof Node && (node.contains(event.relatedTarget) || active.trigger.contains(event.relatedTarget)))) return;
+      close();
+    };
+    const windowBlur = () => close();
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || upperOverlay(node, active.trigger)) return;
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); close(true);
@@ -142,7 +181,9 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(position);
     for (let parent = active.trigger.parentElement; parent; parent = parent.parentElement) resize?.observe(parent);
     document.addEventListener("keydown", key, true); document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("pointerup", pointerUp, true); document.addEventListener("pointercancel", pointerUp, true);
     document.addEventListener("click", outside, true); document.addEventListener("focusin", outside, true);
+    node.addEventListener("focusout", focusOut); window.addEventListener("blur", windowBlur);
     document.addEventListener("wb-citation-open", other); document.addEventListener("toggle", toggle, true);
     window.addEventListener("resize", position); window.addEventListener("scroll", position, true);
     return () => {
@@ -150,8 +191,11 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
       passiveReturn.current = active.trigger;
       if (node.hasAttribute("popover")) { try { node.hidePopover(); } catch { node.removeAttribute("popover"); setFallback(true); } }
       modal.disconnect(); resize?.disconnect();
+      stopTrackingLayers(); nativeLayerOrder.delete(node);
       document.removeEventListener("keydown", key, true); document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("pointerup", pointerUp, true); document.removeEventListener("pointercancel", pointerUp, true);
       document.removeEventListener("click", outside, true); document.removeEventListener("focusin", outside, true);
+      node.removeEventListener("focusout", focusOut); window.removeEventListener("blur", windowBlur);
       document.removeEventListener("wb-citation-open", other); document.removeEventListener("toggle", toggle, true);
       window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true);
     };
@@ -302,7 +346,8 @@ function renderBlocks(markdown: string, context: InlineContext): ReactNode {
       const rows = lines.slice(start, i).map(cells);
       // Preserve the entire block verbatim when a row cannot be aligned without loss.
       if (headers.length !== separator.length || rows.some(row => row.length > headers.length)) {
-        blocks.push(<p key={key} className="wb-table-literal">{lines.slice(key, i).join("\n")}</p>);
+        blocks.push(<p key={key} className="wb-table-literal">{lines.slice(key, i).map((row, n) =>
+          <span key={n}>{n > 0 && "\n"}{inline(row, context)}</span>)}</p>);
         continue;
       }
       blocks.push(<div key={key} className="wb-paper-table" tabIndex={0}><table>

@@ -257,3 +257,82 @@ it("pads short rows and retains every character of inconsistent or over-wide tab
     expect(screen.queryByRole("table")).toBeNull(); expect(view.container.textContent).toBe(markdown);
   }
 });
+
+it.each(["native", "getter-throws"])("protects keyboard focus from hover across two bodies (%s)", mode => {
+  const show=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"showPopover"), hide=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"hidePopover");
+  Object.defineProperty(HTMLElement.prototype,"showPopover",mode === "native" ? {configurable:true,value:()=>undefined}
+    : {configurable:true,get:()=>{throw new DOMException("fixture","InvalidStateError");}});
+  Object.defineProperty(HTMLElement.prototype,"hidePopover",{configurable:true,value:()=>undefined});
+  try {
+    const context={anchors,onOriginal:vi.fn()};
+    const view=render(<><article data-testid="body-a">{renderSafeSkillMarkdown(token+" "+token,context)}</article><article data-testid="body-b">{renderSafeSkillMarkdown(token,context)}</article></>);
+    const a=view.getByTestId("body-a").querySelectorAll<HTMLButtonElement>("button.wb-citation"), b=view.getByTestId("body-b").querySelector<HTMLButtonElement>("button.wb-citation")!;
+    a[0].focus();fireEvent.keyDown(a[0],{key:"Enter"});const action=document.activeElement;
+    expect((action as HTMLElement).textContent).toBe("打开原文");
+    for (const trigger of [a[1],b]) {
+      fireEvent.mouseEnter(trigger);fireEvent.mouseMove(trigger);
+      expect(document.activeElement).toBe(action);expect(a[0].getAttribute("aria-expanded")).toBe("true");
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    }
+    fireEvent.click(b);
+    expect(a[0].getAttribute("aria-expanded")).toBe("false");expect(b.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).not.toBe(action);expect((document.activeElement as HTMLElement).textContent).toBe("打开原文");
+    a[1].focus();fireEvent.keyDown(a[1],{key:" "});
+    expect(a[1].getAttribute("aria-expanded")).toBe("true");expect(b.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    cleanup();
+    if(show)Object.defineProperty(HTMLElement.prototype,"showPopover",show);else delete (HTMLElement.prototype as Partial<HTMLElement>).showPopover;
+    if(hide)Object.defineProperty(HTMLElement.prototype,"hidePopover",hide);else delete (HTMLElement.prototype as Partial<HTMLElement>).hidePopover;
+  }
+});
+
+it.each(["prepend","append"])("orders native layers by toggle activation instead of DOM %s order", order => {
+  const show=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"showPopover"),hide=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"hidePopover"),open=new WeakSet<HTMLElement>();
+  const matches=HTMLElement.prototype.matches;
+  vi.spyOn(HTMLElement.prototype,"matches").mockImplementation(function(this:HTMLElement,selector){return selector===":popover-open" ? open.has(this) : matches.call(this,selector);});
+  const toggle=(node:HTMLElement,state:string)=>{node.dispatchEvent(Object.assign(new Event("beforetoggle"),{newState:state}));if(state==="open")open.add(node);else open.delete(node);node.dispatchEvent(Object.assign(new Event("toggle"),{newState:state}));};
+  Object.defineProperty(HTMLElement.prototype,"showPopover",{configurable:true,value:function(this:HTMLElement){toggle(this,"open");}});
+  Object.defineProperty(HTMLElement.prototype,"hidePopover",{configurable:true,value:function(this:HTMLElement){toggle(this,"closed");}});
+  let upper:HTMLElement|undefined;
+  try {
+    const view=render(<>{renderSafeSkillMarkdown(token,{anchors,onOriginal:vi.fn()})}</>);
+    const trigger=view.container.querySelector<HTMLButtonElement>("button.wb-citation")!;
+    fireEvent.click(trigger);
+    upper=document.createElement("div");upper.setAttribute("popover","manual");document.body[order === "prepend" ? "prepend" : "append"](upper);upper.showPopover();
+    const event=new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true});document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    upper.hidePopover();upper.remove();
+    fireEvent.keyDown(document.activeElement!,{key:"Escape"});
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");expect(document.activeElement).toBe(trigger);
+  } finally {
+    upper?.remove();cleanup();vi.restoreAllMocks();
+    if(show)Object.defineProperty(HTMLElement.prototype,"showPopover",show);else delete (HTMLElement.prototype as Partial<HTMLElement>).showPopover;
+    if(hide)Object.defineProperty(HTMLElement.prototype,"hidePopover",hide);else delete (HTMLElement.prototype as Partial<HTMLElement>).hidePopover;
+  }
+});
+
+it("closes on null focusout and window blur, but preserves internal pointer blur and original clicks", () => {
+  const onOriginal=vi.fn();const view=render(<>{renderSafeSkillMarkdown(token,{anchors,onOriginal})}</>);
+  const trigger=view.container.querySelector<HTMLButtonElement>("button.wb-citation")!;
+  fireEvent.click(trigger);let action=screen.getByRole("button",{name:"打开原文"});
+  const blank=screen.getByRole("dialog").querySelector("strong")!;
+  fireEvent.pointerDown(blank);fireEvent.focusOut(action,{relatedTarget:null});fireEvent.pointerUp(blank);fireEvent.click(blank);
+  expect(screen.getByRole("dialog")).toBeTruthy();fireEvent.click(action);expect(onOriginal).toHaveBeenCalledWith(anchor);
+  fireEvent.click(trigger);action=screen.getByRole("button",{name:"打开原文"});fireEvent.focusOut(action,{relatedTarget:null});
+  expect(screen.queryByRole("dialog")).toBeNull();expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(trigger);fireEvent(window,new Event("blur"));
+  expect(screen.queryByRole("dialog")).toBeNull();expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
+it.each([false,true])("keeps safe inline citations in lossless table fallback (separator mismatch: %s)", mismatch => {
+  const markdown=["| 条件 | 指标 |",mismatch?"| --- | --- | --- |":"| --- | --- |",`| A ${token} [材料:unknown p.4] | 32.5 ms |`,"| batch=16 | 2.7× | 345678901 |"].join("\n");
+  const onOriginal=vi.fn();const view=render(<>{renderSafeSkillMarkdown(markdown,{anchors,onOriginal})}</>);
+  expect(screen.queryByRole("table")).toBeNull();
+  const text=view.container.textContent!;
+  expect(text).toBe(markdown.replace(token,"[1, p.123]").replace("[材料:unknown p.4]","[?]"));
+  expect(text).not.toContain("[材料:");expect(text.split("|")).toHaveLength(markdown.split("|").length);
+  expect(view.container.querySelectorAll("sup button.wb-citation")).toHaveLength(1);
+  expect(view.container.querySelector("img,script,a,iframe")).toBeNull();
+  fireEvent.click(view.container.querySelector("button.wb-citation")!);fireEvent.click(screen.getByRole("button",{name:"打开原文"}));
+  expect(onOriginal).toHaveBeenCalledWith(anchor);
+});
