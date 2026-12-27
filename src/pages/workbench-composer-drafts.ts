@@ -1,4 +1,4 @@
-import type { AgentWorkspaceState, AgentFailureRecord } from "./workbench-agent-state";
+import { hasComposerDraft, type AgentWorkspaceState, type AgentFailureRecord } from "./workbench-agent-state";
 import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
 import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
@@ -22,12 +22,22 @@ export type ComposerDraftSnapshot = {
   unresolved: Map<string, Record<string, AgentFailureRecord>>;
   researchSources: AgentWorkspaceState["researchComposerSources"];
   pendingNature: Map<string, PendingNatureOperation>;
+  pendingSessionMoves?: AgentWorkspaceState["pendingSessionMoves"];
+  retainedSessionDrafts?: AgentWorkspaceState["retainedSessionDrafts"];
 };
 
 /** Private, tab-memory-only storage. Revocation fences writes from old mounts. */
 export function createComposerDraftStore() {
   let epoch = 0;
   let snapshot: ComposerDraftSnapshot | undefined;
+  const meaningful = (next: ComposerDraftSnapshot): ComposerDraftSnapshot => {
+    const parkedDrafts = next.parkedDrafts.filter(item => {
+      const id = item.page.startsWith("session:") ? item.page.slice(8) : undefined;
+      return item.draftId || hasComposerDraft(item.composer) || (id && (next.pendingTurns.has(id)
+        || next.pendingNature.has(id) || Object.keys(next.unresolved.get(id) ?? {}).length));
+    });
+    return parkedDrafts.length === next.parkedDrafts.length ? next : { ...next, parkedDrafts };
+  };
   return {
     epoch: () => epoch,
     // Only claim() can transfer quarantined records to a workspace for a new
@@ -42,17 +52,19 @@ export function createComposerDraftStore() {
         pendingTurns: visible(snapshot.pendingTurns), pendingNature: visible(snapshot.pendingNature),
         unresolved: visible(snapshot.unresolved),
         researchSources: Object.fromEntries(Object.entries(snapshot.researchSources).filter(([, source]) => !hidden.has(source.sessionId))),
+        pendingSessionMoves: Object.fromEntries(Object.entries(snapshot.pendingSessionMoves ?? {}).filter(([id]) => !hidden.has(id))),
+        retainedSessionDrafts: Object.fromEntries(Object.entries(snapshot.retainedSessionDrafts ?? {}).filter(([id]) => !hidden.has(id))),
       };
     },
     // The mounted workspace becomes the sole owner of private drafts. Advancing
     // the lease also prevents a previous mount from writing back an old copy.
     claim: () => {
-      const saved = snapshot;
+      const saved = snapshot && meaningful(snapshot);
       snapshot = undefined;
       return { lease: ++epoch, snapshot: saved };
     },
     save: (lease: number, next: ComposerDraftSnapshot) => {
-      if (lease === epoch) snapshot = next;
+      if (lease === epoch) snapshot = meaningful(next);
     },
     clear: () => { epoch++; snapshot = undefined; },
   };

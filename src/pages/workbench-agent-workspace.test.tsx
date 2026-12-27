@@ -31,6 +31,7 @@ import {
   normalizeResearchQuery, THINKING_PHASE_LABELS, validResearchQuery, type AgentWorkspaceState,
 } from "./workbench-agent-state";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
+import { readableManifestFixture } from "./workbench-skill-runs-fixtures";
 import * as workspaceState from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
@@ -713,6 +714,32 @@ describe("issue 273 cross-route drafts", () => {
   function showRoute(path: string) {
     return render(<StrictMode><MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><RouteHarness /></WorkbenchSessionProvider></MemoryRouter></StrictMode>);
   }
+  it.each(["/research", "/research?draft=new"])("discards a mode-only draft across a route boundary: %s", async path => {
+    showRoute(path); await ready();
+    chooseNatureSkill();
+    expect(screen.getByRole("region", { name: "选择项目保存本次成果" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "移除技能：精读论文" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+  });
+  it.each(["text", "attachment"])("preserves a real nature draft across a route boundary: %s", async content => {
+    localFileFixtures = [inlinePaper];
+    showRoute("/research?session=solo"); await ready();
+    if (content === "attachment") {
+      searchMention("文件："); fireEvent.click(await screen.findByRole("option", { name: "@文件：项目选择样例.txt" }));
+      await waitFor(() => expect(savedMaterials.solo).toHaveLength(1));
+    }
+    chooseNatureSkill();
+    if (content === "text") fireEvent.change(composer(), { target: { value: "保留真实问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    if (content === "text") expect(composer().value).toBe("保留真实问题");
+    else expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it.each(["/research?project=p1", "/research?project=p1&session=s1"])("restores the exact unsent composer after a real route unmount: %s", async path => {
     showRoute(path); await ready();
     searchMention("检索笔记");
@@ -5374,6 +5401,21 @@ describe("report origin navigation", () => {
     expect(composer().value).toBe("current draft");
     expect(turnPosts()).toHaveLength(0);
   });
+  it("Fix4 opens a verified report source with its cards already loaded after a delayed source read", async () => {
+    const sourceCards = deferred<Response>();
+    cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
+      ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } })
+      : path === "/api/agent/sessions/s1/research-cards" ? sourceCards.promise : undefined;
+    show("/research?project=p1&job=j1"); await ready();
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/research-cards")).toHaveLength(1));
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&job=j1");
+    await act(async () => sourceCards.resolve(json({ sessionId: "s1", cards })));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it.each(["/research?project=p1&job=j1", "/research?project=p1&session=s1&job=j1"])("opens the source from %s", async path => {
     cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
     intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
@@ -5990,7 +6032,919 @@ it("keeps an unassigned research question and guides the user to a project", asy
   const value = "@精读论文 哪些假设需要检验？";
   fireEvent.change(composer(), { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  expect(await screen.findByText("请先在左侧选择或新建所属项目")).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "选择项目保存本次成果" })).toBeTruthy();
   expect(composer().value).toBe(value);
   expect(turnPosts()).toHaveLength(0);
+});
+
+const inlinePaper: LocalFileRecord = { fileId: "inline-paper", filename: "项目选择样例.txt", format: "txt", byteLength: 42,
+  state: "ready", phase: "complete", parseVersion: "v1", error: null,
+  bindings: [{ bindingId: "inline-binding", scope: "session", sessionId: "solo" }],
+  coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
+function chooseNatureSkill() {
+  fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+  fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+}
+const projectGuide = () => screen.getByRole("region", { name: "选择项目保存本次成果" });
+function chooseInlineProject(id = "p2") {
+  fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: id } });
+  fireEvent.click(within(projectGuide()).getByRole("button", { name: "使用该项目" }));
+}
+function inlinePreview(path: string, init: RequestInit) {
+  if (!path.endsWith("/research-materials/preview")) return;
+  const body = JSON.parse(String(init.body)), sessionId = path.split("/")[4];
+  const view = structuredClone(readableManifestFixture);
+  view.projectId = view.manifest!.projectId = body.projectId;
+  view.sessionId = view.manifest!.sessionId = sessionId;
+  view.manifest!.query = body.query;
+  view.manifest!.materials = [{ ...view.manifest!.materials.at(-1)!, sourceKey: "local_file:inline-paper", pinnedRevision: "v1",
+    locator: { page: null, section: null, locationId: null, parseVersion: "v1" } }];
+  return json({ view, workflowVersion: "research-v2", manifestId: view.id, scopeDigest: view.manifest!.digest,
+    revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890, files: [{ fileId: "inline-paper", filename: inlinePaper.filename,
+      totalPages: 0, textPages: 0, parseVersion: "v1", locationId: null, selectedRanges: [], visualPendingPages: [], estimatedPages: [], unreadablePages: [] }] }, 201);
+}
+describe("item 339 clean entry and inline project assignment", () => {
+  it("opens an empty ordinary composer without selecting a project or posting a task", async () => {
+    show("/research"); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+  it("shows an explicit empty picker after choosing a skill and allows cancelling the mode", async () => {
+    show("/research"); await ready(); chooseNatureSkill();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    expect(within(projectGuide()).getByRole("button", { name: "使用该项目" }).hasAttribute("disabled")).toBe(true);
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" }));
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+  });
+  it("cleans a mode-only new conversation while keeping the current project inheritance", async () => {
+    show("/research?draft=new"); await ready(); chooseNatureSkill();
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.queryByRole("button", { name: "移除技能：精读论文" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Project B" })); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&draft=new");
+  });
+  it.each(["empty", "text", "attachment"])("handles a persisted pageshow without deleting a real draft: %s", async content => {
+    show("/research", content === "attachment" ? { initialSelection: { id: "inline-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } } : {});
+    await ready(); chooseNatureSkill();
+    if (content === "text") fireEvent.change(composer(), { target: { value: "必须保留的问题" } });
+    const event = new Event("pageshow"); Object.defineProperty(event, "persisted", { value: true });
+    act(() => window.dispatchEvent(event)); await flush();
+    expect(!!screen.queryByRole("button", { name: "移除技能：精读论文" })).toBe(content !== "empty");
+    if (content === "text") expect(composer().value).toBe("必须保留的问题");
+    if (content === "attachment") expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("transfers a local text and attachment draft to project B and only prepares material confirmation", async () => {
+    intercept = inlinePreview;
+    show("/research", { initialSelection: { id: "local-draft-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } });
+    await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "只核对当前附件中的方法" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    chooseInlineProject();
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(composer().value).toBe("只核对当前附件中的方法");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
+    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body)).studyId).toBe("p2");
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("moves an existing standalone session once, keeps attachments, and retains the file binding confirmation", async () => {
+    localFileFixtures = [inlinePaper];
+    savedMaterials.solo = [{ id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" }];
+    let allowBinding = false;
+    const pending = deferred<Response>();
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/project") && init.method === "PATCH") return pending.promise;
+      if (path.endsWith("/inline-paper/bindings") && init.method === "POST") { allowBinding = true; return json({ file: inlinePaper }, 201); }
+      if (path.endsWith("/research-materials/preview")) return allowBinding ? inlinePreview(path, init)
+        : json({ detail: { code: "binding_missing", fileId: "inline-paper" } }, 404);
+    };
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "核对移动前的附件" } });
+    fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: "p2" } });
+    const submit = within(projectGuide()).getByRole("button", { name: "使用该项目" });
+    fireEvent.click(submit); fireEvent.click(submit);
+    expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item);
+    details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => pending.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    await screen.findByRole("button", { name: "加入本项目并重新检查" });
+    expect(composer().value).toBe("核对移动前的附件");
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(calls(/bindings$/, "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "加入本项目并重新检查" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls(/bindings$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("creates a project once, transfers the local draft and still stops at material confirmation", async () => {
+    intercept = inlinePreview;
+    const pending = deferred<Study>();
+    const create = vi.mocked(WorkbenchApi.prototype.createStudy).mockImplementation(() => pending.promise);
+    show("/research", { initialSelection: { id: "new-project-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } });
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "新项目里的问题" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "新的成果项目" } });
+    const submit = within(projectGuide()).getByRole("button", { name: "新建并继续" });
+    fireEvent.click(submit); fireEvent.click(submit); expect(create).toHaveBeenCalledTimes(1);
+    const created = project("p3", "新的成果项目"); projects.push(created);
+    await act(async () => pending.resolve(created));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(composer().value).toBe("新项目里的问题");
+    expect(screen.getByTestId("location").textContent).toContain("project=p3");
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("selects a project without a question or session creation, then focuses the unchanged skill", async () => {
+    show("/research"); await ready(); chooseNatureSkill(); chooseInlineProject(); await flush();
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&draft=new");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+  it("ignores an old project creation after switching context and keeps the source draft parked", async () => {
+    const pending = deferred<Study>(); vi.mocked(WorkbenchApi.prototype.createStudy).mockImplementation(() => pending.promise);
+    const composerDraftStore = createComposerDraftStore(), view = show("/research", { composerDraftStore });
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "原始草稿" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "旧请求" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建并继续" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project B" })); await flush();
+    await act(async () => pending.resolve(project("p3", "旧请求")));
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p2");
+    expect(composer().value).toBe(""); expect(turnPosts()).toHaveLength(0);
+    view.unmount(); show("/research", { composerDraftStore }); await ready();
+    expect(composer().value).toBe("原始草稿");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+  });
+  it("filters mode-only store snapshots but retains unresolved operation drafts and real content", () => {
+    const store = createComposerDraftStore(), composer = { text: "  ", selectedSkill: "paper_reading" as const, references: [] };
+    const snapshot = { parkedDrafts: [{ projectId: null, page: "project", composer }, { projectId: null, page: "session:solo", composer },
+      { projectId: "p2", page: "new", composer: { ...composer, text: "真实草稿" } }], pendingTurns: new Map(), pendingNature: new Map(),
+      unresolved: new Map([["solo", { failure: { key: "failure", code: "status_unknown", retryable: false, category: "status_unknown" as const, message: "待核实", canResendDraft: false } }]]), researchSources: {} };
+    store.save(store.epoch(), snapshot);
+    expect(store.claim().snapshot!.parkedDrafts.map(item => item.page)).toEqual(["session:solo", "new"]);
+  });
+});
+
+describe("PR487 Fix1 synchronization and move recovery", () => {
+  const reference: StructuredReferenceChip = { id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename,
+    fileId: "inline-paper", parseVersion: "v1" };
+  const previewPosts = () => calls(/research-materials\/preview$/, "POST");
+  const paidPosts = () => calls(/confirm-and-start$/, "POST");
+  async function standalone() {
+    localFileFixtures = [inlinePaper]; savedMaterials.solo = [reference];
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "等待资料核实后再分析" } });
+  }
+  const materialsResponse = (pending = false) => json({ studyId: "p2", references: [reference], pending });
+  it.each(["delayed GET", "failed GET", "pending GET"])("waits for target materials before preview: %s", async mode => {
+    await standalone();
+    const read = deferred<Response>(); let phase = "blocked";
+    intercept = (path, init) => path.endsWith("/solo/materials") && (init.method ?? "GET") === "GET" && details.solo.studyId === "p2"
+      ? phase === "ready" ? materialsResponse() : mode === "delayed GET" ? read.promise
+        : mode === "failed GET" ? json({ detail: { code: "unavailable" } }, 500) : materialsResponse(true)
+      : inlinePreview(path, init);
+    chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/materials", "GET").length).toBeGreaterThan(1)); await flush();
+    expect(previewPosts()).toHaveLength(0); expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    if (mode === "failed GET") await screen.findByText("无法恢复已选资料，请重试。");
+    phase = "ready";
+    if (mode === "delayed GET") await act(async () => read.resolve(materialsResponse()));
+    else if (mode === "failed GET") fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    else act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("locks a material confirmation on read failure and releases it after a matching retry without reusing an unsafe click", async () => {
+    await standalone(); intercept = inlinePreview; chooseInlineProject();
+    await screen.findByRole("region", { name: "材料确认清单" });
+    const originalConfirm = screen.getByRole("button", { name: "确认并开始分析" });
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: "unavailable" } }, 500) : inlinePreview(path, init);
+    act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByText("无法恢复已选资料，请重试。");
+    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(originalConfirm); expect(paidPosts()).toHaveLength(0);
+    intercept = inlinePreview; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(false)); await flush();
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0);
+  });
+  it("does not resume an obsolete question after a failed materials read", async () => {
+    await standalone();
+    intercept = (path, init) => path.endsWith("/solo/materials") && details.solo.studyId === "p2"
+      ? json({ detail: { code: "unavailable" } }, 500) : inlinePreview(path, init);
+    chooseInlineProject(); await screen.findByText("无法恢复已选资料，请重试。");
+    fireEvent.change(composer(), { target: { value: "改为新的问题" } });
+    intercept = inlinePreview; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+  });
+  it("creates the target session, waits for the seed PATCH and a confirming GET before local attachment preview", async () => {
+    const patch = deferred<Response>(); let body: { add: StructuredReferenceChip[] } | undefined, released = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/new1/materials") && init.method === "PATCH") { body = JSON.parse(String(init.body)); return patch.promise; }
+      return inlinePreview(path, init);
+    };
+    show("/research", { initialSelection: { id: "fix1-seed", quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "只分析当前附件" } }); chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1)); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1); expect(previewPosts()).toHaveLength(0);
+    expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1);
+    savedMaterials.new1 = body!.add; released = true;
+    await act(async () => patch.resolve(json({ studyId: "p2", references: body!.add, pending: false })));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(released).toBe(true); expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(2);
+    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "PATCH", "GET"]);
+    expect(previewPosts()).toHaveLength(1); expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["wrong-owner", "pending", "error"])("Fix4 never seeds a newly created session after an unverified first read: %s", async mode => {
+    const first = deferred<Response>(); let valid = false;
+    localFileFixtures = [inlinePaper];
+    intercept = (path, init) => path.endsWith("/new1/materials") && init.method !== "PATCH" && !valid ? first.promise : inlinePreview(path, init);
+    show("/research", { initialSelection: { id: `fix4-seed-${mode}`, quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "先核对材料再写入" } }); chooseInlineProject();
+    await waitFor(() => expect(calls("/api/agent/sessions/new1/materials", "GET")).toHaveLength(1));
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    await act(async () => first.resolve(mode === "error" ? json({ detail: { code: "unavailable" } }, 500)
+      : json({ studyId: mode === "wrong-owner" ? "p1" : "p2", references: [], pending: mode === "pending" })));
+    await flush(); expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+    valid = true;
+    if (mode === "pending") act(() => window.dispatchEvent(new Event("focus")));
+    else fireEvent.click(await screen.findByRole("button", { name: "重试恢复已选资料" }));
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(0);
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls("/api/agent/sessions/new1/materials", "PATCH")).toHaveLength(1);
+    expect(calls("/api/agent/sessions/new1/materials").map(([, init]) => init?.method || "GET")).toEqual(["GET", "GET", "GET", "PATCH", "GET"]);
+    expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["inline", "original"])("recovers a late committed move after returning through the sidebar: %s", async entry => {
+    const patch = deferred<Response>();
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "找回迁移前的文字" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    if (entry === "inline") chooseInlineProject();
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
+      fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+    }
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item);
+    details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    expect(screen.getByTestId("location").textContent).toContain("session=s1"); expect(composer().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" }));
+    await waitFor(() => expect(composer().value).toBe("找回迁移前的文字")); await ready();
+    expect(paidPosts()).toHaveLength(0); expect(previewPosts()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps both drafts when the confirmed destination bucket already has one", async () => {
+    const composerDraftStore = createComposerDraftStore(), patch = deferred<Response>();
+    composerDraftStore.save(composerDraftStore.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo",
+      composer: { text: "目标桶已有问题", selectedSkill: null, references: [] } }], pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    show("/research?session=solo", { composerDraftStore }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "原始无项目问题" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    chooseInlineProject(); fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe("目标桶已有问题");
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); expect(composer().value).toBe("原始无项目问题");
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); expect(composer().value).toBe("目标桶已有问题");
+    expect(previewPosts()).toHaveLength(0); expect(paidPosts()).toHaveLength(0);
+  });
+  it.each(["account", "authz"])("clears a pending move and its draft on %s change", async kind => {
+    const patch = deferred<Response>(); showResearch("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "不能串号的迁移草稿" } });
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    chooseInlineProject();
+    const next = kind === "account" ? login("owner-b") : login("owner-a", 3); serverSession = next;
+    act(() => sessionState!.acceptSession(next)); await ready();
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => patch.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+    expect(document.body.textContent).not.toContain("不能串号的迁移草稿"); expect(paidPosts()).toHaveLength(0);
+  });
+  it("does not attach a stale bucket after an external move without a local move record", async () => {
+    show("/research?session=solo"); await ready(); fireEvent.change(composer(), { target: { value: "外部变更前草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    details.solo = { ...details.solo, studyId: "p2" };
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+  });
+  it("resets the picker, create form and error after cancelling and reselecting the skill", async () => {
+    show("/research"); await ready(); chooseNatureSkill();
+    fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: "p2" } });
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" })); chooseNatureSkill();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    expect(within(projectGuide()).getByRole("button", { name: "使用该项目" }).hasAttribute("disabled")).toBe(true);
+    vi.mocked(WorkbenchApi.prototype.createStudy).mockRejectedValue(new Error("项目创建暂时失败"));
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "不能残留的名称" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建并继续" })); await screen.findByText("项目创建暂时失败");
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" })); chooseNatureSkill();
+    expect(screen.queryByText("项目创建暂时失败")).toBeNull(); expect(within(projectGuide()).queryByRole("textbox")).toBeNull();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    expect((within(projectGuide()).getByRole("textbox", { name: "新项目名称" }) as HTMLInputElement).value).toBe("");
+  });
+});
+
+describe("PR487 Fix2 move conflicts, creation failures and access fences", () => {
+  const reference: StructuredReferenceChip = { id: "local:inline-paper", kind: "local_file", fileId: "inline-paper", parseVersion: "v1", label: inlinePaper.filename };
+  const previews = () => calls(/research-materials\/preview$/, "POST");
+  const paid = () => calls(/confirm-and-start$/, "POST");
+  async function card(provider = false) {
+    localFileFixtures = [inlinePaper]; savedMaterials.solo = [reference]; intercept = inlinePreview;
+    const view = provider ? showResearch("/research?session=solo") : show("/research?session=solo");
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "PRIVATE_FIX2_QUESTION" } });
+    chooseInlineProject(); await screen.findByRole("region", { name: "材料确认清单" });
+    return view;
+  }
+  it("preserves both drafts on a normal move and through another move, then rechecks the chosen draft", async () => {
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "目标稿", selectedSkill: null, references: [] } }],
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    savedMaterials.solo = [reference]; localFileFixtures = [inlinePaper]; intercept = inlinePreview;
+    show("/research?session=solo", { composerDraftStore: store }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "来源稿" } }); chooseInlineProject(); await ready();
+    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后" } });
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("目标稿");
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" })); await ready();
+    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿编辑后");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previews()).toHaveLength(1); expect(paid()).toHaveLength(0);
+  });
+  it.each(["500", "network"])("stops session creation after one attempt and keeps the original identity for explicit retries: %s", async failure => {
+    let failing = true;
+    intercept = (path, init) => path === "/api/agent/sessions" && init.method === "POST" && failing
+      ? failure === "500" ? json({ detail: { code: "unavailable" } }, 500) : Promise.reject(new TypeError("offline")) : inlinePreview(path, init);
+    show("/research", { initialSelection: { id: "fix2-create", quote: "", reference } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "保留创建失败的原稿" } }); chooseInlineProject();
+    await screen.findByRole("button", { name: "重试创建对话" }); await flush(); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
+    const key = JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body)).draftId;
+    expect(key).toBeTruthy(); expect(composer().value).toBe("保留创建失败的原稿");
+    expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试创建对话" }));
+    await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(2)); await flush(); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(2); expect(previews()).toHaveLength(0);
+    failing = false; fireEvent.click(await screen.findByRole("button", { name: "重试创建对话" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(3);
+    expect(calls("/api/agent/sessions", "POST").map(([, init]) => JSON.parse(String(init?.body)).draftId)).toEqual([key, key, key]);
+    expect(previews()).toHaveLength(1); expect(paid()).toHaveLength(0);
+  });
+  it.each([false, true])("clears private content and confirmations on a current materials 403 (provider=%s)", async provider => {
+    await card(provider);
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: "forbidden" } }, 403) : inlinePreview(path, init);
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull());
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX2_QUESTION"); expect(document.body.textContent).not.toContain(inlinePaper.filename);
+    expect(screen.queryByRole("button", { name: "重试创建对话" })).toBeNull(); expect(screen.queryByRole("button", { name: "切换保留草稿" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(paid()).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("ignores an old account materials 403 after the new account starts a private draft", async () => {
+    await card(true); const old = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? old.promise : inlinePreview(path, init);
+    const before = calls("/api/agent/sessions/solo/materials", "GET").length;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(calls("/api/agent/sessions/solo/materials", "GET").length).toBeGreaterThan(before));
+    intercept = inlinePreview; serverSession = login("owner-b"); act(() => sessionState!.acceptSession(serverSession!)); await ready();
+    fireEvent.change(composer(), { target: { value: "新账号自己的草稿" } });
+    await act(async () => old.resolve(json({ detail: { code: "forbidden" } }, 403)));
+    expect(composer().value).toBe("新账号自己的草稿"); expect(paid()).toHaveLength(0);
+  });
+  it("fences a focus event and confirmation click in the same task", async () => {
+    await card(); const read = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? read.promise : inlinePreview(path, init);
+    const confirm = screen.getByRole("button", { name: "确认并开始分析" });
+    act(() => { window.dispatchEvent(new Event("focus")); fireEvent.click(confirm); });
+    await flush(); expect(paid()).toHaveLength(0);
+    await act(async () => read.resolve(json({ studyId: "p2", references: [reference], pending: false })));
+    await waitFor(() => expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(paid()).toHaveLength(0);
+  });
+  it("clears pending move records and parked private drafts when materials revocation resets the workspace", async () => {
+    let captured = createInitialAgentWorkspaceState();
+    const original = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = original(state, action); captured = next; return next;
+    });
+    await card();
+    // Record a real pending move, switch away, then revoke the active materials.
+    const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : inlinePreview(path, init);
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+    expect(captured.pendingSessionMoves.solo).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    intercept = path => path.endsWith("/s1/materials") ? json({ detail: { code: "forbidden" } }, 403) : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]); expect(captured.composer.references).toEqual([]);
+    await act(async () => patch.resolve(json({ ...details.solo, studyId: "p1" })));
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(paid()).toHaveLength(0);
+  });
+});
+
+describe("PR487 Fix3 confirmed drafts are independent of move attempts", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix3-second", filename: "Fix3 第二份.txt" },
+    { ...inlinePaper, fileId: "fix3-third", filename: "Fix3 第三份.txt" }];
+  const refs = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file" as const, label: file.filename, fileId: file.fileId, parseVersion: "v1" }));
+  const primary = { text: "目标稿", selectedSkill: "review_diagnosis" as const, references: [refs[0]] };
+  const third = { text: "A 原有第三稿", selectedSkill: "problem_definition" as const, references: [refs[2]] };
+  async function start() {
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: primary },
+      { projectId: "p1", page: "session:solo", composer: third }], pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    localFileFixtures = files; savedMaterials.solo = [refs[0]];
+    const view = show("/research?session=solo", { composerDraftStore: store }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "来源稿" } }); chooseInlineProject(); await ready();
+    expect(composer().value).toBe(primary.text); await rotate(); expect(composer().value).toBe("来源稿");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后" } });
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@设计方法" }));
+    searchMention("文件："); fireEvent.click(await screen.findByRole("option", { name: "@文件：Fix3 第二份.txt" }));
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(2)); await rotate();
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(1));
+    return { store, view };
+  }
+  async function rotate() { fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); }
+  function assertDraft(text: string) {
+    expect(composer().value).toBe(text);
+    const label = text.startsWith(primary.text) ? "审稿诊断" : text === third.text ? "定义问题" : "设计方法";
+    expect(screen.getByRole("button", { name: `移除技能：${label}` })).toBeTruthy();
+    const selected = text.startsWith(primary.text) ? [refs[0]] : text === third.text ? [refs[2]] : [refs[0], refs[1]];
+    expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(selected.map(ref => ref.id).sort());
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  }
+  function requestMove() {
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+  }
+  async function failMove(status: number | "network") {
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH"
+      ? status === "network" ? Promise.reject(new TypeError("offline")) : json({ detail: { code: "move_failed" } }, status) : undefined;
+    requestMove(); await waitFor(() => expect((screen.getByRole("button", { name: "取消移动" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "取消移动" })); await ready();
+  }
+  it.each([400, 404, 409])("retains the edited alternate after a definite second move failure and a remount: %s", async status => {
+    const { store, view } = await start(); await failMove(status);
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); await rotate();
+    view.unmount();
+    const saved = store.read(store.epoch())!;
+    expect(saved.pendingSessionMoves?.solo).toBeUndefined();
+    expect(saved.retainedSessionDrafts?.solo.projectId).toBe("p2");
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+  });
+  it.each([[500, "p2"], ["network", "p2"], [500, "p1"], ["network", "p1"]] as const)("retains confirmed drafts while an unknown move is reconciled to %s / %s", async (status, owner) => {
+    const { store, view } = await start(); await failMove(status);
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); await rotate();
+    if (owner === "p1") fireEvent.change(composer(), { target: { value: "目标稿在结果未知时继续编辑" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    view.unmount(); expect(store.read(store.epoch())!.pendingSessionMoves?.solo.phase).toBe("unknown");
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: owner } : item); details.solo = { ...details.solo, studyId: owner };
+    show(`/research?project=${owner}&session=solo`, { composerDraftStore: store }); await ready();
+    if (owner === "p2") { assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后"); }
+    else { assertDraft(third.text); await rotate(); assertDraft("目标稿在结果未知时继续编辑"); await rotate(); assertDraft("来源稿编辑后"); await rotate(); assertDraft(third.text); }
+  });
+  it.each([409, 500])("can explicitly retry a failed second move and cycle all three complete drafts: %s", async status => {
+    const { store, view } = await start(); await failMove(status); intercept = undefined;
+    requestMove(); await waitFor(() => expect(screen.queryByRole("dialog", { name: "移入项目" })).toBeNull()); await ready();
+    assertDraft(third.text); await rotate(); assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+    fireEvent.change(composer(), { target: { value: "来源稿编辑后再编辑" } }); await rotate(); assertDraft(third.text);
+    view.unmount(); show("/research?project=p1&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(third.text); await rotate(); assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后再编辑");
+  });
+  it.each([401, 403])("clears both confirmed drafts and an in-flight attempt on real access loss: %s", async status => {
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    await start(); const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    requestMove(); expect(captured.retainedSessionDrafts.solo.drafts).toHaveLength(1); expect(captured.pendingSessionMoves.solo).toBeTruthy();
+    intercept = (path, init) => path.endsWith("/solo/materials") ? json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)
+      : path.endsWith("/solo/project") && init.method === "PATCH" ? patch.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.retainedSessionDrafts).toEqual({}); expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]);
+    await act(async () => patch.resolve(json({ ...details.solo, studyId: "p1" })));
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull(); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["added-third", "only-second"].flatMap(server => ["merge", "server", "replace"].map(choice => [server, choice])))
+    ("Fix4 passively restores without writes, then explicitly resolves %s / %s", async (server, choice) => {
+    const { store, view } = await start(); view.unmount();
+    savedMaterials.solo = server === "added-third" ? [refs[0], refs[2]] : [refs[1]];
+    const authoritative = [...savedMaterials.solo], before = calls(/solo\/materials$/, "PATCH").length;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    assertDraft(primary.text); expect(savedMaterials.solo).toEqual(authoritative);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: choice === "merge" ? "合并双方资料" : choice === "server" ? "使用服务端当前资料" : "替换为本草稿所选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    const expected = choice === "server" ? authoritative : choice === "replace" ? [refs[0]]
+      : [...authoritative, ...[refs[0]].filter(ref => !authoritative.some(item => item.id === ref.id))];
+    expect(savedMaterials.solo).toEqual(expected); expect(composer().value).toBe(primary.text);
+    await waitFor(() => expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(expected.map(ref => ref.id).sort()));
+    const writes = calls(/solo\/materials$/, "PATCH").slice(before);
+    expect(writes).toHaveLength(choice === "server" || choice === "merge" && server === "added-third" ? 0 : 1);
+    if (choice === "merge" && writes.length) expect(JSON.parse(String(writes[0][1]?.body)).remove).toEqual([]);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+    await rotate(); assertDraft("来源稿编辑后");
+  });
+  it("Fix4 can resolve a passive conflict after retrying a transient materials read failure", async () => {
+    const { store, view } = await start(); view.unmount(); savedMaterials.solo = [refs[0], refs[2]];
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    expect(screen.getByRole("button", { name: "重试恢复已选资料" })).toBeTruthy();
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "合并双方资料" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "重试恢复已选资料" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(savedMaterials.solo).toEqual([refs[0], refs[2]]); expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+  });
+  it("Fix4 detects external additions before an explicit draft switch and never removes them implicitly", async () => {
+    await start(); const before = calls(/solo\/materials$/, "PATCH").length;
+    savedMaterials.solo = [refs[0], refs[2]]; await rotate();
+    assertDraft("来源稿编辑后"); expect(savedMaterials.solo).toEqual([refs[0], refs[2]]);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(savedMaterials.solo).toHaveLength(3));
+    expect(JSON.parse(String(calls(/solo\/materials$/, "PATCH").at(-1)?.[1]?.body)).remove).toEqual([]);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["wrong-owner", "pending"])("Fix4 refuses every material write after an unverified first read: %s", async mode => {
+    const { store, view } = await start(); view.unmount();
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH"
+      ? json({ studyId: mode === "wrong-owner" ? "p1" : "p2", references: [refs[2]], pending: mode === "pending" }) : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    assertDraft(primary.text); await rotate(); assertDraft("来源稿编辑后");
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it("Fix4 keeps unknown-move draft rotations in memory until authoritative reentry", async () => {
+    const { store, view } = await start(); await failMove(500);
+    const before = calls(/solo\/materials$/, "PATCH").length;
+    await rotate(); assertDraft("来源稿编辑后"); await rotate(); assertDraft(primary.text);
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    view.unmount(); intercept = undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    await rotate(); assertDraft("来源稿编辑后");
+    await waitFor(() => expect(savedMaterials.solo).toEqual([refs[0], refs[1]]));
+  });
+  it("Fix4 waits for a completed first read before an explicit attachment change may write", async () => {
+    const { store, view } = await start(); view.unmount();
+    const get = deferred<Response>(), before = calls(/solo\/materials$/, "PATCH").length;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? get.promise : undefined;
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await flush();
+    expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    await act(async () => get.resolve(json({ studyId: "p2", references: [refs[2]], pending: false })));
+    await ready(); expect(calls(/solo\/materials$/, "PATCH")).toHaveLength(before);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+  });
+  it("bounds scoped draft cleanup and ignores an obsolete move failure", () => {
+    let state: AgentWorkspaceState = { ...createInitialAgentWorkspaceState(), retainedSessionDrafts: {
+      solo: { projectId: "p2", drafts: [{ composer: primary }] }, s3: { projectId: "p2", drafts: [{ composer: third }] },
+    } };
+    state = agentWorkspaceReducer(state, { type: "PATCH", patch: { activeSessionId: "s3", activeProjectId: "p2", composer: third } });
+    state = agentWorkspaceReducer(state, { type: "RECORD_SESSION_MOVE", sessionId: "s3", sourceProjectId: "p2", targetProjectId: "p1", attemptId: "new-attempt" });
+    state = agentWorkspaceReducer(state, { type: "CLEAR_SESSION_MOVE", sessionId: "s3", attemptId: "old-attempt" });
+    expect(state.pendingSessionMoves.s3.attemptId).toBe("new-attempt");
+    state = agentWorkspaceReducer(state, { type: "FORGET_DRAFTS", projectId: "p2", pages: new Set(["session:solo"]) });
+    expect(state.retainedSessionDrafts.solo).toBeUndefined(); expect(state.retainedSessionDrafts.s3.drafts[0].composer).toBe(third);
+    expect(state.pendingSessionMoves.s3.attemptId).toBe("new-attempt");
+    state = agentWorkspaceReducer(state, { type: "RECONCILE_SESSION_MOVE", sessionId: "s3", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_MOVE_UNKNOWN", sessionId: "s3", attemptId: "new-attempt" });
+    expect(state.pendingSessionMoves.s3.phase).toBe("confirmed");
+  });
+});
+
+describe("PR487 Fix5 one-shot writes, authorization priority and cancelled origins", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix5-second", filename: "Fix5 second.txt" },
+    { ...inlinePaper, fileId: "fix5-third", filename: "Fix5 third.txt" }];
+  const refs: StructuredReferenceChip[] = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, label: file.filename, parseVersion: "v1" }));
+  function preview(path: string, init: RequestInit) {
+    const response = inlinePreview(path, init); if (!response) return;
+    const selected = JSON.parse(String(init.body)).files as { fileId: string }[];
+    return response.json().then(payload => {
+      const material = payload.view.manifest.materials[0], file = payload.files[0];
+      payload.view.manifest.materials = selected.map(({ fileId }) => ({ ...material, sourceKey: `local_file:${fileId}` }));
+      payload.files = selected.map(({ fileId }) => ({ ...file, fileId, filename: files.find(item => item.fileId === fileId)!.filename }));
+      return json(payload, 201);
+    });
+  }
+  const writes = () => calls(/solo\/materials$/, "PATCH");
+  const reads = () => calls(/solo\/materials$/, "GET");
+  const choiceName = (kind: string) => kind === "replace" ? "替换为本草稿所选资料" : "合并双方资料";
+  function noExecution() { expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); }
+  async function conflict(provider = false) {
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    localFileFixtures = files;
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "PRIVATE_FIX5", selectedSkill: "paper_reading", references: [refs[0]] } }],
+      retainedSessionDrafts: { solo: { projectId: "p2", drafts: [{ composer: { text: "PRIVATE_FIX5_BACKUP", selectedSkill: "method_design", references: [refs[1]] } }] } },
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    savedMaterials.solo = provider ? [refs[0]] : [refs[1]];
+    const view = provider ? showResearch("/research?project=p2&session=solo") : show("/research?project=p2&session=solo", { composerDraftStore: store });
+    await ready();
+    if (provider) {
+      fireEvent.change(composer(), { target: { value: "PRIVATE_FIX5" } }); chooseNatureSkill();
+      savedMaterials.solo = [refs[1]]; act(() => window.dispatchEvent(new Event("focus")));
+    }
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    return { store, view };
+  }
+  it.each(["replace", "merge"])("never replays a failed %s on focus or the read-only retry", async kind => {
+    await conflict();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); expect(writes()).toHaveLength(1);
+    savedMaterials.solo = [refs[1], refs[2]]; const before = reads().length;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before)); await flush();
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]);
+    expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy();
+    // A later ordinary read failure exposes the same strictly read-only retry.
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); intercept = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]); noExecution();
+  });
+  it("never replays a failed explicit draft-switch synchronization on focus", async () => {
+    await conflict(); fireEvent.click(screen.getByRole("button", { name: choiceName("replace") }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(writes()).toHaveLength(1);
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); expect(writes()).toHaveLength(2);
+    savedMaterials.solo = [refs[0], refs[2]];
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(writes()).toHaveLength(2); expect(savedMaterials.solo).toEqual([refs[0], refs[2]]);
+    expect(composer().value).toBe("PRIVATE_FIX5_BACKUP"); expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy(); noExecution();
+  });
+  it.each(["replace", "merge"])("verifies an applied %s with a lost PATCH receipt without another write", async kind => {
+    await conflict();
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials") && init.method === "PATCH") {
+        savedMaterials.solo = kind === "replace" ? [refs[0]] : [refs[1], refs[0]];
+        return json({ detail: { code: "unavailable" } }, 500);
+      }
+    };
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" });
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    await waitFor(() => expect(document.querySelectorAll(".wb-agent-reference-chip")).toHaveLength(kind === "merge" ? 2 : 1));
+    await ready(); expect(writes()).toHaveLength(1); noExecution();
+    intercept = preview; fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("region", { name: "材料确认清单" }); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["replace", "merge"])("binds the %s click to the displayed server baseline", async kind => {
+    await conflict(); const fresh = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? fresh.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) })); await flush();
+    savedMaterials.solo = [refs[1], refs[2]];
+    await act(async () => fresh.resolve(json({ studyId: "p2", references: savedMaterials.solo, pending: false })));
+    expect(writes()).toHaveLength(0); expect(savedMaterials.solo).toEqual([refs[1], refs[2]]);
+    expect(screen.getByText(/当前会话资料：.*Fix5 third/)).toBeTruthy(); noExecution();
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: choiceName(kind) }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    expect(savedMaterials.solo).toEqual(kind === "replace" ? [refs[0]] : [refs[1], refs[2], refs[0]]); noExecution();
+  });
+  it.each([500, "network"] as const)("only verifies an uncertain PATCH receipt after its confirmation GET fails: %s", async failure => {
+    await conflict(); let patched = false, failRead = true;
+    intercept = (path, init) => {
+      if (!path.endsWith("/solo/materials")) return;
+      if (init.method === "PATCH") { savedMaterials.solo = [refs[0]]; patched = true; return json({ studyId: "p2", references: savedMaterials.solo, pending: false }); }
+      if (patched && failRead) return failure === "network" ? Promise.reject(new TypeError("offline")) : json({ detail: { code: "unavailable" } }, failure);
+    };
+    fireEvent.click(screen.getByRole("button", { name: choiceName("replace") }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); failRead = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" }));
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expect(writes()).toHaveLength(1); expect(savedMaterials.solo).toEqual([refs[0]]); noExecution();
+    intercept = preview; fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("region", { name: "材料确认清单" }); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["replace", "merge"].flatMap(kind => [401, 403].flatMap(status => ["success", "forbidden"].map(after => [kind, status, after] as const))))
+    ("prioritizes the first %s PATCH revocation %s over a queued focus (%s)", async (kind, status, after) => {
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    await conflict(); const patch = deferred<Response>(); let count = 0;
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH"
+      ? ++count === 1 ? patch.promise : after === "forbidden" ? json({ detail: { code: "forbidden" } }, 403) : undefined : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName(kind) })); await waitFor(() => expect(writes()).toHaveLength(1));
+    const before = reads().length; act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    await act(async () => patch.resolve(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)));
+    await waitFor(() => expect(captured.authClearedNotice).toBeTruthy());
+    expect(captured.composer.text).toBe(""); expect(captured.retainedSessionDrafts).toEqual({}); expect(captured.pendingSessionMoves).toEqual({}); expect(captured.parkedDrafts).toEqual([]);
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(1); expect(reads()).toHaveLength(before); noExecution();
+  });
+  it.each([401, 403])("does not swallow a superseded same-authorization GET revocation: %s", async status => {
+    await conflict(); const get = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method !== "PATCH" ? get.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    await act(async () => get.resolve(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status)));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull());
+    expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(0); noExecution();
+  });
+  it.each(["account", "logout", "authz"])("isolates the old PATCH 403 after %s while keeping the next account's draft", async mode => {
+    await conflict(true); const patch = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? patch.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: choiceName("replace") })); await waitFor(() => expect(writes()).toHaveLength(1));
+    if (mode === "logout") await act(async () => { await sessionState!.logout(false); });
+    serverSession = mode === "authz" ? login("owner-a", 3) : login("owner-b"); act(() => sessionState!.acceptSession(serverSession!)); await ready();
+    fireEvent.change(composer(), { target: { value: "NEXT_ACCOUNT_FIX5" } });
+    await act(async () => patch.resolve(json({ detail: { code: "forbidden" } }, 403)));
+    expect(composer().value).toBe("NEXT_ACCOUNT_FIX5"); expect(document.body.textContent).not.toContain("PRIVATE_FIX5"); expect(writes()).toHaveLength(1); noExecution();
+  });
+  it("leaves the current reader and cards intact when a cross-project origin switch is cancelled, then permits confirmation", async () => {
+    const scoped = await import("./workbench/useScopedLocalFiles"), original = scoped.useScopedLocalFiles;
+    vi.spyOn(scoped, "useScopedLocalFiles").mockImplementation((...args) => ({ ...original(...args), pending: 1 }));
+    let captured = createInitialAgentWorkspaceState(); const reducer = workspaceState.agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => { const next = reducer(state, action); captured = next; return next; });
+    sessions = sessions.map(item => item.sessionId === "s1" ? { ...item, studyId: "p2" } : item); details.s1 = { ...details.s1, studyId: "p2" };
+    cards = [researchCard({ projectId: "p2", status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin" ? json({ source: { sessionId: "s1", projectId: "p2", callId: "call1" } }) : undefined;
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    show("/research?project=p1&session=s2&job=j1"); await ready();
+    const open = await screen.findByRole("button", { name: "打开生成对话" }), reader = captured.reader;
+    fireEvent.click(open); await waitFor(() => expect(confirm).toHaveBeenCalledOnce()); await flush();
+    expect(captured.activeSessionId).toBe("s2"); expect(captured.activeProjectId).toBe("p1"); expect(captured.researchCards).toEqual([]); expect(captured.reader).toBe(reader);
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1"); expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull(); noExecution();
+    confirm.mockReturnValue(true); fireEvent.click(screen.getByRole("button", { name: "打开生成对话" }));
+    await screen.findByRole("region", { name: "研究进度" }); expect(captured.activeSessionId).toBe("s1"); expect(captured.activeProjectId).toBe("p2"); expect(turnPosts()).toHaveLength(0);
+  });
+});
+
+describe("PR487 Fix6 verifies the desired material set on every confirmation", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix5-second", filename: "Fix6 second.txt" },
+    { ...inlinePaper, fileId: "fix5-third", filename: "Fix6 third.txt" }];
+  const refs: StructuredReferenceChip[] = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, label: file.filename, parseVersion: "v1" }));
+  const writes = () => calls(/\/materials$/, "PATCH");
+  const previews = () => calls(/research-materials\/preview$/, "POST");
+  function preview(path: string, init: RequestInit) {
+    const response = inlinePreview(path, init); if (!response) return;
+    const selected = JSON.parse(String(init.body)).files as { fileId: string }[];
+    return response.json().then(payload => {
+      const material = payload.view.manifest.materials[0], file = payload.files[0];
+      payload.view.manifest.materials = selected.map(({ fileId }) => ({ ...material, sourceKey: `local_file:${fileId}` }));
+      payload.files = selected.map(({ fileId }) => ({ ...file, fileId, filename: files.find(item => item.fileId === fileId)!.filename }));
+      return json(payload, 201);
+    });
+  }
+  async function setup(local = [refs[0]], server = [refs[1]]) {
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    localFileFixtures = files; savedMaterials.solo = server;
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "PRIVATE_FIX6", selectedSkill: "paper_reading", references: local } }],
+      retainedSessionDrafts: { solo: { projectId: "p2", drafts: [{ composer: { text: "PRIVATE_FIX6_BACKUP", selectedSkill: "method_design", references: [refs[1]] } }] } },
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+  }
+  function expectLocal(expected: StructuredReferenceChip[], text = "PRIVATE_FIX6", skill = "精读论文") {
+    expect(composer().value).toBe(text); expect(screen.getByRole("button", { name: `移除技能：${skill}` })).toBeTruthy();
+    expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(expected.map(ref => ref.id).sort());
+  }
+  async function locked(expected: StructuredReferenceChip[], text = "PRIVATE_FIX6", skill = "精读论文") {
+    await screen.findByText("检测到会话资料已在其他位置更新"); expectLocal(expected, text, skill);
+    const count = writes().length;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expectLocal(expected, text, skill); expect(writes()).toHaveLength(count);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    expect(previews()).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  }
+  function changeOnConfirmation(actual: StructuredReferenceChip[]) {
+    let patched = false, changed = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") patched = true;
+        else if (patched && !changed) { savedMaterials.solo = actual; changed = true; }
+      }
+      return preview(path, init);
+    };
+  }
+  it.each(["merge", "replace"])("preserves the draft when the successful %s confirmation reads a third attachment", async kind => {
+    await setup(); changeOnConfirmation([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: kind === "merge" ? "合并双方资料" : "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    expect(screen.getByText(/当前会话资料：.*Fix6 third/)).toBeTruthy();
+    await locked([refs[0]]); expect(savedMaterials.solo).toEqual([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(savedMaterials.solo).toEqual([refs[0]]); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["deletion", "addition"])("rejects an external %s from a two-file confirmation", async kind => {
+    await setup([refs[0], refs[1]], [refs[2]]);
+    changeOnConfirmation(kind === "deletion" ? [refs[0]] : refs);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[0], refs[1]]); expect(writes()).toHaveLength(1);
+  });
+  it("keeps the confirmation conflict locked when an incomplete merge happens to equal the original draft", async () => {
+    await setup(); changeOnConfirmation([refs[0]]);
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "使用服务端当前资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(writes()).toHaveLength(1); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["patch", "confirmation"].flatMap(stage => ["merge", "replace"].map(kind => [stage, kind])))
+    ("uses the same mismatch check after a lost %s receipt for %s", async (stage, kind) => {
+    await setup(); let patched = false, fail = true;
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") { patched = true; if (stage === "patch") return json({ detail: { code: "unavailable" } }, 500); }
+        else if (patched && fail) return json({ detail: { code: "unavailable" } }, 500);
+      }
+      return preview(path, init);
+    };
+    fireEvent.click(screen.getByRole("button", { name: kind === "merge" ? "合并双方资料" : "替换为本草稿所选资料" }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); savedMaterials.solo = [refs[2]]; fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1);
+  });
+  it.each(["success", "lost-receipt"])("accepts reordered and normalized metadata on a %s confirmation", async mode => {
+    await setup([refs[0], refs[1]], [refs[2]]); let patched = false;
+    const normalized = [refs[1], refs[0]].map(ref => ({ ...ref, label: `Normalized ${ref.fileId}`, sectionTitle: "Normalized title", summary: "Display metadata" }));
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") { patched = true; if (mode === "lost-receipt") { savedMaterials.solo = normalized; return json({ detail: { code: "unavailable" } }, 500); } }
+        else if (patched) { savedMaterials.solo = normalized; return json({ studyId: "p2", references: normalized, pending: false }); }
+      }
+      return preview(path, init);
+    };
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    if (mode === "lost-receipt") { await screen.findByRole("button", { name: "重试恢复已选资料" }); fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); }
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expectLocal([refs[0], refs[1]]); await ready(); expect(writes()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previews()).toHaveLength(1); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["parseVersion", "locationId"] as const)("does not treat a changed %s as display normalization", async field => {
+    await setup(); changeOnConfirmation([{ ...refs[0], [field]: "changed-v2" }]);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush(); await locked([refs[0]]);
+  });
+  it("verifies the desired set after an explicit draft-switch PATCH", async () => {
+    await setup([refs[0]], [refs[0]]); changeOnConfirmation([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[1]], "PRIVATE_FIX6_BACKUP", "设计方法"); expect(writes()).toHaveLength(1);
+  });
+  it("verifies the desired set after a newly created session's seed PATCH", async () => {
+    localFileFixtures = files; let patched = false, changed = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/new1/materials")) {
+        if (init.method === "PATCH") patched = true;
+        else if (patched && !changed) { savedMaterials.new1 = [refs[2]]; changed = true; }
+      }
+      return preview(path, init);
+    };
+    show("/research", { initialSelection: { id: "fix6-seed", quote: "", reference: refs[0] } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "PRIVATE_FIX6" } }); chooseInlineProject();
+    await waitFor(() => expect(writes()).toHaveLength(1)); await ready();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1); expect(savedMaterials.new1).toEqual([refs[2]]);
+  });
 });

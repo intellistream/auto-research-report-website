@@ -1,87 +1,166 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { WorkbenchAgentApi } from "../workbench-agent-api";
 import type { StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
-type Change = { add: Chip[]; remove: string[]; studyId: string | null };
+type Choice = "merge" | "server" | "replace";
+type Intent = { kind: "edit" | "switch" | "seed" | Choice; references: Chip[]; expectedServerRefs?: Chip[] };
+const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
+  .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+// Presentation metadata may be normalized by the server. Ownership, locators,
+// pinned versions and availability still identify the exact selected material.
+function sameMaterialSelection(actual: Chip[], expected: Chip[]) {
+  const fields = ["id", "kind", "evidenceId", "pinnedRevision", "noteVersion", "dailyVersion", "reportId", "reportVersion",
+    "jsonPointer", "sectionId", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion", "locationId", "page"] as const;
+  const keys = (items: Chip[]) => items.map(chip => JSON.stringify([...fields.map(field => chip[field]), chip.unavailable === true])).sort();
+  return actual.length === expected.length && JSON.stringify(keys(actual)) === JSON.stringify(keys(expected));
+}
 type Options = {
   api: WorkbenchAgentApi; state: AgentWorkspaceState; workspace: RefObject<AgentWorkspaceState>;
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
-  create: () => Promise<void>;
-  deferCreate: boolean;
+  create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
+  seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
+  onError?: (error: unknown) => boolean;
 };
 
-// Serialize small deltas for each conversation. A late read must never undo a
-// newer click, replace a pending upload or put a chip into a different chat.
+// Reads never replay a restored selection. Only explicit selection intents may
+// write, after a fresh ownership/pending check against the confirmed baseline.
 export function useConversationMaterials(options: Options) {
-  const { state, api, enabled, auth, revision } = options;
+  const { state, api, enabled, auth, revision, writeReady = true } = options;
   const refs = state.composer.references;
   const id = state.activeSessionId, studyId = state.activeProjectId;
-  const latest = useRef(options);
-  latest.current = options;
+  const latest = useRef(options); latest.current = options;
   const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(false);
+  const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, writeReady]);
+  const syncEpoch = useRef(0);
+  const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string } | undefined>(undefined);
+  const [, renderReceipt] = useState(0);
+  const conflict = useRef<{ scope: object; references: Chip[]; requiresChoice?: boolean } | undefined>(undefined);
+  const baseline = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
+  const writable = () => latest.current.enabled && latest.current.writeReady !== false && (latest.current.canWrite?.() ?? true);
+  const isReady = () => {
+    const live = latest.current, saved = receipt.current;
+    return !!(writable() && !conflict.current && live.state.activeSessionId && saved?.scope === scope && saved.epoch === syncEpoch.current
+      && live.auth === auth && live.workspace.current.activeProjectId === studyId && live.workspace.current.activeSessionId === id
+      && saved.revision === live.revision && saved.references === signature(live.workspace.current.composer.references));
+  };
   const observed = useRef<Chip[]>([]);
   const seed = useRef<Chip[]>([]);
-  const sync = useRef<(change?: Change) => void>(() => {});
+  const authorization = useRef(new AbortController());
+  // A receipt to verify, never a command that a read may replay.
+  const unverified = useRef<{ scope: object; source: Chip[]; desired: Chip[] } | undefined>(undefined);
+  const sync = useRef<(intent?: Intent) => void>(() => {});
+  const deferredFocus = useRef(false);
   const queues = useRef(new Map<string, Promise<void>>());
-  const failed = useRef(new Map<string, Change[]>());
-  const writeLifetime = useRef(new AbortController());
   useLayoutEffect(() => {
-    const controller = new AbortController();
-    writeLifetime.current = controller;
-    return () => {
-      controller.abort();
-      failed.current.clear();
-      queues.current.clear();
-      seed.current = [];
-    };
+    const controller = new AbortController(); authorization.current = controller;
+    queues.current.clear(); seed.current = []; unverified.current = undefined;
+    return () => { controller.abort(); queues.current.clear(); seed.current = []; unverified.current = undefined; };
   }, [api, auth]);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>, serial = 0;
+    const authLifetime = authorization.current;
     observed.current = latest.current.workspace.current.composer.references;
-    setError(""); setLoading(false);
-    sync.current = () => {};
+    receipt.current = undefined; conflict.current = undefined; baseline.current = undefined; unverified.current = undefined;
+    setError(""); setLoading(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
-    const writeSignal = writeLifetime.current.signal;
-    function schedule(change?: Change) {
+    function schedule(next?: Intent) {
       if (!id || controller.signal.aborted) return;
-      const ticket = ++serial;
+      // Capture and consume this click's grant before any network request.
+      // An omitted grant always means a strictly read-only refresh.
+      const selection = next && { ...next, expectedServerRefs: next.expectedServerRefs
+        ?? (baseline.current?.scope === scope ? baseline.current.references : undefined) };
+      const ticket = ++serial, epoch = ++syncEpoch.current;
+      receipt.current = undefined; renderReceipt(value => value + 1);
       clearTimeout(timer);
-      const live = () => !controller.signal.aborted && ticket === serial && !writeSignal.aborted &&
+      const authCurrent = () => !authLifetime.signal.aborted && latest.current.auth === auth;
+      const inScope = () => !controller.signal.aborted && authCurrent() &&
         latest.current.workspace.current.activeSessionId === id && latest.current.workspace.current.activeProjectId === studyId;
+      const live = () => inScope() && ticket === serial;
+      const publish = (references: Chip[]) => {
+        observed.current = references;
+        latest.current.dispatch({ type: "COMPOSER", patch: { references } });
+      };
+      const verifySelection = (references: Chip[], desired: Chip[]) => {
+        baseline.current = { scope, references };
+        unverified.current = undefined;
+        if (sameMaterialSelection(references, desired)) return true;
+        receipt.current = undefined;
+        conflict.current = { scope, references, requiresChoice: true };
+        renderReceipt(value => value + 1);
+        return false;
+      };
       const work = async () => {
-        let changes = failed.current.get(id) ?? [];
-        if (change) changes = [...changes, change];
+        if (!live()) return;
         try {
-          let result;
-          while (changes.length) {
-            if (writeSignal.aborted) return;
-            result = await api.materials(id, writeSignal, changes[0]);
-            changes = changes.slice(1);
-            failed.current.delete(id);
-          }
+          // Every PATCH is preceded by a completed, same-owner, non-pending GET.
+          let result = await api.materials(id, controller.signal);
           if (!live()) return;
-          result ??= await api.materials(id, controller.signal);
-          if (!live() || result.studyId !== studyId) return;
+          if (result.studyId !== studyId) { setError("会话归属尚未确认，请刷新状态。"); return; }
+          if (result.pending) { timer = setTimeout(() => schedule(), 1800); return; }
           setError("");
-          const current = latest.current.workspace.current.composer.references;
-          const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
-            .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
-          if (current === observed.current && signature(result.references) !== signature(current)) {
-            observed.current = result.references;
-            latest.current.dispatch({ type: "COMPOSER", patch: { references: result.references } });
+          const previous = baseline.current?.scope === scope ? baseline.current.references : undefined;
+          const changedElsewhere = previous && signature(previous) !== signature(result.references);
+          baseline.current = { scope, references: result.references };
+          let current = latest.current.workspace.current.composer.references;
+          const checking = unverified.current;
+          if (!selection && checking?.scope === scope) {
+            if (!verifySelection(result.references, checking.desired)) return;
+            if (current === checking.source) { publish(result.references); current = result.references; }
           }
-          if (result.pending) timer = setTimeout(schedule, 1800);
-        } catch {
-          if (!writeSignal.aborted && changes.length) failed.current.set(id, changes);
-          if (live()) setError(changes.length ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
-        } finally {
-          if (live()) setLoading(false);
-        }
+          if (!writable()) return;
+          const same = signature(current) === signature(result.references);
+          const expected = selection?.expectedServerRefs;
+          const staleChoice = expected && signature(expected) !== signature(result.references);
+          const explicitChoice = selection && ["merge", "server", "replace"].includes(selection.kind);
+          const requiresChoice = conflict.current?.scope === scope && conflict.current.requiresChoice;
+          if (requiresChoice && !explicitChoice || staleChoice || !selection && !same && (conflict.current?.scope === scope || checking?.scope === scope
+            || latest.current.preserveDraft || current.length > 0)
+            || selection && !explicitChoice && selection.kind !== "seed" && !same && (changedElsewhere
+              || conflict.current?.scope === scope || !previous && selection?.kind === "switch")) {
+            conflict.current = { scope, references: result.references, requiresChoice };
+            renderReceipt(value => value + 1); return;
+          }
+          if (same) { conflict.current = undefined; unverified.current = undefined; }
+          if (selection) {
+            const desired = selection.kind === "server" ? result.references : (selection.kind === "merge" || selection.kind === "seed")
+              ? [...result.references, ...current.filter(chip => !result.references.some(item => item.id === chip.id))]
+              : selection.references;
+            const add = desired.filter(chip => !chip.unavailable && !result.references.some(item => signature([item]) === signature([chip])));
+            const remove = result.references.filter(item => !desired.some(chip => chip.id === item.id)).map(item => item.id);
+            if (add.length || remove.length) {
+              if (!live() || !writable()) return;
+              unverified.current = { scope, source: current, desired };
+              await api.materials(id, controller.signal, { studyId, add, remove });
+              if (!inScope()) return;
+              result = await api.materials(id, controller.signal);
+              if (!inScope() || result.studyId !== studyId || result.pending) {
+                if (live()) timer = setTimeout(() => schedule(), 1800);
+                return;
+              }
+              // Keep the baseline current even if a newer explicit click queued.
+              baseline.current = { scope, references: result.references };
+              if (!live() || !verifySelection(result.references, desired)) return;
+            }
+            seed.current = []; conflict.current = undefined; unverified.current = undefined;
+            if (signature(result.references) !== signature(current)) publish(result.references);
+          } else if (current === observed.current && signature(result.references) !== signature(current)) publish(result.references);
+          setError("");
+          receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
+          renderReceipt(value => value + 1);
+        } catch (cause) {
+          // Revocation belongs to the authorization generation, not the latest
+          // read ticket. A queued focus must not hide a real 401/403.
+          if (authCurrent() && latest.current.onError?.(cause)) {
+            authLifetime.abort(); controller.abort(); queues.current.clear();
+            receipt.current = undefined; conflict.current = undefined; unverified.current = undefined;
+            sync.current = () => {}; return;
+          }
+          if (live()) setError(selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
+        } finally { if (live()) setLoading(false); }
       };
       const queued = (queues.current.get(id) ?? Promise.resolve()).then(work);
       queues.current.set(id, queued);
@@ -91,14 +170,23 @@ export function useConversationMaterials(options: Options) {
     setLoading(true);
     const initial = seed.current.filter(chip => observed.current.some(item => item.id === chip.id));
     seed.current = [];
-    schedule(initial.length ? { studyId, add: initial, remove: [] } : undefined);
-    const refresh = () => schedule();
-    window.addEventListener("focus", refresh);
-    return () => {
-      controller.abort(); clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
+    schedule(initial.length && latest.current.seedSessionId === id ? { kind: "seed", references: observed.current } : undefined);
+    const refresh = () => {
+      if (controller.signal.aborted) return;
+      receipt.current = undefined; renderReceipt(value => value + 1);
+      queueMicrotask(() => {
+        if (controller.signal.aborted) return;
+        if (latest.current.pauseRefresh) deferredFocus.current = true;
+        else schedule();
+      });
     };
-  }, [api, id, studyId, auth, enabled, retry]);
+    window.addEventListener("focus", refresh);
+    return () => { controller.abort(); clearTimeout(timer); window.removeEventListener("focus", refresh); };
+  }, [api, id, studyId, auth, enabled, writeReady, scope]);
+  useLayoutEffect(() => {
+    if (options.pauseRefresh || !deferredFocus.current) return;
+    deferredFocus.current = false; sync.current();
+  }, [options.pauseRefresh]);
 
   const previousRevision = useRef(revision);
   useLayoutEffect(() => {
@@ -111,22 +199,21 @@ export function useConversationMaterials(options: Options) {
       return;
     }
     if (observed.current !== refs) {
-      const before = observed.current;
-      observed.current = refs;
-      const add = refs.filter(chip => !chip.unavailable && !before.some(item => JSON.stringify(item) === JSON.stringify(chip)));
-      const remove = before.filter(item => !refs.some(chip => chip.id === item.id)).map(item => item.id);
-      if (add.length || remove.length) {
-        if (remove.length) {
-          const pending = failed.current.get(id) ?? [];
-          failed.current.set(id, pending.map(update => ({ ...update, add: update.add.filter(item => !remove.includes(item.id)) })));
-        }
-        sync.current({ studyId, add, remove });
-      }
+      const before = observed.current; observed.current = refs;
+      if (signature(before) !== signature(refs)) sync.current({ kind: "edit", references: refs });
     }
-    if (revision !== previousRevision.current) {
-      previousRevision.current = revision;
-      sync.current();
-    }
+    if (revision !== previousRevision.current) { previousRevision.current = revision; sync.current(); }
   }, [refs, enabled, api, revision, id, studyId]);
-  return { loading, error, retry: () => { seed.current = []; setRetry(value => value + 1); } };
+  return { loading, error, ready: isReady(), isReady,
+    conflict: conflict.current?.scope === scope,
+    serverReferences: conflict.current?.scope === scope ? conflict.current.references : [],
+    canResolve: writable() && !loading && !!baseline.current && !error,
+    resolve: (kind: Choice) => { if (writable()) sync.current({ kind, references: latest.current.workspace.current.composer.references,
+      expectedServerRefs: conflict.current?.scope === scope ? conflict.current.references : baseline.current?.references }); },
+    switchDraft: (update: () => void) => {
+      update(); observed.current = latest.current.workspace.current.composer.references;
+      sync.current({ kind: "switch", references: observed.current });
+    },
+    version: JSON.stringify([auth, studyId, id, revision, signature(refs)]), syncEpoch: syncEpoch.current,
+    retry: () => { seed.current = []; sync.current(); } };
 }
