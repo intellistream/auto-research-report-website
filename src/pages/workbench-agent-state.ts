@@ -209,7 +209,9 @@ export function isTurnStreaming(turn: AgentLiveTurn | null): boolean {
   return !!turn && !turn.terminalStatus && ["connecting", "connected", "reconnecting"].includes(turn.streamState);
 }
 export function hasComposerDraft(composer: AgentWorkspaceState["composer"]): boolean {
-  return !!(composer.pendingStart || composer.text || composer.selectedSkill || composer.references.length || composer.excludedFileIds?.length);
+  // A mode alone is an editing choice, not a private draft to restore on entry.
+  return !!(composer.pendingStart || composer.text.trim() || composer.references.length || composer.excludedFileIds?.length
+    || composer.noteLookup || composer.feedbackLookup);
 }
 export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
@@ -222,6 +224,7 @@ export type AgentWorkspaceAction =
   | { type: "SELECT_PROJECT"; projectId: string | null; legacyConversationId?: string }
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
   | { type: "START_NEW_SESSION"; projectId: string | null }
+  | { type: "ASSIGN_DRAFT_PROJECT"; projectId: string }
   | { type: "QUARANTINE_SESSION" | "VERIFY_SESSION"; sessionId: string }
   | { type: "MOVE_SESSION_DRAFT"; sessionId: string; projectId: string | null }
   | { type: "FORGET_DRAFTS"; projectId: string; pages?: ReadonlySet<string>; preserveNatureIdentity?: true }
@@ -246,7 +249,8 @@ export type AgentWorkspaceAction =
 // Use the same coordinates whether a draft is active, parked, or saved on route exit.
 export function collectComposerDrafts(state: AgentWorkspaceState) {
   // A quarantined editor is a placeholder, never a replacement for the hidden draft.
-  if ((!state.draftId && !hasComposerDraft(state.composer)) || (state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId))) return state.parkedDrafts;
+  const pending = Object.keys(state.pendingFailures).length || isTurnStreaming(state.activeTurn) || state.localDraftResearchCard;
+  if ((!state.draftId && !hasComposerDraft(state.composer) && !pending) || (state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId))) return state.parkedDrafts;
   const projectId = state.activeProjectId;
   const page = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
   return [...state.parkedDrafts.filter(item => item.projectId !== projectId || item.page !== page),
@@ -622,6 +626,13 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SELECT_PROJECT": return selectContext(state, action.projectId, null, action.legacyConversationId ? `legacy:${action.legacyConversationId}` : "project");
     case "SELECT_SESSION": return selectContext(state, action.projectId, action.sessionId);
     case "START_NEW_SESSION": return selectContext(state, action.projectId, null, "new");
+    case "ASSIGN_DRAFT_PROJECT": {
+      if (state.activeSessionId || state.activeProjectId || state.draftId) return state;
+      // Transfer the source atomically; never leave a second copy in the unassigned bucket.
+      const parkedDrafts = state.parkedDrafts.filter(item => item.projectId !== null || item.page !== state.composerPage);
+      const next = selectContext({ ...state, parkedDrafts, composer: { text: "", selectedSkill: null, references: [] } }, action.projectId, null, "new");
+      return { ...next, composer: state.composer };
+    }
     case "QUARANTINE_SESSION": {
       const quarantinedSessions = new Set(state.quarantinedSessions).add(action.sessionId);
       if (state.activeSessionId !== action.sessionId) return { ...state, quarantinedSessions };

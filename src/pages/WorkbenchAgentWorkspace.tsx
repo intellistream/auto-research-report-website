@@ -123,6 +123,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [moveNotice, setMoveNotice] = useState("");
   const [sessionScopeRevision, setSessionScopeRevision] = useState(0);
   const newMoveProject = useRef<{ sessionId: string; name: string; key: string; project?: Study } | null>(null);
+  const [inlineProjectId, setInlineProjectId] = useState("");
+  const [inlineProjectName, setInlineProjectName] = useState("");
+  const [inlineCreate, setInlineCreate] = useState(false);
+  const [inlineProjectBusy, setInlineProjectBusy] = useState(false), [inlineProjectError, setInlineProjectError] = useState("");
+  const inlineProjectFlight = useRef<symbol | null>(null);
+  const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
+  const [projectContinuation, setProjectContinuation] = useState<{
+    projectId: string; sessionId: string | null; context: number; generation: number; draft: string;
+  } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
   const [originStatus, setOriginStatus] = useState<{ key: number; state: "loading" | "missing" | "error" } | null>(null);
@@ -437,6 +446,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     routeConversation.current = undefined;
     readVersions.current = { usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 }; cardReads.current.clear();
     dispatch({ type: "RESET_ALL" });
+    inlineProjectFlight.current = null; inlineNewProject.current = null;
+    if (alive.current) { setInlineProjectId(""); setInlineProjectName(""); setInlineCreate(false); setInlineProjectError(""); setInlineProjectBusy(false); setProjectContinuation(null); }
     if (alive.current) { resetDialogs(); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null; setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); setOriginStatus(null); setOriginTarget(null); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
   }, [api, agentApi, localFilesApi, streamClient, rawNotesApi, rawMemoryApi, dispatch, resetNature, resetDialogs]);
 
@@ -501,6 +512,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingResearchConfirm.current = null;
     }
     resetNature(); natureComposer.current = null; setComposerNotice("");
+    inlineProjectFlight.current = null; inlineNewProject.current = null;
+    setInlineProjectBusy(false); setInlineProjectError(""); setInlineProjectId(""); setInlineProjectName(""); setInlineCreate(false); setProjectContinuation(null);
     resetDialogs(false); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined } });
     detailRefreshing.current = false;
@@ -509,6 +522,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     for (const [controller, contextual] of controllers.current) if (contextual) { controller.abort(); controllers.current.delete(controller); }
     writeLock.current = false; setBusy(false); setReconciling(false); setFocusRequest(0); setOriginStatus(null); setOriginTarget(null); originEpoch.current++;
   }, [streamClient, dispatch, resetNature, resetDialogs]);
+  useEffect(() => {
+    // Safari restores the mounted editor from BFCache without claiming the store.
+    const restore = (event: PageTransitionEvent) => {
+      const selected = current.current, id = selected.activeSessionId;
+      if (!event.persisted || cleared.current || !selected.composer.selectedSkill || selected.draftId
+        || hasComposerDraft(selected.composer) || writeLock.current || isTurnStreaming(selected.activeTurn)
+        || Object.keys(selected.pendingFailures).length || selected.localDraftResearchCard
+        || (id && (pendingTurnOpRef.current.has(id) || pendingNatureRef.current.has(id) || unresolvedBySessionRef.current.has(id)))) return;
+      resetNature();
+      dispatch({ type: "COMPOSER", patch: { selectedSkill: null } });
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [dispatch, resetNature]);
   const showReadError = useCallback((error: unknown, patch: (message: string) => AgentWorkspaceAction) => {
     if (!cleared.current && !isAgentAbortError(error)) dispatch(patch(localizedRequestMessage(error)));
   }, [dispatch]);
@@ -984,6 +1011,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current;
     if (selected.activeProjectId === projectId && ((!selected.activeSessionId && selected.composerPage === "new") ||
       (selected.sessionDetail?.sessionId === selected.activeSessionId && !selected.sessionDetail.messages.length && !selected.activeTurn && !hasComposerDraft(selected.composer)))) {
+      if (!hasComposerDraft(selected.composer) && !selected.draftId && !Object.keys(selected.pendingFailures).length
+        && !selected.localDraftResearchCard && !nature.uncertain && !nature.preparing) {
+        resetNature(); dispatch({ type: "COMPOSER", patch: { selectedSkill: null } });
+      }
       dispatch({ type: "PATCH", patch: { drawerOpen: false } }); focusComposer(); return;
     }
     contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId, undefined, true);
@@ -1592,6 +1623,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
     }
     if (natureRequest) {
+      if (!selected.activeProjectId) { focusComposer(); return; }
       natureComposer.current = selected.composer;
       await nature.prepare(natureRequest.skill, natureRequest.query, selected.composer.references, selected.composer.excludedFileIds);
       return;
@@ -2139,6 +2171,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     setComposerNotice("已追加选文和问题，请核对后发送。");
     focusComposer();
   }
+  useEffect(() => {
+    if (!projectContinuation) return;
+    const selected = current.current;
+    if (cleared.current || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
+      || selected.activeProjectId !== projectContinuation.projectId || selected.activeSessionId !== projectContinuation.sessionId
+      || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
+    // A moved conversation must finish its authoritative detail/material read first.
+    if (!props.available || !sessionReady || materials.loading || materials.error || busy || writeLock.current) return;
+    setProjectContinuation(null);
+    void sendTurn();
+  }, [projectContinuation, props.available, sessionReady, materials.loading, materials.error, busy, state.composer]);
   const composerTurnId = isTurnStreaming(state.activeTurn) ? state.activeTurn?.turnId
     : state.sessionDetail?.turns?.find(turn => turn.state === "prepared" || turn.state === "running")?.turnId;
   const showOverview = !props.floating && params.overview && !overviewDismissed;
@@ -2219,6 +2262,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
       setMoveNotice(project ? `已移入项目「${project.name}」` : "对话已移出项目。"); setSourcesOpen(false);
       invalidateIndex();
+      return item;
     } catch (error) {
       if (error instanceof AgentApiError && error.status === 409) {
         invalidateIndex();
@@ -2227,6 +2271,59 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       throw new Error(localizedRequestMessage(error, "移动失败，请重试；也可刷新侧栏确认当前归属。"));
     } finally {
       if (!cleared.current && epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); }
+    }
+  }
+  async function assignInlineProject(projectId: string | null, newProjectName?: string) {
+    const selected = current.current;
+    if (inlineProjectFlight.current || !canEditComposer() || selected.activeProjectId
+      || !natureSkillRequest(selected.composer.text, selected.composer.selectedSkill)
+      || !confirmProjectChange(projectId ?? "new-project")) return;
+    const token = Symbol(), epoch = generation.current, context = contextEpoch.current, source = selected.composer;
+    inlineProjectFlight.current = token; setInlineProjectBusy(true); setInlineProjectError("");
+    try {
+      let destination = projectId;
+      if (selected.activeSessionId) {
+        const target = selected.sessionDetail;
+        if (!target || target.sessionId !== selected.activeSessionId) return;
+        const moved = await moveSession(target, destination, newProjectName);
+        if (!moved || !moved.studyId || cleared.current || epoch !== generation.current
+          || current.current.activeSessionId !== moved.sessionId || current.current.activeProjectId !== moved.studyId
+          || current.current.composer !== source) return;
+        destination = moved.studyId;
+      } else {
+        if (selected.draftId) throw new Error("请先确认当前对话的创建状态，再选择项目。");
+        if (newProjectName) {
+          if (inlineNewProject.current?.name !== newProjectName)
+            inlineNewProject.current = { name: newProjectName, key: crypto.randomUUID() };
+          const attempt = inlineNewProject.current;
+          writeLock.current = true; setBusy(true);
+          const project = attempt.project ?? await request(() => api.createStudy(newProjectName, "", attempt.key));
+          attempt.project = project; destination = project.id;
+          dispatch({ type: "PATCH", patch: { projects: [...current.current.projects.filter(item => item.id !== project.id), project] } });
+        }
+        if (!destination || !current.current.projects.some(item => item.id === destination)) throw new Error("请选择一个可用项目。");
+        if (current.current.parkedDrafts.some(item => item.projectId === destination && item.page === "new"
+          && (item.draftId || hasComposerDraft(item.composer)))) throw new Error("该项目有未发送的新对话草稿，请先处理后再继续。");
+        writeLock.current = false;
+        contextChange();
+        dispatch({ type: "ASSIGN_DRAFT_PROJECT", projectId: destination });
+        navigateContext(destination, undefined, true);
+        if (newProjectName) invalidateIndex();
+      }
+      const next = current.current;
+      if (natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
+        setProjectContinuation({ projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
+          generation: generation.current, draft: JSON.stringify(next.composer) });
+      }
+      focusComposer();
+    } catch (error) {
+      if (!cleared.current && epoch === generation.current && context === contextEpoch.current && !isAgentAbortError(error))
+        setInlineProjectError(localizedRequestMessage(error, "项目归属未完成，请重试。"));
+    } finally {
+      if (inlineProjectFlight.current === token) {
+        inlineProjectFlight.current = null; setInlineProjectBusy(false);
+        if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; setBusy(false); }
+      }
     }
   }
   const returnToReportList = () => {
@@ -2342,8 +2439,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
         <div hidden={showOverview} className="wb-agent-composer-slot">{selectionPreviewSlot}
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}
-            {nature.notice ? <p role="alert">{nature.notice}</p> : !state.activeProjectId && !props.floating &&
-              natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
+            {nature.notice && <p role="alert">{nature.notice}</p>}</div>
           <ComposerFiles {...fileProps} />
           {foreignProject !== undefined && <p role="status">该会话在原项目仍有待核实的请求，请将会话移回原项目后核实。 <button type="button" disabled={!sessionReady || busy || reconciling} onClick={() => {
             const item = current.current.sessionDetail?.sessionId === current.current.activeSessionId
@@ -2359,7 +2455,26 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
           {materials.loading && <p className="wb-agent-composer-notice" role="status">正在恢复已选资料…</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
-          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
+          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}
+          {!state.activeProjectId && !props.floating && natureSkillRequest(state.composer.text, state.composer.selectedSkill) &&
+            <section className="wb-agent-inline-project" aria-label="选择项目保存本次成果" aria-busy={inlineProjectBusy}>
+              <div className="wb-agent-inline-project-bar"><span>选择项目保存本次成果</span>
+                <button type="button" disabled={!canEditComposer() || inlineProjectBusy} aria-expanded={inlineCreate}
+                  onClick={() => { setInlineCreate(value => !value); setInlineProjectError(""); }}>新建项目</button></div>
+              <form onSubmit={event => { event.preventDefault(); if (inlineCreate ? inlineProjectName.trim() : inlineProjectId)
+                void assignInlineProject(inlineCreate ? null : inlineProjectId, inlineCreate ? inlineProjectName.trim() : undefined); }}>
+                {inlineCreate ? <input aria-label="新项目名称" placeholder="新项目名称" maxLength={120} value={inlineProjectName}
+                  disabled={!canEditComposer() || inlineProjectBusy} onChange={event => setInlineProjectName(event.target.value)} />
+                  : <select aria-label="本次成果所属项目" value={inlineProjectId} disabled={!canEditComposer() || inlineProjectBusy}
+                    onChange={event => setInlineProjectId(event.target.value)}><option value="">选择已有项目…</option>
+                    {state.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select>}
+                <button type="submit" disabled={!canEditComposer() || inlineProjectBusy || !(inlineCreate ? inlineProjectName.trim() : inlineProjectId)}>
+                  {inlineProjectBusy ? "正在保存…" : inlineCreate ? "新建并继续" : "使用该项目"}</button>
+                {pagination.hasMore && !inlineCreate && <button type="button" disabled={inlineProjectBusy || pagination.busy} onClick={pagination.more}>加载更多项目</button>}
+              </form>
+              {(inlineProjectError || pagination.error) && <p role="alert">{inlineProjectError || pagination.error}</p>}
+            </section>}
+          <div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
           textDisabled={materials.loading || !props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           floatingMode={props.floating ? state.sessionDetail?.messages.length ? "followUp" : "welcome" : undefined}
@@ -2394,7 +2509,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>
     {movingSession && <WorkbenchSessionProjectDialog pagination={pagination} title={movingSession.title} projects={state.projects} currentProjectId={state.sessionDetail?.sessionId === movingSession.sessionId ? state.sessionDetail.studyId : movingSession.studyId}
-      onMove={(projectId, newProjectName) => moveSession(movingSession, projectId, newProjectName)} onClose={() => setMovingSession(null)} />}
+      onMove={async (projectId, newProjectName) => { await moveSession(movingSession, projectId, newProjectName); }} onClose={() => setMovingSession(null)} />}
     <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings }} setMovingSession={props.floating ? undefined : setMovingSession}
       available={props.available} disabled={busy || uncertain} />
     <WorkbenchFileDialogs {...fileProps} {...{ rawNotesApi, canWrite, focusComposer }} floating={props.floating}

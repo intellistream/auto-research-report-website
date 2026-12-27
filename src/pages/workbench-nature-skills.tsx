@@ -284,7 +284,7 @@ export function useWorkbenchNatureSkills(options: Options) {
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
     if (busy.current || latest.current.pendingOperation || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
-    if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
+    if (!projectId) { setError("选择项目保存本次成果"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);

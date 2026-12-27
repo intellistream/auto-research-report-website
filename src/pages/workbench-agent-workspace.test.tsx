@@ -31,6 +31,7 @@ import {
   normalizeResearchQuery, THINKING_PHASE_LABELS, validResearchQuery, type AgentWorkspaceState,
 } from "./workbench-agent-state";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
+import { readableManifestFixture } from "./workbench-skill-runs-fixtures";
 import * as workspaceState from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
@@ -713,6 +714,32 @@ describe("issue 273 cross-route drafts", () => {
   function showRoute(path: string) {
     return render(<StrictMode><MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><RouteHarness /></WorkbenchSessionProvider></MemoryRouter></StrictMode>);
   }
+  it.each(["/research", "/research?draft=new"])("discards a mode-only draft across a route boundary: %s", async path => {
+    showRoute(path); await ready();
+    chooseNatureSkill();
+    expect(screen.getByRole("region", { name: "选择项目保存本次成果" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: "移除技能：精读论文" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+  });
+  it.each(["text", "attachment"])("preserves a real nature draft across a route boundary: %s", async content => {
+    localFileFixtures = [inlinePaper];
+    showRoute("/research?session=solo"); await ready();
+    if (content === "attachment") {
+      searchMention("文件："); fireEvent.click(await screen.findByRole("option", { name: "@文件：项目选择样例.txt" }));
+      await waitFor(() => expect(savedMaterials.solo).toHaveLength(1));
+    }
+    chooseNatureSkill();
+    if (content === "text") fireEvent.change(composer(), { target: { value: "保留真实问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    if (content === "text") expect(composer().value).toBe("保留真实问题");
+    else expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it.each(["/research?project=p1", "/research?project=p1&session=s1"])("restores the exact unsent composer after a real route unmount: %s", async path => {
     showRoute(path); await ready();
     searchMention("检索笔记");
@@ -5990,7 +6017,166 @@ it("keeps an unassigned research question and guides the user to a project", asy
   const value = "@精读论文 哪些假设需要检验？";
   fireEvent.change(composer(), { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  expect(await screen.findByText("请先在左侧选择或新建所属项目")).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "选择项目保存本次成果" })).toBeTruthy();
   expect(composer().value).toBe(value);
   expect(turnPosts()).toHaveLength(0);
+});
+
+const inlinePaper: LocalFileRecord = { fileId: "inline-paper", filename: "项目选择样例.txt", format: "txt", byteLength: 42,
+  state: "ready", phase: "complete", parseVersion: "v1", error: null,
+  bindings: [{ bindingId: "inline-binding", scope: "session", sessionId: "solo" }],
+  coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
+function chooseNatureSkill() {
+  fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+  fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+}
+const projectGuide = () => screen.getByRole("region", { name: "选择项目保存本次成果" });
+function chooseInlineProject(id = "p2") {
+  fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: id } });
+  fireEvent.click(within(projectGuide()).getByRole("button", { name: "使用该项目" }));
+}
+function inlinePreview(path: string, init: RequestInit) {
+  if (!path.endsWith("/research-materials/preview")) return;
+  const body = JSON.parse(String(init.body)), sessionId = path.split("/")[4];
+  const view = structuredClone(readableManifestFixture);
+  view.projectId = view.manifest!.projectId = body.projectId;
+  view.sessionId = view.manifest!.sessionId = sessionId;
+  view.manifest!.query = body.query;
+  view.manifest!.materials = [{ ...view.manifest!.materials.at(-1)!, sourceKey: "local_file:inline-paper", pinnedRevision: "v1",
+    locator: { page: null, section: null, locationId: null, parseVersion: "v1" } }];
+  return json({ view, workflowVersion: "research-v2", manifestId: view.id, scopeDigest: view.manifest!.digest,
+    revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890, files: [{ fileId: "inline-paper", filename: inlinePaper.filename,
+      totalPages: 0, textPages: 0, parseVersion: "v1", locationId: null, selectedRanges: [], visualPendingPages: [], estimatedPages: [], unreadablePages: [] }] }, 201);
+}
+describe("item 339 clean entry and inline project assignment", () => {
+  it("opens an empty ordinary composer without selecting a project or posting a task", async () => {
+    show("/research"); await ready();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+  it("shows an explicit empty picker after choosing a skill and allows cancelling the mode", async () => {
+    show("/research"); await ready(); chooseNatureSkill();
+    expect((within(projectGuide()).getByRole("combobox") as HTMLSelectElement).value).toBe("");
+    expect(within(projectGuide()).getByRole("button", { name: "使用该项目" }).hasAttribute("disabled")).toBe(true);
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "移除技能：精读论文" }));
+    expect(screen.queryByRole("region", { name: "选择项目保存本次成果" })).toBeNull();
+  });
+  it("cleans a mode-only new conversation while keeping the current project inheritance", async () => {
+    show("/research?draft=new"); await ready(); chooseNatureSkill();
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.queryByRole("button", { name: "移除技能：精读论文" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Project B" })); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&draft=new");
+  });
+  it.each(["empty", "text", "attachment"])("handles a persisted pageshow without deleting a real draft: %s", async content => {
+    show("/research", content === "attachment" ? { initialSelection: { id: "inline-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } } : {});
+    await ready(); chooseNatureSkill();
+    if (content === "text") fireEvent.change(composer(), { target: { value: "必须保留的问题" } });
+    const event = new Event("pageshow"); Object.defineProperty(event, "persisted", { value: true });
+    act(() => window.dispatchEvent(event)); await flush();
+    expect(!!screen.queryByRole("button", { name: "移除技能：精读论文" })).toBe(content !== "empty");
+    if (content === "text") expect(composer().value).toBe("必须保留的问题");
+    if (content === "attachment") expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("transfers a local text and attachment draft to project B and only prepares material confirmation", async () => {
+    intercept = inlinePreview;
+    show("/research", { initialSelection: { id: "local-draft-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } });
+    await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "只核对当前附件中的方法" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    chooseInlineProject();
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(composer().value).toBe("只核对当前附件中的方法");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    expect(document.querySelector('[data-ref-id="local:inline-paper"]')).toBeTruthy();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
+    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body)).studyId).toBe("p2");
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("moves an existing standalone session once, keeps attachments, and retains the file binding confirmation", async () => {
+    localFileFixtures = [inlinePaper];
+    savedMaterials.solo = [{ id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" }];
+    let allowBinding = false;
+    const pending = deferred<Response>();
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/project") && init.method === "PATCH") return pending.promise;
+      if (path.endsWith("/inline-paper/bindings") && init.method === "POST") { allowBinding = true; return json({ file: inlinePaper }, 201); }
+      if (path.endsWith("/research-materials/preview")) return allowBinding ? inlinePreview(path, init)
+        : json({ detail: { code: "binding_missing", fileId: "inline-paper" } }, 404);
+    };
+    show("/research?session=solo"); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "核对移动前的附件" } });
+    fireEvent.change(within(projectGuide()).getByRole("combobox"), { target: { value: "p2" } });
+    const submit = within(projectGuide()).getByRole("button", { name: "使用该项目" });
+    fireEvent.click(submit); fireEvent.click(submit);
+    expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item);
+    details.solo = { ...details.solo, studyId: "p2" };
+    await act(async () => pending.resolve(json(sessions.find(item => item.sessionId === "solo"))));
+    await screen.findByRole("button", { name: "加入本项目并重新检查" });
+    expect(composer().value).toBe("核对移动前的附件");
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(calls(/bindings$/, "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "加入本项目并重新检查" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(calls(/bindings$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("creates a project once, transfers the local draft and still stops at material confirmation", async () => {
+    intercept = inlinePreview;
+    const pending = deferred<Study>();
+    const create = vi.mocked(WorkbenchApi.prototype.createStudy).mockImplementation(() => pending.promise);
+    show("/research", { initialSelection: { id: "new-project-selection", quote: "", reference: {
+      id: "local:inline-paper", kind: "local_file", label: inlinePaper.filename, fileId: "inline-paper", parseVersion: "v1" } } });
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "新项目里的问题" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "新的成果项目" } });
+    const submit = within(projectGuide()).getByRole("button", { name: "新建并继续" });
+    fireEvent.click(submit); fireEvent.click(submit); expect(create).toHaveBeenCalledTimes(1);
+    const created = project("p3", "新的成果项目"); projects.push(created);
+    await act(async () => pending.resolve(created));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(composer().value).toBe("新项目里的问题");
+    expect(screen.getByTestId("location").textContent).toContain("project=p3");
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it("selects a project without a question or session creation, then focuses the unchanged skill", async () => {
+    show("/research"); await ready(); chooseNatureSkill(); chooseInlineProject(); await flush();
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&draft=new");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+  it("ignores an old project creation after switching context and keeps the source draft parked", async () => {
+    const pending = deferred<Study>(); vi.mocked(WorkbenchApi.prototype.createStudy).mockImplementation(() => pending.promise);
+    const composerDraftStore = createComposerDraftStore(), view = show("/research", { composerDraftStore });
+    await ready(); chooseNatureSkill(); fireEvent.change(composer(), { target: { value: "原始草稿" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建项目" }));
+    fireEvent.change(within(projectGuide()).getByRole("textbox", { name: "新项目名称" }), { target: { value: "旧请求" } });
+    fireEvent.click(within(projectGuide()).getByRole("button", { name: "新建并继续" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project B" })); await flush();
+    await act(async () => pending.resolve(project("p3", "旧请求")));
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p2");
+    expect(composer().value).toBe(""); expect(turnPosts()).toHaveLength(0);
+    view.unmount(); show("/research", { composerDraftStore }); await ready();
+    expect(composer().value).toBe("原始草稿");
+    expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+  });
+  it("filters mode-only store snapshots but retains unresolved operation drafts and real content", () => {
+    const store = createComposerDraftStore(), composer = { text: "  ", selectedSkill: "paper_reading" as const, references: [] };
+    const snapshot = { parkedDrafts: [{ projectId: null, page: "project", composer }, { projectId: null, page: "session:solo", composer },
+      { projectId: "p2", page: "new", composer: { ...composer, text: "真实草稿" } }], pendingTurns: new Map(), pendingNature: new Map(),
+      unresolved: new Map([["solo", { failure: { key: "failure", code: "status_unknown", retryable: false, category: "status_unknown" as const, message: "待核实", canResendDraft: false } }]]), researchSources: {} };
+    store.save(store.epoch(), snapshot);
+    expect(store.claim().snapshot!.parkedDrafts.map(item => item.page)).toEqual(["session:solo", "new"]);
+  });
 });

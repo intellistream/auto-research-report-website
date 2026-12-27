@@ -1,4 +1,4 @@
-import type { AgentWorkspaceState, AgentFailureRecord } from "./workbench-agent-state";
+import { hasComposerDraft, type AgentWorkspaceState, type AgentFailureRecord } from "./workbench-agent-state";
 import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
 import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
@@ -28,6 +28,14 @@ export type ComposerDraftSnapshot = {
 export function createComposerDraftStore() {
   let epoch = 0;
   let snapshot: ComposerDraftSnapshot | undefined;
+  const meaningful = (next: ComposerDraftSnapshot): ComposerDraftSnapshot => {
+    const parkedDrafts = next.parkedDrafts.filter(item => {
+      const id = item.page.startsWith("session:") ? item.page.slice(8) : undefined;
+      return item.draftId || hasComposerDraft(item.composer) || (id && (next.pendingTurns.has(id)
+        || next.pendingNature.has(id) || Object.keys(next.unresolved.get(id) ?? {}).length));
+    });
+    return parkedDrafts.length === next.parkedDrafts.length ? next : { ...next, parkedDrafts };
+  };
   return {
     epoch: () => epoch,
     // Only claim() can transfer quarantined records to a workspace for a new
@@ -47,12 +55,12 @@ export function createComposerDraftStore() {
     // The mounted workspace becomes the sole owner of private drafts. Advancing
     // the lease also prevents a previous mount from writing back an old copy.
     claim: () => {
-      const saved = snapshot;
+      const saved = snapshot && meaningful(snapshot);
       snapshot = undefined;
       return { lease: ++epoch, snapshot: saved };
     },
     save: (lease: number, next: ComposerDraftSnapshot) => {
-      if (lease === epoch) snapshot = next;
+      if (lease === epoch) snapshot = meaningful(next);
     },
     clear: () => { epoch++; snapshot = undefined; },
   };
