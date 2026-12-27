@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchApi, WorkbenchError, parseMember, type Session } from "./workbench-api";
 import {
-  AgentApiError, classifyAgentFailure, createAgentAuthProvider,
+  AgentApiError, agentTurnErrorMessage, classifyAgentFailure, createAgentAuthProvider,
   type AgentClientAuthProvider, type AgentMemoryItem, type AgentSession, type AgentSSEEvent,
   type AgentSSEEventType, type AgentSSEPayloads, type AgentUsageSummary,
   type CreateAgentTurnInput, type PrivateNoteUpsertEvent, type ResearchCard,
@@ -1773,4 +1773,12 @@ describe("bounded authentication error bodies", () => {
     expect(requestAt(fetcher).signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it("keeps a pre-stream usage_pending HTTP 409 nonretryable with stable Chinese copy", async () => {
+  const fetcher = fetchMock().mockResolvedValue(errorResponse(409, "usage_pending", { retryable: false, traceId: "trace-pending" }));
+  const onEvent = vi.fn(), { handle, clock } = openStream({ fetchImpl: fetcher, onEvent });
+  await expect(handle.done).rejects.toMatchObject({ code: "usage_pending", status: 409, retryable: false,
+    message: agentTurnErrorMessage("usage_pending"), traceId: "trace-pending" });
+  expect(fetcher).toHaveBeenCalledTimes(1); expect(clock.sleep).not.toHaveBeenCalled(); expect(onEvent).not.toHaveBeenCalled();
 });

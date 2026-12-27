@@ -6,7 +6,7 @@ import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
 import { parseStudy } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  retrievalStates, isAnswerKind, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
+  retrievalStates, isAnswerKind, projectAgentDiagnostics, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
   type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
   type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
@@ -38,6 +38,7 @@ function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
 export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, expectedTurnId?: string): AgentTurn {
   if (!agentObject(value)) throw new Error("Invalid turn");
   const turnId = requiredString(value.turnId), sessionId = requiredString(value.sessionId);
+  if (!projectAgentDiagnostics({ turnId }).turnId) throw new Error("Invalid turn ID");
   const state = value.state === "reserved" ? "prepared" : value.state;
   if ((expectedSessionId !== undefined && sessionId !== expectedSessionId) || (expectedTurnId !== undefined && turnId !== expectedTurnId)
     || !["prepared", "running", "completed", "failed", "cancelled"].includes(String(state))) throw new Error("Invalid turn");
@@ -53,7 +54,7 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
   if ((createdAt && !Number.isFinite(Date.parse(createdAt))) || (completedAt !== null && !Number.isFinite(Date.parse(completedAt)))) throw new Error("Invalid timestamp");
   const references = normalizeTurnReferences(value.references ?? []), referencesUnavailable = boolean("referencesUnavailable");
   let retryInput: AgentTurn["retryInput"] = null;
-  if (value.retryInput != null) {
+  if (value.retryInput != null && value.errorCode !== "usage_pending") {
     const input = value.retryInput;
     if (!agentObject(input) || typeof input.message !== "string" || !input.message.trim()
       || (input.tool !== undefined && (typeof input.tool !== "string" || !Object.hasOwn(AGENT_SKILL_LABELS, input.tool)))
@@ -62,8 +63,11 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
       ...(input.excludedFileIds !== undefined ? { excludedFileIds: stringIds(input.excludedFileIds) } : {}),
       ...(input.tool !== undefined ? { tool: input.tool as AgentSkillName } : {}), ...(input.arguments !== undefined ? { arguments: input.arguments as Record<string, unknown> } : {}) };
   }
-  const retryable = boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
-  return { turnId, sessionId, state: state as AgentTurn["state"], errorCode: nullableString("errorCode"), retryable,
+  const diagnostics = projectAgentDiagnostics({ code: value.errorCode, turnId, traceId: value.traceId });
+  const errorCode = value.errorCode == null ? null : diagnostics.code;
+  const retryable = errorCode !== "usage_pending" && boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
+  return { turnId, sessionId, state: state as AgentTurn["state"], errorCode, retryable,
+    ...(diagnostics.traceId ? { traceId: diagnostics.traceId } : {}),
     settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
     userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),
     ...(value.sourceNotices !== undefined ? { sourceNotices: (() => {

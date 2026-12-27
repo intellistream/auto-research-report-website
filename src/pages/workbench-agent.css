@@ -158,6 +158,12 @@
 .wb-agent-workspace .wb-agent-outcome[data-state="failed"] h3 { color: var(--status-warn-ink); }
 .wb-agent-workspace .wb-agent-outcome small { color: var(--ink-tertiary); }
 .wb-agent-workspace .wb-agent-outcome button { border-radius: 18px; font-size: 13px; }
+.wb-agent-workspace :is(.wb-agent-turn-actions, .wb-agent-turn-diagnostics, .wb-agent-answer-progress) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.wb-agent-workspace .wb-agent-turn-diagnostics { flex-basis: 100%; font-size: 12px; color: var(--ink-tertiary); }
+.wb-agent-workspace .wb-agent-turn-diagnostics code { user-select: text; overflow-wrap: anywhere; }
+.wb-agent-workspace .wb-agent-refresh-answer { display: inline-flex; align-items: center; gap: 4px; }
 .wb-agent-workspace .wb-agent-progress > .wb-agent-icon-button { color: var(--ink-secondary); }
 @media (hover: hover) {
   .wb-agent-progress:has(.assistant-thinking):not(:hover, :focus-within) > .wb-agent-icon-button { opacity: 0; }

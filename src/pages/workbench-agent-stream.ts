@@ -2,7 +2,7 @@ import { abortable, abortError, sleepWithAbort } from "../abort";
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  isAnswerKind, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
+  isAnswerKind, projectAgentDiagnostics, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
 } from "./workbench-agent-contracts";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
@@ -61,6 +61,7 @@ export function parseAgentLastEventId(turnId: string, id: string): number {
 }
 /** The backend puts id/event in SSE fields, not in the JSON data envelope. */
 export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent | null {
+  if (!projectAgentDiagnostics({ turnId }).turnId) throw invalidFrame();
   if (new TextEncoder().encode(frame).byteLength > MAX_SSE_FRAME_BYTES) throw oversizedFrame();
   let id: string | undefined, event: string | undefined;
   const data: string[] = [];
@@ -86,8 +87,10 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if ((envelope.id !== undefined && envelope.id !== id) || (envelope.event !== undefined && envelope.event !== event)) throw invalidFrame();
   const payload = envelope.payload;
   if (event === "thinking.delta" && (Object.keys(payload).length !== 2
-    || !["planning", "searching", "retrieving", "synthesizing", "verifying", "finalizing"].includes(String(payload.phase))
+    || typeof payload.phase !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(payload.phase)
     || !["started", "in_progress", "completed"].includes(String(payload.status)))) throw invalidFrame();
+  // Future phases keep their event cursor without exposing producer text.
+  if (event === "thinking.delta" && !["classifying", "planning", "searching", "retrieving", "synthesizing", "verifying", "finalizing"].includes(String(payload.phase))) payload.phase = "unknown";
   if (event === "turn.completed" && (Object.keys(payload).length !== 2
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
@@ -107,6 +110,13 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
     && (!Number.isSafeInteger(payload.paragraphIndex) || Number(payload.paragraphIndex) < 0)) throw invalidFrame();
   if (event === "error" && (typeof payload.code !== "string" || typeof payload.message !== "string")) throw invalidFrame();
+  if (event === "error") {
+    const diagnostics = projectAgentDiagnostics({ code: payload.code, traceId: payload.traceId });
+    payload.code = diagnostics.code;
+    delete payload.traceId;
+    if (diagnostics.traceId) payload.traceId = diagnostics.traceId;
+    if (diagnostics.code === "usage_pending") payload.retryable = false;
+  }
   if (event === "turn.started" && payload.requestedSkill !== undefined) payload.requestedSkill = normalizeRequestedSkill(payload.requestedSkill);
   return { id, event, v: 1, turnId, seq: envelope.seq, at: envelope.at, payload } as AgentSSEEvent;
 }

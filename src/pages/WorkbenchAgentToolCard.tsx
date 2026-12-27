@@ -6,6 +6,8 @@ import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
+import { agentTurnErrorMessage, projectAgentDiagnostics } from "./workbench-agent-contracts";
+import { RefreshCw } from "lucide-react";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type AgentToolCallState, type LocalResearchDraft } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
@@ -13,6 +15,42 @@ import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
 const WorkbenchMemoryProposal = deferredPanel(() => import("./WorkbenchMemoryProposal"), "正在读取记忆建议");
+
+export function AgentRecoveryActions({ code, turnId, traceId, fallback, codeLabel = "错误码", disabled, refreshDisabled = disabled,
+  onStartNewSession, onRefresh, refreshLabel = "刷新状态", showDiagnostics = true, children }: {
+  code?: unknown; turnId?: unknown; traceId?: unknown; fallback?: string; codeLabel?: string;
+  disabled?: boolean; refreshDisabled?: boolean; onStartNewSession?: () => void; onRefresh?: () => void;
+  refreshLabel?: string; showDiagnostics?: boolean; children?: ReactNode;
+}) {
+  const diagnostics = projectAgentDiagnostics({ code, turnId, traceId }, fallback);
+  const [result, setResult] = useState("");
+  const [copying, setCopying] = useState(false);
+  async function copyFeedback() {
+    if (copying || disabled) return;
+    setCopying(true);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText([`code=${diagnostics.code}`, ...(diagnostics.turnId ? [`turnId=${diagnostics.turnId}`] : []),
+        ...(diagnostics.traceId ? [`traceId=${diagnostics.traceId}`] : [])].join("\n"));
+      setResult("反馈信息已复制");
+    } catch { setResult("复制失败，请手动选取上方编号。"); }
+    finally { setCopying(false); }
+  }
+  return <>
+    <div className="wb-agent-turn-actions">{children}
+      {onStartNewSession && <button type="button" disabled={disabled} onClick={onStartNewSession}>新建对话继续提问</button>}
+      {onRefresh && <button type="button" className="wb-agent-refresh-answer" aria-label={refreshLabel} title="刷新状态" disabled={refreshDisabled} onClick={onRefresh}>
+        <RefreshCw size={14} aria-hidden />刷新状态</button>}
+    </div>
+    {showDiagnostics && <div className="wb-agent-turn-diagnostics" aria-label="反馈诊断信息">
+      <span>{codeLabel}：<code>{diagnostics.code}</code></span>
+      {diagnostics.turnId && <span>任务编号：<code>{diagnostics.turnId}</code></span>}
+      {diagnostics.traceId && <span>追踪编号：<code>{diagnostics.traceId}</code></span>}
+      <button type="button" disabled={copying || disabled} onClick={() => void copyFeedback()}>复制反馈信息</button>
+      {result && <span role="status">{result}</span>}
+    </div>}
+  </>;
+}
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
@@ -139,7 +177,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
       aria-current={phase === stage ? "step" : undefined} data-state={card.stageHistory?.includes(stage) && phase !== stage ? "visited" : "pending"}>{stageLabel(stage)}{card.stageHistory?.includes(stage) && phase !== stage && <span>曾进入</span>}</li>)}</ol>
     <div className="wb-agent-progress-badges">{(phase === "supplementing" || phase === "revising") && <span className="wb-agent-revision-badge">{stageLabel(phase)}</span>}
       {(card.reportArchived || phase === "archived") && <span className="wb-agent-archived-badge">原文已归档</span>}</div>
-    {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{card.errorCode || card.lastErrorCode}</details></>}
+    {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{projectAgentDiagnostics({ code: card.errorCode || card.lastErrorCode }).code}</details></>}
     {card.reason && <p>{/[\u3400-\u9fff]/.test(card.reason) ? card.reason : "任务未能完成，请稍后重试。"}</p>}
     {readableId && <button className="wb-agent-open-report" onClick={() => onOpenReport(readableId)}>{resultCopy.open}</button>}
     {complete && quality.nextActions.length > 0 && <div aria-label="后续研究建议"><p>后续建议（仅准备草稿）</p>{quality.nextActions.map(item => <button key={item.action} onClick={() => setDraft({ query: card.query,
@@ -155,19 +193,21 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     {onRefresh && <button onClick={onRefresh}>刷新研究状态</button>}
   </section>;
 }
-export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, disabled }: { failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
+export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, onStartNewSession, turnId, disabled }: { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
   const titles = { not_sent: "未提交，可重试", status_unknown: "已提交，正在确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
-  const message = failure.category === "status_unknown" && failure.code === "rate_limited"
+  const message = failure.code === "usage_pending" ? agentTurnErrorMessage("usage_pending") : failure.category === "status_unknown" && failure.code === "rate_limited"
     ? "原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。"
     : failure.category === "status_unknown" ? "已提交，正在确认状态。请先刷新查看结果，避免重复提交。" : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category} data-failure-key={failure.key}><h3>{titles[failure.category]}</h3><p>{message}</p>
     <AgentSkillBadge skill={failure.requestedSkill} />
     {failure.category === "status_unknown" && <p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费；请先刷新查看状态。</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
-    {failure.traceId && <details className="wb-agent-meta"><summary>诊断详情</summary><p>追踪编号：{failure.traceId}</p><p>{failure.code}</p></details>}
     {failure.retryAfterSeconds !== undefined && <p>建议等待 {failure.retryAfterSeconds} 秒后再操作。</p>}
-    {failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}
-    {onRefresh && <button disabled={disabled} onClick={onRefresh}>{failure.category === "status_unknown" ? "刷新状态" : "刷新查看状态"}</button>}
+    {failure.code !== "usage_pending" && failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}
+    {failure.awaitingVerification && <p>已受理的请求仍在核验，系统不会自动重发。</p>}
+    <AgentRecoveryActions code={failure.code} turnId={turnId || failure.turnId} traceId={failure.traceId} disabled={disabled}
+      onStartNewSession={onStartNewSession} onRefresh={onRefresh}
+      refreshLabel={failure.code === "usage_pending" || failure.category === "status_unknown" ? "刷新状态" : "刷新查看状态"} />
     {onDismiss && <button disabled={disabled} onClick={onDismiss}>{failure.operationKind === "turn" ? "我已核对会话记录，解除锁定" : "我已核对并关闭提示"}</button>}
     {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重新核对研究请求</button>}
     {onRetryUncertainTurn && <button disabled={disabled} onClick={onRetryUncertainTurn}>核实原请求</button>}
