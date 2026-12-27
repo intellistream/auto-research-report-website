@@ -597,6 +597,12 @@ class ArtifactStore(MaterialManifestStore):
             checkpoint = json.loads(row["checkpoint_json"])
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
+            expected = getattr(body, "expectedRevision", None)
+            replay = checkpoint.get("resumeKeys", {}).get(getattr(body, "requestKey", None))
+            if expected is not None and row["revision"] != expected and replay is None:
+                raise fail(409, "revision_conflict")
+            if self._unknown(db, run_id):
+                raise fail(409, "billing_reconciliation_required")
             if row["workflow_version"] == "research-v2":
                 if "turn" in checkpoint:
                     _require_turn_base(db, checkpoint)
@@ -611,8 +617,6 @@ class ArtifactStore(MaterialManifestStore):
             self._check_confirmation_key(db, body.requestKey)
             if row["revision"] != body.expectedRevision:
                 raise fail(409, "revision_conflict")
-            if self._unknown(db, run_id):
-                raise fail(409, "billing_reconciliation_required")
             if checkpoint.get("errorCode") == "store_failed":
                 raise fail(409, "run_not_resumable")
             if row["state"] not in {"queued", "partial", "failed", "running"} or not checkpoint.get(

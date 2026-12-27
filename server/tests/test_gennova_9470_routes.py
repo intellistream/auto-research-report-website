@@ -123,7 +123,7 @@ def bound_final_case(final_draft_case, sql_env, monkeypatch):
         preview = {k: deepcopy(store.plan[k]) for k in packets.ROUTE_FIELDS if k in store.plan}
         materials = [dict(sid="0123456789abcdef", text="Controlled evidence", sourceKey="source")]
         manifest = SimpleNamespace(
-            id="manifest", digest="material-scope", receipts=[], materials=[]
+            id="manifest", projectId="project", digest="material-scope", receipts=[], materials=[]
         )
         row = dict(
             run_id="run",
@@ -131,6 +131,8 @@ def bound_final_case(final_draft_case, sql_env, monkeypatch):
             session_id="session",
             skill_key=case.stage.skillKey,
             request_key="local-request",
+            study_id=manifest.projectId,
+            manifest_id=manifest.id,
         )
         from research_workbench.agent_skills import library_preview as library
 
@@ -158,6 +160,7 @@ def bound_final_case(final_draft_case, sql_env, monkeypatch):
                 cp = dict(paper=store.plan)
                 if case.stage.stage.turn:
                     _fix2_seed_turn(db, cp, case.stage.stage)
+                    _fix4_seed_parent(db, store, manifest, case.stage.stage)
                     if hasattr(store, "turn_span_ids"):
                         cp["turn"]["spanIds"] = store.turn_span_ids
                 yield db, control, row | dict(checkpoint_json=json.dumps(cp)), manifest
@@ -336,9 +339,11 @@ def test_fix1_turn_and_true_history_resume_then_send_original_model(
     store = case.store
     with sql_env.kb.transaction(OWNER) as db:
         db.execute(
-            "CREATE TABLE agent_skill_runs(run_id PRIMARY KEY,state,revision,checkpoint_json,updated_at)"
+            "CREATE TABLE IF NOT EXISTS agent_skill_runs(run_id PRIMARY KEY,state,revision,checkpoint_json,updated_at)"
         )
-        db.execute("INSERT INTO agent_skill_runs VALUES('run','partial',1,'{}',0)")
+        db.execute(
+            "INSERT INTO agent_skill_runs(run_id,state,revision,checkpoint_json,updated_at) VALUES('run','partial',1,'{}',0)"
+        )
 
     @contextmanager
     def access(*args, **kwargs):
@@ -1336,9 +1341,9 @@ def fix2_case(bound_final_case, sql_env, monkeypatch):
         store = case.store
         with sql_env.kb.transaction(OWNER) as db:
             db.execute(
-                "CREATE TABLE agent_skill_artifacts(run_id,artifact_id,revision,kind,state,body_json)"
+                "CREATE TABLE IF NOT EXISTS agent_skill_artifacts(run_id,artifact_id,revision,kind,state,body_json)"
             )
-            db.execute("CREATE TABLE research_dossier(run_id,id,revision,body_json)")
+            db.execute("CREATE TABLE IF NOT EXISTS research_dossier(run_id,id,revision,body_json)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS research_parent(child_run,parent_run,parent_artifact,parent_revision)"
             )
@@ -1398,7 +1403,9 @@ def _fix2_resume(case, sql_env, monkeypatch):
         db.execute(
             "CREATE TABLE IF NOT EXISTS agent_skill_runs(run_id PRIMARY KEY,state,revision,checkpoint_json,updated_at)"
         )
-        db.execute("INSERT OR REPLACE INTO agent_skill_runs VALUES('run','partial',1,'{}',0)")
+        db.execute(
+            "INSERT OR REPLACE INTO agent_skill_runs(run_id,state,revision,checkpoint_json,updated_at) VALUES('run','partial',1,'{}',0)"
+        )
 
     @contextmanager
     def access(*args, **kwargs):
@@ -1702,8 +1709,11 @@ def test_fix2_parent_stage_rejects_injected_turn_metadata(
 
 
 def _fix3_seed_confirmation(db, store, preview, manifest, spec):
-    """Upgrade synthetic source fixtures with a separate confirmation row."""
+    """Upgrade synthetic source fixtures with a private confirmation map."""
     from research_workbench.agent_skills import evidence_packet as packets
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    store._unknown = ArtifactStore._unknown
 
     if not packets.ROUTE_FIELDS.intersection(store.plan):
         return
@@ -1711,11 +1721,12 @@ def _fix3_seed_confirmation(db, store, preview, manifest, spec):
         previewSnapshot=preview["snapshot"], previewSnapshotVersion=1, scope=manifest.digest
     )
     run_id = _fix2_turn_metadata(spec)[1][0] if spec.turn else "run"
-    db.execute(
-        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND part=?",
-        (run_id, packets.CONFIRMATION_STAGE, packets.CONFIRMATION_PART),
+    preview.setdefault("confirmedRuns", {})[run_id] = dict(
+        version=1,
+        snapshot=preview["snapshot"],
+        route=packets.route_identity(store.plan, paper=True),
+        scope=manifest.digest,
     )
-    packets.save_confirmation_binding(db, run_id, store.plan, 10**12)
 
 
 @pytest.fixture
@@ -1739,7 +1750,7 @@ def fix3_production_case(sql_env, monkeypatch):
 
     monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
     with sql_env.kb.transaction(OWNER) as db:
-        for name in ("agent_skill_runs", "agent_skill_artifacts"):
+        for name in ("agent_skill_runs", "agent_skill_artifacts", "agent_material_manifests"):
             db.execute(next(s for s in DDL if s.startswith("CREATE TABLE " + name + " (")))
         for s in V2_DDL:
             if s.startswith("ALTER TABLE agent_skill_runs") or s.startswith(
@@ -1859,7 +1870,7 @@ def fix3_production_case(sql_env, monkeypatch):
             preview["snapshot"] = library.digest(
                 (*projection, {k: preview[k] for k in packets.ROUTE_FIELDS})
             )
-        store._row = lambda *args: dict(
+        manifest_row = dict(
             study_id=manifest.projectId,
             session_id="session",
             digest=manifest.digest,
@@ -1867,6 +1878,33 @@ def fix3_production_case(sql_env, monkeypatch):
             state="confirmed",
             body_json=json.dumps(dict(_preview=preview)),
         )
+        with sql_env.kb.transaction(OWNER) as db:
+            db.execute(
+                "INSERT INTO agent_material_manifests VALUES(?,?,?,1,?,1,?,'confirmed',1000)",
+                (
+                    manifest.id,
+                    manifest.projectId,
+                    "session",
+                    manifest.digest,
+                    manifest_row["body_json"],
+                ),
+            )
+
+        def read_manifest(db, *args):
+            persisted = json.loads(
+                db.execute(
+                    "SELECT body_json FROM agent_material_manifests WHERE manifest_id=?",
+                    (manifest.id,),
+                ).fetchone()[0]
+            ).get("_preview", {})
+            metadata = preview | (
+                {"confirmedRuns": persisted["confirmedRuns"]}
+                if "confirmedRuns" in persisted
+                else {}
+            )
+            return manifest_row | dict(body_json=json.dumps(dict(_preview=metadata)))
+
+        store._row = read_manifest
         parent, _ = ArtifactStore.create_run(
             store,
             identity,
@@ -2119,10 +2157,7 @@ def test_fix3_independent_confirmation_rejects_pair_loss_and_downgrade(
     case = fix3_production_case(model="" if mode == "before-newnull" else "kimi-k2.5")
     stage = case.stage_for(case.parent)
     with sql_env.kb.transaction(OWNER) as db:
-        record = db.execute(
-            "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=?",
-            (case.parent, packets.CONFIRMATION_STAGE),
-        ).fetchone()[0]
+        record = packets.metadata(case.store, db, case.manifest)["confirmedRuns"][case.parent]
         _, selection = packets.checkpoint_route(
             case.store, db, case.store.run_row(db, case.parent), case.manifest, spec=stage.stage
         )
@@ -2155,11 +2190,7 @@ def test_fix3_independent_confirmation_rejects_pair_loss_and_downgrade(
         assert error.value.status_code == 409
     with sql_env.kb.connection(OWNER) as db:
         assert (
-            db.execute(
-                "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=?",
-                (case.parent, packets.CONFIRMATION_STAGE),
-            ).fetchone()[0]
-            == record
+            packets.metadata(case.store, db, case.manifest)["confirmedRuns"][case.parent] == record
         )
         assert case.store.run_row(db, case.parent)["state"] == "partial"
     with sql_env.control.connection() as db:
@@ -2205,10 +2236,9 @@ def test_fix3_root_resume_after_ten_days_and_genuine_history(
     case.state.now += 10 * 86400
     with sql_env.kb.transaction(OWNER) as db:
         db.execute("UPDATE agent_skill_runs SET state='partial' WHERE run_id=?", (case.parent,))
-        count = db.execute(
-            "SELECT COUNT(*) FROM research_stage_record WHERE run_id=? AND stage=?",
-            (case.parent, packets.CONFIRMATION_STAGE),
-        ).fetchone()[0]
+        count = int(
+            case.parent in packets.metadata(case.store, db, case.manifest).get("confirmedRuns", {})
+        )
     assert count == (0 if historical else 1)
     view, queued = ArtifactStore.resume_run(
         case.store,
@@ -2221,3 +2251,659 @@ def test_fix3_root_resume_after_ten_days_and_genuine_history(
     assert json.loads(case.state.requests[0].content)["model"] == (
         "deepseek-v4.1-flash" if historical else "kimi-k2.5"
     )
+
+
+def _fix4_seed_parent(db, store, manifest, spec):
+    """Supply the actual parent rows now checked by the confirmation traversal."""
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    info, edge, _ = _fix2_turn_metadata(spec)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS agent_skill_runs(run_id PRIMARY KEY,state,revision,checkpoint_json,updated_at,session_id,study_id,manifest_id,skill_key,workflow_version)"
+    )
+    for column in ("session_id", "study_id", "manifest_id", "skill_key", "workflow_version"):
+        if column not in {r[1] for r in db.execute("PRAGMA table_info(agent_skill_runs)")}:
+            db.execute(f"ALTER TABLE agent_skill_runs ADD COLUMN {column}")
+    skill = next(k for k, stages in WORKFLOWS.items() if stages[-1].stageKey == spec.stageKey)
+    store.plan.setdefault("scope", manifest.digest)
+    cp = dict(
+        paper=store.plan,
+        completedStages=[],
+        nextStage=None,
+        requestDigest=packets.digest(
+            dict(
+                skillKey=skill,
+                workflowVersion="research-v2",
+                manifestId=manifest.id,
+                sessionId="session",
+            )
+        ),
+    )
+    db.execute(
+        "INSERT OR REPLACE INTO agent_skill_runs VALUES(?,'completed',1,?,0,'session',?,?,?,'research-v2')",
+        (edge[0], json.dumps(cp), manifest.projectId, manifest.id, skill),
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS agent_skill_artifacts(run_id,artifact_id,revision,kind,state,body_json,readable_until)"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS research_dossier(run_id,id,revision,body_json,project_id,readable_until)"
+    )
+    for table, column in (
+        ("agent_skill_artifacts", "readable_until"),
+        ("research_dossier", "project_id"),
+        ("research_dossier", "readable_until"),
+    ):
+        if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+    db.execute("DELETE FROM agent_skill_artifacts WHERE run_id=?", (edge[0],))
+    artifact = dict(runId=edge[0], id=edge[1], revision=edge[2], kind=info["kind"], state="ready")
+    db.execute(
+        "INSERT INTO agent_skill_artifacts VALUES(?,?,?,?,'ready',?,?)",
+        (*edge, info["kind"], json.dumps(artifact), 10**12),
+    )
+    db.execute("DELETE FROM research_dossier WHERE run_id=?", (edge[0],))
+    db.execute(
+        "INSERT INTO research_dossier VALUES(?,?,?,'{}',?,?)", (*edge, manifest.projectId, 10**12)
+    )
+    role = WORKFLOWS[skill][
+        1
+        if skill == "paper_reading"
+        and info["kind"] == "reading_note"
+        and "requestBytes" in store.plan
+        else -1
+    ]
+    db.execute("DELETE FROM research_stage_record WHERE run_id=? AND part=-2", (edge[0],))
+    db.execute(
+        "INSERT INTO research_stage_record VALUES(?,?,1,-2,?,'call_cursor','{}',?)",
+        (edge[0], role.stageKey, edge[1], 10**12),
+    )
+
+
+def _fix4_runtime(case, sql_env):
+    from types import MethodType
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+    from research_workbench.agent_storage.research_schema import DDL, V2_DDL
+
+    case.manifest.ownerId = OWNER
+    case.store.kb = sql_env.kb
+    case.store._verify_dependencies = lambda *args: None
+    case.store._unknown = ArtifactStore._unknown
+    case.store._terminal = MethodType(ArtifactStore._terminal, case.store)
+    case.store._visible_next_stage = MethodType(ArtifactStore._visible_next_stage, case.store)
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute(next(s for s in V2_DDL if s.startswith("CREATE TABLE agent_skill_run_events")))
+        db.execute(next(s for s in DDL if s.startswith("CREATE TABLE agent_research_dependencies")))
+        db.execute("CREATE TABLE kb_sources(source_key,readable_until)")
+        for row in db.execute("SELECT rowid,body_json FROM research_dossier").fetchall():
+            body = json.loads(row[1]) | dict(cited=[], locations={})
+            db.execute(
+                "UPDATE research_dossier SET body_json=? WHERE rowid=?", (json.dumps(body), row[0])
+            )
+
+
+def _fix4_turn(case, ref, intent, key):
+    from research_workbench.agent_skills import research_turns
+    from research_workbench.research_contracts import ResearchTurnInput
+
+    body = ResearchTurnInput(
+        ref=ref | dict(blockId="b1"),
+        intent=intent,
+        query="Clarify this paragraph",
+        expectedRevision=ref["revision"],
+        requestKey=key,
+    )
+    return research_turns.create(case.store, case.identity, "session", body)[0]
+
+
+def _fix4_complete(case, sql_env, rid):
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    with sql_env.kb.transaction(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        revision = row["revision"]
+    view, queued = ArtifactStore.resume_run(
+        case.store,
+        case.identity,
+        rid,
+        SimpleNamespace(requestKey="resume-" + rid, expectedRevision=revision),
+    )
+    assert queued and view.state == "queued"
+    lease = SimpleNamespace(run_id=rid, token="controlled-lease", epoch=1)
+    specs = ArtifactStore.paper_plan(case.store, case.identity, lease, WORKFLOWS["paper_reading"])
+    assert len(specs) == 1 and specs[0].turn
+    stage = replace(case.stage_for(rid, turn=True), lease=lease)
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_skill_runs SET state='running',lease_token=?,lease_epoch=1 WHERE run_id=?",
+            (lease.token, rid),
+        )
+        db.execute(
+            "INSERT INTO agent_skill_stage_attempts VALUES(?,'research-v2',?,1,1,'running','reserved',0,1000,NULL)",
+            (rid, stage.stage.stageKey),
+        )
+    result = asyncio.run(case.executor(stage))
+    assert result.cost_units == 7
+    diagnostic = result.verification | dict(stage=stage.stage.stageKey, attempt=1)
+    assert ArtifactStore.finish_stage(
+        case.store,
+        case.identity,
+        lease,
+        stage.stage,
+        1,
+        replace(result, verification=diagnostic),
+        None,
+    )
+    with sql_env.kb.connection(OWNER) as db:
+        assert case.store.run_row(db, rid)["state"] == "completed"
+        artifact = db.execute(
+            "SELECT * FROM agent_skill_artifacts WHERE run_id=? ORDER BY revision DESC LIMIT 1",
+            (rid,),
+        ).fetchone()
+        assert artifact["state"] == "ready" and json.loads(artifact["body_json"])["markdown"]
+    turn = "nature-skill:" + case.store.model_call_key(
+        OWNER, rid, "research-v2", stage.stage.stageKey, 1
+    )
+    with sql_env.control.connection() as db:
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT model_id,canonical_id,price_version,state FROM wb_agent_calls WHERE turn_id=?",
+                (turn,),
+            )
+        ] == [
+            (
+                "deepseek-v4.1-flash",
+                "opencode/deepseek-v4.1-flash",
+                "opencode-go-list-cost-v1",
+                "completed",
+            )
+        ]
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT charged_turn,actual_cost_nusd,state FROM wb_agent_usage_ledger WHERE turn_id=?",
+                (turn,),
+            )
+        ] == [(1, 7, "settled")]
+    return dict(runId=rid, artifactId=artifact["artifact_id"], revision=artifact["revision"])
+
+
+def _fix4_accept(case, sql_env, ref, key):
+    from research_workbench.agent_skills import research_turns
+    from research_workbench.research_contracts import ResumeSkillRun
+
+    rid = _fix4_turn(case, ref, "revise", "revise-" + key)
+    _fix4_complete(case, sql_env, rid)
+    return research_turns.accept(
+        case.store,
+        case.identity,
+        rid,
+        ResumeSkillRun(requestKey="accept-" + key, expectedRevision=ref["revision"]),
+    )
+
+
+def _fix4_root_ref(case):
+    aid, revision = case.ready[0]
+    return dict(runId=case.parent, artifactId=aid, revision=revision)
+
+
+@pytest.mark.parametrize("model", ["", "kimi-k2.5"])
+@pytest.mark.parametrize("intent", ["ask", "challenge", "revise", "append_ablation"])
+def test_fix4_accepted_revision_follow_uses_own_flash_run(
+    fix3_production_case, sql_env, model, intent
+):
+    case = fix3_production_case(model=model)
+    _fix4_runtime(case, sql_env)
+    accepted = _fix4_accept(case, sql_env, _fix4_root_ref(case), "first")
+    case.store.final_draft_model = ""
+    rid = _fix4_turn(case, accepted, intent, "follow-" + intent)
+    result = _fix4_complete(case, sql_env, rid)
+    assert result["runId"] == rid and result["artifactId"] != accepted["artifactId"]
+    assert len(case.state.requests) == 2
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_fix4_two_acceptances_then_challenge_resume_and_revoke(
+    fix3_production_case, sql_env, historical
+):
+    from research_workbench.agent_skills.run_revocation import revoke_runs
+
+    case = fix3_production_case(historical=historical)
+    _fix4_runtime(case, sql_env)
+    first = _fix4_accept(case, sql_env, _fix4_root_ref(case), "one")
+    second = _fix4_accept(case, sql_env, first, "two")
+    case.store.final_draft_model = ""
+    case.state.now += 10 * 86400
+    rid = _fix4_turn(case, second, "challenge", "third")
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE agent_skill_runs SET state='partial' WHERE run_id=?", (rid,))
+    assert _fix4_complete(case, sql_env, rid)["runId"] == rid
+    assert len(case.state.requests) == 3
+    with sql_env.kb.transaction(OWNER) as db:
+        revoke_runs(db, [case.parent], reason="source_deleted", now=case.state.now)
+        for table in (
+            "research_dossier",
+            "research_parent",
+            "research_stage_record",
+            "agent_skill_artifacts",
+        ):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+        body = json.loads(
+            db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
+        )
+        assert "confirmedRuns" not in body["_preview"]
+        assert all(r[0] == "revoked" for r in db.execute("SELECT state FROM agent_skill_runs"))
+    with sql_env.control.connection() as db:
+        assert db.execute(
+            "SELECT SUM(actual_cost_nusd),SUM(charged_turn) FROM wb_agent_usage_ledger"
+        ).fetchone()[:] == (21, 3)
+
+
+def test_fix4_unknown_debt_precedes_unaccepted_parent(fix3_production_case, sql_env):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case()
+    rid = case.create_turn()
+    case.store._unknown = ArtifactStore._unknown
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE agent_skill_runs SET state='failed' WHERE run_id=?", (rid,))
+        db.execute(
+            "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+            (case.ready[0][0],),
+        )
+        db.execute(
+            "INSERT INTO agent_skill_stage_attempts VALUES(?,'research-v2','ppt_outline_synthesis',1,1,'failed','unknown_pending',0,1000,1000)",
+            (rid,),
+        )
+        before = tuple(case.store.run_row(db, rid))
+    with pytest.raises(HTTPException) as error:
+        ArtifactStore.resume_run(
+            case.store,
+            case.identity,
+            rid,
+            SimpleNamespace(requestKey="retry-debt", expectedRevision=1),
+        )
+    assert (
+        error.value.status_code == 409
+        and error.value.detail["code"] == "billing_reconciliation_required"
+    )
+    with sql_env.kb.connection(OWNER) as db:
+        assert tuple(case.store.run_row(db, rid)) == before
+        assert (
+            db.execute(
+                "SELECT billing_state FROM agent_skill_stage_attempts WHERE run_id=?", (rid,)
+            ).fetchone()[0]
+            == "unknown_pending"
+        )
+    assert not case.state.requests and not case.state.billing
+    with sql_env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls").fetchone()
+        assert not db.execute("SELECT 1 FROM wb_agent_usage_ledger").fetchone()
+
+
+def _fix4_change_binding(case, db, value, *, remove=False):
+    row = db.execute(
+        "SELECT body_json FROM agent_material_manifests WHERE manifest_id=?", (case.manifest.id,)
+    ).fetchone()
+    body = json.loads(row[0])
+    if remove:
+        body["_preview"]["confirmedRuns"].pop(case.parent)
+    else:
+        body["_preview"]["confirmedRuns"][case.parent] = value
+    db.execute(
+        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
+        (json.dumps(body), case.manifest.id),
+    )
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "invalid-json",
+        "truncated",
+        "array",
+        "bool-version",
+        "bad-snapshot",
+        "empty",
+        "null",
+        "string",
+        "scope-number",
+    ],
+)
+def test_fix4_all_eighteen_binding_corruptions_refuse_and_release(
+    fix3_production_case, sql_env, damage, late
+):
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    case = fix3_production_case()
+    stage = case.stage_for(case.parent)
+    with sql_env.kb.connection(OWNER) as db:
+        original = packets.metadata(case.store, db, case.manifest)["confirmedRuns"][case.parent]
+    value = {
+        "invalid-json": "not-json",
+        "truncated": "{",
+        "array": [],
+        "bool-version": original | dict(version=True),
+        "bad-snapshot": original | dict(snapshot="bad"),
+        "empty": {},
+        "null": None,
+        "string": "binding",
+        "scope-number": original | dict(scope=1),
+    }[damage]
+
+    def corrupt():
+        with sql_env.kb.transaction(OWNER) as db:
+            _fix4_change_binding(case, db, value)
+
+    if late:
+        case.state.hook = corrupt
+    else:
+        corrupt()
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(stage))
+    assert not case.state.requests
+    with sql_env.control.connection() as db:
+        assert not db.execute(
+            "SELECT 1 FROM wb_agent_calls WHERE state!='not_started' OR cost_nusd!=0"
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM wb_agent_usage_ledger WHERE state!='released' OR charged_turn!=0 OR actual_cost_nusd!=0"
+        ).fetchone()
+    assert sql_env.wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+@pytest.mark.parametrize("model", ["", "kimi-k2.5"])
+def test_fix4_offline_leaves_no_negative_or_confirmation_stage_rows(
+    fix3_production_case, sql_env, model
+):
+    from types import MethodType
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case(model=model)
+    case.store.kb = sql_env.kb
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM research_stage_record")
+    stage = case.stage_for(case.parent)
+    calls = []
+
+    async def offline(request):
+        calls.append(request)
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
+        raise httpx.ConnectError("offline") from ConnectionRefusedError(
+            errno.ECONNREFUSED, "refused"
+        )
+
+    case.executor.client_factory = lambda config: OpenAICompatibleAnswerLLMClient(
+        config, transport=httpx.MockTransport(offline)
+    )
+    case.store.record_model_billing = MethodType(ArtifactStore.record_model_billing, case.store)
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(stage))
+    assert calls
+    with sql_env.kb.connection(OWNER) as db:
+        assert not db.execute("SELECT 1 FROM research_stage_record WHERE part<0").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM research_stage_record WHERE stage='__nature_confirmation_v1__'"
+        ).fetchone()
+    with sql_env.control.connection() as db:
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT state,charged_turn,actual_cost_nusd FROM wb_agent_usage_ledger"
+            )
+        ] == [("released", 0, 0)]
+        assert not db.execute("SELECT 1 FROM wb_agent_calls WHERE cost_nusd!=0").fetchone()
+    assert sql_env.wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+def test_fix4_four_skills_add_no_stage_rows_and_cleanup_only_own_binding(
+    fix3_production_case, sql_env
+):
+    from research_workbench.agent_skills import evidence_packet as packets
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+    from research_workbench.agent_skills.run_revocation import revoke_runs
+    from research_workbench.research_contracts import CreateSkillRun
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    ids = [case.parent]
+    with sql_env.kb.connection(OWNER) as db:
+        before = db.execute("SELECT COUNT(*) FROM research_stage_record").fetchone()[0]
+        original_binding = packets.metadata(case.store, db, case.manifest)["confirmedRuns"][
+            case.parent
+        ]
+    for skill in list(WORKFLOWS)[1:]:
+        body = CreateSkillRun(
+            skillKey=skill,
+            workflowVersion="research-v2",
+            manifestId=case.manifest.id,
+            requestKey="four-" + skill,
+        )
+        run, created = ArtifactStore.create_run(case.store, case.identity, "session", body)
+        assert created
+        ids.append(run.run_id)
+        replay, again = ArtifactStore.create_run(case.store, case.identity, "session", body)
+        assert not again and replay.run_id == run.run_id
+    assert len(ids) == 4
+    with sql_env.kb.transaction(OWNER) as db:
+        assert db.execute("SELECT COUNT(*) FROM research_stage_record").fetchone()[0] == before
+        assert not db.execute(
+            "SELECT 1 FROM research_stage_record WHERE stage='__nature_confirmation_v1__'"
+        ).fetchone()
+        saved = packets.metadata(case.store, db, case.manifest)["confirmedRuns"]
+        assert set(saved) == set(ids) and saved[case.parent] == original_binding
+        public = ArtifactStore._run_view(
+            case.store, db, case.store.run_row(db, case.parent), case.manifest
+        ).model_dump_json()
+        assert "confirmedRuns" not in public and "previewSnapshot" not in public
+        packets.save_confirmation_binding(
+            db,
+            case.parent,
+            json.loads(case.store.run_row(db, case.parent)["checkpoint_json"])["paper"],
+            10**12,
+        )
+        assert packets.metadata(case.store, db, case.manifest)["confirmedRuns"] == saved
+        body = json.loads(
+            db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
+        )
+        body["_confirmation"] = dict(requestKey="original-confirmation-key")
+        db.execute("UPDATE agent_material_manifests SET body_json=?", (json.dumps(body),))
+        revoke_runs(db, [ids[0]], reason="source_deleted", now=1000)
+        remaining = packets.metadata(case.store, db, case.manifest)["confirmedRuns"]
+        assert set(remaining) == set(ids[1:])
+        revoke_runs(db, ids, reason="source_deleted", now=1000)
+        clean = json.loads(
+            db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
+        )
+        assert "confirmedRuns" not in clean["_preview"]
+        assert clean["_confirmation"] == body["_confirmation"]
+        for table in (
+            "research_dossier",
+            "research_parent",
+            "research_stage_record",
+            "agent_skill_artifacts",
+        ):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+
+
+@pytest.mark.parametrize("preview", [None, [], "invalid", {"revoked": True}, {}])
+def test_fix4_binding_erasure_is_idempotent_for_empty_or_revoked_preview(
+    fix3_production_case, sql_env, preview
+):
+    from research_workbench.agent_skills.evidence_packet import erase_confirmation_binding
+
+    case = fix3_production_case()
+    with sql_env.kb.transaction(OWNER) as db:
+        body = dict(_confirmation=dict(requestKey="preserve"))
+        if preview is not None:
+            body["_preview"] = preview
+        db.execute("UPDATE agent_material_manifests SET body_json=?", (json.dumps(body),))
+        row = case.store.run_row(db, case.parent)
+        erase_confirmation_binding(db, row)
+        erase_confirmation_binding(db, row)
+        assert (
+            json.loads(db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0])
+            == body
+        )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "cycle",
+        "depth",
+        "missing-parent",
+        "partial-intermediate",
+        "cross-session",
+        "cross-scope",
+        "missing-edge",
+        "binding-missing",
+        "binding-corrupt",
+    ],
+)
+def test_fix4_corrupt_accepted_parent_chain_refuses_all_entries(
+    fix3_production_case, sql_env, monkeypatch, damage
+):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills import evidence_packet as packets
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    first = _fix4_accept(case, sql_env, _fix4_root_ref(case), "one")
+    second = _fix4_accept(case, sql_env, first, "two")
+    rid = _fix4_turn(case, second, "challenge", "target")
+    stage = case.stage_for(rid, turn=True)
+    with sql_env.kb.transaction(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        _, selection = packets.checkpoint_route(
+            case.store, db, row, case.manifest, spec=stage.stage
+        )
+        if damage == "depth":
+            monkeypatch.setattr(packets, "MAX_CONFIRMATION_PARENTS", 1)
+        elif damage == "cycle":
+            db.execute(
+                "UPDATE research_parent SET parent_run=? WHERE child_run=?", (rid, first["runId"])
+            )
+        elif damage == "missing-parent":
+            db.execute("DELETE FROM agent_skill_runs WHERE run_id=?", (first["runId"],))
+        elif damage == "partial-intermediate":
+            db.execute(
+                "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                (first["artifactId"],),
+            )
+        elif damage == "cross-session":
+            db.execute(
+                "UPDATE agent_skill_runs SET session_id='foreign' WHERE run_id=?", (first["runId"],)
+            )
+        elif damage == "cross-scope":
+            db.execute(
+                "UPDATE agent_skill_runs SET manifest_id='foreign' WHERE run_id=?",
+                (first["runId"],),
+            )
+        elif damage == "missing-edge":
+            db.execute("DELETE FROM research_parent WHERE child_run=?", (second["runId"],))
+        else:
+            _fix4_change_binding(case, db, {}, remove=damage == "binding-missing")
+        before = tuple(case.store.run_row(db, rid))
+    with pytest.raises(HTTPException) as error:
+        ArtifactStore.resume_run(
+            case.store,
+            case.identity,
+            rid,
+            SimpleNamespace(requestKey="bad-chain", expectedRevision=1),
+        )
+    assert error.value.status_code == 409 and error.value.detail["code"] == "model_route_conflict"
+    with pytest.raises(HTTPException):
+        ArtifactStore.paper_plan(case.store, case.identity, stage.lease, WORKFLOWS["paper_reading"])
+    with pytest.raises(HTTPException):
+        with sql_env.kb.connection(OWNER) as db:
+            packets.build(case.store, db, case.manifest, case.store.run_row(db, rid), stage.stage)
+    with pytest.raises(HTTPException):
+        with packets.selected_route_context(stage, selection):
+            case.store.model_context(case.identity, stage.lease, stage.stage, 1)
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(stage))
+    assert len(case.state.requests) == 2
+    with sql_env.kb.connection(OWNER) as db:
+        assert tuple(case.store.run_row(db, rid)) == before
+    turn = "nature-skill:" + case.store.model_call_key(
+        OWNER, rid, "research-v2", stage.stage.stageKey, 1
+    )
+    with sql_env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls WHERE turn_id=?", (turn,)).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM wb_agent_usage_ledger WHERE turn_id=?", (turn,)
+        ).fetchone()
+
+
+@pytest.mark.parametrize("damage", ["partial-parent", "root-binding"])
+def test_fix4_late_parent_chain_loss_at_real_admit_releases_target(
+    fix3_production_case, sql_env, damage
+):
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    accepted = _fix4_accept(case, sql_env, _fix4_root_ref(case), "parent")
+    rid = _fix4_turn(case, accepted, "challenge", "late-target")
+    stage = case.stage_for(rid, turn=True)
+
+    def corrupt():
+        with sql_env.kb.transaction(OWNER) as db:
+            if damage == "partial-parent":
+                db.execute(
+                    "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                    (accepted["artifactId"],),
+                )
+            else:
+                _fix4_change_binding(case, db, {}, remove=True)
+
+    case.state.hook = corrupt
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(stage))
+    assert len(case.state.requests) == 1
+    turn = "nature-skill:" + case.store.model_call_key(
+        OWNER, rid, "research-v2", stage.stage.stageKey, 1
+    )
+    with sql_env.control.connection() as db:
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT state,cost_nusd FROM wb_agent_calls WHERE turn_id=?", (turn,)
+            )
+        ] == [("not_started", 0)]
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT state,charged_turn,actual_cost_nusd FROM wb_agent_usage_ledger WHERE turn_id=?",
+                (turn,),
+            )
+        ] == [("released", 0, 0)]
+    assert sql_env.wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+def test_fix4_old_format_snapshot_keeps_history_after_ten_days(fix3_production_case, sql_env):
+    from research_workbench.agent_skills import library_preview as library
+
+    case = fix3_production_case(historical=True)
+    _fix4_runtime(case, sql_env)
+    case.preview.update(snapshot=library.digest(case.projection), expiresAt=1100)
+    case.state.now += 10 * 86400
+    accepted = _fix4_accept(case, sql_env, _fix4_root_ref(case), "history")
+    rid = _fix4_turn(case, accepted, "challenge", "legacy-follow")
+    assert _fix4_complete(case, sql_env, rid)["runId"] == rid
+    assert all(
+        json.loads(request.content)["model"] == "deepseek-v4.1-flash"
+        for request in case.state.requests
+    )
+    with sql_env.kb.connection(OWNER) as db:
+        body = json.loads(
+            db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
+        )
+        assert "confirmedRuns" not in body["_preview"]

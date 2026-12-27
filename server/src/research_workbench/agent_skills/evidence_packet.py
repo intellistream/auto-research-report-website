@@ -428,7 +428,7 @@ def checked_turn(store, db, row, cp, spec=None):
 
 
 CONFIRMATION_STAGE = "__nature_confirmation_v1__"
-CONFIRMATION_PART = -5
+MAX_CONFIRMATION_PARENTS = 32
 
 
 def confirmation_snapshot(plan, *, required=False):
@@ -446,7 +446,7 @@ def confirmation_snapshot(plan, *, required=False):
 
 
 def save_confirmation_binding(db, run_id, plan, readable_until):
-    """One immutable-by-application record in the existing private record table.
+    """Bind the run in private manifest metadata without adding derived rows.
 
     This cross-checks local checkpoint/preview drift; it is not a defense against
     an attacker who can rewrite the whole database, including this record.
@@ -457,16 +457,133 @@ def save_confirmation_binding(db, run_id, plan, readable_until):
     binding = dict(
         version=1, snapshot=snapshot, route=route_identity(plan, paper=True), scope=plan["scope"]
     )
+    row = db.execute(
+        "SELECT m.manifest_id,m.body_json FROM agent_material_manifests m "
+        "JOIN agent_skill_runs r ON r.manifest_id=m.manifest_id WHERE r.run_id=?",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        raise fail(409, "model_route_conflict")
+    body = json.loads(row["body_json"])
+    preview = body.get("_preview")
+    if type(preview) is not dict or type(preview.get("confirmedRuns", {})) is not dict:
+        raise fail(409, "model_route_conflict")
+    saved = preview.setdefault("confirmedRuns", {})
+    if run_id in saved and digest(saved[run_id]) != digest(binding):
+        raise fail(409, "model_route_conflict")
+    saved[run_id] = binding
     db.execute(
-        "INSERT INTO research_stage_record VALUES(?,?,0,?,NULL,'verification',?,?)",
-        (
-            run_id,
-            CONFIRMATION_STAGE,
-            CONFIRMATION_PART,
-            json.dumps(binding, sort_keys=True, separators=(",", ":")),
-            readable_until,
-        ),
+        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
+        (json.dumps(body, sort_keys=True, separators=(",", ":")), row["manifest_id"]),
     )
+
+
+def erase_confirmation_binding(db, row):
+    """Only erase this run's private binding, including repeated revocations."""
+    manifest = db.execute(
+        "SELECT body_json FROM agent_material_manifests WHERE manifest_id=?",
+        (row["manifest_id"],),
+    ).fetchone()
+    if manifest is None:
+        return
+    body = json.loads(manifest[0])
+    if type(body) is not dict:
+        return
+    preview = body.get("_preview")
+    if type(preview) is not dict:
+        return
+    saved = preview.get("confirmedRuns")
+    if type(saved) is not dict or row["run_id"] not in saved:
+        return
+    del saved[row["run_id"]]
+    if not saved:
+        del preview["confirmedRuns"]
+    db.execute(
+        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
+        (json.dumps(body, sort_keys=True, separators=(",", ":")), row["manifest_id"]),
+    )
+
+
+def confirmation_root(store, db, row, cp, manifest, *, spec=None):
+    """Follow only verified local-task edges to the original confirmed run."""
+    from fastapi import HTTPException
+
+    from .paper_dossier import require_final
+
+    visited = set()
+    paper = cp["paper"]
+    for depth in range(MAX_CONFIRMATION_PARENTS + 1):
+        if row["run_id"] in visited:
+            raise fail(409, "model_route_conflict")
+        visited.add(row["run_id"])
+        local = checked_turn(store, db, row, cp, spec)
+        validate_route_record(cp["paper"], paper=True)
+        if cp["paper"].get("scope") != manifest.digest or digest(cp["paper"]) != digest(paper):
+            raise fail(409, "model_route_conflict")
+        if not local:
+            expected = digest(
+                dict(
+                    skillKey=row["skill_key"],
+                    workflowVersion=row["workflow_version"],
+                    manifestId=row["manifest_id"],
+                    sessionId=row["session_id"],
+                )
+            )
+            if cp.get("requestDigest") != expected:
+                raise fail(409, "model_route_conflict")
+            return row
+        if row["manifest_id"] != manifest.id or row["study_id"] != manifest.projectId:
+            raise fail(409, "model_route_conflict")
+        if depth == MAX_CONFIRMATION_PARENTS:
+            raise fail(409, "model_route_conflict")
+        ref = cp["turn"]["ref"]
+        parent = db.execute(
+            "SELECT * FROM agent_skill_runs WHERE run_id=?", (ref["runId"],)
+        ).fetchone()
+        if (
+            parent is None
+            or parent["state"] != "completed"
+            or any(
+                parent[key] != row[key]
+                for key in (
+                    "session_id",
+                    "study_id",
+                    "manifest_id",
+                    "skill_key",
+                    "workflow_version",
+                )
+            )
+        ):
+            raise fail(409, "model_route_conflict")
+        if parent["workflow_version"] != "research-v2" or parent["study_id"] != manifest.projectId:
+            raise fail(409, "model_route_conflict")
+        try:
+            require_final(db, ref["runId"], ref["artifactId"], ref["revision"])
+        except HTTPException:
+            raise fail(409, "model_route_conflict") from None
+        if not db.execute(
+            "SELECT 1 FROM research_dossier d JOIN agent_skill_artifacts a "
+            "ON a.run_id=d.run_id AND a.artifact_id=d.id AND a.revision=d.revision "
+            "WHERE d.run_id=? AND d.id=? AND d.revision=? AND d.project_id=? "
+            "AND d.readable_until>? AND a.readable_until>?",
+            (
+                ref["runId"],
+                ref["artifactId"],
+                ref["revision"],
+                manifest.projectId,
+                store.clock(),
+                store.clock(),
+            ),
+        ).fetchone():
+            raise fail(409, "model_route_conflict")
+        try:
+            parent_cp = json.loads(parent["checkpoint_json"])
+            if type(parent_cp) is not dict or type(parent_cp.get("paper")) is not dict:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise fail(409, "model_route_conflict") from None
+        row, cp, spec = parent, parent_cp, None
+    raise fail(409, "model_route_conflict")
 
 
 def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
@@ -479,22 +596,22 @@ def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
         from .library_preview import verify_snapshot
 
         preview = metadata(store, db, manifest)
-        # A local child inherits the confirmed parent paper. Its parent edge
-        # and original request identity have already been checked above.
-        confirmed_run = cp["turn"]["ref"]["runId"] if turn else row["run_id"]
-        stored = db.execute(
-            "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=0 AND part=?",
-            (confirmed_run, CONFIRMATION_STAGE, CONFIRMATION_PART),
-        ).fetchone()
+        root = confirmation_root(store, db, row, cp, manifest, spec=spec) if turn else row
+        saved = preview.get("confirmedRuns", {})
+        if type(saved) is not dict:
+            raise fail(409, "model_route_conflict")
+        stored = saved.get(root["run_id"])
         required = bool(
-            ROUTE_FIELDS.intersection(plan) or ROUTE_FIELDS.intersection(preview) or stored
+            ROUTE_FIELDS.intersection(plan)
+            or ROUTE_FIELDS.intersection(preview)
+            or "confirmedRuns" in preview
         )
         witness = confirmation_snapshot(plan, required=required)
         if required and stored is None:
             raise fail(409, "model_route_conflict")
-        if stored:
+        if stored is not None:
             try:
-                binding = json.loads(stored[0])
+                binding = stored
                 if (
                     type(binding) is not dict
                     or set(binding) != {"version", "snapshot", "route", "scope"}
