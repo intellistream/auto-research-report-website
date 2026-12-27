@@ -387,6 +387,21 @@ def test_fix2_spaced_placeholder_and_real_sid_control(gap):
     assert next(c["count"] for c in diag["codes"] if c["code"] == "literal_sid") == 1
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_projected_location_dedup_cannot_promote_filtered_labels(reverse):
+    from research_workbench.agent_skills.output_verification import absence_locations
+
+    entries = [
+        dict(sourceKey="source", page=7, label=label, complete=True) for label in ("Results", "")
+    ]
+    if reverse:
+        entries.reverse()
+    material = dict(evidenceId="e", text="Original.", evidenceCoverage=dict(sections=entries))
+    assert absence_locations("缺少消融实验。", (material,)) == [
+        dict(sourceIndex=1, page=7, label=None, complete=False)
+    ]
+
+
 def test_fix2_nonresearch_code_is_preserved_and_markdown_table_stays_a_table():
     raw = 'Readable.\n```research\n{"claims":[]}\n```\n```python\nx = {"claims": []}\n```\nNormal {} prose.'
     body, data, codes, _ = research_block(raw)

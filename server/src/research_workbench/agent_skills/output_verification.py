@@ -129,11 +129,17 @@ def absence_locations(text, materials):
         # label is safer than publishing that arbitrary text.
         label = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", key[2], re.I)
         public_label = label[0].title() if label and len(label[0]) <= 80 else None
+        page = key[1] if type(key[1]) is int and key[1] > 0 else None
+        lost_coordinate = (key[1] is not None and page is None) or (
+            bool(key[2]) and public_label is None
+        )
         loc = dict(
             sourceIndex=sources.index(key[0]) + 1,
-            page=key[1] if type(key[1]) is int and key[1] > 0 else None,
+            page=page,
             label=public_label,
-            complete=bool(entry.get("complete", False)),
+            complete=bool(entry.get("complete", False))
+            and not lost_coordinate
+            and (page is not None or public_label is not None),
         )
         fallback.append(loc)
         entry_topics = set(entry.get("topics", []))
@@ -153,7 +159,7 @@ def absence_locations(text, materials):
     for loc in locations or fallback:
         key = (loc["sourceIndex"], loc["page"], loc["label"])
         if key in unique:
-            unique[key]["complete"] |= loc["complete"]
+            unique[key]["complete"] &= loc["complete"]
         else:
             unique[key] = loc
     return list(unique.values())[:12]
@@ -450,10 +456,65 @@ def complete_reading(markdown, spans):
     return grounded and tuple(titles) in accepted
 
 
+def _retain_issue(issues, entry, finish):
+    """Bound detail storage while keeping each code and its useful locators."""
+    if len(issues) < 512:
+        issues.append(entry)
+        return
+    counts = Counter(item["code"] for item in issues)
+    code = entry["code"]
+    if counts[code]:
+        # A later locator can improve a stored representative of the same code.
+        if entry.get("recheckLocations"):
+            index = next(
+                (
+                    i
+                    for i in range(len(issues) - 1, -1, -1)
+                    if issues[i]["code"] == code and not issues[i].get("recheckLocations")
+                ),
+                None,
+            )
+            if index is not None:
+                issues[index] = entry
+        return
+
+    def priority(value):
+        if value == "billing_unknown":
+            return 2
+        return int(
+            value
+            in {
+                "output_length",
+                "transport_limit",
+                "stage_output_invalid",
+                "empty_output",
+                "provider_error",
+                "stage_timeout",
+                "source_revoked",
+            }
+            or value == finish
+            and finish != "stop"
+        )
+
+    duplicates = [i for i, item in enumerate(issues) if counts[item["code"]] > 1]
+    candidates = duplicates or [
+        i for i, item in enumerate(issues) if priority(item["code"]) < priority(code)
+    ]
+    if candidates:
+        index = min(
+            candidates,
+            key=lambda i: (
+                priority(issues[i]["code"]),
+                bool(issues[i].get("recheckLocations")),
+                -i,
+            ),
+        )
+        issues[index] = entry
+
+
 def merge_claim_diagnostics(diagnostic, warnings, details):
     """Keep totals and review details without displacing a terminal failure."""
     issues = diagnostic.setdefault("issues", [])
-    priority = {*warnings, diagnostic["finish"]}
     for code in warnings:
         existing = next((c for c in diagnostic["codes"] if c["code"] == code), None)
         if existing:
@@ -461,15 +522,7 @@ def merge_claim_diagnostics(diagnostic, warnings, details):
         else:
             diagnostic["codes"].append(dict(code=code, count=1))
         entry = dict(blockId="b0", ordinal=0, code=code, validSpanIds=[])
-        if len(issues) < 512:
-            issues.append(entry)
-        elif not any(i["code"] == code for i in issues):
-            index = next(
-                (i for i in range(len(issues) - 1, -1, -1) if issues[i]["code"] not in priority),
-                None,
-            )
-            if index is not None:
-                issues[index] = entry
+        _retain_issue(issues, entry, diagnostic["finish"])
         diagnostic["flagged"] += 1
         if diagnostic["finish"] == "stop":
             diagnostic["nextAction"] = "review"
@@ -497,15 +550,10 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
 
     def issue(code, block=0, locations=None):
         counts[code] += 1
-        priority = code == finish and finish != "stop"
-        if len(issues) < 512 or priority:
-            entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
-            if locations:
-                entry["recheckLocations"] = locations
-            if len(issues) < 512:
-                issues.append(entry)
-            else:
-                issues[-1] = entry
+        entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
+        if locations:
+            entry["recheckLocations"] = locations
+        _retain_issue(issues, entry, finish)
 
     def append(value):
         nonlocal stored, finish

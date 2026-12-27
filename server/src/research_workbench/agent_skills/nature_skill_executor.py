@@ -730,6 +730,7 @@ class NatureSkillExecutor:
                 and not diag["located"]
             ):
                 diag.update(finish="stage_output_invalid", nextAction="retry")
+            # Share verify's bounded, per-code representative retention policy.
             merge_claim_diagnostics(diag, warnings, claim_diagnostic)
             if recovery:
                 diag["recovery"] = recovery

@@ -271,6 +271,66 @@ def test_legacy_diagnostic_merge_does_not_require_new_optional_fields():
     assert "experimentBudget" not in old and "recheckLocations" not in old["issues"][0]
 
 
+@pytest.mark.parametrize("lines", [510, 511, 512, 600])
+@pytest.mark.parametrize(
+    "finish,action",
+    [("stop", "review"), ("billing_unknown", "reconcile"), ("output_length", "retry")],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_full_issues_keep_every_code_representative_and_exact_totals(
+    lines, finish, action, reverse
+):
+    from research_workbench.agent_skills.output_verification import merge_claim_diagnostics
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["paper_reading"][0], skillKey="paper_reading", attempt=1
+    )
+    material = dict(evidenceId="e", sourceKey="source", page=3, text="Evidence.")
+    _, diag = verify(stage, "缺少消融实验。\n" * lines, (material,), finish=finish)
+    expected = dict(unverified_absence=lines, heading_missing=1, visual_unverified=1)
+    if finish == "stop":
+        expected["missing_citation"] = 1
+    else:
+        expected[finish] = 1
+    warnings = ["review_requires_confirmation", "interval_insufficient"]
+    if reverse:
+        warnings.reverse()
+    merge_claim_diagnostics(diag, warnings, {})
+    expected.update({code: 1 for code in warnings})
+    assert {c["code"]: c["count"] for c in diag["codes"]} == expected
+    assert len(diag["issues"]) == 512
+    assert {i["code"] for i in diag["issues"]} == set(expected)
+    assert diag["flagged"] == sum(expected.values()) and diag["nextAction"] == action
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_issue_retention_handles_arrival_order_and_prefers_located_representatives(reverse):
+    from collections import Counter
+
+    from research_workbench.agent_skills.output_verification import _retain_issue
+
+    codes = [
+        "unverified_absence",
+        "missing_citation",
+        "heading_missing",
+        "visual_unverified",
+        "review_requires_confirmation",
+        "interval_insufficient",
+        "billing_unknown",
+        "output_length",
+    ]
+    entries = [dict(code="unverified_absence", blockId=f"b{i}") for i in range(600)]
+    entries[0]["recheckLocations"] = [dict(sourceIndex=1, page=3, label="Table 3", complete=True)]
+    entries += [dict(code=code, blockId="b0") for code in codes[1:]]
+    if reverse:
+        entries.reverse()
+    issues = []
+    for entry in entries:
+        _retain_issue(issues, entry, "billing_unknown")
+    assert len(issues) == 512 and set(Counter(i["code"] for i in issues)) == set(codes)
+    assert any(i.get("recheckLocations") for i in issues if i["code"] == "unverified_absence")
+
+
 def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
     from research_workbench.agent_skills.evidence_packet import schedule
     from research_workbench.agent_skills.nature_skill_prompts import build_prompt

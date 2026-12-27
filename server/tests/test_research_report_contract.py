@@ -377,9 +377,8 @@ def test_final_executor_preserves_literal_quotes_and_drawer_diagnostics(
         assert "single_source_scope" in codes
 
 
-@pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
-def test_final_executor_output_pipeline_offline_without_platform_database(monkeypatch, skill, key):
-    """Exercise real SSE/extraction/binding/verification; stub only database gates."""
+def _offline_executor(monkeypatch, stage, raw, *, extra=0):
+    """Use real output processing with only database gates replaced."""
     import asyncio
     from contextlib import nullcontext
 
@@ -390,6 +389,47 @@ def test_final_executor_output_pipeline_offline_without_platform_database(monkey
         OpenAICompatibleAnswerLLMClient,
     )
     from research_workbench.agent_skills import nature_skill_executor as executor
+
+    sent = []
+
+    async def handle(request):
+        sent.append(json.loads(request.content))
+        assert len(sent) == 1
+        return fx.fx.nature.response(raw)
+
+    store = SimpleNamespace(
+        fenced=lambda *_: nullcontext(
+            (
+                None,
+                None,
+                dict(
+                    checkpoint_json=json.dumps(
+                        dict(paper=dict(extra=extra, requestBytes=128 * 1024))
+                    )
+                ),
+                None,
+            )
+        ),
+        ledger=SimpleNamespace(mark_call_sent_unknown=lambda *_: None),
+        admit_model_request=lambda *_: (),
+    )
+    monkeypatch.setattr(executor, "checkpoint_route", lambda *_, **__: (None, None))
+    monkeypatch.setattr(executor, "frozen_spec", lambda spec, *_, **__: spec)
+    monkeypatch.setattr(executor, "stage_final_draft_route", lambda *_, **__: None)
+    transport = httpx.MockTransport(handle)
+    adapter = executor.NatureSkillExecutor(
+        store,
+        AnswerLLMConfig(api_key="offline-fixture"),
+        client_factory=lambda config: OpenAICompatibleAnswerLLMClient(config, transport=transport),
+    )
+    monkeypatch.setattr(adapter, "_prepare", lambda *_, **__: dict(call_id="call", turn_id="turn"))
+    monkeypatch.setattr(adapter, "_settle", lambda *_, **__: fx.fx.nature.COST)
+    return asyncio.run(adapter(stage)), sent
+
+
+@pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
+def test_final_executor_output_pipeline_offline_without_platform_database(monkeypatch, skill, key):
+    """Exercise real SSE/extraction/binding/verification; stub only database gates."""
     from research_workbench.agent_skills.workflow_runner import StageInput
 
     quotes = (
@@ -443,31 +483,7 @@ def test_final_executor_output_pipeline_offline_without_platform_database(monkey
         )
         + "\n```"
     )
-    sent = []
-
-    async def handle(request):
-        sent.append(json.loads(request.content))
-        return fx.fx.nature.response(raw)
-
-    store = SimpleNamespace(
-        fenced=lambda *_: nullcontext(
-            (None, None, dict(checkpoint_json='{"paper":{"extra":0}}'), None)
-        ),
-        ledger=SimpleNamespace(mark_call_sent_unknown=lambda *_: None),
-        admit_model_request=lambda *_: (),
-    )
-    monkeypatch.setattr(executor, "checkpoint_route", lambda *_, **__: (None, None))
-    monkeypatch.setattr(executor, "frozen_spec", lambda spec, *_, **__: spec)
-    monkeypatch.setattr(executor, "stage_final_draft_route", lambda *_, **__: None)
-    transport = httpx.MockTransport(handle)
-    adapter = executor.NatureSkillExecutor(
-        store,
-        AnswerLLMConfig(api_key="offline-fixture"),
-        client_factory=lambda config: OpenAICompatibleAnswerLLMClient(config, transport=transport),
-    )
-    monkeypatch.setattr(adapter, "_prepare", lambda *_, **__: dict(call_id="call", turn_id="turn"))
-    monkeypatch.setattr(adapter, "_settle", lambda *_, **__: fx.fx.nature.COST)
-    result = asyncio.run(adapter(stage))
+    result, sent = _offline_executor(monkeypatch, stage, raw)
     assert len(sent) == 1 and sent[0]["model"] == "deepseek-v4.1-flash"
     assert result.markdown == original.replace(f"[{SID}]", "[材料:evidence p.3]")
     assert result.markdown.startswith("## 核心结论") and all(q in result.markdown for q in quotes)
@@ -487,6 +503,83 @@ def test_final_executor_output_pipeline_offline_without_platform_database(monkey
         assert "review_requires_confirmation" in codes
     if skill == "problem_definition":
         assert "single_source_scope" in codes
+
+
+@pytest.mark.parametrize(
+    "skill,malformed,prose,expected",
+    [
+        ("method_design", True, False, "empty_output"),
+        ("method_design", False, False, "stop"),
+        ("method_design", True, True, "stop"),
+        ("review_diagnosis", False, False, "empty_output"),
+        ("review_diagnosis", False, True, "stop"),
+    ],
+)
+def test_read_quote_exact_match_and_numeric_fact_gate_without_inotify(
+    monkeypatch, skill, malformed, prose, expected
+):
+    from research_workbench.agent_skills.claim_checks import check
+    from research_workbench.agent_skills.workflow_runner import StageExecutionError, StageInput
+
+    quote = (
+        "a plan is executable only after its full resource cost is checked."
+        if skill == "method_design"
+        else "An untested FP4 setting is not by itself a major defect;"
+    )
+    material = dict(
+        sid=SID,
+        sourceKey=SOURCE,
+        evidenceId="evidence",
+        parseVersion="v1",
+        revision=1,
+        page=3,
+        kind="body",
+        text=quote + ("." if malformed else ""),
+    )
+    claim = dict(role="fact", statement=quote, spanIds=[SID])
+    supported = not malformed and skill == "method_design"
+    assert check(claim, {SID: material}, 1)["status"] == (
+        "supported" if supported else "unverified"
+    )
+    first = WORKFLOWS[skill][0]
+    spec = replace(first, stageKey=first.stageKey + "_read_1")
+    stage = StageInput("run", "research-v2", spec, 1, "核对补读", (material,), (), skill)
+    raw = (
+        (f"{quote} [{SID}]\n" if prose else "")
+        + "```research\n"
+        + json.dumps(
+            dict(
+                claims=[claim],
+                budget=dict(
+                    total=1,
+                    once=0,
+                    rows=[dict(cards=2, warmup=10, measurement=60, repeats=1, configs=1, cap=1)],
+                ),
+            )
+        )
+        + "\n```"
+    )
+    if expected == "empty_output":
+        with pytest.raises(StageExecutionError) as caught:
+            _offline_executor(monkeypatch, stage, raw, extra=1)
+        error = caught.value
+        assert error.code == "empty_output" and not error.draft
+        assert error.verification["located"] == 0 and error.verification["nextAction"] == "retry"
+        assert "bodySource" not in error.verification.get("recovery", {})
+        return
+    result, sent = _offline_executor(monkeypatch, stage, raw, extra=1)
+    assert len(sent) == 1 and quote in result.markdown
+    assert result.verification["finish"] == "stop" and result.verification["located"] == 1
+    assert result.markdown.count("[材料:evidence p.3]") == 1
+    if prose:
+        assert result.markdown == f"{quote} [材料:evidence p.3]"
+        assert "bodySource" not in result.verification["recovery"]
+    else:
+        assert result.verification["recovery"]["bodySource"] == "verified_research_appendix"
+    codes = {c["code"] for c in result.verification["codes"]}
+    assert (
+        "budget_exceeded" if skill == "method_design" else "review_requires_confirmation"
+    ) in codes
 
 
 @pytest.mark.parametrize("skill,key", FINAL_STAGES.items())

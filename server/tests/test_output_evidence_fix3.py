@@ -263,3 +263,30 @@ def test_fix3_masking_process_negation_keeps_actual_absence_claims(text):
     )
     body, diag = verify(stage, text, ())
     assert body == text and any(i["code"] == "unverified_absence" for i in diag["issues"])
+
+
+@pytest.mark.parametrize("page", [None, 0, -1, 7])
+@pytest.mark.parametrize("label", ["Results", "", "Table 3", "Tab. 3"])
+def test_public_location_complete_requires_preserved_reader_coordinates(page, label):
+    from research_workbench.agent_skills.output_verification import absence_locations
+
+    entry = dict(sourceKey="source", page=page, label=label, complete=True)
+    material = dict(
+        evidenceId="e",
+        text="Original.",
+        evidenceCoverage=dict(scannedPagesBySource={"source": [7]}, sections=[entry]),
+    )
+    locations = absence_locations("缺少消融实验。", (material,))
+    valid_page = type(page) is int and page > 0
+    safe_label = label in {"Table 3", "Tab. 3"}
+    expected_complete = (
+        (valid_page or page is None) and (safe_label or not label) and (valid_page or safe_label)
+    )
+    assert locations == [
+        dict(
+            sourceIndex=1,
+            page=page if valid_page else None,
+            label=label if safe_label else None,
+            complete=expected_complete,
+        )
+    ]

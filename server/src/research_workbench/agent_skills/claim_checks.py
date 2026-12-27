@@ -3,7 +3,7 @@
 import json
 import re
 import unicodedata
-from decimal import Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from graphlib import CycleError, TopologicalSorter
 
 FIELDS = "model task dataset baseline metric percentile SLO hardware parallelism unit value".split()
@@ -50,21 +50,42 @@ def budget(plan):
         return unknown
 
 
+def _display_gpu_hours(value, maximum):
+    """Fit a fixed decimal without losing a positive value or its budget ordering."""
+    value = Decimal(value)
+    if not value.is_finite() or value < 0 or (value and value.adjusted() < -30):
+        return None
+    digits = max(1, value.adjusted() + 1)
+    if digits > 32:
+        return None
+    places = max(0, 32 - digits - 1)
+    over = value > maximum
+    directions = (ROUND_CEILING, ROUND_FLOOR) if over else (ROUND_FLOOR, ROUND_CEILING)
+    with localcontext() as ctx:
+        ctx.prec = 110
+        for direction in directions:
+            shown = value.quantize(Decimal(1).scaleb(-places), rounding=direction)
+            text = format(shown, "f")
+            if "." in text:
+                text = text.rstrip("0").rstrip(".")
+            if len(text) <= 32 and (not value or shown > 0) and (shown > maximum) == over:
+                return text
+    return None
+
+
 def experiment_budget(plan):
     """Project exact budget checks into bounded, decimal-only drawer details."""
     result = budget(plan)
 
-    def display(value):
-        with localcontext() as ctx:
-            ctx.prec = 28
-            text = format(+Decimal(value), "f")
-        return text if len(text) <= 32 else None
-
     try:
-        maximum = display(amount(plan["total"]))
+        maximum = amount(plan["total"])
     except (ValueError, TypeError, KeyError):
         maximum = None
-    hours = display(result["gpuHours"]) if "gpuHours" in result else None
+    hours = (
+        _display_gpu_hours(result["gpuHours"], maximum)
+        if "gpuHours" in result and maximum is not None
+        else None
+    )
     status = result["status"]
     if hours is None:
         status = "unknown"
@@ -72,8 +93,10 @@ def experiment_budget(plan):
         status="exceeded" if status == "budget_exceeded" else status,
         executable=status == "within_budget",
         gpuHours=hours,
-        maxGpuHours=maximum,
-        reduceRows=list(dict.fromkeys(result.get("reduceRows", [])))[:64],
+        maxGpuHours=format(maximum, "f") if maximum is not None else None,
+        reduceRows=list(dict.fromkeys(result.get("reduceRows", [])))[:64]
+        if status != "unknown"
+        else [],
     )
 
 

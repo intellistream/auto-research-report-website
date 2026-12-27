@@ -1029,7 +1029,8 @@ def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quot
     set_limit(runs, 100000)
     with env.kb.transaction(fx.OWNER) as db:
         db.execute(
-            "UPDATE kb_nodes SET body=replace(body, 'We evaluate throughput.', ?)", (quote + ".",)
+            "UPDATE kb_nodes SET body=replace(body, 'We evaluate throughput.', ?)",
+            (quote if quote.endswith((".", ";", "。", "；")) else quote + ".",),
         )
 
     def respond(key):
@@ -1053,6 +1054,20 @@ def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quot
 
     go.failure = respond
     _, run = run_skill(runs, paper, skill)
+    if not prose and "FP4" in quote:
+        # A digit-bearing quote without measured conditions is not a verified
+        # fact. The supplement must refuse it, even though literal prose is safe.
+        assert run["state"] == "failed" and run["errorCode"] == "empty_output"
+        assert len(go.calls) == 2 and go.calls[-1].endswith("_read_1")
+        with env.kb.connection(fx.OWNER) as db:
+            saved = db.execute(
+                "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND part=0",
+                (run["id"], go.calls[-1]),
+            ).fetchone()
+        diag = json.loads(saved[0])
+        assert diag["finish"] == "empty_output" and diag["nextAction"] == "retry"
+        assert diag["located"] == 0 and "bodySource" not in diag.get("recovery", {})
+        return
     assert run["state"] == "completed" and go.calls[1].endswith("_read_1")
     with env.kb.connection(fx.OWNER) as db:
         record, artifact = db.execute(
