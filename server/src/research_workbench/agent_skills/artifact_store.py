@@ -1080,8 +1080,36 @@ class ArtifactStore(MaterialManifestStore):
             ]
             research = row["workflow_version"] == "research-v2"
             if research:
-                cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
-                _, packet, spans, issues = packets.build(self, db, manifest, row, spec)
+                checkpoint = json.loads(row["checkpoint_json"])
+                try:
+                    if "turn" in checkpoint:
+                        _require_turn_base(db, checkpoint)
+                    cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
+                    _, packet, spans, issues = packets.build(self, db, manifest, row, spec)
+                except HTTPException as error:
+                    if (
+                        error.status_code != 409
+                        or error.detail.get("code") != "model_route_conflict"
+                    ):
+                        raise
+                    # The runner handles draft eligibility separately. A save-time
+                    # route conflict must commit its own terminal receipt here,
+                    # before any artifact is inserted, without re-settling cost.
+                    db.execute(
+                        "UPDATE agent_skill_stage_attempts SET state='failed',finished_at=? "
+                        "WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
+                        (
+                            self.clock(),
+                            lease.run_id,
+                            row["workflow_version"],
+                            spec.stageKey,
+                            attempt,
+                            lease.epoch,
+                        ),
+                    )
+                    checkpoint.update(errorCode="model_route_conflict", nextStage=None)
+                    self._terminal(db, lease, "failed", checkpoint)
+                    return False
                 intent = db.execute(
                     "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND part=-3",
                     (lease.run_id, spec.stageKey, attempt),

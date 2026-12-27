@@ -2907,3 +2907,270 @@ def test_fix4_old_format_snapshot_keeps_history_after_ten_days(fix3_production_c
             db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
         )
         assert "confirmedRuns" not in body["_preview"]
+
+
+def _fix5_finance(sql_env, turn):
+    with sql_env.control.connection() as db:
+        calls = [
+            tuple(r)
+            for r in db.execute(
+                "SELECT state,cost_nusd,model_id,canonical_id,price_version FROM wb_agent_calls WHERE turn_id=?",
+                (turn,),
+            )
+        ]
+        ledger = [
+            tuple(r)
+            for r in db.execute(
+                "SELECT state,charged_turn,actual_cost_nusd,reserved_cost_nusd FROM wb_agent_usage_ledger WHERE turn_id=?",
+                (turn,),
+            )
+        ]
+    return calls, ledger, sql_env.wallet.summary()["reserved"]
+
+
+def _fix5_runner(case, sql_env, rid, damage, usage, *, recover_unknown=False):
+    from types import MethodType
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+    from research_workbench.agent_skills.workflow_runner import StageResult, WorkflowRunner
+
+    store = case.store
+    for name in (
+        "acquire_lease",
+        "record_heartbeat",
+        "freeze_heavy_backend",
+        "paper_plan",
+        "start_stage",
+        "read_materials",
+        "get_run",
+        "_expire_artifacts",
+        "_run_view",
+        "record_model_billing",
+        "finish_stage",
+        "stop_stage",
+        "defer_stage",
+    ):
+        setattr(store, name, MethodType(getattr(ArtifactStore, name), store))
+    store._attempt = ArtifactStore._attempt
+    original_fenced = store.fenced
+
+    @contextmanager
+    def fenced(identity, lease):
+        with original_fenced(identity, lease) as values:
+            ArtifactStore._fence(store, values[0], lease)
+            yield values
+
+    store.fenced = fenced
+
+    async def dispatch(request):
+        case.state.requests.append(request)
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
+        return go_response("Controlled authorized response", usage=usage)
+
+    case.executor.client_factory = lambda config: OpenAICompatibleAnswerLLMClient(
+        config, transport=httpx.MockTransport(dispatch)
+    )
+    observed = SimpleNamespace(finance=None, billing=None, finish_calls=0, stopped=[])
+    finish = store.finish_stage
+    stop = store.stop_stage
+
+    def save(*args):
+        observed.finish_calls += 1
+        return finish(*args)
+
+    def stopping(*args, **kwargs):
+        observed.stopped.append(kwargs["error_code"])
+        return stop(*args, **kwargs)
+
+    store.finish_stage, store.stop_stage = save, stopping
+
+    def mutate(stage):
+        turn = "nature-skill:" + store.model_call_key(
+            OWNER, rid, "research-v2", stage.stage.stageKey, stage.attempt
+        )
+        observed.finance = _fix5_finance(sql_env, turn)
+        with sql_env.kb.transaction(OWNER) as db:
+            observed.billing = tuple(
+                db.execute(
+                    "SELECT billing_state,cost_units FROM agent_skill_stage_attempts WHERE run_id=?",
+                    (rid,),
+                ).fetchone()
+            )
+            row = store.run_row(db, rid)
+            cp = json.loads(row["checkpoint_json"])
+            if damage == "direct":
+                aid = cp["turn"]["ref"]["artifactId"]
+                db.execute(
+                    "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                    (aid,),
+                )
+            elif damage == "ancestor-partial":
+                db.execute(
+                    "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                    (case.ready[0][0],),
+                )
+            elif damage == "ancestor-state":
+                db.execute(
+                    "UPDATE agent_skill_runs SET state='partial' WHERE run_id=?", (case.parent,)
+                )
+            elif damage in {"binding-missing", "binding-bad"}:
+                _fix4_change_binding(
+                    case, db, dict(version=True), remove=damage == "binding-missing"
+                )
+            elif damage == "edge":
+                db.execute("DELETE FROM research_parent WHERE child_run=?", (rid,))
+            elif damage in {"fingerprint", "fake-turn"}:
+                if damage == "fingerprint":
+                    cp["requestDigest"] = "f" * 64
+                else:
+                    cp["turn"] = dict(intent="challenge", kind="reading_note")
+                db.execute(
+                    "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+                    (json.dumps(cp), rid),
+                )
+            elif damage == "cross-session":
+                db.execute(
+                    "UPDATE agent_skill_runs SET session_id='foreign' WHERE run_id=?",
+                    (case.parent,),
+                )
+            elif damage == "cross-scope":
+                db.execute(
+                    "UPDATE agent_skill_runs SET manifest_id='foreign' WHERE run_id=?",
+                    (case.parent,),
+                )
+            else:
+                raise AssertionError(damage)
+
+    class Executor:
+        billable = True
+        manages_admission = True
+
+        async def __call__(self, stage):
+            try:
+                result = await case.executor(stage)
+            except StageExecutionError as error:
+                assert error.billing_unknown
+                mutate(stage)
+                if not recover_unknown:
+                    if error.verification is not None:
+                        error.verification.update(stage=stage.stage.stageKey, attempt=stage.attempt)
+                    raise
+                # Exercise save/recovery while the real missing-usage debt is
+                # still pending. This synthetic draft establishes no receipt.
+                return StageResult(stage.stage.requiredOutputKind, "Unpublished recovery draft")
+            mutate(stage)
+            return replace(
+                result,
+                verification=result.verification
+                | dict(stage=stage.stage.stageKey, attempt=stage.attempt),
+            )
+
+    return WorkflowRunner(store, Executor(), heavy_backend="python"), observed
+
+
+@pytest.mark.parametrize("usage", [True, False])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "direct",
+        "ancestor-partial",
+        "ancestor-state",
+        "binding-missing",
+        "binding-bad",
+        "edge",
+        "fingerprint",
+        "fake-turn",
+        "cross-session",
+        "cross-scope",
+    ],
+)
+def test_fix5_save_time_invalid_parent_or_route_finishes_without_losing_billing(
+    fix3_production_case, sql_env, usage, damage
+):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = fix3_production_case()
+    _fix4_runtime(case, sql_env)
+    if damage == "direct":
+        ref = _fix4_root_ref(case)
+    else:
+        ref = _fix4_accept(case, sql_env, _fix4_root_ref(case), "save-parent")
+    rid = _fix4_turn(case, ref, "challenge", "save-target")
+    before_requests = len(case.state.requests)
+    runner, observed = _fix5_runner(
+        case, sql_env, rid, damage, usage, recover_unknown=not usage and damage != "direct"
+    )
+    asyncio.run(runner.execute(case.identity, rid))
+    expected = (
+        "draft_not_accepted"
+        if damage == "direct" and usage
+        else "billing_unknown"
+        if damage == "direct"
+        else "model_route_conflict"
+    )
+    with sql_env.kb.connection(OWNER) as db:
+        row = case.store.run_row(db, rid)
+        cp = json.loads(row["checkpoint_json"])
+        assert (
+            row["state"] == "failed" and row["lease_token"] is None and row["lease_until"] is None
+        )
+        assert cp["errorCode"] == expected
+        if damage != "direct" or usage:
+            assert cp["nextStage"] is None
+        assert not db.execute(
+            "SELECT 1 FROM agent_skill_artifacts WHERE run_id=?", (rid,)
+        ).fetchone()
+        assert not db.execute("SELECT 1 FROM research_dossier WHERE run_id=?", (rid,)).fetchone()
+        attempt = db.execute(
+            "SELECT * FROM agent_skill_stage_attempts WHERE run_id=?", (rid,)
+        ).fetchall()
+        assert (
+            len(attempt) == 1
+            and attempt[0]["state"] == "failed"
+            and attempt[0]["finished_at"] is not None
+        )
+        assert tuple(attempt[0][k] for k in ("billing_state", "cost_units")) == observed.billing
+        assert attempt[0]["billing_state"] == ("settled" if usage else "unknown_pending")
+        assert attempt[0]["cost_units"] == (7 if usage else 0)
+        assert not db.execute(
+            "SELECT 1 FROM agent_skill_run_events WHERE run_id=? AND event_type='artifact.updated'",
+            (rid,),
+        ).fetchone()
+        terminal = [
+            json.loads(r[0])
+            for r in db.execute(
+                "SELECT payload_json FROM agent_skill_run_events WHERE run_id=? AND event_type='run.terminal'",
+                (rid,),
+            )
+        ]
+        assert (
+            len(terminal) == 1
+            and terminal[0]["state"] == "failed"
+            and terminal[0]["errorCode"] == expected
+        )
+        revision = row["revision"]
+    assert observed.finish_calls == (0 if damage == "direct" and not usage else 1)
+    assert observed.stopped == ([expected] if damage == "direct" else [])
+    assert len(case.state.requests) == before_requests + 1
+    turn = "nature-skill:" + case.store.model_call_key(
+        OWNER, rid, "research-v2", "ppt_outline_synthesis", 1
+    )
+    assert _fix5_finance(sql_env, turn) == observed.finance
+    if usage:
+        assert observed.finance[0][0][:2] == ("completed", 7)
+        assert observed.finance[1][0][:3] == ("settled", 1, 7)
+    else:
+        assert sql_env.wallet.summary()["reserved"]["cost_nusd"] > 0
+        with pytest.raises(HTTPException) as error:
+            ArtifactStore.resume_run(
+                case.store,
+                case.identity,
+                rid,
+                SimpleNamespace(requestKey="resume-save-debt", expectedRevision=revision),
+            )
+        assert (
+            error.value.status_code == 409
+            and error.value.detail["code"] == "billing_reconciliation_required"
+        )
