@@ -30,6 +30,7 @@ from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
 from .evidence_packet import (
     REQUEST_BYTES,
+    checkpoint_route,
     context_fits,
     final_draft_route,
     frozen_spec,
@@ -85,18 +86,30 @@ class NatureSkillExecutor:
         client_factory=OpenAICompatibleAnswerLLMClient,
         gennova_9470=None,
         final_draft_model="",
+        output_tokens=None,
     ):
-        final_draft_route(config, final_draft_model)
+        final_draft_route(config, final_draft_model, outputs=output_tokens)
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
         store.paper_request_bytes = getattr(config, "max_request_bytes", REQUEST_BYTES)
         self.store, self.config, self.client_factory = store, config, client_factory
         self.gennova_9470 = gennova_9470
         store.packet_config, store.final_draft_model = config, final_draft_model
+        store.nature_skill_output_tokens = output_tokens
 
-    def _prepare(self, stage, encoded, config, physical=None):
+    def _prepare(self, stage, encoded, config, physical=None, selected=None):
         store, ledger = self.store, self.store.ledger
-        session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
+        session = store.model_context(
+            stage.identity,
+            stage.lease,
+            stage.stage,
+            stage.attempt,
+            **(
+                {"selected_route_identity": selected}
+                if getattr(store, "binds_route_identity", False)
+                else {}
+            ),
+        )
         key = store.model_call_key(
             stage.identity.owner,
             stage.runId,
@@ -248,7 +261,7 @@ class NatureSkillExecutor:
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
         require_reading = planned_read = False
-        route = None
+        route = selected = None
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -256,16 +269,29 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
-                    spec = frozen_spec(stage.stage, plan)
+                    _, selection = checkpoint_route(
+                        self.store,
+                        values[0],
+                        values[2],
+                        values[3],
+                        config=self.config,
+                        turn=bool(stage.stage.turn),
+                    )
+                    spec = frozen_spec(
+                        stage.stage,
+                        plan,
+                        limits=getattr(self.store, "nature_skill_output_tokens", None),
+                    )
                     return (
                         replace(stage, stage=spec),
                         "requestBytes" in plan,
                         _planned_read(stage, plan),
                         stage_final_draft_route(self.store, plan, spec, config=self.config),
+                        selection,
                     )
 
             try:
-                stage, new_plan, planned_read, route = await asyncio.to_thread(frozen)
+                stage, new_plan, planned_read, route, selected = await asyncio.to_thread(frozen)
             except HTTPException:
                 raise StageExecutionError("stage_admission_denied", cost_units=0) from None
             require_reading = (
@@ -365,7 +391,13 @@ class NatureSkillExecutor:
                     stage,
                     encoded,
                     config,
-                    *((attempt,) if attempt is not None else ()),
+                    *(
+                        (attempt, selected)
+                        if selected is not None
+                        else (attempt,)
+                        if attempt is not None
+                        else ()
+                    ),
                 )
             else:
                 if digest != hashlib.sha256(encoded).digest():
@@ -389,6 +421,7 @@ class NatureSkillExecutor:
             except Exception as error:
                 send_error = error
                 raise
+            call["selected_route_identity"] = selected
             if attempt is not None:
                 return call
             await admission()
@@ -396,6 +429,24 @@ class NatureSkillExecutor:
         async def admission():
             nonlocal send_error, sent
             try:
+                if stage.workflowVersion == "research-v2":
+
+                    def check_selection():
+                        with self.store.fenced(stage.identity, stage.lease) as values:
+                            if not values:
+                                raise StageExecutionError("source_revoked", cost_units=0)
+                            _, current = checkpoint_route(
+                                self.store,
+                                values[0],
+                                values[2],
+                                values[3],
+                                config=self.config,
+                                turn=bool(stage.stage.turn),
+                            )
+                            if current != selected:
+                                raise StageExecutionError("stage_admission_denied", cost_units=0)
+
+                    await worker(check_selection)
                 await worker(self.store.ledger.mark_call_sent_unknown, call["call_id"])
 
                 def admit():
@@ -410,6 +461,8 @@ class NatureSkillExecutor:
                     )
 
                 await worker(admit)
+                if stage.workflowVersion == "research-v2":
+                    await worker(check_selection)
                 if stage.deadline and monotonic() >= stage.deadline:
                     raise TimeoutError
                 sent = True

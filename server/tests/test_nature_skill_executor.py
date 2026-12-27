@@ -46,6 +46,36 @@ SECRET = "mock-secret-must-never-appear-91782"
 COST = 1234
 
 
+@pytest.mark.parametrize("value", ["0", "false", "off", "", "invalid"])
+def test_fix1_explicit_include_usage_cannot_silently_enable_final_model(tmp_path, value):
+    from research_workbench.config import WorkbenchConfig
+
+    with pytest.raises(ValueError):
+        WorkbenchConfig.from_env(
+            dict(
+                WORKBENCH_ORIGIN="https://example.com",
+                WORKBENCH_DATA_DIR=str(tmp_path),
+                WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL="kimi-k2.5",
+                WORKBENCH_ANSWER_LLM_INCLUDE_USAGE=value,
+            )
+        )
+
+
+def test_fix1_explicit_usage_setting_and_runner_allowlist(tmp_path):
+    from research_workbench.config import WorkbenchConfig
+    from research_workbench.runner import CONFIG_KEYS
+
+    env = dict(WORKBENCH_ORIGIN="https://example.com", WORKBENCH_DATA_DIR=str(tmp_path))
+    assert WorkbenchConfig.from_env(env).answer_llm.include_usage is True
+    assert (
+        WorkbenchConfig.from_env(
+            env | {"WORKBENCH_ANSWER_LLM_INCLUDE_USAGE": "0"}
+        ).answer_llm.include_usage
+        is False
+    )
+    assert "WORKBENCH_ANSWER_LLM_INCLUDE_USAGE" in CONFIG_KEYS
+
+
 @pytest.mark.parametrize("model", ["unapproved", "moonshotai/kimi-k2.5", "glm-5.3", " "])
 def test_final_draft_configuration_fails_closed_without_reviewed_profile(tmp_path, model):
     from research_workbench.config import WorkbenchConfig

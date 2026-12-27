@@ -383,6 +383,7 @@ class WorkbenchConfig:
     feedback_reviewer_ids: frozenset[str] = frozenset()
     feedback_cycle: FeedbackCycleConfig = field(default_factory=FeedbackCycleConfig)
     nature_skill_final_draft_model: str = ""
+    nature_skill_output_tokens: tuple[tuple[str, int], ...] | None = None
 
     def __post_init__(self):
         # A general answer whitelist entry alone does not admit a final-draft profile.
@@ -391,7 +392,11 @@ class WorkbenchConfig:
         if self.nature_skill_final_draft_model:
             from .agent_skills.evidence_packet import final_draft_route
 
-            final_draft_route(self.answer_llm, self.nature_skill_final_draft_model)
+            final_draft_route(
+                self.answer_llm,
+                self.nature_skill_final_draft_model,
+                outputs=self.nature_skill_output_tokens,
+            )
         if self.feedback_cycle.enabled and (
             not self.agent.enabled
             or self.feedback_cycle.reviewer_id not in self.feedback_reviewer_ids
@@ -479,6 +484,8 @@ class WorkbenchConfig:
 
     @classmethod
     def from_env(cls, environment=None):
+        from .agent_skills.evidence_packet import configured_outputs
+
         env = os.environ if environment is None else environment
         systemone_key = env.get("WORKBENCH_SYSTEMONE_API_KEY") or (
             env.get("OPENCODE_GO_API_KEY", "")
@@ -492,6 +499,7 @@ class WorkbenchConfig:
                 raise ValueError(f"{key} must be 0 or 1")
             flags[key] = value == "1"
         return cls(
+            nature_skill_output_tokens=tuple(configured_outputs(env).items()),
             nature_skill_final_draft_model=env.get("WORKBENCH_NATURE_SKILL_FINAL_DRAFT_MODEL", ""),
             gennova_9470=Gennova9470Settings.from_env(env),
             memory_extraction=_section(
@@ -521,7 +529,7 @@ class WorkbenchConfig:
                 ),
                 AnswerLLMConfig,
                 "WORKBENCH_ANSWER_LLM_",
-                flags=("strict_zdr", "allow_private_http"),
+                flags=("strict_zdr", "allow_private_http", "include_usage"),
                 names=(
                     "api_key",
                     "base_url",
@@ -536,6 +544,7 @@ class WorkbenchConfig:
                     "max_request_bytes",
                     "strict_zdr",
                     "allow_private_http",
+                    "include_usage",
                 ),
                 aliases={"timeout_s": "WORKBENCH_ANSWER_LLM_TIMEOUT_SECONDS"},
             ),

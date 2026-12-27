@@ -52,6 +52,329 @@ from research_workbench.retrieval.systemone_client import SystemOneConfig
 MESSAGES = [{"role": "user", "content": "controlled material"}]
 sql_env = portable_sql_env
 
+FIX1_BAD_JSON = [
+    "zdr-int-one",
+    "zdr-int-zero",
+    "window-float",
+    "bytes-float",
+    "output-float",
+    "output-bool",
+    "missing-key",
+    "extra-key",
+    "missing-output",
+    "extra-output",
+    "schema-bool",
+    "schema-float",
+    "paper-bytes-float",
+]
+
+
+def fix1_corrupt_json(record, kind):
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    route = record["finalDraftRoute"]
+    if kind == "zdr-int-one":
+        route["strictZdr"] = 1
+    elif kind == "zdr-int-zero":
+        route["strictZdr"] = 0
+    elif kind == "window-float":
+        route["window"] = 128000.0
+    elif kind == "bytes-float":
+        route["requestBytes"] = 131072.0
+    elif kind == "output-float":
+        route["outputs"]["minimal_experiment_plan"] = 12288.0
+    elif kind == "output-bool":
+        route["outputs"]["minimal_experiment_plan"] = True
+    elif kind == "missing-key":
+        route.pop("canonical")
+    elif kind == "extra-key":
+        route["extra"] = "unapproved"
+    elif kind == "missing-output":
+        route["outputs"].pop("causal_chain_reading")
+    elif kind == "extra-output":
+        route["outputs"]["ppt_outline_synthesis"] = 12288
+    elif kind == "schema-bool":
+        record["finalDraftRouteSchemaVersion"] = True
+    elif kind == "schema-float":
+        record["finalDraftRouteSchemaVersion"] = 1.0
+    elif kind == "paper-bytes-float":
+        record["requestBytes"] = 131072.0
+    # Deliberately repair the checksum: the type gate itself must reject it.
+    record["finalDraftRouteDigest"] = packets.digest([1, route])
+
+
+@pytest.fixture
+def bound_final_case(final_draft_case, sql_env, monkeypatch):
+    """Real admission/model_context and ledger SQL, synthetic source fences.
+
+    Linux tests continue to own watcher, permission and full source integration.
+    """
+    from copy import deepcopy
+    from types import MethodType
+
+    from research_workbench.agent_skills import evidence_packet as packets
+    from research_workbench.agent_skills import stage_record
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    def setup(**options):
+        monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+        case = final_draft_case(**options)
+        store = case.store
+        preview = {k: deepcopy(store.plan[k]) for k in packets.ROUTE_FIELDS if k in store.plan}
+        materials = [dict(sid="0123456789abcdef", text="Controlled evidence", sourceKey="source")]
+        manifest = SimpleNamespace(id="manifest", receipts=[], materials=[])
+        row = dict(run_id="run", workflow_version="research-v2", session_id="session")
+        case.stage = replace(case.stage, lease=SimpleNamespace(epoch=1, run_id="run"))
+        with sql_env.kb.transaction(OWNER) as db:
+            db.executescript("""
+            CREATE TABLE research_stage_record(run_id,stage,attempt,part,artifact_id,record_kind,body_json,readable_until);
+            CREATE TABLE agent_skill_stage_attempts(run_id,workflow_version,stage,attempt,lease_epoch,billing_state);
+            """)
+            key = store.model_call_key(OWNER, "run", "research-v2", case.stage.stage.stageKey, 1)
+            db.execute(
+                "INSERT INTO agent_turns VALUES(?,'completed','session')", ("nature-skill:" + key,)
+            )
+
+        @contextmanager
+        def fenced(*args):
+            with sql_env.control.transaction() as control, sql_env.kb.transaction(OWNER) as db:
+                cp = dict(paper=store.plan)
+                if case.stage.stage.turn:
+                    cp["turn"] = dict(
+                        intent=case.stage.stage.turn, kind=case.stage.stage.requiredOutputKind
+                    )
+                yield db, control, row | dict(checkpoint_json=json.dumps(cp)), manifest
+
+        store.fenced = fenced
+        store.binds_route_identity = True
+        store.clock = time.time
+        store._row = lambda *args: dict(body_json=json.dumps(dict(_preview=preview)))
+        store._attempt = lambda *args: None
+        store._quota = lambda *args, **kwargs: None
+        store._record_excerpts = lambda *args: None
+        store.model_context = MethodType(ArtifactStore.model_context, store)
+
+        def admit(*args):
+            if store.hook:
+                store.hook(store)
+            result = ArtifactStore.admit_model_request(store, *args)
+            case.grants.append(args[4]["call_id"])
+            return result
+
+        store.admit_model_request = admit
+        monkeypatch.setattr(stage_record, "remember", lambda *args: None)
+        monkeypatch.setattr(stage_record, "cutoff", lambda *args: time.time() + 100)
+        monkeypatch.setattr(
+            packets,
+            "build",
+            lambda *args: (materials, dict(digest=packets.digest(materials)), {}, {}),
+        )
+        monkeypatch.setattr(
+            nature,
+            "build_prompt",
+            lambda _: SimpleNamespace(messages=MESSAGES, materials=materials),
+        )
+        case.preview = preview
+        with store.fenced() as values:
+            packets.checkpoint_route(
+                store, values[0], values[2], values[3], turn=bool(case.stage.stage.turn)
+            )
+        return case
+
+    return setup
+
+
+@pytest.mark.parametrize(
+    "damage", ["requestBytes", "finalDraftRoute", "all_route_fields", "schema"]
+)
+def test_fix1_damaged_checkpoint_never_sends_flash_or_settles(bound_final_case, sql_env, damage):
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    case = bound_final_case()
+    if damage == "all_route_fields":
+        for key in packets.ROUTE_FIELDS:
+            case.store.plan.pop(key)
+    else:
+        case.store.plan.pop("finalDraftRouteSchemaVersion" if damage == "schema" else damage)
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(case.stage))
+    assert not case.requests
+    with sql_env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls").fetchone()
+        assert not db.execute("SELECT 1 FROM wb_agent_usage_ledger").fetchone()
+
+
+@pytest.mark.parametrize("damage", ["finalDraftRoute", "all_route_fields", "requestBytes"])
+def test_fix1_real_admit_late_loss_releases_unsent_reservation(bound_final_case, sql_env, damage):
+    from research_workbench.agent_skills import evidence_packet as packets
+
+    def remove(store):
+        for key in packets.ROUTE_FIELDS if damage == "all_route_fields" else [damage]:
+            store.plan.pop(key)
+
+    case = bound_final_case(hook=remove)
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(case.stage))
+    assert not case.requests and not case.grants
+    with sql_env.control.connection() as db:
+        rows = db.execute("SELECT state,cost_nusd FROM wb_agent_calls").fetchall()
+        ledger = db.execute(
+            "SELECT state,charged_turn,actual_cost_nusd FROM wb_agent_usage_ledger"
+        ).fetchone()
+    assert len(rows) == 1 and tuple(rows[0]) == ("not_started", 0)
+    assert tuple(ledger) == ("released", 0, 0)
+    assert sql_env.wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+@pytest.mark.parametrize("turn", ["revise", "ask", "append_ablation"])
+def test_fix1_parent_toggle_does_not_block_local_turn_real_admission(bound_final_case, turn):
+    case = bound_final_case(turn=turn)
+    case.store.final_draft_model = ""
+    result = asyncio.run(case.executor(case.stage))
+    assert result.cost_units == 7
+    assert len(case.requests) == len(case.grants) == 1
+    assert json.loads(case.requests[0].content)["model"] == "deepseek-v4.1-flash"
+
+
+def test_fix1_real_admission_preserves_clean_kimi_selection(bound_final_case):
+    case = bound_final_case()
+    result = asyncio.run(case.executor(case.stage))
+    assert result.cost_units == 7
+    assert len(case.requests) == len(case.grants) == 1
+    assert json.loads(case.requests[0].content)["model"] == "kimi-k2.5"
+
+
+@pytest.mark.parametrize("kind", FIX1_BAD_JSON)
+@pytest.mark.parametrize("entry", ["execute", "resume"])
+def test_fix1_wrong_json_types_rejected_before_any_request_or_reservation(
+    bound_final_case, sql_env, kind, entry
+):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = bound_final_case()
+    fix1_corrupt_json(case.store.plan, kind)
+    fix1_corrupt_json(case.preview, kind)
+    if entry == "execute":
+        with pytest.raises(StageExecutionError):
+            asyncio.run(case.executor(case.stage))
+    else:
+
+        @contextmanager
+        def access(*args, **kwargs):
+            with case.store.fenced() as values:
+                yield values[0], values[1], values[2] | dict(state="failed"), values[3]
+
+        case.store.access = access
+        with pytest.raises(HTTPException) as error:
+            ArtifactStore.resume_run(case.store, case.stage.identity, "run", SimpleNamespace())
+        assert error.value.detail["code"] == "model_route_conflict"
+    assert not case.requests and not case.grants
+    with sql_env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls").fetchone()
+        assert not db.execute("SELECT 1 FROM wb_agent_usage_ledger").fetchone()
+
+
+@pytest.mark.parametrize(
+    "skill,key",
+    [
+        ("paper_reading", "causal_chain_reading"),
+        ("problem_definition", "route_card_drafting"),
+        ("method_design", "minimal_experiment_plan"),
+        ("review_diagnosis", "weakness_and_rebuttal_diagnosis"),
+    ],
+)
+def test_fix1_parent_final_resume_still_rejects_toggle(bound_final_case, skill, key):
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = bound_final_case(skill=skill, key=key)
+    case.store.final_draft_model = ""
+
+    @contextmanager
+    def access(*args, **kwargs):
+        with case.store.fenced() as values:
+            yield values[0], values[1], values[2] | dict(state="failed"), values[3]
+
+    case.store.access = access
+    with pytest.raises(HTTPException) as error:
+        ArtifactStore.resume_run(case.store, case.stage.identity, "run", SimpleNamespace())
+    assert error.value.detail["code"] == "model_route_conflict"
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(case.stage))
+    assert not case.requests
+
+
+@pytest.mark.parametrize("options", [{"turn": "revise"}, {"historical": True}])
+def test_fix1_turn_and_true_history_resume_then_send_original_model(
+    bound_final_case, sql_env, monkeypatch, options
+):
+    from research_workbench.agent_skills import paper_dossier
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    case = bound_final_case(**options)
+    if "turn" in options:
+        case.store.final_draft_model = ""
+    store = case.store
+    with sql_env.kb.transaction(OWNER) as db:
+        db.execute(
+            "CREATE TABLE agent_skill_runs(run_id PRIMARY KEY,state,revision,checkpoint_json,updated_at)"
+        )
+        db.execute("INSERT INTO agent_skill_runs VALUES('run','partial',1,'{}',0)")
+
+    @contextmanager
+    def access(*args, **kwargs):
+        with store.fenced() as values:
+            row = values[2]
+            cp = json.loads(row["checkpoint_json"])
+            cp.update(resumeKeys={}, nextStage=case.stage.stage.stageKey, completedStages=[])
+            yield (
+                values[0],
+                values[1],
+                row
+                | dict(
+                    state="partial", revision=1, lease_until=None, checkpoint_json=json.dumps(cp)
+                ),
+                values[3],
+            )
+
+    store.access = access
+    store._request_key_used = lambda *args: False
+    store._check_confirmation_key = lambda *args, **kwargs: None
+    store._unknown = lambda *args: False
+    store.run_row = lambda db, rid: db.execute(
+        "SELECT * FROM agent_skill_runs WHERE run_id=?", (rid,)
+    ).fetchone()
+    store._run_view = lambda db, row, manifest: dict(row)
+    monkeypatch.setattr(paper_dossier, "require_turn_base", lambda *args: None)
+    result, queued = ArtifactStore.resume_run(
+        store,
+        case.stage.identity,
+        "run",
+        SimpleNamespace(requestKey="resume-once", expectedRevision=1),
+    )
+    assert queued and result["state"] == "queued" and result["revision"] == 2
+    assert not case.requests
+    if "turn" in options:
+        planned = ArtifactStore.paper_plan(
+            store, case.stage.identity, case.stage.lease, WORKFLOWS[case.stage.skillKey]
+        )
+        assert len(planned) == 1 and planned[0].turn == "revise"
+    assert asyncio.run(case.executor(case.stage)).cost_units == 7
+    assert len(case.requests) == 1
+    assert json.loads(case.requests[0].content)["model"] == "deepseek-v4.1-flash"
+
+
+def test_fix1_new_disabled_record_does_not_upgrade_after_toggle(bound_final_case):
+    case = bound_final_case(model="")
+    assert case.store.plan["finalDraftRoute"] is None
+    case.store.final_draft_model = "kimi-k2.5"
+    with pytest.raises(StageExecutionError):
+        asyncio.run(case.executor(case.stage))
+    assert not case.requests
+
 
 class Journal:
     def __init__(self):
@@ -559,13 +882,17 @@ def final_draft_case(sql_env, monkeypatch):
             ),
         )
         store.plan = dict(
+            window=128000,
             extra=1,
             output={base: spec.max_output_tokens},
             requestBytes=packets.REQUEST_BYTES,
             finalDraftRoute=packets.current_final_draft_route(store),
         )
+        store.plan.update(packets.route_record(packets.current_final_draft_route(store)))
         if historical:
             store.plan.pop("finalDraftRoute")
+            store.plan.pop("finalDraftRouteSchemaVersion")
+            store.plan.pop("finalDraftRouteDigest")
         stage = StageInput(
             "run",
             version,

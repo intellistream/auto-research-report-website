@@ -30,7 +30,7 @@ from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
 from .stage_bridge import backend_name
 from .workflow_runner import StageExecutionError
-from .workflow_specs import WORKFLOWS, workflow
+from .workflow_specs import WORKFLOWS
 
 
 def iso(value):
@@ -52,6 +52,8 @@ class RunLease:
 
 
 class ArtifactStore(MaterialManifestStore):
+    binds_route_identity = True
+
     def identity(self, request, member, *, write=False, stream=False):
         return RunIdentity(*self.authenticate(request, member, write=write, stream=stream))
 
@@ -318,7 +320,7 @@ class ArtifactStore(MaterialManifestStore):
 
     def create_run(self, identity, session, body, *, confirmation=None):
         try:
-            stages = workflow(body.skillKey, body.workflowVersion)
+            stages = packets.configured_stages(self, body.skillKey, body.workflowVersion)
         except ValueError:
             raise fail(422, "unsupported_workflow") from None
         normalized = canonical(body.model_dump(exclude={"requestKey"}) | {"sessionId": session})
@@ -379,9 +381,7 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "local_skill_manifest_required")
             if prior:
                 if prior["workflow_version"] == "research-v2":
-                    packets.recheck_final_draft_route(
-                        self, json.loads(prior["checkpoint_json"])["paper"]
-                    )
+                    packets.checkpoint_route(self, db, prior, view.manifest)
                     self._verify_dependencies(db, prior, view.manifest)
                     paper_dossier.validate(self, db, control, identity, prior, view.manifest)
                 return self._run_view(db, prior, view.manifest), False
@@ -576,7 +576,7 @@ class ArtifactStore(MaterialManifestStore):
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
             if row["workflow_version"] == "research-v2":
-                packets.recheck_final_draft_route(self, checkpoint["paper"])
+                packets.checkpoint_route(self, db, row, manifest)
             binding = checkpoint.get("resumeKeys", {}).get(body.requestKey)
             if binding is not None:
                 if binding != body.expectedRevision:
@@ -816,7 +816,7 @@ class ArtifactStore(MaterialManifestStore):
             if not values:
                 raise fail(409, "source_revoked")
             cp = json.loads(values[2]["checkpoint_json"])
-            packets.recheck_final_draft_route(self, cp["paper"])
+            packets.checkpoint_route(self, values[0], values[2], values[3])
             if "turn" in cp:
                 from dataclasses import replace
 
@@ -826,7 +826,14 @@ class ArtifactStore(MaterialManifestStore):
                     )
                 ]
             return packets.schedule(
-                stages, cp["paper"]["extra"], legacy="requestBytes" not in cp["paper"]
+                [
+                    packets.frozen_spec(
+                        s, cp["paper"], limits=getattr(self, "nature_skill_output_tokens", None)
+                    )
+                    for s in stages
+                ],
+                cp["paper"]["extra"],
+                legacy="requestBytes" not in cp["paper"],
             )
 
     def defer_stage(self, identity, lease):
@@ -852,14 +859,16 @@ class ArtifactStore(MaterialManifestStore):
                 self._record_excerpts(db, manifest, spec, materials)
             return materials
 
-    def model_context(self, identity, lease, spec, attempt):
+    def model_context(self, identity, lease, spec, attempt, *, selected_route_identity=None):
         """Preflight only; admission repeats all fences immediately before HTTP."""
         with self.fenced(identity, lease) as values:
             if values is None:
                 raise fail(409, "source_revoked")
-            db, control, row, _ = values
+            db, control, row, manifest = values
             if row["workflow_version"] == "research-v2":
-                packets.recheck_final_draft_route(self, json.loads(row["checkpoint_json"])["paper"])
+                _, current = packets.checkpoint_route(self, db, row, manifest)
+                if current != selected_route_identity:
+                    raise fail(409, "model_route_conflict")
             self._attempt(db, row, lease, spec, attempt)
             self._quota(control, identity.owner, db, exclude=lease.run_id)
             return row["session_id"]
@@ -898,6 +907,9 @@ class ArtifactStore(MaterialManifestStore):
                 self.control.extend_turn_reservation, call["turn_id"], db=control
             )
             if row["workflow_version"] == "research-v2":
+                _, current = packets.checkpoint_route(self, db, row, manifest)
+                if current != call.get("selected_route_identity"):
+                    raise fail(409, "model_route_conflict")
                 route = packets.stage_final_draft_route(
                     self, json.loads(row["checkpoint_json"])["paper"], spec
                 )

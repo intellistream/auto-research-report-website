@@ -101,7 +101,36 @@ FRAME_BYTES = 1024
 FRAME_TOKENS = 1024
 
 
-def final_draft_route(config, model):
+def configured_outputs(environment):
+    """Read an explicit configuration snapshot, never a second environment."""
+    cap = int(environment.get("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
+    if not 64 <= cap <= 16384:
+        raise ValueError("invalid Nature token cap")
+    result = {}
+    for specs in WORKFLOWS.values():
+        for spec in specs:
+            value = int(
+                environment.get(
+                    f"NATURE_SKILL_{spec.stageKey.upper()}_MAX_OUTPUT_TOKENS",
+                    spec.max_output_tokens,
+                )
+            )
+            if not 64 <= value <= 16384:
+                raise ValueError("invalid stage output budget")
+            result[spec.stageKey] = min(cap, value)
+    return result
+
+
+def configured_stages(store, skill, version):
+    limits = getattr(store, "nature_skill_output_tokens", None)
+    if limits is None or version != "research-v2":
+        return workflow(skill, version)
+    if skill not in WORKFLOWS:
+        raise ValueError("unsupported_workflow")
+    return tuple(replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in WORKFLOWS[skill])
+
+
+def final_draft_route(config, model, *, outputs=None):
     """Non-secret identity for the one reviewed same-stage Go profile.
 
     Keep the existing conservative 128K/128KiB/16K envelope (not the
@@ -121,12 +150,8 @@ def final_draft_route(config, model):
         or not config.include_usage
     ):
         raise ValueError("invalid Nature final draft route")
-    outputs = {
-        s.stageKey: s.max_output_tokens
-        for skill in WORKFLOWS
-        for s in workflow(skill, "research-v2")
-        if s.stageKey in FINAL_DRAFT_STAGES
-    }
+    limits = configured_outputs(os.environ) if outputs is None else dict(outputs)
+    outputs = {key: limits[key] for key in sorted(FINAL_DRAFT_STAGES)}
     if min(128000, config.context_window_tokens) <= max(outputs.values()) + FRAME_TOKENS:
         raise ValueError("invalid Nature final draft window")
     return dict(
@@ -149,13 +174,133 @@ def current_final_draft_route(store, *, config=None):
     return final_draft_route(
         config if config is not None else getattr(store, "packet_config", None),
         getattr(store, "final_draft_model", ""),
+        outputs=getattr(store, "nature_skill_output_tokens", None),
     )
 
 
-def recheck_final_draft_route(store, plan, *, config=None):
-    # Missing is a historical plan, never an invitation to upgrade it. Null
-    # explicitly freezes a new plan with the opt-in disabled.
-    if "finalDraftRoute" not in plan:
+ROUTE_FIELDS = frozenset(
+    {"finalDraftRouteSchemaVersion", "finalDraftRoute", "finalDraftRouteDigest"}
+)
+ROUTE_KEYS = frozenset(
+    {
+        "version",
+        "provider",
+        "model",
+        "canonical",
+        "priceVersion",
+        "baseUrl",
+        "strictZdr",
+        "window",
+        "requestBytes",
+        "maxOutputTokens",
+        "outputs",
+        "reasoningEffort",
+    }
+)
+
+
+def route_record(route):
+    return dict(
+        finalDraftRouteSchemaVersion=1,
+        finalDraftRoute=route,
+        finalDraftRouteDigest=digest([1, route]),
+    )
+
+
+def validate_route_record(plan, *, paper=False):
+    """Validate raw JSON types before Python equality can coerce numbers."""
+
+    def require(condition):
+        if not condition:
+            raise fail(409, "model_route_conflict")
+
+    present = ROUTE_FIELDS.intersection(plan)
+    require(
+        not any(
+            type(k) is str and k.startswith("finalDraftRoute") and k not in ROUTE_FIELDS
+            for k in plan
+        )
+    )
+    if not present:
+        return None
+    require(present == ROUTE_FIELDS)
+    require(
+        type(plan["finalDraftRouteSchemaVersion"]) is int
+        and plan["finalDraftRouteSchemaVersion"] == 1
+    )
+    route = plan["finalDraftRoute"]
+    if route is not None:
+        require(type(route) is dict and set(route) == ROUTE_KEYS)
+        for key in ("version", "provider", "model", "canonical", "priceVersion", "baseUrl"):
+            require(type(route[key]) is str)
+        require(type(route["strictZdr"]) is bool and route["strictZdr"] is True)
+        for key, lo, hi in (
+            ("window", 1025, 128000),
+            ("requestBytes", 64, REQUEST_BYTES),
+            ("maxOutputTokens", 64, 16384),
+        ):
+            require(type(route[key]) is int and lo <= route[key] <= hi)
+        require(route["reasoningEffort"] is None or type(route["reasoningEffort"]) is str)
+        outputs = route["outputs"]
+        require(type(outputs) is dict and set(outputs) == FINAL_DRAFT_STAGES)
+        require(
+            all(type(v) is int and 64 <= v <= route["maxOutputTokens"] for v in outputs.values())
+        )
+        from ..agent_runtime.answer_llm import ZDR_BASE_URLS
+
+        require(
+            (
+                route["version"],
+                route["provider"],
+                route["model"],
+                route["canonical"],
+                route["priceVersion"],
+            )
+            == (
+                "nature-final-draft-go-v1",
+                "opencode",
+                "kimi-k2.5",
+                "moonshotai/kimi-k2.5",
+                "opencode-go-list-cost-v1",
+            )
+        )
+        require(route["baseUrl"] in ZDR_BASE_URLS)
+        require(route["reasoningEffort"] in {None, "none", "low", "medium", "high"})
+        require(route["window"] > max(outputs.values()) + FRAME_TOKENS)
+    require(type(plan["finalDraftRouteDigest"]) is str)
+    require(plan["finalDraftRouteDigest"] == digest([1, route]))
+    if "requestBytes" in plan:
+        require(type(plan["requestBytes"]) is int)
+    if paper:
+        require(
+            type(plan.get("requestBytes")) is int and 64 <= plan["requestBytes"] <= REQUEST_BYTES
+        )
+        if route:
+            require(plan["requestBytes"] == route["requestBytes"])
+            require(type(plan.get("window")) is int and plan["window"] >= route["window"])
+            require(type(plan.get("output")) is dict)
+            require(all(type(v) is int and 64 <= v <= 16384 for v in plan["output"].values()))
+            require(
+                all(
+                    plan["output"][k] == route["outputs"][k]
+                    for k in FINAL_DRAFT_STAGES.intersection(plan["output"])
+                )
+            )
+    return route
+
+
+def route_identity(plan, *, paper=False):
+    validate_route_record(plan, paper=paper)
+    return (
+        digest({key: plan[key] for key in ROUTE_FIELDS})
+        if ROUTE_FIELDS.intersection(plan)
+        else None
+    )
+
+
+def recheck_final_draft_route(store, plan, *, config=None, turn=False, paper=False):
+    validate_route_record(plan, paper=paper)
+    if not ROUTE_FIELDS.intersection(plan) or turn:
         return None
     try:
         current = current_final_draft_route(store, config=config)
@@ -167,7 +312,7 @@ def recheck_final_draft_route(store, plan, *, config=None):
 
 
 def stage_final_draft_route(store, plan, spec, *, config=None):
-    route = recheck_final_draft_route(store, plan, config=config)
+    route = recheck_final_draft_route(store, plan, config=config, turn=bool(spec.turn), paper=True)
     if (
         not route
         or "requestBytes" not in plan
@@ -178,6 +323,20 @@ def stage_final_draft_route(store, plan, spec, *, config=None):
     if spec.max_output_tokens != route["outputs"][spec.stageKey]:
         raise fail(409, "model_route_conflict")
     return route
+
+
+def checkpoint_route(store, db, row, manifest, *, config=None, turn=False):
+    cp = json.loads(row["checkpoint_json"])
+    plan = cp["paper"]
+    turn = turn or "turn" in cp
+    route = recheck_final_draft_route(store, plan, config=config, turn=turn, paper=True)
+    identity = "local-turn-v1" if turn else route_identity(plan, paper=True)
+    if manifest is not None and callable(getattr(store, "_row", None)) and not turn:
+        preview = metadata(store, db, manifest)
+        recheck_final_draft_route(store, preview, config=config)
+        if identity != route_identity(preview):
+            raise fail(409, "model_route_conflict")
+    return route, identity
 
 
 def token_bound(text):
@@ -340,12 +499,15 @@ def question(db, run, cp, default):
     return record[0]
 
 
-def frozen_spec(spec, plan):
+def frozen_spec(spec, plan, *, limits=None):
     """Respect the frozen budget and current cap without rewriting the plan."""
     tokens = plan["output"].get(spec.stageKey.split("_read_")[0])
     if type(tokens) is not int or not 64 <= tokens <= 16384:
         raise fail(409, "invalid_packet_plan")
-    return replace(spec, max_output_tokens=min(tokens, output_cap()))
+    # Retain the live output safety cap. Explicit configuration uses its own
+    # snapshot instead of consulting another process-wide environment.
+    cap = dict(limits)[spec.stageKey.split("_read_")[0]] if limits is not None else output_cap()
+    return replace(spec, max_output_tokens=min(tokens, cap))
 
 
 def _cost(items):
@@ -829,7 +991,8 @@ def _prior_drafts(records, allowance, names=None):
 def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
-    spec = frozen_spec(spec, plan)
+    checkpoint_route(store, db, row, manifest)
+    spec = frozen_spec(spec, plan, limits=getattr(store, "nature_skill_output_tokens", None))
     route = stage_final_draft_route(store, plan, spec)
     spans, issues = index(store, db, manifest, plan["ranges"])
     if digest([spans, issues]) != plan["index"]:
@@ -1080,7 +1243,14 @@ def build(store, db, manifest, row, spec):
 
 
 def freeze(store, db, manifest, stages, preview):
+    if "snapshot" in preview:
+        from .library_preview import verify_preview
+
+        verify_preview(store, db, manifest, preview)
     route = recheck_final_draft_route(store, preview)
+    limits = getattr(store, "nature_skill_output_tokens", None)
+    if limits is not None:
+        stages = [replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in stages]
     ranges = preview.get("ranges", {})
     spans, issues = index(store, db, manifest, ranges)
     if not order(spans, manifest.query):
@@ -1100,7 +1270,7 @@ def freeze(store, db, manifest, stages, preview):
     ):
         raise fail(409, "version_conflict")
     return dict(
-        **({"finalDraftRoute": route} if "finalDraftRoute" in preview else {}),
+        **(route_record(route) if ROUTE_FIELDS.intersection(preview) else {}),
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,

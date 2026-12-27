@@ -22,7 +22,7 @@ from ..research_contracts import (
 )
 from . import evidence_packet as packet
 from .paper_index import index
-from .workflow_specs import WORKFLOWS, workflow
+from .workflow_specs import WORKFLOWS
 
 
 class FileRequest(StrictContract):
@@ -189,10 +189,13 @@ def _projection(store, db, manifest, ranges=None):
 
 def verify_preview(store, db, manifest, metadata):
     packet.recheck_final_draft_route(store, metadata)
-    if (
-        store.clock() >= metadata["expiresAt"]
-        or digest(_projection(store, db, manifest, metadata.get("ranges"))) != metadata["snapshot"]
-    ):
+    projection = _projection(store, db, manifest, metadata.get("ranges"))
+    snapshot = (
+        (*projection, {k: metadata[k] for k in packet.ROUTE_FIELDS})
+        if packet.ROUTE_FIELDS.intersection(metadata)
+        else projection
+    )
+    if store.clock() >= metadata["expiresAt"] or digest(snapshot) != metadata["snapshot"]:
         raise fail(409, "version_conflict")
 
 
@@ -212,6 +215,7 @@ def preview_library(store, actor, session, body):
         ).fetchone()
         if previous:
             metadata = json.loads(previous["body_json"])["_preview"]
+            packet.recheck_final_draft_route(store, metadata)
             if previous["session_id"] != session or previous["study_id"] != project:
                 raise fail(404, "not_found")
             if previous["state"] == "revoked":
@@ -314,7 +318,9 @@ def preview_library(store, actor, session, body):
                 limit = min(
                     packet.REQUEST_BYTES, getattr(config, "max_request_bytes", packet.REQUEST_BYTES)
                 )
-                stages = [workflow(skill, "research-v2") for skill in WORKFLOWS]
+                stages = [
+                    packet.configured_stages(store, skill, "research-v2") for skill in WORKFLOWS
+                ]
                 cost = packet.planning_cost(db, manifest, {s["sid"]: s for s in excerpts})
                 calls = max(
                     len(group)
@@ -325,7 +331,7 @@ def preview_library(store, actor, session, body):
                 )
             metadata = dict(
                 **(
-                    {"finalDraftRoute": packet.current_final_draft_route(store)}
+                    packet.route_record(packet.current_final_draft_route(store))
                     if ranges is not None
                     else {}
                 ),
@@ -335,11 +341,20 @@ def preview_library(store, actor, session, body):
                 snapshot=digest((files, excerpts)),
                 expiresAt=min(expiry or deadline, deadline),
             )
+            if ranges is not None:
+                metadata["snapshot"] = digest(
+                    (files, excerpts, {k: metadata[k] for k in packet.ROUTE_FIELDS})
+                )
             db.execute(
                 "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
                 (canonical(manifest.model_dump(mode="json") | {"_preview": metadata}), identity),
             )
         return dict(
+            **(
+                {key: metadata[key] for key in packet.ROUTE_FIELDS}
+                if packet.ROUTE_FIELDS.intersection(metadata)
+                else {}
+            ),
             manifestId=identity,
             revision=view.revision,
             scopeDigest=manifest.digest,

@@ -89,6 +89,11 @@ def skill_executor(service, config):
         service,
         config.answer_llm,
         **({"final_draft_model": model} if model else {}),
+        **(
+            {"output_tokens": config.nature_skill_output_tokens}
+            if getattr(config, "nature_skill_output_tokens", None) is not None
+            else {}
+        ),
         **_provider_options(config),
     )
 
@@ -158,6 +163,11 @@ def _mount_projects(app, runtime, options, config, member_dependency):
         getattr(executor, "store", None),
         "final_draft_model",
         getattr(config, "nature_skill_final_draft_model", ""),
+    )
+    manifests.service.nature_skill_output_tokens = getattr(
+        getattr(executor, "store", None),
+        "nature_skill_output_tokens",
+        getattr(config, "nature_skill_output_tokens", None),
     )
     app.include_router(manifests)
     routes = build_skill_run_router(**shared, executor=None if executor is False else executor)
