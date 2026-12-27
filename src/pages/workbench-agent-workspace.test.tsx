@@ -6814,3 +6814,137 @@ describe("PR487 Fix5 one-shot writes, authorization priority and cancelled origi
     await screen.findByRole("region", { name: "研究进度" }); expect(captured.activeSessionId).toBe("s1"); expect(captured.activeProjectId).toBe("p2"); expect(turnPosts()).toHaveLength(0);
   });
 });
+
+describe("PR487 Fix6 verifies the desired material set on every confirmation", () => {
+  const files = [inlinePaper, { ...inlinePaper, fileId: "fix5-second", filename: "Fix6 second.txt" },
+    { ...inlinePaper, fileId: "fix5-third", filename: "Fix6 third.txt" }];
+  const refs: StructuredReferenceChip[] = files.map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, label: file.filename, parseVersion: "v1" }));
+  const writes = () => calls(/\/materials$/, "PATCH");
+  const previews = () => calls(/research-materials\/preview$/, "POST");
+  function preview(path: string, init: RequestInit) {
+    const response = inlinePreview(path, init); if (!response) return;
+    const selected = JSON.parse(String(init.body)).files as { fileId: string }[];
+    return response.json().then(payload => {
+      const material = payload.view.manifest.materials[0], file = payload.files[0];
+      payload.view.manifest.materials = selected.map(({ fileId }) => ({ ...material, sourceKey: `local_file:${fileId}` }));
+      payload.files = selected.map(({ fileId }) => ({ ...file, fileId, filename: files.find(item => item.fileId === fileId)!.filename }));
+      return json(payload, 201);
+    });
+  }
+  async function setup(local = [refs[0]], server = [refs[1]]) {
+    sessions = sessions.map(item => item.sessionId === "solo" ? { ...item, studyId: "p2" } : item); details.solo = { ...details.solo, studyId: "p2" };
+    localFileFixtures = files; savedMaterials.solo = server;
+    const store = createComposerDraftStore();
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "PRIVATE_FIX6", selectedSkill: "paper_reading", references: local } }],
+      retainedSessionDrafts: { solo: { projectId: "p2", drafts: [{ composer: { text: "PRIVATE_FIX6_BACKUP", selectedSkill: "method_design", references: [refs[1]] } }] } },
+      pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
+    show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+  }
+  function expectLocal(expected: StructuredReferenceChip[], text = "PRIVATE_FIX6", skill = "精读论文") {
+    expect(composer().value).toBe(text); expect(screen.getByRole("button", { name: `移除技能：${skill}` })).toBeTruthy();
+    expect([...document.querySelectorAll(".wb-agent-reference-chip")].map(item => item.getAttribute("data-ref-id")).sort()).toEqual(expected.map(ref => ref.id).sort());
+  }
+  async function locked(expected: StructuredReferenceChip[], text = "PRIVATE_FIX6", skill = "精读论文") {
+    await screen.findByText("检测到会话资料已在其他位置更新"); expectLocal(expected, text, skill);
+    const count = writes().length;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expectLocal(expected, text, skill); expect(writes()).toHaveLength(count);
+    expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+    expect(previews()).toHaveLength(0); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  }
+  function changeOnConfirmation(actual: StructuredReferenceChip[]) {
+    let patched = false, changed = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") patched = true;
+        else if (patched && !changed) { savedMaterials.solo = actual; changed = true; }
+      }
+      return preview(path, init);
+    };
+  }
+  it.each(["merge", "replace"])("preserves the draft when the successful %s confirmation reads a third attachment", async kind => {
+    await setup(); changeOnConfirmation([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: kind === "merge" ? "合并双方资料" : "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    expect(screen.getByText(/当前会话资料：.*Fix6 third/)).toBeTruthy();
+    await locked([refs[0]]); expect(savedMaterials.solo).toEqual([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(savedMaterials.solo).toEqual([refs[0]]); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["deletion", "addition"])("rejects an external %s from a two-file confirmation", async kind => {
+    await setup([refs[0], refs[1]], [refs[2]]);
+    changeOnConfirmation(kind === "deletion" ? [refs[0]] : refs);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[0], refs[1]]); expect(writes()).toHaveLength(1);
+  });
+  it("keeps the confirmation conflict locked when an incomplete merge happens to equal the original draft", async () => {
+    await setup(); changeOnConfirmation([refs[0]]);
+    fireEvent.click(screen.getByRole("button", { name: "合并双方资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "使用服务端当前资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(writes()).toHaveLength(1); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["patch", "confirmation"].flatMap(stage => ["merge", "replace"].map(kind => [stage, kind])))
+    ("uses the same mismatch check after a lost %s receipt for %s", async (stage, kind) => {
+    await setup(); let patched = false, fail = true;
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") { patched = true; if (stage === "patch") return json({ detail: { code: "unavailable" } }, 500); }
+        else if (patched && fail) return json({ detail: { code: "unavailable" } }, 500);
+      }
+      return preview(path, init);
+    };
+    fireEvent.click(screen.getByRole("button", { name: kind === "merge" ? "合并双方资料" : "替换为本草稿所选资料" }));
+    await screen.findByRole("button", { name: "重试恢复已选资料" }); savedMaterials.solo = [refs[2]]; fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); await flush();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1);
+  });
+  it.each(["success", "lost-receipt"])("accepts reordered and normalized metadata on a %s confirmation", async mode => {
+    await setup([refs[0], refs[1]], [refs[2]]); let patched = false;
+    const normalized = [refs[1], refs[0]].map(ref => ({ ...ref, label: `Normalized ${ref.fileId}`, sectionTitle: "Normalized title", summary: "Display metadata" }));
+    intercept = (path, init) => {
+      if (path.endsWith("/solo/materials")) {
+        if (init.method === "PATCH") { patched = true; if (mode === "lost-receipt") { savedMaterials.solo = normalized; return json({ detail: { code: "unavailable" } }, 500); } }
+        else if (patched) { savedMaterials.solo = normalized; return json({ studyId: "p2", references: normalized, pending: false }); }
+      }
+      return preview(path, init);
+    };
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    if (mode === "lost-receipt") { await screen.findByRole("button", { name: "重试恢复已选资料" }); fireEvent.click(screen.getByRole("button", { name: "重试恢复已选资料" })); }
+    await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+    expectLocal([refs[0], refs[1]]); await ready(); expect(writes()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("region", { name: "材料确认清单" });
+    expect(previews()).toHaveLength(1); expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it.each(["parseVersion", "locationId"] as const)("does not treat a changed %s as display normalization", async field => {
+    await setup(); changeOnConfirmation([{ ...refs[0], [field]: "changed-v2" }]);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush(); await locked([refs[0]]);
+  });
+  it("verifies the desired set after an explicit draft-switch PATCH", async () => {
+    await setup([refs[0]], [refs[0]]); changeOnConfirmation([refs[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" }));
+    await waitFor(() => expect(writes()).toHaveLength(1)); await flush();
+    await locked([refs[1]], "PRIVATE_FIX6_BACKUP", "设计方法"); expect(writes()).toHaveLength(1);
+  });
+  it("verifies the desired set after a newly created session's seed PATCH", async () => {
+    localFileFixtures = files; let patched = false, changed = false;
+    intercept = (path, init) => {
+      if (path.endsWith("/new1/materials")) {
+        if (init.method === "PATCH") patched = true;
+        else if (patched && !changed) { savedMaterials.new1 = [refs[2]]; changed = true; }
+      }
+      return preview(path, init);
+    };
+    show("/research", { initialSelection: { id: "fix6-seed", quote: "", reference: refs[0] } }); await ready(); chooseNatureSkill();
+    fireEvent.change(composer(), { target: { value: "PRIVATE_FIX6" } }); chooseInlineProject();
+    await waitFor(() => expect(writes()).toHaveLength(1)); await ready();
+    await locked([refs[0]]); expect(writes()).toHaveLength(1); expect(savedMaterials.new1).toEqual([refs[2]]);
+  });
+});

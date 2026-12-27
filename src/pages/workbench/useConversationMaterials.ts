@@ -7,6 +7,14 @@ type Choice = "merge" | "server" | "replace";
 type Intent = { kind: "edit" | "switch" | "seed" | Choice; references: Chip[]; expectedServerRefs?: Chip[] };
 const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
   .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+// Presentation metadata may be normalized by the server. Ownership, locators,
+// pinned versions and availability still identify the exact selected material.
+function sameMaterialSelection(actual: Chip[], expected: Chip[]) {
+  const fields = ["id", "kind", "evidenceId", "pinnedRevision", "noteVersion", "dailyVersion", "reportId", "reportVersion",
+    "jsonPointer", "sectionId", "nodeId", "noteId", "dailyReportId", "studyId", "anchor", "fileId", "parseVersion", "locationId", "page"] as const;
+  const keys = (items: Chip[]) => items.map(chip => JSON.stringify([...fields.map(field => chip[field]), chip.unavailable === true])).sort();
+  return actual.length === expected.length && JSON.stringify(keys(actual)) === JSON.stringify(keys(expected));
+}
 type Options = {
   api: WorkbenchAgentApi; state: AgentWorkspaceState; workspace: RefObject<AgentWorkspaceState>;
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
@@ -28,7 +36,7 @@ export function useConversationMaterials(options: Options) {
   const syncEpoch = useRef(0);
   const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string } | undefined>(undefined);
   const [, renderReceipt] = useState(0);
-  const conflict = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
+  const conflict = useRef<{ scope: object; references: Chip[]; requiresChoice?: boolean } | undefined>(undefined);
   const baseline = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
   const writable = () => latest.current.enabled && latest.current.writeReady !== false && (latest.current.canWrite?.() ?? true);
   const isReady = () => {
@@ -76,6 +84,15 @@ export function useConversationMaterials(options: Options) {
         observed.current = references;
         latest.current.dispatch({ type: "COMPOSER", patch: { references } });
       };
+      const verifySelection = (references: Chip[], desired: Chip[]) => {
+        baseline.current = { scope, references };
+        unverified.current = undefined;
+        if (sameMaterialSelection(references, desired)) return true;
+        receipt.current = undefined;
+        conflict.current = { scope, references, requiresChoice: true };
+        renderReceipt(value => value + 1);
+        return false;
+      };
       const work = async () => {
         if (!live()) return;
         try {
@@ -90,20 +107,21 @@ export function useConversationMaterials(options: Options) {
           baseline.current = { scope, references: result.references };
           let current = latest.current.workspace.current.composer.references;
           const checking = unverified.current;
-          if (!selection && checking?.scope === scope && current === checking.source
-            && signature(result.references) === signature(checking.desired)) {
-            publish(result.references); current = result.references; unverified.current = undefined;
+          if (!selection && checking?.scope === scope) {
+            if (!verifySelection(result.references, checking.desired)) return;
+            if (current === checking.source) { publish(result.references); current = result.references; }
           }
           if (!writable()) return;
           const same = signature(current) === signature(result.references);
           const expected = selection?.expectedServerRefs;
           const staleChoice = expected && signature(expected) !== signature(result.references);
           const explicitChoice = selection && ["merge", "server", "replace"].includes(selection.kind);
-          if (staleChoice || !selection && !same && (conflict.current?.scope === scope || checking?.scope === scope
+          const requiresChoice = conflict.current?.scope === scope && conflict.current.requiresChoice;
+          if (requiresChoice && !explicitChoice || staleChoice || !selection && !same && (conflict.current?.scope === scope || checking?.scope === scope
             || latest.current.preserveDraft || current.length > 0)
             || selection && !explicitChoice && selection.kind !== "seed" && !same && (changedElsewhere
               || conflict.current?.scope === scope || !previous && selection?.kind === "switch")) {
-            conflict.current = { scope, references: result.references };
+            conflict.current = { scope, references: result.references, requiresChoice };
             renderReceipt(value => value + 1); return;
           }
           if (same) { conflict.current = undefined; unverified.current = undefined; }
@@ -125,7 +143,7 @@ export function useConversationMaterials(options: Options) {
               }
               // Keep the baseline current even if a newer explicit click queued.
               baseline.current = { scope, references: result.references };
-              if (!live()) return;
+              if (!live() || !verifySelection(result.references, desired)) return;
             }
             seed.current = []; conflict.current = undefined; unverified.current = undefined;
             if (signature(result.references) !== signature(current)) publish(result.references);
