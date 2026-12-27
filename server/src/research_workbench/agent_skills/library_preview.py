@@ -187,15 +187,28 @@ def _projection(store, db, manifest, ranges=None):
     return files, excerpts
 
 
-def verify_preview(store, db, manifest, metadata):
-    packet.recheck_final_draft_route(store, metadata)
+def verify_snapshot(store, db, manifest, metadata, *, expected=None, required=False):
+    """Recheck a confirmed binding without applying the draft preview TTL."""
+    packet.validate_route_record(metadata)
+    if not metadata and expected is None and not required:
+        return
+    saved = metadata.get("snapshot")
+    if type(saved) is not str or len(saved) != 64 or (expected is not None and saved != expected):
+        raise fail(409, "model_route_conflict")
     projection = _projection(store, db, manifest, metadata.get("ranges"))
     snapshot = (
         (*projection, {k: metadata[k] for k in packet.ROUTE_FIELDS})
         if packet.ROUTE_FIELDS.intersection(metadata)
         else projection
     )
-    if store.clock() >= metadata["expiresAt"] or digest(snapshot) != metadata["snapshot"]:
+    if digest(snapshot) != saved:
+        raise fail(409, "version_conflict")
+
+
+def verify_preview(store, db, manifest, metadata):
+    packet.recheck_final_draft_route(store, metadata)
+    verify_snapshot(store, db, manifest, metadata)
+    if store.clock() >= metadata["expiresAt"]:
         raise fail(409, "version_conflict")
 
 

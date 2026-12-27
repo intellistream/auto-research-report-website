@@ -35,6 +35,7 @@ from .evidence_packet import (
     final_draft_route,
     frozen_spec,
     schedule,
+    selected_route_context,
     stage_final_draft_route,
 )
 from .nature_skill_prompts import build_prompt, normalize_output
@@ -99,17 +100,8 @@ class NatureSkillExecutor:
 
     def _prepare(self, stage, encoded, config, physical=None, selected=None):
         store, ledger = self.store, self.store.ledger
-        session = store.model_context(
-            stage.identity,
-            stage.lease,
-            stage.stage,
-            stage.attempt,
-            **(
-                {"selected_route_identity": selected}
-                if getattr(store, "binds_route_identity", False)
-                else {}
-            ),
-        )
+        with selected_route_context(stage, selected):
+            session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
         key = store.model_call_key(
             stage.identity.owner,
             stage.runId,
@@ -275,7 +267,7 @@ class NatureSkillExecutor:
                         values[2],
                         values[3],
                         config=self.config,
-                        turn=bool(stage.stage.turn),
+                        spec=stage.stage,
                     )
                     spec = frozen_spec(
                         stage.stage,
@@ -441,7 +433,7 @@ class NatureSkillExecutor:
                                 values[2],
                                 values[3],
                                 config=self.config,
-                                turn=bool(stage.stage.turn),
+                                spec=stage.stage,
                             )
                             if current != selected:
                                 raise StageExecutionError("stage_admission_denied", cost_units=0)

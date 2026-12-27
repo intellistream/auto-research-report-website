@@ -859,15 +859,15 @@ class ArtifactStore(MaterialManifestStore):
                 self._record_excerpts(db, manifest, spec, materials)
             return materials
 
-    def model_context(self, identity, lease, spec, attempt, *, selected_route_identity=None):
+    def model_context(self, identity, lease, spec, attempt):
         """Preflight only; admission repeats all fences immediately before HTTP."""
         with self.fenced(identity, lease) as values:
             if values is None:
                 raise fail(409, "source_revoked")
             db, control, row, manifest = values
             if row["workflow_version"] == "research-v2":
-                _, current = packets.checkpoint_route(self, db, row, manifest)
-                if current != selected_route_identity:
+                _, current = packets.checkpoint_route(self, db, row, manifest, spec=spec)
+                if current != packets.selected_route_identity(lease, spec, attempt):
                     raise fail(409, "model_route_conflict")
             self._attempt(db, row, lease, spec, attempt)
             self._quota(control, identity.owner, db, exclude=lease.run_id)
@@ -907,7 +907,7 @@ class ArtifactStore(MaterialManifestStore):
                 self.control.extend_turn_reservation, call["turn_id"], db=control
             )
             if row["workflow_version"] == "research-v2":
-                _, current = packets.checkpoint_route(self, db, row, manifest)
+                _, current = packets.checkpoint_route(self, db, row, manifest, spec=spec)
                 if current != call.get("selected_route_identity"):
                     raise fail(409, "model_route_conflict")
                 route = packets.stage_final_draft_route(

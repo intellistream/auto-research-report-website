@@ -100,6 +100,29 @@ def test_fix1_turn_packet_build_ignores_parent_final_toggle(monkeypatch):
     )
     plan, _ = packets.freeze(store, db, manifest, specs, preview)
     row["checkpoint_json"] = json.dumps(dict(paper=plan, turn=dict(spanIds=list(spans))))
+    from test_gennova_9470_routes import _fix2_turn_metadata, _fix2_turn_request_digest
+
+    info, edge, question = _fix2_turn_metadata(replace(specs[-1], turn="revise"))
+    info["spanIds"] = list(spans)
+    row.update(session_id="session", request_key="local-request")
+    row["checkpoint_json"] = json.dumps(
+        dict(
+            paper=plan,
+            turn=info,
+            parents=[edge],
+            requestDigest=_fix2_turn_request_digest(info, question),
+        )
+    )
+    original_execute = db.execute
+
+    def turn_execute(sql, *args):
+        if "FROM research_parent" in sql:
+            return NS(fetchall=lambda: [edge])
+        if "part=-4" in sql:
+            return NS(fetchone=lambda: (question,))
+        return original_execute(sql, *args)
+
+    db.execute = turn_execute
     monkeypatch.setattr(packets, "question", lambda *args: manifest.query)
     store.final_draft_model = ""
     items, cursor, _, _ = packets.build(store, db, manifest, row, replace(specs[-1], turn="revise"))
