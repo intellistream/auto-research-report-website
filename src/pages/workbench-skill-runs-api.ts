@@ -91,17 +91,25 @@ class SkillRunTransport extends AgentHttpClient {
   }
 }
 
+export interface StageVerificationIssue {
+  blockId: string; ordinal: number; code: string; validSpanIds: string[];
+  recheckLocations?: Array<{ sourceIndex: number; page?: number | null; label?: string | null; complete: boolean }>;
+}
 export interface StageVerification {
   attempt: number; stage: string; finish: string; charsInBody: number; charsStored: number;
   elapsedMs: number; groups: number; atoms: number; located: number; supported: number; flagged: number;
   codes: { code: string; count: number }[];
-  issues: { blockId: string; ordinal: number; code: string; validSpanIds: string[] }[];
+  issues: StageVerificationIssue[];
+  experimentBudget?: { status: "within_budget" | "exceeded" | "unknown"; executable: boolean;
+    gpuHours?: string | null; maxGpuHours?: string | null; reduceRows?: number[] };
   nextAction: string;
 }
 
 export const verificationMessages = new Map(Object.entries({
   numbers_pending: "全稿数字待重检", citations_pending: "全部引文待重检", ppt_pending: "已有幻灯片已失效",
   condition_mismatch: "比较条件不一致", budget_exceeded: "超出实验预算", budget_unknown: "实验预算信息不足",
+  interval_insufficient: "区间跨零/证据不足", single_source_scope: "仅基于当前单篇材料",
+  review_requires_confirmation: "审稿结论建议人工核认", unverified_absence: "缺失判断待对照原文",
   citation_syntax: "引文格式待核对", unknown_alias: "材料编号未识别", page_outside_packet: "页码不在本次摘录中",
   ambiguous_locator: "页码或图表定位不明确", missing_citation: "缺少引文", heading_missing: "章节不完整",
   thin_section: "章节内容不足", visual_unverified: "视觉内容未核查", empty_output: "模型未返回正文",
@@ -111,6 +119,53 @@ export const verificationMessages = new Map(Object.entries({
   stage_type_invalid: "返回类型错误", stage_cost_invalid: "费用数据无效", stage_output_invalid: "正文格式无效",
   quota_exceeded: "额度不足", stage_admission_denied: "请求未获准发送",
 }));
+
+export const verificationExplanations = new Map(Object.entries({
+  interval_insufficient: "置信区间跨零或统计方向尚未确立，不能直接当作确定收益。",
+  single_source_scope: "本次结论仅基于本包提供的单一材料，未做外部全领域查新。",
+  review_requires_confirmation: "涉及缺陷定级或反证边界，发出审稿意见前建议对照原文复核。",
+}));
+
+const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+/** Only reader-facing coordinates are projected; never render arbitrary metadata as a label. */
+export function verificationLocations(issue: StageVerificationIssue): string[] {
+  if (!Array.isArray(issue.recheckLocations)) return [];
+  return issue.recheckLocations.flatMap(location => {
+    if (!location || !positiveInteger(location.sourceIndex) || typeof location.complete !== "boolean") return [];
+    const parts = ["来源 " + location.sourceIndex];
+    if (positiveInteger(location.page)) parts.push("p." + location.page);
+    const label = typeof location.label === "string" ? location.label.trim() : "";
+    if (label.length <= 80 && /^(?:(?:table|figure|fig\.?|section|appendix|algorithm|eq\.?)\s*(?:[1-9]\d{0,5}(?:\.\d{1,5})*(?:[a-z]|\([a-z]\))?|[a-z])|[表图节]\s*[1-9]\d{0,5}(?:[a-z]|\([a-z]\))?)$/i.test(label)) parts.push(label);
+    if (!location.complete) parts.push("部分定位");
+    return [parts.join(" · ")];
+  });
+}
+
+export function verificationBudget(check: StageVerification) {
+  const codes = new Set([...check.codes, ...check.issues].map(item => item.code));
+  const budget = check.experimentBudget;
+  if (!budget && !codes.has("budget_exceeded") && !codes.has("budget_unknown")) return null;
+  const status = codes.has("budget_exceeded") || budget?.status === "exceeded" ? "exceeded"
+    : codes.has("budget_unknown") || budget?.status !== "within_budget" ? "unknown" : "within_budget";
+  const hours = (value: unknown) => typeof value === "string" && value.length <= 40 && /^\d+(?:\.\d+)?$/.test(value) ? value : null;
+  return { status, executable: status === "within_budget" && budget?.executable === true,
+    gpuHours: hours(budget?.gpuHours), maxGpuHours: hours(budget?.maxGpuHours),
+    reduceRows: Array.isArray(budget?.reduceRows) ? [...new Set(budget.reduceRows.filter(positiveInteger))] : [] };
+}
+
+export function verificationNotice(check: StageVerification) {
+  const codes = [...new Set([...check.codes.filter(item => item.count > 0), ...check.issues].map(item => item.code))];
+  const budget = verificationBudget(check);
+  if (budget && budget.status !== "within_budget") codes.push(budget.status === "exceeded" ? "budget_exceeded" : "budget_unknown");
+  if (check.finish !== "stop") codes.push(check.finish);
+  const unique = [...new Set(codes)];
+  if (!unique.length) return null;
+  const high = ["budget_exceeded", "budget_unknown", "output_length", "heading_missing", "empty_output", "transport_limit",
+    "provider_error", "billing_unknown", "source_revoked", "store_failed"];
+  const primary = high.find(code => unique.includes(code)) ?? unique.find(code => code !== "single_source_scope") ?? unique[0];
+  return { tone: high.includes(primary) ? "warning" : primary === "single_source_scope" ? "neutral" : "review",
+    label: (verificationMessages.get(primary) ?? "待复核 / 请对照原文") + (unique.length > 1 ? " · 另 " + (unique.length - 1) + " 项" : "") };
+}
 
 export function verificationSummary(v: StageVerification) {
   if (v.finish !== "stop") return verificationMessages.get(v.finish) ?? "本阶段未完成";

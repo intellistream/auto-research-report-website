@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunPanel } from "./WorkbenchSkillRunPanel";
+import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
 import { verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import type { ResearchFeed } from "./workbench-research-turns";
@@ -168,4 +169,71 @@ it.each(["1", "无"])("keeps historical coverage in the unified details, pending
   expect(screen.queryAllByText(/全文已读/)).toHaveLength(pending === "无" ? 1 : 0);
   expect(screen.queryAllByText(/仅核对文字层/)).toHaveLength(pending === "无" ? 0 : 1);
   expect(screen.getByRole("region", { name: "来源与阅读范围" }).textContent).toContain("视觉待核页");
+});
+
+it("explains the three structured diagnostics and safely translates future codes", () => {
+  const codes = ["interval_insufficient", "single_source_scope", "review_requires_confirmation", "future_diagnostic"];
+  const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection,
+    codes: codes.map(code => ({ code, count: 1 })),
+    issues: codes.map(code => ({ code, blockId: "b0", ordinal: 0, validSpanIds: [] })),
+  } }));
+  for (const label of ["区间跨零/证据不足", "仅基于当前单篇材料", "审稿结论建议人工核认"])
+    expect(view.container.textContent).toContain(label);
+  for (const explanation of ["不能直接当作确定收益", "未做外部全领域查新", "发出审稿意见前建议对照原文复核"])
+    expect(view.container.textContent).toContain(explanation);
+  expect(view.container.textContent).toContain("待复核 × 1");
+  expect(view.container.textContent).toContain("请对照原文");
+  expect(view.container.textContent).not.toContain("future_diagnostic");
+});
+
+it("projects complete and partial recheck coordinates without leaking arbitrary metadata", () => {
+  const locations: unknown[] = [
+    { sourceIndex: 1, page: 7, label: "Table 3", complete: true, sourceKey: "local_file:private-id" },
+    { sourceIndex: 2, page: null, label: "图 2", complete: false },
+    { sourceIndex: 3, complete: true },
+    { sourceIndex: 4, page: 0, label: "", complete: false },
+    ...["/Users/private/paper.pdf", "C:\\private\\paper.pdf", "local_file:hidden", "12345678-1234-1234-1234-123456789abc"].map(label => ({ sourceIndex: 5, page: "7", label, complete: true })),
+    ...[0, -1, 1.5, "1", null, Number.MAX_SAFE_INTEGER + 1].map(sourceIndex => ({ sourceIndex, page: 7, label: "Table 99", complete: true })),
+    { sourceIndex: 6, complete: "false" }, null, {},
+  ];
+  const issue = { code: "unverified_absence", blockId: "b1", ordinal: 1, validSpanIds: [],
+    recheckLocations: locations } as unknown as StageVerification["issues"][number];
+  const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection, issues: [issue,
+    { ...issue, recheckLocations: undefined }, { ...issue, recheckLocations: {} as never }] } }));
+  const chips = [...view.container.querySelectorAll(".wb-recheck-locations > span")].map(node => node.textContent);
+  expect(chips).toEqual(["来源 1 · p.7 · Table 3", "来源 2 · 图 2 · 部分定位", "来源 3", "来源 4 · 部分定位", ...Array(4).fill("来源 5")]);
+  expect(view.container.textContent).not.toMatch(/local_file|private|12345678|Table 99|来源 6|p\.0/);
+});
+
+it.each([
+  { status: "within_budget", executable: true, gpuHours: "3.0", maxGpuHours: "8", expected: "预算内 · 预计 3.0 / 8 GPU·h · 可执行" },
+  { status: "exceeded", executable: false, gpuHours: "16", maxGpuHours: "8", expected: "超出预算 · 预计 16 / 8 GPU·h · 暂不可直接执行" },
+  { status: "unknown", executable: false, expected: "预算未知（待核算）· 预算明细未知 · 暂不可直接执行" },
+] as const)("renders the $status experiment budget separately from billing", ({ expected, ...experimentBudget }) => {
+  const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection, experimentBudget:
+    { ...experimentBudget, reduceRows: experimentBudget.status === "exceeded" ? [1, 3] : [] } } }));
+  expect(view.container.querySelector(".wb-experiment-budget")?.textContent?.replace("） ·", "）·")).toContain(expected);
+  expect(view.container.querySelector(".wb-experiment-budget")?.getAttribute("data-status")).toBe(experimentBudget.status);
+  if (experimentBudget.status === "exceeded") expect(view.container.textContent).toContain("建议优先缩减第 1 行、第 3 行");
+  if (experimentBudget.status === "unknown") expect(view.container.textContent).not.toContain("0 GPU");
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each(["budget_exceeded", "budget_unknown"])("retains the legacy %s warning with unknown budget details", code => {
+  const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection, codes: [{ code, count: 1 }] } }));
+  expect(view.container.textContent).toContain(verificationMessages.get(code));
+  expect(view.container.textContent).toContain("预算明细未知");
+  expect(view.container.textContent).toContain("暂不可直接执行");
+  expect(view.container.textContent).not.toContain("0 GPU");
+});
+
+it("omits absent legacy budgets and rejects invalid budget values and unsafe row numbers", () => {
+  const view = render(createElement(WorkbenchVerificationPanel, { check: projection }));
+  expect(view.container.querySelector(".wb-experiment-budget")).toBeNull();
+  view.rerender(createElement(WorkbenchVerificationPanel, { check: { ...projection,
+    experimentBudget: { status: "exceeded", executable: true, gpuHours: "local_file:secret", maxGpuHours: "-8",
+      reduceRows: [1, 1, 0, -1, 1.5, "2", null] as never } } }));
+  expect(view.container.textContent).toContain("预算明细未知 · 暂不可直接执行");
+  expect(view.container.textContent).toContain("建议优先缩减第 1 行");
+  expect(view.container.textContent).not.toMatch(/secret|第 0 行|第 2 行|第 -1 行/);
 });

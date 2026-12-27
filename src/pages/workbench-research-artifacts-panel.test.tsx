@@ -5,7 +5,7 @@ import WorkbenchNoteEditor from "./WorkbenchNoteEditor";
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
+import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken, type StageVerification } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
 import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
@@ -1268,4 +1268,78 @@ it.each([
   expect(container.querySelector("strong")?.textContent).toBe("正文 " + sample + " 用时");
   expect(container.textContent).toBe("正文 " + sample + " 用时");
   expect(container.querySelectorAll("button, .wb-citation")).toHaveLength(0);
+});
+
+
+describe("structured diagnostics outside the report body", () => {
+  const ready = { ...artifact, state: "ready" as const, markdown: "## 核心结论\n作者的可执行结论保持原样。" };
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...completed.artifacts[0], state: "ready" as const }] };
+  const check: StageVerification = { attempt: 1, stage: "causal_chain_reading", finish: "stop", charsInBody: ready.markdown.length,
+    charsStored: ready.markdown.length, elapsedMs: 1, groups: 0, atoms: 0, located: 0, supported: 0, flagged: 1,
+    codes: [{ code: "budget_exceeded", count: 1 }], issues: [], nextAction: "review",
+    experimentBudget: { status: "exceeded", executable: false, gpuHours: "16", maxGpuHours: "8", reduceRows: [1] } };
+  function setup(verification = check, currentRun = run, currentArtifact = ready) {
+    const mock = server({ run: currentRun, artifacts: [currentArtifact] });
+    vi.spyOn(mock.api, "getVerification").mockResolvedValue(verification);
+    return { ...mock, ...render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />) };
+  }
+
+  it("shows a compact warning outside Markdown and opens and focuses verification without changing the two header rows", async () => {
+    const view = setup();
+    const notice = await screen.findByRole("button", { name: "查看核验提醒" });
+    expect(notice.getAttribute("data-tone")).toBe("warning");
+    expect(notice.textContent).toContain("超出实验预算");
+    expect(notice.closest(".wb-research-markdown")).toBeNull();
+    expect(view.container.querySelector(".wb-research-markdown")?.textContent).toBe("核心结论作者的可执行结论保持原样。");
+    expect(view.container.querySelectorAll("[data-header-row]")).toHaveLength(2);
+    const toggle = screen.getByRole("button", { name: "溯源与详情" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const menu = screen.getByText("导出").closest("details")!;
+    menu.open = true;
+    fireEvent.click(notice);
+    expect(menu.open).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const section = screen.getByRole("region", { name: "核验与历史版本" });
+    expect(document.activeElement).toBe(section);
+    expect(section.querySelector("details")?.open).toBe(true);
+    expect(section.textContent).toContain("预计 16 / 8 GPU·h · 暂不可直接执行");
+    fireEvent.keyDown(section, { key: "Escape" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    expect(view.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it.each(["budget_unknown", "heading_missing", "output_length", "interval_insufficient", "review_requires_confirmation", "single_source_scope", "future_code"])("keeps %s discoverable with the appropriate priority", async code => {
+    setup({ ...check, codes: [{ code, count: 1 }], experimentBudget: undefined });
+    const notice = await screen.findByRole("button", { name: "查看核验提醒" });
+    expect(notice.getAttribute("data-tone")).toBe(["budget_unknown", "heading_missing", "output_length"].includes(code) ? "warning" : code === "single_source_scope" ? "neutral" : "review");
+    if (code === "future_code") expect(notice.textContent).toContain("待复核 / 请对照原文");
+  });
+
+  it("keeps a within-budget report quiet while retaining budget details in the closed drawer", async () => {
+    setup({ ...check, codes: [], experimentBudget: { status: "within_budget", executable: true, gpuHours: "3.0", maxGpuHours: "8" } });
+    await screen.findByRole("heading", { name: "核心结论" });
+    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(screen.getByRole("button", { name: "溯源与详情" }).getAttribute("aria-expanded")).toBe("false");
+    openRunDetails();
+    expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("预算内 · 预计 3.0 / 8 GPU·h · 可执行");
+  });
+
+  it("preserves the billing block and failure warning ahead of report diagnostics", async () => {
+    setup(check, { ...run, state: "failed", errorCode: "billing_unknown" });
+    await screen.findByRole("heading", { name: "核心结论" });
+    expect(screen.getByText("费用待核销，已禁止自动重跑").closest("[role=alert]")?.textContent).toContain("实际费用暂未知");
+    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(screen.getAllByRole("alert").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each(["revoked", "expired", "read-failed"])("does not expose diagnostics for an unreadable %s report", async mode => {
+    const mock = server({ run: mode === "revoked" ? { ...run, state: "revoked", sourceRedacted: true } : run,
+      artifacts: [{ ...ready, readableUntil: mode === "expired" ? "2000-01-01T00:00:00Z" : ready.readableUntil }] });
+    vi.spyOn(mock.api, "getVerification").mockImplementation(async () => { if (mode === "read-failed") throw new Error("offline"); return check; });
+    const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
+    await screen.findByText(mode === "read-failed" ? /正文或核验信息读取失败/ : /已撤销/);
+    expect(screen.queryByRole("button", { name: "查看核验提醒" })).toBeNull();
+    expect(view.container.textContent).not.toContain("预计 16 / 8 GPU·h");
+  });
 });

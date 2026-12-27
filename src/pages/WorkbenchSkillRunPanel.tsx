@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
-  verificationMessages, type StageVerification,
+  verificationMessages, verificationNotice, type StageVerification,
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
   type SkillRunInvalidation, type WorkbenchSkillRunsApi,
 } from "./workbench-skill-runs-api";
@@ -261,6 +261,16 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   useReaderLayerControls(panel, headingTarget);
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState<Record<string, boolean>>({});
+  const verificationFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const target = verificationFocus.current && document.getElementById(verificationFocus.current);
+    if (!target || target.closest("[hidden]")) return;
+    verificationFocus.current = null;
+    const detail = target.querySelector<HTMLDetailsElement>(".wb-verification");
+    if (detail) detail.open = true;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest" });
+  }, [detailsOpen]);
   const [guard] = useState(createProjectEpochGuard);
   const [runs, setRuns] = useState<Record<string, SkillRunView>>({});
   const [checks, setChecks] = useState<Record<string, StageVerification>>({});
@@ -662,6 +672,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const selectedId = run.artifacts.find(item => item.id === selection[run.id])?.id ?? item?.accepted ?? primary?.id ?? main[0]?.id;
         const selectedReady = outputs.some(item => item.id === selectedId);
         const selectedArtifact = outputs.find(item => item.id === selectedId);
+        const selectedCheck = selectedArtifact && !artifactUnavailable(selectedArtifact) && !isRevoked(run)
+          && !feed?.options.signal.aborted && item?.state !== "revoked" ? checks[selectedArtifact.id] : undefined;
+        const notice = selectedCheck && verificationNotice(selectedCheck);
         const runStages: readonly string[] = workflows[run.skillKey];
         const drawerId = detailsId + "-" + run.id;
         const expanded = detailsOpen[run.id] ?? false;
@@ -702,6 +715,14 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           {blocked && <p role="alert" className="wb-stage-failure" title="系统不会自动重发。"><span>费用待核销，已禁止自动重跑</span> · 实际费用暂未知</p>}
           {!!item?.recheck?.length && <strong className="wb-stage-failure">全稿数字、引文和幻灯片待重检</strong>}
+          {notice && !blocked && !errors[run.id] && <button type="button" className="wb-verification-notice" data-tone={notice.tone}
+            aria-label="查看核验提醒" aria-controls={drawerId + "-verification"} onClick={() => {
+              panel.current?.querySelectorAll<HTMLDetailsElement>(".wb-reading-tools details[open]").forEach(menu => { menu.open = false; });
+              // The existing details toggle also dismisses any open citation layer.
+              if (!expanded) document.getElementById(drawerId + "-toggle")?.click();
+              verificationFocus.current = drawerId + "-verification";
+              setDetailsOpen(previous => ({ ...previous, [run.id]: true }));
+            }}><span>{notice.label}</span><span>查看核验 ›</span></button>}
           <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情">
             <section aria-label="来源与阅读范围"><h4>来源与阅读范围</h4>
               {!!selectedArtifact?.readLimitations.length && <><h5>阅读局限</h5><ul className="wb-research-warning" aria-label="阅读局限">{selectedArtifact.readLimitations.map((text, i) => <li key={i}>{text}</li>)}</ul></>}
@@ -731,8 +752,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 {receipt.consumerStage && <p>消费阶段：{stages.get(receipt.consumerStage) ?? receipt.consumerStage}</p>}
               </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}
             </section>
-            <section aria-label="核验与历史版本"><h4>核验与历史版本</h4>
-              {selectedId && selectedReady && checks[selectedId] && <WorkbenchVerificationPanel check={checks[selectedId]}/>}
+            <section aria-label="核验与历史版本" id={drawerId + "-verification"} tabIndex={-1}><h4>核验与历史版本</h4>
+              {selectedCheck && <WorkbenchVerificationPanel check={selectedCheck}/>}
               {!!history.length && <div className="wb-output-history" role="group" aria-label="阶段与历史版本">{history.map(item => switchButton(item, true))}</div>}
               {!history.length && !checks[selectedId ?? ""] && <p>暂无其他版本或核验记录。</p>}
             </section>
