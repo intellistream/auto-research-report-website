@@ -190,10 +190,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
       await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
-      await page.getByText("过程与费用回执", { exact: true }).click();
+      await page.getByRole("button", { name: "溯源与详情", exact: true }).click();
       await page.getByText("2099-01-01T01:00:00Z", { exact: true }).waitFor();
-      await page.getByText("causal_chain_reading", { exact: true }).waitFor();
-      await page.getByText("已完成", { exact: true }).waitFor();
+      await page.getByText("拆解因果链", { exact: true }).first().waitFor();
+      await page.getByRole("button", { name: "取消运行", exact: true }).waitFor({ state: "hidden" });
+      expect(await page.locator(".wb-state:visible").innerText()).toBe("阶段草稿");
       expect(calls.find(call => call.path.endsWith("/confirm-and-start"))!.body.skillKey).toBe(key);
       for (const name of ["项目资料", "当前成果"]) {
         await page.getByRole("tab", { name, exact: true }).click();
@@ -295,14 +296,30 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
         await page.getByText("引用 v2 · 第 3 行").waitFor();
         await page.getByText("取消引用").click();
       }
-      const history = page.locator(".wb-output-switch details");
-      await history.locator("summary").click();
+      const detailsToggle = page.getByRole("button", { name: "溯源与详情", exact: true });
+      await detailsToggle.click();
+      const history = page.getByRole("group", { name: "阶段与历史版本" });
       await history.getByRole("button", { name: /阶段草稿 v1/ }).click();
       await body.getByText(stages[0]).waitFor();
-      await history.locator("summary").click();
+      await detailsToggle.click();
       await page.getByRole("button", { name: /最终报告/ }).click();
       await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
       if (reading) {
+        await detailsToggle.focus(); await page.keyboard.press("Enter");
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("true");
+        await page.keyboard.press("Escape");
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await detailsToggle.evaluate(node => node === document.activeElement)).toBe(true);
+        const toc = page.locator(".wb-skill-artifact:visible .wb-reading-tools summary").filter({hasText:"章节目录"});
+        const exportMenu = page.locator(".wb-skill-artifact:visible .wb-export-menu");
+        await toc.click(); await exportMenu.locator("summary").focus(); await page.keyboard.press("Enter");
+        expect(await toc.locator("..").getAttribute("open")).toBeNull();
+        expect(await page.locator(".wb-skill-artifact:visible .wb-reading-tools details[open]").count()).toBe(1);
+        await exportMenu.getByRole("link", {name:"Markdown",exact:true}).focus(); await page.keyboard.press("Escape");
+        expect(await exportMenu.getAttribute("open")).toBeNull();
+        expect(await exportMenu.locator("summary").evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await page.getByLabel("报告阅读面板",{exact:true}).isVisible()).toBe(true);
+        results.push({name:"CSP reader layer controls",detailsEscape:true,menuEscape:true,exclusiveMenus:true,focusReturned:true});
         for (const width of [1280, 1440]) {
           await page.setViewportSize({ width, height: width * 5 / 8 });
           for (const mode of ["default", "focus", "full"]) {
@@ -362,7 +379,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
         await page.setViewportSize({ width: 1440, height: 900 });
         // Leave both the outline and the old revision mounted during a same-revision revocation.
         await page.getByText("章节目录", { exact: true }).click();
-        await history.locator("summary").click();
+        await detailsToggle.click();
         const start = Date.now();
         redacted = true;
         await page.locator(".wb-skill-artifact").first().waitFor({ state: "detached", timeout: 5_000 });

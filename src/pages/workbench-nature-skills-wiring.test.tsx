@@ -987,7 +987,7 @@ it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, mani
   expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
   await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.phase", { phase: "causal_chain_reading" }, 6, 6)));
     streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.heartbeat", { heartbeatAt: "2099-01-01T01:00:00Z" }, 7, 7))); });
-  await screen.findByText("2099-01-01T01:00:00Z"); expect(screen.getByText("causal_chain_reading")).toBeTruthy();
+  await screen.findByText("2099-01-01T01:00:00Z"); expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("拆解因果链");
   for (const name of ["项目资料", "当前成果"]) {
     fireEvent.click(screen.getByRole("tab", { name })); expect(screen.getByRole("tabpanel", { name })).toBeTruthy();
   }
@@ -1007,7 +1007,8 @@ it("shows five primary actions and finds all eleven by name", async () => {
 it("supports partial resume and cancellation using the real clients", async () => {
   await mount(); await prepare(); await confirm();
   fireEvent.click(screen.getByRole("button", { name: "继续下一阶段" }));
-  await screen.findByText("已完成", { selector: "strong" }); expect(posts("/resume")).toHaveLength(1);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
+  expect(screen.getByText("阶段草稿", { selector: "strong" })).toBeTruthy(); expect(posts("/resume")).toHaveLength(1);
 });
 it("cancels a partial run without submitting another run", async () => {
   await mount(); await prepare(); await confirm(); fireEvent.click(screen.getByRole("button", { name: "取消运行" }));
@@ -1946,8 +1947,10 @@ it("keeps the same run and draft after subscription 403 and refreshes without an
   expect(reads()).toHaveLength(1);
   run = { ...run, revision: run.revision + 1, state: "completed", nextStage: null, errorCode: null };
   interceptor = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "溯源与详情" }));
   fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
-  await screen.findByText("已完成");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
+  expect(screen.getByText("阶段草稿", { selector: "strong" })).toBeTruthy();
   await waitFor(() => expect(streams).toHaveLength(1));
   expect(reads()).toHaveLength(2);
   expect(screen.queryByText(/实时进度订阅失败/)).toBeNull();

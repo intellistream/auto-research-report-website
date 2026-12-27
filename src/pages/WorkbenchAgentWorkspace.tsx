@@ -2374,14 +2374,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       </main>
       {!props.floating && <>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
-      <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div><header className="wb-agent-reader-heading" hidden={!!state.reader.jobId && nature.panelProps.activeTab === "当前成果" && (nature.panelProps.reportFocused || !nature.panelProps.data?.runIds.length)}><h2><FileText size={17} aria-hidden="true" />{nature.panelProps.activeTab === "当前成果" && nature.panelProps.reportFocused ? "项目报告" : "研究成果"}</h2><div className="wb-agent-actions">
+      <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div>
+        <WorkbenchResearchArtifactsPanel {...nature.panelProps} headerActions={<>
         {!readerDrawer && !state.reader.fullscreen && <button type="button" className="wb-reader-preset"
+          aria-label={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"} title={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}
           onClick={() => readerWidth.width >= 52 ? readerWidth.reset() : readerWidth.change(52)}>
-          {readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}
+          <span className="wb-reader-preset-label">{readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}</span><span className="wb-reader-preset-icon" aria-hidden="true">↔</span>
         </button>}
         <button className="wb-agent-icon-button" aria-label={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} title={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} onClick={() => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } })}>{state.reader.fullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>
-        <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
-        <WorkbenchResearchArtifactsPanel {...nature.panelProps} onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
+        <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></>}
+          onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
           renderReportPanel={() => props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : null}
           reports={{ api: readerApi, projectId: state.activeProjectId, jobs: slotProps.jobs, status: state.reader.projectJobsStatus,
             onRetry: refreshProjectJobs, available: props.available, onOpen: openReport, onDeleted: props.onReportDeleted }} />
