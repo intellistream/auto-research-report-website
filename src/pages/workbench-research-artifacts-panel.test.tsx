@@ -21,7 +21,7 @@ import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import type { WorkbenchApi } from "./workbench-api";
 
 // Restore spies on fake timer functions before restoring the real clock.
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 function openStream() {
   let controller!: ReadableStreamDefaultController<Uint8Array>, closed = false;
@@ -242,13 +242,29 @@ it("wires each body citation to the same authorized PDF page as the original men
   await screen.findByRole("heading", { name: "真实正文" });
   const buttons = container.querySelectorAll<HTMLButtonElement>(".wb-research-markdown button.wb-citation");
   expect(buttons).toHaveLength(2);
-  expect(buttons[0].textContent).toBe("材料 1 · p.123");
-  buttons.forEach(button => fireEvent.click(button));
+  expect(buttons[0].textContent).toBe("[1, p.123]");
+  buttons.forEach(button => {
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: "打开原文" }));
+  });
   expect(props.onOriginal).toHaveBeenNthCalledWith(1, props.anchor);
   expect(props.onOriginal).toHaveBeenNthCalledWith(2, props.anchor);
   expect(screen.getByRole("link", { name: "PPTX" }).getAttribute("href")).toContain("format=pptx");
   rerender(<WorkbenchSkillRunPanel {...props} evidence={[]}/>);
   expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+});
+
+it.each(["projectId", "sessionId"])("does not reuse a foreign %s question in the output picker", async field => {
+  const props = citationProps();
+  props.feed.items = [{ ...props.feed.items[0], summary: "已授权原问题" },
+    { ...props.feed.items[0], runId: "run-B", summary: "不应显示的外部问题", [field]: "other" }];
+  vi.spyOn(props.api, "getSkillRun").mockImplementation(async id => ({ ...props.run, id, artifacts: [] }));
+  render(<WorkbenchSkillRunPanel {...props} runIds={[props.run.id, "run-B"]} />);
+  await screen.findByRole("button", { name: "溯源与详情" });
+  const picker = screen.getByRole("combobox", { name: "切换成果" });
+  expect(picker.textContent).toContain("1 · 精读论文 · 已授权原问题");
+  expect(picker.textContent).toContain("2 · 精读论文");
+  expect(picker.textContent).not.toContain("不应显示的外部问题");
 });
 
 it("keeps completed-run drafts read-only until the same revision is published", async () => {
@@ -267,18 +283,70 @@ it("keeps completed-run drafts read-only until the same revision is published", 
   expect(screen.getByText("引用段落")).toBeTruthy();
 });
 
-it.each(["foreignEvidence", "foreignHistory", "staleVersion", "missingArtifactGrant", "revoked", "aborted"])("never binds citations with %s", async kind => {
+it.each(["foreignEvidence", "foreignHistory", "staleVersion", "staleLocator", "missingArtifactGrant", "revoked", "aborted"])("never binds citations with %s", async kind => {
   const props = citationProps();
   if (kind === "foreignEvidence") props.evidence[0].projectId = "p2";
   if (kind === "foreignHistory") props.feed.items[0].projectId = "p2";
   if (kind === "staleVersion") props.evidence[0].pinnedRevision = "v2";
+  if (kind === "staleLocator") props.evidence[0].locator = { ...props.evidence[0].locator, parseVersion: "v2" };
   if (kind === "missingArtifactGrant") props.feed.items[0].anchors = {};
   if (kind === "revoked") props.feed.items[0].state = "revoked";
   if (kind === "aborted") props.feed.options.signal = AbortSignal.abort();
   const { container } = render(<WorkbenchSkillRunPanel {...props}/>);
   await screen.findByRole("heading", { name: "真实正文" });
-  expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+  if (kind === "missingArtifactGrant") {
+    fireEvent.click(container.querySelector(".wb-research-markdown button.wb-citation")!);
+    expect(screen.getByRole("dialog").textContent).toContain("定位暂不可用");
+    expect(screen.queryByRole("button", { name: "打开原文" })).toBeNull();
+  } else expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
   expect(props.onOriginal).not.toHaveBeenCalled();
+});
+
+it("numbers page-less history by artifact order and keeps copied Markdown source-readable through recheck", async () => {
+  const props = citationProps();
+  const id = "12345678-1234-1234-1234-123456789abc";
+  props.evidence[0] = { ...props.evidence[0], id, displayName: "授权实验记录.txt", kind: "local_file" };
+  const output = { ...artifact, state: "ready" as const, evidenceIds: ["missing", id], markdown: `## 无页材料\n结果[材料:${id}]。` };
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(output);
+  props.feed.items[0].anchors = {};
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  const view = render(<WorkbenchSkillRunPanel {...props} />);
+  await screen.findByRole("heading", { name: "无页材料" });
+  const trigger = screen.getByRole("button", { name: "授权实验记录.txt · 无固定页码，查看来源" });
+  expect(trigger.textContent).toBe("[2]");
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog").textContent).toContain("无固定页码 · 定位暂不可用");
+  expect(screen.queryByRole("button", { name: "打开原文" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("## 无页材料\n结果[材料:授权实验记录.txt]。"));
+  expect(props.onOriginal).not.toHaveBeenCalled();
+  view.rerender(<WorkbenchSkillRunPanel {...props} evidence={[]} />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(view.container.querySelector(".wb-research-markdown")!.textContent).not.toContain("授权实验记录.txt");
+});
+
+it("makes citation, provenance and export surfaces exclusive and consumes Escape before the reader", async () => {
+  const props = citationProps();
+  const view = render(<div className="wb-agent-reader"><WorkbenchResearchArtifactsPanel {...panelProps(props.api)}
+    feed={props.feed} citationEvidence={props.evidence} onOriginal={props.onOriginal} /></div>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  const root = view.container.firstElementChild!, nativeClose = vi.fn();
+  root.addEventListener("keydown", nativeClose);
+  const trigger = root.querySelector<HTMLButtonElement>("button.wb-citation")!;
+  const details = openRunDetails();
+  fireEvent.click(trigger);
+  expect(details.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  const menu = root.querySelector<HTMLDetailsElement>(".wb-export-menu")!;
+  menu.open = true; fireEvent(menu, new Event("toggle"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(trigger);
+  expect(menu.open).toBe(false);
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(nativeClose).not.toHaveBeenCalled();
 });
 
 it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision for %s drafts", async state => {
@@ -1132,7 +1200,7 @@ const halfPage = "[材料:authorized p.123]";
 const fullPage = "[材料：authorized p.123]";
 function renderCitations(text: string) {
   const { anchor, onOriginal } = citationProps();
-  const target = { anchor, label: "查看原文", shortLabel: "材料 1 · p.123" };
+  const target = { anchor, label: "查看原文", number: 1, displayName: "材料 1" };
   const anchors = new Map([[halfPage, target], [fullPage, target]]);
   const { container } = render(<>{renderSafeSkillMarkdown(text, { anchors, onOriginal })}</>);
   return { container, anchor, onOriginal };
@@ -1162,8 +1230,9 @@ it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
     const { container, anchor, onOriginal } = renderCitations(halfPage + separator + fullPage + halfPage);
     const buttons = container.querySelectorAll("button");
     expect(buttons).toHaveLength(count);
-    expect(buttons[0].textContent).toBe("材料 1 · p.123");
+    expect(buttons[0].textContent).toBe("[1, p.123]");
     fireEvent.click(buttons[0]);
+    fireEvent.click(screen.getByRole("button", { name: "打开原文" }));
     expect(onOriginal).toHaveBeenCalledWith(anchor);
   },
 );

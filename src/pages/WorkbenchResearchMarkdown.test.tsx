@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
@@ -31,17 +31,19 @@ it("renders unsafe syntax as literal text even inside structured blocks", () => 
 });
 const anchor: LocalFileAnchor = { fileId: "paper", parseVersion: "v1", locationId: "p123", location: { kind: "pdf", page: 123 } };
 const token = "[材料:论文甲 p.123]";
-const anchors = new Map([[token, { anchor, label: "论文甲 · 第 123 页，查看原文" }]]);
+const anchors = new Map([[token, { anchor, number: 1, displayName: "论文甲", label: "论文甲 · 第 123 页，查看来源" }]]);
 
 it("renders all 266 authorized occurrences as native keyboard accessible buttons", () => {
   const onOriginal = vi.fn();
   const markdown = "## 正文\n" + Array.from({ length: 266 }, (_, n) => `${n}. 结果 ${token}`).join("\n");
-  render(<>{renderSafeSkillMarkdown(markdown, { anchors, onOriginal })}</>);
-  const buttons = screen.getAllByRole("button", { name: "论文甲 · 第 123 页，查看原文" });
+  const { container } = render(<>{renderSafeSkillMarkdown(markdown, { anchors, onOriginal })}</>);
+  const buttons = screen.getAllByRole("button", { name: "论文甲 · 第 123 页，查看来源" });
   expect(buttons).toHaveLength(266);
   buttons.forEach(button => {
     expect(button.getAttribute("type")).toBe("button");
     fireEvent.click(button);
+    expect(button.textContent).toBe("[1, p.123]");
+    fireEvent.click(container.querySelector<HTMLButtonElement>(".wb-citation-popover button")!);
   });
   expect(onOriginal).toHaveBeenCalledTimes(266);
   expect(onOriginal.mock.calls.every(([value]) => value === anchor)).toBe(true);
@@ -56,11 +58,90 @@ it("binds headings, bold prose, list items and table cells without active URLs o
 
 it("leaves unknown, revoked, placeholder and unqualified markers inert", () => {
   const onOriginal = vi.fn();
-  const context = { anchors: new Map([...anchors, ["[sid]", { anchor, label: "must never be used" }]]), onOriginal };
+  const context = { anchors: new Map([...anchors, ["[sid]", { anchor, number: 9, displayName: "未授权", label: "must never be used" }]]), onOriginal };
   const { rerender, container } = render(<>{renderSafeSkillMarkdown(`${token} [材料:外部 p.123] [sid] [1234567890abcdef] [p.123]`, context)}</>);
   expect(screen.getAllByRole("button")).toHaveLength(1);
   rerender(<>{renderSafeSkillMarkdown(`${token} [sid]`, { anchors: new Map(), onOriginal })}</>);
   expect(screen.queryByRole("button")).toBeNull();
   fireEvent.click(container);
   expect(onOriginal).not.toHaveBeenCalled();
+});
+
+it("uses artifact order for historical UUIDs, deduplicates adjacent same pages and never reveals unknown names", () => {
+  const id = "12345678-1234-1234-1234-123456789abc", marker = `[材料:${id} p.123]`;
+  const materials = new Map([[id, { number: 4, displayName: "很长的授权文件名".repeat(50) + ".pdf" }]]);
+  const onOriginal = vi.fn();
+  const { container } = render(<>{renderSafeSkillMarkdown(marker + `[材料：${id} p.123]` + marker + " [材料:unknown p.123]", {
+    materials, anchors: new Map([[marker, { anchor, label: "授权原页" }]]), onOriginal,
+  })}</>);
+  expect(container.querySelectorAll("sup button")).toHaveLength(1);
+  expect(container.textContent).toBe("[4, p.123] [?]");
+  fireEvent.mouseEnter(screen.getByRole("button"));
+  expect(screen.getByRole("dialog").textContent).toContain(materials.get(id)!.displayName);
+  expect(screen.getByRole("dialog").textContent).not.toContain("unknown");
+  expect(onOriginal).not.toHaveBeenCalled();
+});
+
+it("opens page-less and unavailable authorized sources without granting an original-page action", () => {
+  const materials = new Map([["text", { number: 2, displayName: "实验记录.txt", noFixedPage: true }],
+    ["pdf", { number: 3, displayName: "定位缺失.pdf" }]]);
+  const onOriginal = vi.fn();
+  render(<>{renderSafeSkillMarkdown("[材料:text p.123] [材料:pdf p.3] [材料:missing p.4]", {
+    materials, anchors: new Map([["[材料:text p.123]", { anchor, label: "错误的文本页锚" }]]), onOriginal,
+  })}</>);
+  const buttons = screen.getAllByRole("button");
+  expect(buttons.map(button => button.textContent)).toEqual(["[2]", "[3, p.3]"]);
+  fireEvent.click(buttons[0]);
+  expect(screen.getByRole("dialog").textContent).toContain("实验记录.txt");
+  expect(screen.getByRole("dialog").textContent).toContain("无固定页码 · 定位暂不可用");
+  fireEvent.click(buttons[1]);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(screen.getByRole("dialog").textContent).toContain("第 3 页 · 定位暂不可用");
+  expect(screen.queryByRole("button", { name: "打开原文" })).toBeNull();
+  expect(onOriginal).not.toHaveBeenCalled();
+});
+
+it("supports focus, click toggle, outside close, hover and Escape before native reader listeners", () => {
+  const onOriginal = vi.fn();
+  const view = render(<div className="wb-agent-reader"><button>外部</button>{renderSafeSkillMarkdown(token, { anchors, onOriginal })}</div>);
+  const trigger = screen.getByRole("button", { name: /论文甲/ }), closed = vi.fn();
+  view.container.firstElementChild!.addEventListener("keydown", closed);
+  fireEvent.focus(trigger);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.mouseEnter(trigger);
+  const action = within(screen.getByRole("dialog")).getByRole("button", { name: "打开原文" });
+  action.focus();
+  fireEvent.keyDown(action, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(closed).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "外部" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps a single popup across Markdown bodies and clears metadata immediately after revocation", () => {
+  const onOriginal = vi.fn();
+  const view = render(<>{renderSafeSkillMarkdown(token, { anchors, onOriginal })}{renderSafeSkillMarkdown(token, { anchors, onOriginal })}</>);
+  const triggers = screen.getAllByRole("button", { name: /论文甲/ });
+  fireEvent.click(triggers[0]); fireEvent.click(triggers[1]);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(triggers[0].getAttribute("aria-expanded")).toBe("false");
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+  view.rerender(<>{renderSafeSkillMarkdown(token, { anchors: new Map(), onOriginal })}</>);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(view.container.textContent).toBe("[?]");
+});
+
+it("splits table delimiters around escaped pipes and matched single or multiple backtick spans", () => {
+  render(<>{renderSafeSkillMarkdown("| 方法 | 条件 | 结果 |\n| --- | --- | --- |\n| A\\|B | `a | b` | 32.5 ms / batch=16 |\n| C | ``a ` | b`` | 2.7×（同设备） |")}</>);
+  const rows = screen.getAllByRole("row");
+  expect(rows.map(row => within(row).queryAllByRole("cell").length)).toEqual([0, 3, 3]);
+  expect(screen.getAllByRole("cell").map(cell => cell.textContent)).toEqual(["A|B", "a | b", "32.5 ms / batch=16", "C", "a ` | b", "2.7×（同设备）"]);
+  expect(screen.getByRole("table").querySelectorAll("code")).toHaveLength(2);
 });
