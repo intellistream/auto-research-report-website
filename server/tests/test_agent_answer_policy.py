@@ -1950,8 +1950,10 @@ def test_pending_answer_continuations_and_explicit_retry_charge_once(offline, hi
     answer_call_id = rows[1]["call_id"]
     site.result = general("256 MiB。")
     for prompt in ("继续", CALCULATION[1]):
-        assert site.send(prompt, session=session) == "completed"
-        assert site.order == ["classify", "answer"] and not site.ledger and "核对" in site.body
+        assert site.send(prompt, session=session) == "failed"
+        assert site.order == ["classify", "answer"] and not site.ledger
+        assert any(event["payload"].get("code") == "usage_pending" for event in site.events)
+        assert not site.body
         pending = site.world.request("GET", url).json()
         assert pending["settlementState"] == "pending" and not pending.get("retryInput")
     for _ in range(2):
@@ -2047,8 +2049,9 @@ def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode
             world.kb.data_dir, kind="report", owner_user_id=matrix.OWNER, target_id=chip["reportId"]
         )
         for prompt in ("继续", "请继续核对"):
-            assert site.send(prompt) == "completed"
-            assert not site.ledger and "核对" in site.body
+            assert site.send(prompt) == "failed"
+            assert not site.ledger and not site.body
+            assert any(event["payload"].get("code") == "usage_pending" for event in site.events)
         for _ in range(2):
             world.ledger.reconcile_call_usage(
                 row["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000

@@ -119,6 +119,7 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   stream_resume_unavailable: "执行状态已恢复，部分过程无法回放", stream_start_timeout: "连接未能及时建立，请重新提交请求。",
   site_budget_exhausted: "全站试用额度暂不可用，请稍后重试或联系管理员", quota_exceeded: "当前可用额度不足，请查看用量或联系管理员。",
   rate_limited: "请求较频繁，请稍后再试。", provider_unavailable: "回答服务暂不可用，请稍后重试。",
+  usage_pending: "上一轮请求的费用仍待核对，当前对话已暂停。请新建对话，或等待核销后再继续。",
   answer_timeout: "回答生成超时，已停止本次请求。", answer_stream_interrupted: "回答连接中断，未能完成本次回答。",
   answer_invalid_response: "回答服务返回的数据异常，本次回答未完成。", answer_empty: "回答服务未返回可用正文。",
   tool_failed: "工具未能完成执行，请稍后重试。", internal_error: "请求未能完成，请稍后重试。",

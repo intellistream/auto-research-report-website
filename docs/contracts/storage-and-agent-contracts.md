@@ -224,10 +224,10 @@ data: {"v":1,"turnId":"<turn_uuid>","seq":12,"at":"<UTC ISO8601 Z>","payload":{"
 
 固定 error taxonomy：`invalid_request`、`unauthenticated`、`forbidden`、`authz_stale`、
 `not_found`、`quota_exceeded`、`rate_limited`、`stream_conflict`、`stream_resume_unavailable`、
-`cancelled`、`provider_unavailable`、`tool_failed`、`internal_error`。
+`cancelled`、`provider_unavailable`、`usage_pending`、`tool_failed`、`internal_error`。
 错误消息用服务端固定映射，不拼接异常文本。跨 owner 固定 404/not_found；
 响应头前 HTTP 映射：400 `invalid_request`；401 `unauthenticated/authz_stale`；403 `forbidden`；
-404 `not_found`；409 `stream_conflict/stream_resume_unavailable`；429 `quota_exceeded/rate_limited`；
+404 `not_found`；409 `stream_conflict/stream_resume_unavailable/usage_pending`；429 `quota_exceeded/rate_limited`；
 502 `provider_unavailable/tool_failed`；500 `internal_error`。`cancelled` 仅为流内事件。
 开始流后用 error 再 turn.completed；
 授权已失效则直接关闭，不再向失效主体发送内容事件。安全 traceId 只关联无内容运维元数据。
