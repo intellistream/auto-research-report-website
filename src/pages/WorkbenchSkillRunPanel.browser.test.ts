@@ -1,7 +1,7 @@
 // @vitest-environment node
 // Use WORKBENCH_OUT with the same sealed build as the reader delivery suite.
 import { openReader } from "../../scripts/tests/reader-fixture.mjs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import type { Browser, Page } from "playwright-core";
@@ -79,20 +79,184 @@ async function checkReaderLayers(page: Page, width: number, results: unknown[]) 
   }
 }
 
+async function checkFix1(page: Page, fix: string, locations: string[], results: unknown[]) {
+  const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown"), triggers = body.locator("button.wb-citation");
+  const popup = page.locator(".wb-citation-popover"), first = triggers.first();
+  if (fix === "keyboard") {
+    const tabTo = async (index: number) => {
+      // Start from the actual current focus and use trusted Tab input only.
+      for (let i=0; i<60; i++) {
+        await page.keyboard.press("Tab");
+        if (await triggers.nth(index).evaluate(node=>node === document.activeElement)) return;
+      }
+      throw new Error("Tab did not reach citation " + index);
+    };
+    for (const [index,key,pageNumber] of [[0,"Enter",123],[1,"Space",3]] as const) {
+      if (index) { await page.reload(); await page.getByRole("button",{name:"查看成果",exact:true}).last().click(); await first.waitFor(); }
+      await tabTo(index); await page.keyboard.press(key);
+      expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
+      await page.keyboard.press(key);
+      await page.getByLabel(`原件第 ${pageNumber} 页`,{exact:true}).waitFor();
+      await expect.poll(()=>page.getByLabel(`PDF 第 ${pageNumber} 页`,{exact:true}).getAttribute("aria-busy")).toBe("false");
+      await expect.poll(()=>page.getByLabel(`原件第 ${pageNumber} 页`,{exact:true}).evaluate(node=>(node as HTMLCanvasElement).width)).toBeGreaterThan(0);
+      expect(locations.at(-1)).toContain("page-"+pageNumber);
+    }
+    await page.reload(); await page.getByRole("button",{name:"查看成果",exact:true}).last().click(); await first.waitFor();
+    await tabTo(2); await page.keyboard.press("Enter");
+    expect(await popup.getByRole("button",{name:"关闭来源"}).evaluate(node=>node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape"); expect(await triggers.nth(2).evaluate(node=>node === document.activeElement)).toBe(true);
+    results.push({fix,keyboardOnly:true,pages:[123,3],pageLessFocus:true,locations}); return;
+  }
+  if (fix === "scroll") {
+    const panel = page.locator(".wb-research-tabpanel:has(.wb-skill-runs)");
+    await panel.evaluate(node=>{ const el=node as HTMLElement; el.style.height="320px";el.style.flex="none";el.style.overflow="auto"; });
+    await first.click(); await popup.waitFor();
+    await panel.evaluate(node=>{node.scrollTop=500;});
+    await expect.poll(()=>popup.count()).toBe(0);
+    expect(await panel.evaluate(node=>node.scrollTop)).toBe(500);
+    expect(await first.evaluate(node=>node.getBoundingClientRect().top)).toBeLessThan(0);
+    results.push({fix,scrollTop:500,popupClosed:true,noScrollBack:true}); return;
+  }
+  if (fix === "layers") {
+    await page.evaluate(()=>{(window as typeof window & {hoverFocus:Element|null}).hoverFocus=document.activeElement;});
+    await first.hover(); await popup.waitFor();
+    expect(await page.evaluate(()=>document.activeElement === (window as typeof window & {hoverFocus:Element|null}).hoverFocus)).toBe(true);
+    const preserved = await page.evaluate(()=> {
+      const event=new KeyboardEvent("keydown",{key:"Escape",keyCode:229,bubbles:true,cancelable:true});
+      document.dispatchEvent(event); return !event.defaultPrevented;
+    });
+    expect(preserved).toBe(true); expect(await popup.isVisible()).toBe(true);
+    await page.evaluate(()=> {
+      const menu=document.createElement("div");menu.setAttribute("role","menu"); menu.textContent="上层菜单";menu.style.cssText="position:fixed;z-index:9999;top:10px;left:10px;background:white";document.body.append(menu);
+      const key=(event:KeyboardEvent)=>{if(event.key==="Escape"){(window as typeof window & {menuEscape:boolean}).menuEscape=!event.defaultPrevented;menu.remove();document.removeEventListener("keydown",key);}};
+      document.addEventListener("keydown",key);
+    });
+    await page.keyboard.press("Escape"); expect(await page.getByRole("menu").count()).toBe(0); expect(await popup.isVisible()).toBe(true);
+    expect(await page.evaluate(()=>(window as typeof window & {menuEscape:boolean}).menuEscape)).toBe(true);
+    await page.keyboard.press("Escape"); expect(await popup.count()).toBe(0);
+    // Passive native dialog return to a focused trigger must not reopen provenance.
+    await first.focus(); await page.mouse.move(1,1); await first.hover(); await popup.waitFor();
+    await page.evaluate(()=> {
+      const dialog=document.createElement("dialog"), button=document.createElement("button");button.textContent="关闭测试对话框";button.onclick=()=>dialog.close();dialog.append(button);document.body.append(dialog);dialog.showModal();
+    });
+    await expect.poll(()=>popup.count()).toBe(0);
+    await page.keyboard.press("Enter");
+    expect(await first.evaluate(node=>node === document.activeElement)).toBe(true);
+    expect(await popup.count()).toBe(0);
+    await page.keyboard.press("Enter"); expect(await popup.isVisible()).toBe(true);
+    results.push({fix,composition229:true,upperMenuFirst:true,modalClosedCitation:true,passiveReturnSuppressed:true}); return;
+  }
+  await first.click(); await popup.waitFor();
+  if (fix === "hide-throws") { await page.keyboard.press("Escape"); await first.click(); await popup.waitFor(); }
+  expect(await popup.getAttribute("popover")).toBeNull(); expect(await popup.isVisible()).toBe(true);
+  expect(await triggers.count()).toBe(3);
+  expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
+  await page.keyboard.press("Escape");
+  expect(await popup.count()).toBe(0); expect(await first.evaluate(node=>node === document.activeElement)).toBe(true);
+  await first.click(); await popup.waitFor();
+  await page.keyboard.press("Enter");
+  await expect.poll(()=>locations.length).toBe(1);
+  expect(locations[0]).toContain("page-123");
+  expect(await triggers.count()).toBe(3); expect(await body.getByRole("heading",{name:"正文首标题",exact:true}).count()).toBe(1);
+  results.push({fix,fallbackVisible:true,triggersPreserved:3,originalAction:true,escapeFocus:true});
+}
+
+async function checkFix2(page: Page, fix: string, results: unknown[], modules: {framework:string;panel:string}, fixture: {
+  run: typeof skillRunCompletedFixture; artifact: typeof skillRunArtifactFixture; source: typeof researchArtifactsFixture.evidence[number];
+  anchor: {fileId:string;parseVersion:string;locationId:string;location:{kind:string;page:number}};
+}) {
+  if (fix.startsWith("cross-")) {
+    // Mount two real exports from this exact sealed production build. No second
+    // compilation, private React internals, copied DOM, or unsealed JS fixtures.
+    // A browser expression keeps import() native; Vitest rewrites dynamic imports
+    // inside Node test functions to an SSR helper that does not exist in Chromium.
+    await page.evaluate(`(async()=>{window.__fix2Modules={framework:await import(${JSON.stringify(modules.framework)}),panel:await import(${JSON.stringify(modules.panel)})};})()`);
+    await page.evaluate(({fixture})=>{
+      const {framework,panel}=(window as typeof window & {__fix2Modules:{framework:Record<string,any>;panel:Record<string,any>}}).__fix2Modules;
+      const react=Object.values(framework).find((value:any)=>value?.createElement) as any;
+      const client=Object.values(framework).find((value:any)=>value?.createRoot) as any;
+      if(!react||!client||!panel.WorkbenchSkillRunPanel)throw new Error("Missing production exports");
+      document.getElementById("root")!.hidden=true;
+      const host=document.createElement("div");host.className="wb-research-artifacts";host.style.cssText="width:1000px;max-width:95vw;margin:20px;display:grid;grid-template-columns:1fr 1fr;gap:40px";document.body.append(host);
+      const run={...fixture.run,workflowVersion:"research-v2",state:"completed",artifacts:[{id:fixture.artifact.id,revision:2,kind:fixture.artifact.kind,state:"ready"}]};
+      const make=(name:string)=>{
+        const artifact={...fixture.artifact,revision:2,state:"ready",evidenceIds:[fixture.source.id],markdown:`# ${name}\n依据[材料:${fixture.source.id} p.123]，重复[材料:${fixture.source.id} p.123]。`};
+        const api={getSkillRun:async()=>run,getSkillArtifact:async()=>artifact,getVerification:async()=>null};
+        const feed={items:[{...run,runId:run.id,summary:name,anchors:{[artifact.id]:[fixture.anchor]}}],options:{signal:new AbortController().signal},record(){},reload(){},focus(){},select(){},writable:false};
+        return react.createElement("section",{"data-twin":name},react.createElement(panel.WorkbenchSkillRunPanel,{projectId:"p1",authzEpoch:1,runIds:[run.id],api,feed,evidence:[fixture.source],onOriginal(){}}));
+      };
+      const root=client.createRoot(host);root.render(react.createElement(react.Fragment,null,react.createElement("button",{id:"twin-start",style:{gridColumn:"1 / -1"}},"双正文起点"),make("第一篇"),make("第二篇")));
+      (window as typeof window & {unmountTwins:()=>void}).unmountTwins=()=>{root.unmount();host.remove();};
+    },{modules,fixture});
+    const a=page.locator('[data-twin="第一篇"] button.wb-citation'),b=page.locator('[data-twin="第二篇"] button.wb-citation');
+    await a.first().waitFor();await b.first().waitFor();await page.getByRole("button",{name:"双正文起点"}).focus();
+    for(let i=0;i<30;i++){await page.keyboard.press("Tab");if(await a.first().evaluate(node=>node===document.activeElement))break;}
+    expect(await a.first().evaluate(node=>node===document.activeElement)).toBe(true);await page.keyboard.press("Enter");
+    await page.evaluate(()=>{(window as typeof window & {twinAction:Element|null}).twinAction=document.activeElement;});
+    const popup=page.locator(".wb-citation-popover");expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node===document.activeElement)).toBe(true);
+    expect(await popup.getAttribute("popover")).toBe(fix==="cross-native"?"manual":null);
+    for(const target of [a.nth(1),b.first()]){
+      await target.hover();expect(await a.first().getAttribute("aria-expanded")).toBe("true");expect(await target.getAttribute("aria-expanded")).toBe("false");
+      expect(await page.evaluate(()=>document.activeElement===(window as typeof window & {twinAction:Element|null}).twinAction)).toBe(true);expect(await popup.count()).toBe(1);
+    }
+    await b.first().click();expect(await b.first().getAttribute("aria-expanded")).toBe("true");expect(await a.first().getAttribute("aria-expanded")).toBe("false");
+    expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node===document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");expect(await b.first().evaluate(node=>node===document.activeElement)).toBe(true);
+    await page.evaluate(()=>(window as typeof window & {unmountTwins:()=>void}).unmountTwins());
+    results.push({fix,twoProductionInstances:true,modules,sameHoverPreserved:true,crossHoverPreserved:true,clickSwitched:true,focusReturned:true});return;
+  }
+  const body=page.locator(".wb-skill-artifact:visible .wb-research-markdown"), first=body.locator("button.wb-citation").first(), popup=page.locator(".wb-citation-popover");
+  if(fix.startsWith("native-order-")){
+    await first.click();await popup.waitFor();
+    await page.evaluate(order=>{
+      const upper=document.createElement("div");upper.id="upper-native";upper.setAttribute("popover","manual");upper.textContent="后打开的原生层";
+      document.body[order==="prepend"?"prepend":"append"](upper);upper.showPopover();
+      const key=(event:KeyboardEvent)=>{if(event.key==="Escape"&&!event.defaultPrevented){upper.hidePopover();document.removeEventListener("keydown",key);}};
+      document.addEventListener("keydown",key);
+    },fix.endsWith("prepend")?"prepend":"append");
+    expect(await page.locator("#upper-native").evaluate(node=>node.matches(":popover-open"))).toBe(true);
+    await page.keyboard.press("Escape");expect(await page.locator("#upper-native").evaluate(node=>node.matches(":popover-open"))).toBe(false);
+    expect(await popup.isVisible()).toBe(true);expect(await first.getAttribute("aria-expanded")).toBe("true");
+    await page.keyboard.press("Escape");expect(await popup.count()).toBe(0);expect(await first.evaluate(node=>node===document.activeElement)).toBe(true);
+    results.push({fix,firstEscapeUpper:true,secondEscapeCitation:true,focusReturned:true});return;
+  }
+  if(fix==="focus-exit"){
+    await first.focus();await page.keyboard.press("Space");expect(await popup.getByRole("button",{name:"打开原文"}).evaluate(node=>node===document.activeElement)).toBe(true);
+    await page.keyboard.press("Tab");expect(await popup.getByRole("button",{name:"关闭来源"}).evaluate(node=>node===document.activeElement)).toBe(true);
+    await page.keyboard.press("Tab");await expect.poll(()=>popup.count()).toBe(0);expect(await first.getAttribute("aria-expanded")).toBe("false");
+    expect(await page.evaluate(()=>document.activeElement===document.body)).toBe(true);
+    await page.bringToFront();await first.click();await popup.waitFor();await popup.locator("strong").click();expect(await popup.isVisible()).toBe(true);
+    await popup.getByRole("button",{name:"打开原文"}).click();await page.getByLabel("原件第 123 页",{exact:true}).waitFor();
+    results.push({fix,forwardTabClosed:true,expandedReset:true,blankClickPreserved:true,originalClickPreserved:true});return;
+  }
+  expect(await body.getByRole("table").count()).toBe(0);const text=await body.textContent();
+  expect(text).toContain("32.5 ms");expect(text).toContain("batch=16 | 2.7× | 345678901");expect(text).toContain("[1, p.123]");expect(text).toContain("[?]");expect(text).not.toContain("[材料:");
+  await first.click();expect(await popup.getByRole("button",{name:"打开原文"}).isVisible()).toBe(true);
+  results.push({fix,allNumbersAndPipes:true,authorizedSuperscript:true,unknownInert:true,rawMarkerAbsent:true});
+}
+
 describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromium layout and citations", () => {
   let close: () => Promise<void>, browser: Browser, origin: string, csp: string;
+  let productionModules: {framework:string;panel:string};
   const results: unknown[] = [];
   const evidenceDir = process.env.ITEM130_EVIDENCE_DIR ?? path.join(os.tmpdir(), "item130-panel-browser");
   const stamp = "2026-12-10T00:00:00Z";
   const session = { sessionId: "s1", studyId: "p1", title: "会话 p1", memoryMode: "confirm_first", createdAt: stamp };
-  const source = { ...researchArtifactsFixture.evidence[0], id: "paper", projectId: "p1", sourceKey: "local_file:paper", pinnedRevision: "v1", kind:"local_file", displayName:"Sarathi-Serve.pdf" };
+  const source = { ...researchArtifactsFixture.evidence[0], id: "12345678-1234-1234-1234-123456789abc", projectId: "p1", sourceKey: "local_file:paper", pinnedRevision: "v1", kind:"local_file", displayName:"Sarathi-Serve.pdf · " + "超长授权文件名".repeat(40) };
+  const textSource = {...source,id:"notes",sourceKey:"local_file:notes",displayName:"实验记录.txt"};
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf", page: 123 } };
-  const markdown = ["# 正文首标题", "## 核心发现", "结果[材料:paper p.123]，重复[材料:paper p.123]。未知[材料:unknown p.123] [sid]。",
+  const markdown = ["# 正文首标题", "## 核心发现", `结果[材料:${source.id} p.123][材料：${source.id} p.123]，重复[材料:${source.id} p.123]。无页[材料:notes]。未知[材料:unknown p.123] [sid]。`,
     "|" + Array.from({length:12}, (_, n) => "条件" + n).join("|") + "|", "|" + "---|".repeat(12),
-    "|" + "固定模型与负载，比较 SLO|".repeat(12), "## 适用范围", ...Array<string>(25).fill("完整条件与原页依据留在正文，当前测试不发送任何模型请求。")].join("\n");
-  const output = { ...skillRunArtifactFixture, revision: 2, evidenceIds: [source.id], markdown };
+    "|" + "固定模型与负载，比较 SLO|".repeat(12), "",
+    "| 方法 | 条件 | 指标 |", "| --- | --- | --- |", "| A\\|B | `a | b` | 32.5 ms / batch=16 |",
+    "## 适用范围", ...Array<string>(25).fill("完整条件与原页依据留在正文，当前测试不发送任何模型请求。")].join("\n");
+  const output = { ...skillRunArtifactFixture, revision: 2, evidenceIds: [source.id,textSource.id], markdown };
   beforeAll(async () => {
     ({ browser, base: origin, csp, close } = await openReader());
+    const assets=await readdir(path.join(process.env.WORKBENCH_OUT!,"assets"));
+    const panelModules=assets.filter(name=>/^WorkbenchSkillRunPanel-.*\.js$/.test(name)),frameworkModules=assets.filter(name=>/^framework-.*\.js$/.test(name));
+    expect(panelModules).toHaveLength(1);expect(frameworkModules).toHaveLength(1);
+    productionModules={framework:"/assets/"+frameworkModules[0],panel:"/assets/"+panelModules[0]};
     await mkdir(evidenceDir, { recursive: true });
   }, 30_000);
   afterAll(async () => {
@@ -101,19 +265,24 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     }
     await close?.();
   });
-  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false })));
-  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false })));
-  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true })));
-  it.each(cases)("keeps $state body compact at $width px under strict CSP (257 citations: $long, confirmation: $confirmation)", async ({width,height,state,long,confirmation}) => {
-    const context = await browser.newContext({ bypassCSP: false, viewport: {width,height} });
+  const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false, fix: "" })));
+  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false, fix: "" })));
+  cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true, fix: "" })));
+  cases.push(...["keyboard", "missing", "show-throws", "hide-throws", "layers", "scroll"].map(fix => ({width:1280,height:800,state:"completed",long:false,confirmation:false,fix})));
+  cases.push(...["cross-native","cross-fallback","native-order-prepend","native-order-append","focus-exit","table-fallback"].map(fix=>({width:1280,height:800,state:"completed",long:false,confirmation:false,fix})));
+  it.each(cases)("keeps $state body compact at $width px under strict CSP (257 citations: $long, confirmation: $confirmation, fix: $fix)", async ({width,height,state,long,confirmation,fix}) => {
+    const context = await browser.newContext({ bypassCSP: false, hasTouch: width === 390, viewport: {width,height} });
     const page = await context.newPage(), errors: string[] = [], unexpected: string[] = [], locations: string[] = [];
     page.setDefaultTimeout(5_000);
-    const caseName = `${width}-${state}${long ? "-257" : confirmation ? "-confirmation" : ""}`;
+    const caseName = `${width}-${state}${long ? "-257" : confirmation ? "-confirmation" : ""}${fix ? "-" + fix : ""}`;
     let revoked = false;
     const pages = [1,3,12], pdf = originalPagePdf();
     const currentOutput = { ...output, state: state === "completed" ? "ready" : "partial",
-      markdown: long ? "# 正文首标题\n" + Array.from({length:257}, (_, i) => `依据[材料:paper p.${pages[i % pages.length]}]。`).join("") + "\n" + markdown.split("\n").slice(3).join("\n") : output.markdown };
+      markdown: long ? "# 正文首标题\n" + Array.from({length:257}, (_, i) => `依据[材料:${source.id} p.${pages[i % pages.length]}]。`).join("") + "\n" + markdown.split("\n").slice(3).join("\n") : output.markdown };
+    if (fix === "keyboard") currentOutput.markdown = currentOutput.markdown.replace(`重复[材料:${source.id} p.123]`, `重复[材料:${source.id} p.3]`);
+    if(fix === "table-fallback")currentOutput.markdown=`# 正文首标题\n| 条件 | 指标 |\n| --- | --- |\n| A[材料:${source.id} p.123] [材料:unknown p.4] | 32.5 ms |\n| batch=16 | 2.7× | 345678901 |`;
     const currentAnchors = long ? pages.map(page => ({...anchor,locationId:"page-"+page,location:{kind:"pdf",page}})) : [anchor];
+    if (fix === "keyboard") currentAnchors.push({...anchor,locationId:"page-3",location:{kind:"pdf",page:3}});
     let previews = 0, starts = 0;
     const snapshot = { ...skillRunCompletedFixture, workflowVersion: "research-v2", state: state === "billing" ? "failed" : state,
       artifacts: [{...skillRunCompletedFixture.artifacts[0],revision:2,state:currentOutput.state}, { ...skillRunCompletedFixture.artifacts[0],id:"older-note",revision:1 }], errorCode: state === "failed" ? "output_length" : state === "billing" ? "stage_timeout" : null };
@@ -122,6 +291,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     await context.addInitScript(() => {
       const w = window as typeof window & { violations: string[] };
       w.violations = []; document.addEventListener("securitypolicyviolation", e => w.violations.push(e.effectiveDirective));
+    });
+    if (["missing", "show-throws", "hide-throws"].includes(fix)) await context.addInitScript(mode => {
+      if (mode === "missing") for (const key of ["showPopover","hidePopover"]) Object.defineProperty(HTMLElement.prototype,key,{configurable:true,value:undefined});
+      else Object.defineProperty(HTMLElement.prototype,mode === "show-throws" ? "showPopover" : "hidePopover",{
+        configurable:true,value:() => { throw new DOMException("Synthetic native API failure", "InvalidStateError"); },
+      });
+    },fix);
+    if(fix === "cross-fallback")await context.addInitScript(()=>{
+      Object.defineProperty(HTMLElement.prototype,"showPopover",{configurable:true,get:()=>{throw new DOMException("Synthetic getter failure","InvalidStateError");}});
     });
     const chosen = new Map<string, { id: string }>();
     await page.route("**/api/**", async route => {
@@ -149,7 +327,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p === "/api/agent/local-files") return json({files:[],total:0,offset:0,limit:100});
       if (p.endsWith("/limits")) return json({limits:{singleFileBytes:{pdf:1000000,txt:1000000,md:1000000,html:1000000},accountBytes:10000000,accountFiles:100},usage:{bytes:0,files:0},remaining:{bytes:10000000,files:100}});
       if (p === "/api/agent/usage") return json({ track1:{charged:0,dailyGenerationLimit:10,active:0,activeJobLimit:2,resetsAt:"2099-01-01T00:00:00Z"},track2:{configured:false,state:"unconfigured",limits:{turns:100,tokens:10000,costNusd:1000000,activeExecutions:2,activeStreams:2},used:{turns:0,tokens:0,costNusd:0,activeExecutions:0,activeStreams:0},resetsAt:"2099-01-01T00:00:00Z"} });
-      if (p.endsWith("/evidence")) return json({items:revoked ? [] : [source],nextCursor:null});
+      if (p.endsWith("/evidence")) return json({items:revoked ? [] : [source,textSource],nextCursor:null});
       if (p.endsWith("/judgments")) return json({items:[],nextCursor:null});
       if (p.endsWith("/mechanism-matrix")) return json({projectId:"p1",items:[],nextCursor:null,evidenceSections:{}});
       if (p.endsWith("/research-materials/preview")) {
@@ -169,7 +347,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.includes("/local-files/paper/reader")) return json({file:{fileId:"paper",filename:"Sarathi-Serve.pdf",format:"pdf",byteLength:1000,parseVersion:"v1",totalPages:123}});
       if (p.includes("/local-files/paper/locations/")) {
         locations.push(p);
-        if (!long) return route.fulfill({status:410,json:{detail:{code:"location_unavailable"}}});
+        if (!long && !["keyboard","missing","show-throws","hide-throws","focus-exit"].includes(fix)) return route.fulfill({status:410,json:{detail:{code:"location_unavailable"}}});
         const target = currentAnchors.find(a => p.endsWith("/" + a.locationId))!;
         return json({ segment: {...target,representation:"native",text:"Synthetic original page"} });
       }
@@ -177,24 +355,39 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       unexpected.push(p); return route.fulfill({status:500,json:{detail:{code:"unmocked"}}});
     });
     try {
+      const renderStarted = Date.now();
       await page.goto(origin + "/research?project=p1&session=s1");
       await page.getByRole("button", {name:"查看成果",exact:true}).last().click();
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
       await body.getByRole("heading", {name:"正文首标题",exact:true}).waitFor();
       await body.locator("button.wb-citation").first().waitFor();
+      if (fix) {
+        if(["cross-native","cross-fallback","native-order-prepend","native-order-append","focus-exit","table-fallback"].includes(fix)){
+          await checkFix2(page,fix,results,productionModules,{run:skillRunCompletedFixture,artifact:skillRunArtifactFixture,source:{...source,kind:"local_file"},anchor});
+        } else await checkFix1(page, fix, locations, results);
+        expect(errors).toEqual([]); expect(unexpected).toEqual([]);
+        expect(await page.evaluate(() => (window as typeof window & {violations:string[]}).violations)).toEqual([]);
+        await page.screenshot({path:path.join(evidenceDir,`fix1-${fix}.png`)});
+        return;
+      }
       const metrics = await body.evaluate(el => {
         const heading = el.querySelector("h4,h5")!, panel = el.closest(".wb-research-tabpanel")!;
         const table = el.querySelector(".wb-paper-table")!;
         return {top:heading.getBoundingClientRect().top, overflow:document.documentElement.scrollWidth-innerWidth,
           paneOverflow:panel.scrollWidth-panel.clientWidth,bodyOverflow:el.scrollWidth-el.clientWidth,tableOverflow:table.scrollWidth-table.clientWidth};
       });
-      results.push({width,height,state,long,confirmation,metrics});
+      const renderMs = Date.now() - renderStarted;
+      if (long) expect(renderMs).toBeLessThan(5_000);
+      results.push({width,height,state,long,confirmation,metrics,renderMs});
       const picker = page.getByRole("combobox", {name:"切换成果"});
       expect(await picker.count()).toBe(width === 1280 && state === "completed" ? 1 : 0);
       if (await picker.count()) expect(await picker.inputValue()).toBe(snapshot.id);
       // Reading starts without scrolling and wide tables scroll within their own frame.
       const citation = body.locator("button.wb-citation").first();
-      expect(await citation.textContent()).toContain("Sarathi-Serve.pdf");
+      expect(await citation.textContent()).toBe(long ? "[1, p.1]" : "[1, p.123]");
+      expect(await citation.getAttribute("aria-label")).toContain("Sarathi-Serve.pdf");
+      expect(await citation.locator("..").evaluate(node => node.tagName)).toBe("SUP");
+      expect(await body.getByRole("table").nth(1).getByRole("cell").allTextContents()).toEqual(["A|B", "a | b", "32.5 ms / batch=16"]);
       expect(await citation.evaluate(button => {
         const { left, top, width, height } = button.getBoundingClientRect();
         return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
@@ -207,11 +400,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
           const box = el.getBoundingClientRect(); return { row: el.getAttribute("data-header-row"), top: box.top, height: box.height };
         }));
         expect(rows.map(row => row.row)).toEqual(["primary", "reading"]);
-        expect(rows[0].height).toBeLessThan(55);
+        expect(rows[0].height).toBeLessThanOrEqual(49);
         expect(rows[1].height).toBeLessThan(55);
+        if (await picker.count()) {
+          expect(await picker.getByRole("option").last().textContent()).toContain("精读论文 · 离线长稿验收");
+          expect(await picker.evaluate(node => node.getBoundingClientRect().height)).toBe(32);
+        }
         results.push({width,height,state,rows});
       }
-      expect(await body.locator("button.wb-citation").count()).toBe(long ? 257 : 2);
+      expect(await body.locator("button.wb-citation").count()).toBe(long ? 257 : 3);
       await page.locator(".wb-export-menu > summary:visible").click();
       if (state !== "completed") {
         expect(await page.getByRole("button",{name:"PPTX（需完整成稿）"}).isDisabled()).toBe(true);
@@ -227,6 +424,56 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (state === "completed") expect(await page.getByRole("link", {name:"PPTX",exact:true}).getAttribute("href")).toContain("format=pptx");
       await page.locator(".wb-export-menu > summary:visible").click();
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
+      if (state === "completed") {
+        const workspace = page.locator(".wb-agent-workspace"), detailsToggle = page.getByRole("button", {name:"溯源与详情",exact:true});
+        const popup = page.getByRole("dialog", {name:"来源 [1]",exact:true});
+        await citation.hover(); await popup.waitFor();
+        expect(await popup.textContent()).toContain("Sarathi-Serve.pdf");
+        await citation.click();
+        await citation.click();
+        expect(await popup.count()).toBe(0);
+        await detailsToggle.click();
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("true");
+        await citation.focus(); await page.keyboard.press("Enter"); await popup.waitFor();
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await popup.getByRole("button", {name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
+        const bounds = await popup.evaluate(node => {
+          const box = node.getBoundingClientRect(), panel = document.querySelector(".wb-research-tabpanel:has(.wb-skill-runs)")!;
+          const body = document.querySelector(".wb-skill-artifact:not([hidden]) .wb-research-markdown")!;
+          return {left:box.left,right:box.right,top:box.top,bottom:box.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight,
+            overflow:document.documentElement.scrollWidth-innerWidth,panelOverflow:panel.scrollWidth-panel.clientWidth,bodyOverflow:body.scrollWidth-body.clientWidth};
+        });
+        expect(bounds.left).toBeGreaterThanOrEqual(0); expect(bounds.right).toBeLessThanOrEqual(width);
+        expect(bounds.top).toBeGreaterThanOrEqual(0); expect(bounds.bottom).toBeLessThanOrEqual(height);
+        expect([bounds.overflow,bounds.panelOverflow,bounds.bodyOverflow]).toEqual([0,0,0]);
+        await page.screenshot({path:path.join(evidenceDir,`citation-${caseName}.png`)});
+        await page.keyboard.press("Escape");
+        expect(await popup.count()).toBe(0);
+        expect(await citation.evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await workspace.getAttribute("data-reader-open")).toBe("true");
+        expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
+        await citation.click(); await popup.waitFor();
+        await body.locator("button.wb-citation").nth(1).click();
+        expect(await popup.count()).toBe(1);
+        await page.locator(".wb-export-menu > summary:visible").click();
+        expect(await popup.count()).toBe(0);
+        await citation.focus(); await page.keyboard.press("Space"); await popup.waitFor();
+        expect(await page.locator(".wb-reading-tools details[open]:visible").count()).toBe(0);
+        await body.getByRole("heading", {name:"正文首标题",exact:true}).click();
+        expect(await popup.count()).toBe(0);
+        if (width === 390) await citation.tap();
+        else await citation.click();
+        await popup.waitFor();
+        await page.keyboard.press("Escape");
+        results.push({name:"citation popup layers",width,hover:true,click:true,keyboard:["Enter","Space"],touch:width === 390,focusReturned:true,readerOpen:true,exclusive:true,bounds});
+        const pageLess = body.getByRole("button",{name:"实验记录.txt · 无固定页码，查看来源"});
+        expect(await pageLess.textContent()).toBe("[2]");
+        await pageLess.click();
+        const pageLessPopup = page.getByRole("dialog",{name:"来源 [2]",exact:true});
+        expect(await pageLessPopup.textContent()).toContain("无固定页码 · 定位暂不可用");
+        expect(await pageLessPopup.getByRole("button",{name:"打开原文"}).count()).toBe(0);
+        await page.keyboard.press("Escape");
+      }
       expect(await page.getByRole("list",{name:"研究进度"}).count()).toBe(0);
       expect(await page.locator(".wb-chip:visible").count()).toBe(0);
       if (state === "completed" && [390,1011,1280].includes(width)) await checkReaderLayers(page,width,results);
@@ -236,6 +483,8 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         for (const key of ["Enter","Space"]) {
           const count = locations.length;
           await body.locator("button.wb-citation").first().focus();
+          await page.keyboard.press(key);
+          expect(await page.getByRole("dialog", {name:"来源 [1]",exact:true}).getByRole("button", {name:"打开原文"}).evaluate(node=>node === document.activeElement)).toBe(true);
           await page.keyboard.press(key);
           await expect.poll(() => locations.length).toBe(count+1);
           expect(locations.at(-1)).toContain("page-123");
@@ -252,6 +501,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (long) {
         for (const pageNumber of pages) {
           await body.locator("button.wb-citation").nth(pages.indexOf(pageNumber)).click();
+          await page.getByRole("dialog", {name:"来源 [1]",exact:true}).getByRole("button", {name:"打开原文"}).click();
           const canvas = page.getByLabel(`原件第 ${pageNumber} 页`, {exact:true});
           await canvas.waitFor();
           await expect.poll(() => page.getByLabel(`PDF 第 ${pageNumber} 页`, {exact:true}).getAttribute("aria-busy")).toBe("false");

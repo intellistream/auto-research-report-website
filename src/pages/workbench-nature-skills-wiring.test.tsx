@@ -160,6 +160,7 @@ it.each([true])("loads only citation evidence on a direct draft entry without vi
   expect(collectionReads()).toHaveLength(1);
   expect(screen.getByRole("tab", { name: "项目资料" }).getAttribute("aria-selected")).toBe("false");
   fireEvent.click(document.querySelector<HTMLButtonElement>("button.wb-citation")!);
+  fireEvent.click(screen.getByRole("button", { name: "打开原文" }));
   await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes("/local-files/private-pdf/locations/page-1"))).toBe(true));
 });
 it("leaves transient citation mapping failures as plain text without retry loops or erasing the authorized draft", async () => {
@@ -2663,7 +2664,8 @@ it("restores readable labels without losing authorized page links on historical 
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
   const body = document.querySelector(".wb-research-markdown")!;
   await waitFor(() => expect(body.querySelectorAll("button.wb-citation")).toHaveLength(3));
-  expect(body.textContent).toContain("实验记录.pdf · p.3");
+  expect(body.textContent).toContain("[1, p.3]");
+  expect(within(body as HTMLElement).getByRole("button", { name: "实验记录.pdf · 第 3 页，查看来源" })).toBeTruthy();
   expect(body.textContent).toContain("各来源已扫描页码");
   expect(body.textContent).not.toMatch(/local_file:|directoryTruncated|evidenceCoverage/);
 });

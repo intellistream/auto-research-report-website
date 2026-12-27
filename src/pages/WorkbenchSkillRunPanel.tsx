@@ -13,6 +13,7 @@ import type { SkillArtifactIndex, SkillArtifact, SkillRunView, SkillSseEnvelope 
 import "./workbench-research-artifacts.css";
 
 import { materialNames, readerMarkdown } from "./workbench-skill-reader";
+import { getResearchSkillDisplay, summarizeResearchQuestion } from "./workbench-skill-display";
 import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import { useReaderLayerControls } from "./workbench-reader-state";
@@ -623,7 +624,12 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
   const refreshButton = <button className="wb-refresh" aria-label="重新读取运行状态" type="button"
     onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>;
   const runPicker = runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => { feed?.focus(event.target.value); choose({ latest, id: event.target.value }); }}>
-    {runIds.map((id, index) => <option key={id} value={id}>{runs[id] ? (index + 1) + " · " + skillLabels[runs[id].skillKey] : "成果 " + (index + 1)}</option>)}
+    {runIds.map((id, index) => {
+      const run = runs[id], question = run && !feed?.options.signal.aborted && feed?.items.find(item => item.runId === id
+        && item.projectId === projectId && item.sessionId === run.sessionId && item.state !== "revoked")?.summary;
+      const theme = summarizeResearchQuestion(question).preview;
+      return <option key={id} value={id}>{run ? `${index + 1} · ${getResearchSkillDisplay(run.skillKey).label}${theme ? " · " + theme : ""}` : "成果 " + (index + 1)}</option>;
+    })}
   </select>;
   return <section ref={panel} className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
 
@@ -741,32 +747,45 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
-            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string; shortLabel: string }>();
+            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string; number: number; displayName: string }>();
+            const materials = new Map<string, { number: number; displayName: string; noFixedPage: boolean }>();
             const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
               && item.sessionId === run.sessionId && item.state !== "revoked";
             const names = materialNames(projectId, artifact.evidenceIds, evidence);
             const text = readerMarkdown(artifact.markdown, names);
             if (authorized) {
               for (const source of evidence) {
-                if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id) || !source.sourceKey.startsWith("local_file:")) continue;
+                if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id)) continue;
+                const number = 1 + artifact.evidenceIds.indexOf(source.id);
+                const sourceAnchors = (item.anchors?.[artifact.id] ?? []).filter(anchor => source.sourceKey === "local_file:" + anchor.fileId);
+                // A pin/version mismatch must not reveal live metadata through a stale marker.
+                if (source.sourceKey.startsWith("local_file:") && (!source.pinnedRevision
+                  || (source.locator.parseVersion && source.locator.parseVersion !== source.pinnedRevision)
+                  || sourceAnchors.some(anchor => anchor.parseVersion !== source.pinnedRevision))) continue;
+                materials.set(source.id, { number, displayName: names.get(source.id) ?? "材料 " + number,
+                  noFixedPage: source.kind === "local_file" && /\.(txt|md|html?)$/i.test(source.displayName ?? "") });
+                if (!source.sourceKey.startsWith("local_file:")) continue;
                 for (const anchor of item.anchors?.[artifact.id] ?? []) {
                   if (source.sourceKey !== "local_file:" + anchor.fileId || source.pinnedRevision !== anchor.parseVersion
                     || !anchor.locationId || anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
                   const page = anchor.location.page;
-                  const number = 1 + artifact.evidenceIds.indexOf(source.id);
                   for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
-                    anchor, shortLabel: (source.displayName || "材料 " + number) + " · p." + page, label: `${source.displayName || "材料 " + number} · 第 ${page} 页，查看原文`,
+                    anchor, number, displayName: names.get(source.id) ?? "材料 " + number,
+                    label: `${names.get(source.id) ?? "材料 " + number} · 第 ${page} 页，查看来源`,
                   });
                 }
               }
             }
-            const display = selectedId === artifact.id && onOriginal && anchors.size
-              ? readerMarkdown(artifact.markdown, names, anchors) : text;
+            // Preserve the original marker as the authorization key, including page-less sources.
+            // Clipboard/download keep the shared, readable-name projection in `text`.
+            const markers = new Map(Array.from(artifact.markdown.matchAll(/\[材料[:：]([^\]\n]+?)(?: p\.\d+)?\]/g))
+              .filter(match => materials.has(match[1])).map(match => [match[0], true]));
+            const display = readerMarkdown(artifact.markdown, names, markers);
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {!unavailable && artifact.state === "partial" && <p className="wb-draft-boundary" role="status" data-state={artifact.state}>阶段草稿 · 部分产出，尚非完整成稿</p>}
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
                 <ArtifactReader text={text} display={display} navigation={outputSwitch} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
-                  citations={{ anchors, onOriginal }}
+                  citations={{ anchors, materials, onOriginal }}
                   onCitationEvidenceNeeded={authorized && (!!item.anchors?.[artifact.id]?.length || /local_file:|\[材料[:：]/.test(artifact.markdown)) ? onCitationEvidenceNeeded : undefined}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
