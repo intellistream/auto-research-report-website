@@ -107,7 +107,7 @@ class SiteBudget:
         ):
             raise SiteBudgetError()
 
-    def reserve(self, identity, *, tokens, cost_nusd, track, db=None):
+    def reserve(self, identity, *, tokens, cost_nusd, track, db=None, minimum_remaining=None):
         if (
             not isinstance(identity, str)
             or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", identity)
@@ -116,6 +116,11 @@ class SiteBudget:
             raise ValueError("invalid reservation identity")
         amount(tokens)
         amount(cost_nusd)
+        headroom = minimum_remaining or dict(tokens=0, cost_nusd=0)
+        if set(headroom) != {"tokens", "cost_nusd"}:
+            raise ValueError("invalid budget headroom")
+        for value in headroom.values():
+            amount(value)
         with self.store.transaction() if db is None else nullcontext(db) as db:
             old = self._read(db, "call:" + identity)
             if old:
@@ -125,7 +130,7 @@ class SiteBudget:
             summary = self._summary(db)
             values = dict(tokens=tokens, cost_nusd=cost_nusd)
             if summary["blocked"] or any(
-                summary["used"][key] + summary["reserved"][key] + values[key]
+                summary["used"][key] + summary["reserved"][key] + values[key] + headroom[key]
                 > summary["limits"][key]
                 or summary["used"][key] + summary["reserved"][key] >= summary["limits"][key]
                 for key in values

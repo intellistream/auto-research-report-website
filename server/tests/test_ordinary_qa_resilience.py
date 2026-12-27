@@ -237,6 +237,8 @@ def test_classifier_failures_degrade_with_real_call_marker_and_receipt_rules(
     assert len(calls) == 1
     call = sql_env.ledger.get_call(ctx.turn_id + ":1")
     assert call["state"] == expected
+    if expected == "not_started":
+        assert not getattr(ctx.state, "retrieval_model_blocked", False)
     with sql_env.control.connection() as db:
         assert (
             db.execute(
@@ -393,10 +395,14 @@ def test_general_failure_exponential_backoff_and_config_override(sql_env, tmp_pa
             WORKBENCH_DATA_DIR=str(tmp_path / "data"),
             WORKBENCH_OPTIONAL_CLASSIFIER_REGION_COOLDOWN_SECONDS="2400",
             WORKBENCH_OPTIONAL_CLASSIFIER_MAX_UNRECONCILED_CALLS="1",
+            WORKBENCH_OPTIONAL_CLASSIFIER_MAIN_ANSWER_TOKENS="32000",
+            WORKBENCH_OPTIONAL_CLASSIFIER_MAIN_ANSWER_COST_NUSD="320000000",
         )
     )
     assert parsed.optional_classifier.region_cooldown_seconds == 2400
     assert parsed.optional_classifier.max_unreconciled_calls == 1
+    assert parsed.optional_classifier.main_answer_tokens == 32000
+    assert parsed.optional_classifier.main_answer_cost_nusd == 320000000
     assert {
         "WORKBENCH_OPTIONAL_CLASSIFIER_REGION_COOLDOWN_SECONDS",
         "WORKBENCH_OPTIONAL_CLASSIFIER_BACKOFF_SECONDS",

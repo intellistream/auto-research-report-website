@@ -13,7 +13,6 @@ from .ledger import integer
 from .optional_classification import (
     BLOCKING_AGENT_CALL,
     OptionalClassifierConfig,
-    mark_classifier_call,
     record_failure,
     region_circuit_open,
 )
@@ -102,10 +101,24 @@ class MeteredSystemOneClient:
             cost_bound = spec.estimate_cost_nusd(token_bound)
             # Extend for every call; the initial turn reservation remains an
             # additional safety margin and is released at definitive settlement.
-            service.ledger.extend_turn_reservation(
-                state.turn_id, additional_tokens=token_bound, additional_cost_nusd=cost_bound
+            if self.classifier_probe is None:
+                service.ledger.extend_turn_reservation(
+                    state.turn_id, additional_tokens=token_bound, additional_cost_nusd=cost_bound
+                )
+            prepare_call = (
+                service.ledger.prepare_call
+                if self.classifier_probe is None
+                else service.ledger.prepare_classifier_call
             )
-            call = service.ledger.prepare_call(
+            optional = (
+                {}
+                if self.classifier_probe is None
+                else dict(
+                    probe=self.classifier_probe,
+                    config=getattr(service, "classifier_config", OptionalClassifierConfig()),
+                )
+            )
+            call = prepare_call(
                 state.turn_id,
                 state.call_index,
                 site_tokens=token_bound,
@@ -113,17 +126,11 @@ class MeteredSystemOneClient:
                 model_id=spec.model_id,
                 canonical_id=spec.canonical_id,
                 price_version=turn["price_version"],
+                **optional,
             )
             if not call["created"]:
                 raise SystemOneError("usage_unreconciled")
             try:
-                if self.classifier_probe is not None:
-                    mark_classifier_call(
-                        service.control_store,
-                        call["call_id"],
-                        token=self.classifier_probe,
-                        now=service.clock(),
-                    )
                 service.check_side_effects(state)
                 validate_model(self.client.model)
                 service.verify_sources(state, state.source_ids)

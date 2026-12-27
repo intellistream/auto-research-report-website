@@ -270,11 +270,14 @@ async def _retrieve(host, state, body):
                     return SkillOutput()
             # Policy selection is real planning work, before any retrieval.
             # Keep the phase accepted by deployed clients (no new enum value).
-            await host.emit(state, "thinking.delta", dict(phase="planning", status="started"))
+            classifying = host.systemone_client is not None
+            if classifying:
+                await host.emit(state, "thinking.delta", dict(phase="planning", status="started"))
             state.answer_policy = await invoke_classification(
                 state, lambda: answer_policy.classify(context, query)
             )
-            await host.emit(state, "thinking.delta", dict(phase="planning", status="completed"))
+            if classifying:
+                await host.emit(state, "thinking.delta", dict(phase="planning", status="completed"))
             general = state.answer_policy.kind == GENERAL
     await prepare_selected_context(host, state, query)
     if (ordinary or tool == "kb_decision_search") and not (

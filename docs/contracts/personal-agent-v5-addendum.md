@@ -318,6 +318,11 @@ CONNECT 隧道阶段明确拒绝或无法建立连接时，provider 尚未收到
 调用前以 SQLite 写事务领取短时探测资格，并检查全站未核实分类调用数，默认上限为 2；
 达到上限直接使用 HYBRID，不新增调用预留。`WORKBENCH_OPTIONAL_CLASSIFIER_` 前缀配置
 `REGION_COOLDOWN_SECONDS`、`BACKOFF_SECONDS`、`MAX_BACKOFF_SECONDS`、`MAX_UNRECONCILED_CALLS` 可覆盖默认值。
+真实分类预留与用户额度扩展、角色标记共用同一 SQLite 写事务；预留后必须同时保留主回答
+token 与金额余量，默认 `MAIN_ANSWER_TOKENS=64000`、`MAIN_ANSWER_COST_NUSD=640000000`，
+同样使用上述配置前缀。空间不足整体回滚并降级，不留下 prepared 行或新预留。
+探测租约保留到结果落库，状态保存单调故障代次；结果按 `(token, generation)` 在同一写事务
+更新熔断并释放租约。迟到成功不覆盖更新的普通或地区故障，TTL 只回收资格、不清除未知调用。
 DecisionRAG 导航前共享地区熔断；熔断时进入既有 FTS5 兜底。真实发出的检索 403 仍保留未知账务，
 不新增分类豁免，`skills.py` 严格读取契约保持不变。
 其它付费调用（检索、扩展、回答、记忆）的未知费用仍按原规则阻断后续发送；

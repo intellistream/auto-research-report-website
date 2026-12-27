@@ -77,9 +77,10 @@ def portable_file_opening():
     from research_workbench.agent_storage import user_kb_store as kb
 
     class StableFixturePath:
-        def __init__(self, path):
+        def __init__(self, path, **kwargs):
             self.verified_dir = Path(path).resolve(strict=True)
             self.directory = os.open(self.verified_dir, os.O_RDONLY | os.O_DIRECTORY)
+            self.chain = []
 
         def verify(self):
             expected, current = os.fstat(self.directory), self.verified_dir.stat()
@@ -96,13 +97,14 @@ def portable_file_opening():
             os.close(self.directory)
 
     @contextmanager
-    def open_fixture(path, *, readonly=False):
+    def open_fixture(path, *, readonly=False, shareable=False):
         path = Path(path).resolve(strict=True)
         control._safe_file(path.stat())
         db = sqlite3.connect(
             path.as_uri() + ("?mode=ro" if readonly else "?mode=rw"),
             uri=True,
             isolation_level=None,
+            check_same_thread=not shareable,
         )
         try:
             yield db
@@ -118,6 +120,10 @@ def portable_file_opening():
             ):
                 patch.setattr(module, "_open_control", open_fixture)
         patch.setattr(kb, "_ControlPathGuard", StableFixturePath)
+        from research_workbench.agent_storage import control_pool
+
+        patch.setattr(control_pool, "_ControlPathGuard", StableFixturePath)
+        patch.setattr(control_pool, "_open_control", open_fixture)
         yield
 
 

@@ -509,7 +509,7 @@ class WorkbenchConfig:
                 OptionalClassifierConfig,
                 "WORKBENCH_OPTIONAL_CLASSIFIER_",
                 numbers=("region_cooldown_seconds", "backoff_seconds", "max_backoff_seconds"),
-                integers=("max_unreconciled_calls",),
+                integers=("max_unreconciled_calls", "main_answer_tokens", "main_answer_cost_nusd"),
             ),
             memory_extraction=_section(
                 env, MemoryExtractionConfig, "WORKBENCH_MEMORY_EXTRACTION_", flags=("enabled",)

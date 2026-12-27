@@ -463,7 +463,9 @@ def published_selection(env):
     )
 
 
-def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files, env, monkeypatch):
+def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(
+    files, env, monkeypatch, request
+):
     from research_workbench.agent_runtime.reference_contract import ReferenceResolver
     from research_workbench.agent_storage.user_kb_store import UserKBConnectionPool
 
@@ -489,6 +491,7 @@ def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files,
     monkeypatch.setattr(sqlite3, "connect", counted_connect)
     env.kb.pool.close_all()
     env.kb.pool = UserKBConnectionPool(env.kb.data_dir, revocation_dir=env.kb.revocation_dir)
+    request.addfinalizer(env.kb.pool.close_all)
     full.project_with_switches(files, env, True)
     chip = published_selection(env)
     file = h.ready(files, text=synthetic_pdf(), filename="mixed-14-pages.pdf")
@@ -701,7 +704,7 @@ def test_readyz_busy_grace_expires_and_never_covers_invalid_role(files, env, mon
         assert files[0].get("/readyz").status_code == 503
 
 
-def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
+def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch, request):
     import importlib
 
     mount_health_routes(files, env)
@@ -777,6 +780,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     env.kb.pool.close_all()
     env.kb.pool = UserKBConnectionPool(env.kb.data_dir, revocation_dir=env.kb.revocation_dir)
     monkeypatch.setattr(AgentRuntimeService, "validate_citations", counted_batch)
+    request.addfinalizer(env.kb.pool.close_all)
     monkeypatch.setattr(AgentRuntimeService, "validate_citation", counted_single)
     file = h.ready(files, text=synthetic_pdf(), filename="synthetic-14-pages.pdf")
     with env.kb.connection(h.OWNER) as db:

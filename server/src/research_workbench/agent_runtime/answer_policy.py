@@ -5,14 +5,12 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ..retrieval.systemone_client import SystemOneError
+from ..retrieval.systemone_client import SystemOneError, SystemOneTransportError
 from .optional_classification import (
     BLOCKING_AGENT_CALL,
     OptionalClassifierConfig,
     acquire_probe,
-    record_failure,
-    record_success,
-    release_probe,
+    finish_probe,
 )
 from .sse import fail
 
@@ -163,6 +161,7 @@ async def classify(context, query):
         context.state.retrieval_model_blocked = True
         return AnswerPolicy(HYBRID)
     client.classifier_probe = token
+    failure, success = None, False
     try:
         # Reserve the complete current question first. Only retained history
         # becomes a live authorization dependency of this turn.
@@ -177,24 +176,32 @@ async def classify(context, query):
                 service.track_sources(context.state, refs, retained)
                 state = with_history
         result = await client.noul(state=state, questions=QUESTIONS)
-    except SystemOneError as exc:
         await context.run_sync(
-            lambda ctx, error=exc: record_failure(control_store, service.clock(), config, error),
-            content=False,
+            lambda ctx: check_accounting(ctx, client.call_id, "completed"), content=False
         )
-        context.state.retrieval_model_blocked = True
+        success = True
+    except SystemOneError as exc:
+        failure = exc
+        if isinstance(exc, SystemOneTransportError) and exc.delivery_state == "not_sent":
+            # A claimed transport proof is usable only after its durable
+            # not_started receipt committed. Keep this admission fail-closed.
+            await context.run_sync(
+                lambda ctx: check_accounting(ctx, client.call_id, "not_started"), content=False
+            )
+            if exc.code != "transport_error":
+                context.state.retrieval_model_blocked = True
+        else:
+            context.state.retrieval_model_blocked = True
         return AnswerPolicy(HYBRID)
     finally:
         # Cleanup must survive cancellation/deadline; never authorizes a send.
         from ..blocking import drain_thread
 
-        await drain_thread(lambda: release_probe(control_store, token))
-    await context.run_sync(
-        lambda ctx: check_accounting(ctx, client.call_id, "completed"), content=False
-    )
-    await context.run_sync(
-        lambda ctx: record_success(control_store, service.clock()), content=False
-    )
+        await drain_thread(
+            lambda: finish_probe(
+                control_store, token, service.clock(), config, error=failure, success=success
+            )
+        )
     scores = getattr(result, "scores", None)
     return from_scores(scores, must_ground=bool(kinds)) or AnswerPolicy(HYBRID)
 
