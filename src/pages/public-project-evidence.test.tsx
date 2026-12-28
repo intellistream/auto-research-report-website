@@ -14,11 +14,12 @@ const input = { sourceKey: "card:aclgraph:p1:paper", pinnedRevision: "a".repeat(
 const projects = [{ id: "p1", name: "Project 1" }, { id: "p2", name: "Project 2" }];
 let clear: () => void;
 function mount() { return render(<MemoryRouter><PublicProjectEvidenceEntry target={target} /></MemoryRouter>); }
-function mountCards() {
-  return render(<MemoryRouter>{["P1", "P2"].map(number => <section key={number} aria-label={number}>
+function cards(count = 2) {
+  return <MemoryRouter>{["P1", "P2", "P3"].slice(0, count).map(number => <section key={number} aria-label={number}>
     <PublicProjectEvidenceEntry target={{ ...target, number }} />
-  </section>)}</MemoryRouter>);
+  </section>)}</MemoryRouter>;
 }
+function mountCards(count = 2) { return render(cards(count)); }
 async function openCard(number: string) {
   const card = within(screen.getByRole("region", { name: number }));
   fireEvent.click(card.getByRole("button", { name: "加入研究项目" }));
@@ -41,6 +42,106 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 async function open() { fireEvent.click(screen.getByRole("button", { name: "加入研究项目" })); await screen.findByRole("option", { name: "Project 2" }); }
 function confirm() { fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "确认加入" })); }
+
+describe("project preference selection order", () => {
+  it.each([201, 403, 404, 503].flatMap(status => ["p1", "p2", ""].map(newer => ({ status, newer }))))(
+    "keeps the latest explicit '$newer' selection after an older p2 write returns $status in the original three-card order", async ({ status, newer }) => {
+      mocks.state!.research.path = "/research";
+      let succeed!: (value: unknown) => void, fail!: (reason: unknown) => void;
+      mocks.add.mockImplementationOnce(() => new Promise((resolve, reject) => { succeed = resolve; fail = reject; }));
+      mountCards(3); const first = await openCard("P1");
+      fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p2" } });
+      fireEvent.click(first.getByRole("checkbox"));
+      fireEvent.click(first.getByRole("button", { name: "确认加入" }));
+      const second = await openCard("P2");
+      if (newer === "p2") fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p1" } });
+      fireEvent.change(second.getByLabelText("研究项目"), { target: { value: newer } });
+      fireEvent.click(second.getByRole("checkbox"));
+      const third = await openCard("P3");
+      expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(newer);
+      expect((third.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      fireEvent.click(third.getByRole("button", { name: "加入研究项目" }));
+      await act(async () => status === 201 ? succeed({ projectId: "p2" }) : fail(Object.assign(new Error("rejected"), { status })));
+      if (status === 201) expect(first.getByRole("status").textContent).toContain("Project 2");
+      else expect(first.getByRole("alert")).toBeTruthy();
+      expect((first.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      expect((second.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(newer);
+      expect((second.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      await openCard("P3");
+      expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(newer);
+      expect((third.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      expect((third.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(second.getByRole("button", { name: "加入研究项目" }));
+      await openCard("P2");
+      expect((second.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      expect(mocks.add).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each([200, 403, 404, 503].flatMap(status => ["p1", "p2", ""].map(newer => ({ status, newer }))))(
+    "keeps the latest explicit '$newer' selection after an older p2 refresh returns $status", async ({ status, newer }) => {
+      mocks.state!.research.path = "/research";
+      mountCards(3); const first = await openCard("P1");
+      fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p2" } });
+      fireEvent.click(first.getByRole("checkbox"));
+      fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+      vi.mocked(mocks.state!.api.studies).mockResolvedValueOnce({ items: [projects[0]], offset: 0, total: 1 } as never);
+      let succeed!: () => void, fail!: (reason: unknown) => void;
+      vi.mocked(mocks.state!.api.study).mockImplementationOnce(() => new Promise((resolve, reject) => { succeed = () => resolve(projects[1] as never); fail = reject; }));
+      fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+      await waitFor(() => expect(mocks.state!.api.study).toHaveBeenCalledTimes(1));
+      const second = await openCard("P2");
+      if (newer === "p2") fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p1" } });
+      fireEvent.change(second.getByLabelText("研究项目"), { target: { value: newer } });
+      const third = await openCard("P3");
+      expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(newer);
+      fireEvent.click(third.getByRole("button", { name: "加入研究项目" }));
+      await act(async () => status === 200 ? succeed() : fail(Object.assign(new Error("unavailable"), { status })));
+      expect((first.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      await openCard("P3");
+      expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(newer);
+      expect((third.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+      expect(mocks.add).not.toHaveBeenCalled();
+    },
+  );
+  it("does not let an older explicit choice clear a newer same-project choice even when its refresh starts later", async () => {
+    mountCards(3); const first = await openCard("P1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+    const second = await openCard("P2");
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p2" } });
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p1" } });
+    vi.mocked(mocks.state!.api.studies).mockResolvedValueOnce({ items: [projects[1]], offset: 0, total: 1 } as never);
+    vi.mocked(mocks.state!.api.study).mockRejectedValueOnce(Object.assign(new Error("old lookup"), { status: 404 }));
+    fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+    await first.findByRole("alert");
+    expect((first.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    const third = await openCard("P3");
+    expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it.each([201, 503])("does not publish an old account's delayed %s result into another account's newer selection", async status => {
+    let succeed!: (value: unknown) => void, fail!: (reason: unknown) => void;
+    mocks.add.mockImplementationOnce(() => new Promise((resolve, reject) => { succeed = resolve; fail = reject; }));
+    const view = mountCards(3), first = await openCard("P1");
+    fireEvent.click(first.getByRole("checkbox"));
+    fireEvent.click(first.getByRole("button", { name: "确认加入" }));
+    const signal = mocks.add.mock.calls[0][2] as AbortSignal;
+    mocks.state!.session!.member.user_id = "other";
+    view.rerender(cards(3)); expect(signal.aborted).toBe(true);
+    const second = await openCard("P2");
+    expect((second.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p1" } });
+    const third = await openCard("P3");
+    fireEvent.click(third.getByRole("button", { name: "加入研究项目" }));
+    await act(async () => status === 201 ? succeed({ projectId: "p2" }) : fail(new Error("old account failure")));
+    await openCard("P3");
+    expect((third.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    expect((third.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(first.queryByRole("status")).toBeNull();
+    expect(first.queryByRole("alert")).toBeNull();
+    expect(mocks.add).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("public card to project authorization", () => {
   it("uses the latest project when another already mounted card is first opened, without sharing consent or writing", async () => {

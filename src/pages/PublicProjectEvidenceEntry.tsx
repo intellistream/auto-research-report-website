@@ -9,22 +9,24 @@ import { preparePublicEvidence, type PublicEvidenceTarget } from "./public-proje
 import type { Study } from "./workbench-api";
 import "./public-project-evidence.css";
 
-const selectedProjects = new WeakMap<object, { scope: string; projectId: string }>();
+type ProjectSelection = { scope: string; projectId: string };
+const selectedProjects = new WeakMap<object, ProjectSelection>();
 function projectScope(state: WorkbenchSessionState) {
   const member = state.session!.member;
   return JSON.stringify([member.user_id, member.authz_version, state.sessionValidation.loginGeneration]);
 }
 function preferProject(state: WorkbenchSessionState, projectId: string) {
-  selectedProjects.set(state.api, { scope: projectScope(state), projectId });
+  const selection = { scope: projectScope(state), projectId };
+  selectedProjects.set(state.api, selection);
+  return selection;
 }
 function preferredProject(state: WorkbenchSessionState) {
   const previous = selectedProjects.get(state.api);
-  if (previous?.scope === projectScope(state)) return previous.projectId;
+  if (previous?.scope === projectScope(state)) return previous;
   // The research path may still belong to the previous account. Only seed it
   // for this API's first session; an invalidated preference stays empty.
   const projectId = previous ? "" : new URL(state.research.path, "https://local.invalid").searchParams.get("project") ?? "";
-  preferProject(state, projectId);
-  return projectId;
+  return preferProject(state, projectId);
 }
 export default function PublicProjectEvidenceEntry({ target }: { target: PublicEvidenceTarget }) {
   const state = useWorkbenchSession();
@@ -37,7 +39,7 @@ export default function PublicProjectEvidenceEntry({ target }: { target: PublicE
 function MemberEntry({ state, target }: { state: WorkbenchSessionState; target: PublicEvidenceTarget }) {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [projectId, setProjectId] = useState(""), [projects, setProjects] = useState<Study[]>([]);
-  const chosenProject = useRef<string | undefined>(undefined);
+  const chosenProject = useRef<ProjectSelection | undefined>(undefined);
   const [confirmed, setConfirmed] = useState(false), [added, setAdded] = useState<string>();
   const [prepared, setPrepared] = useState<Awaited<ReturnType<typeof preparePublicEvidence>>>();
   const [referenceId, setReferenceId] = useState("");
@@ -53,7 +55,8 @@ function MemberEntry({ state, target }: { state: WorkbenchSessionState; target: 
   useLayoutEffect(() => { if (blocked) { generation.current++; request.current?.abort(); setBusy(false); setAdded(undefined); setConfirmed(false); } }, [blocked]);
   async function load(nextOffset = 0) {
     if (blocked) return;
-    const destination = nextOffset ? projectId : chosenProject.current ?? preferredProject(state);
+    const selection = chosenProject.current ?? preferredProject(state);
+    const destination = nextOffset ? projectId : selection.projectId;
     request.current?.abort(); const controller = new AbortController(); request.current = controller;
     const token = ++generation.current; setOpen(true); setBusy(true); setError(""); setProjectId(destination); setConfirmed(false); setAdded(undefined);
     try {
@@ -69,7 +72,9 @@ function MemberEntry({ state, target }: { state: WorkbenchSessionState; target: 
       }
       if (token !== generation.current || controller.signal.aborted) return;
       if (projectMissing) {
-        if (selectedProjects.get(state.api)?.projectId === destination) preferProject(state, "");
+        // A newer choice may have the same project ID. Invalidate only the
+        // selection this read checked, never a later explicit selection.
+        if (selectedProjects.get(state.api) === selection) preferProject(state, "");
         chosenProject.current = undefined; setProjectId(""); setError("原项目已不可用，请重新选择。");
       }
       setProjects(previous => nextOffset ? [...previous, ...incoming.filter(item => !previous.some(old => old.id === item.id))] : incoming);
@@ -87,14 +92,14 @@ function MemberEntry({ state, target }: { state: WorkbenchSessionState; target: 
       const result = await new WorkbenchProjectEvidenceApi(state.api).add(destination, input, controller.signal);
       if (token !== generation.current || controller.signal.aborted || sessionActionsBlocked(currentState.current)) return;
       if (result.projectId !== destination) throw Error("项目响应不一致");
-      preferProject(state, destination); setAdded(destination); setConfirmed(false);
+      setAdded(destination); setConfirmed(false);
     } catch (failure) { if (token === generation.current && !controller.signal.aborted) setError(failure instanceof Error ? `加入未确认：${failure.message}` : "加入未确认，请在项目中核对后重试"); }
     finally { if (token === generation.current) setBusy(false); }
   }
   return <div className="public-evidence-entry" data-selection-ignore="true">
     <button type="button" disabled={blocked || busy} onClick={() => { if (open) { setOpen(false); setConfirmed(false); } else void load(); }} aria-expanded={open}>加入研究项目</button>
     {open && <div className="public-evidence-form" role="group" aria-label="加入研究项目">
-      <label>研究项目 <select aria-label="研究项目" value={projectId} disabled={busy || blocked} onChange={event => { chosenProject.current = event.target.value; setProjectId(event.target.value); preferProject(state, event.target.value); setConfirmed(false); setAdded(undefined); setError(""); }}>
+      <label>研究项目 <select aria-label="研究项目" value={projectId} disabled={busy || blocked} onChange={event => { chosenProject.current = preferProject(state, event.target.value); setProjectId(event.target.value); setConfirmed(false); setAdded(undefined); setError(""); }}>
         <option value="">请选择项目</option>{projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       {more && <button type="button" disabled={busy || blocked} onClick={() => void load(offset)}>更多项目</button>}
