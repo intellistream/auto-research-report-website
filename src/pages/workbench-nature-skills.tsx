@@ -634,7 +634,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
   const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&
-    <SkillJudgmentPicker key={pickerScope + pickerVersion} api={clients.judgments} project={projectId}
+    <SkillJudgmentPicker key={pickerScope + pickerVersion} api={clients.judgments} evidence={clients.evidence} project={projectId}
       selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
       onStale={() => clearJudgments(judgmentChanged)}
       onDenied={failure => { invalidate({ reason: accessLoss(failure) ?? "not_found" }); setError("无法访问项目判断。"); }}

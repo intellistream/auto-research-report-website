@@ -2822,3 +2822,21 @@ it("skill judgments: ignores a late list after switching sessions", async () => 
   await act(async () => { release(json({ items: judgments, nextCursor: null })); });
   expect(screen.queryByText(/Pinned buffers/)).toBeNull();
 });
+
+it.each(["supportingEvidenceIds", "counterEvidenceIds"] as const)("skill judgments: rejects a missing locator in %s and explains the repair", async side => {
+  materialHook();
+  const card = judgments[0];
+  evidence = [...evidence, {...evidence[0], id:"unlocated",locator:{page:null,section:null,locationId:null,parseVersion:null}}];
+  judgments = [{...card, [side]:[...card[side],"unlocated"]}];
+  fireEvent.click(screen.getByRole("button", {name:/项目判断 · 已选 0/}));
+  await screen.findByText(/缺少有效的支持或反证定位/);
+  expect(screen.queryByRole("checkbox",{name:/Pinned buffers/})).toBeNull();
+  expect(posts("/preview")).toHaveLength(0);
+});
+
+it.each(["refuted","inconclusive"] as const)("skill judgments: allows located counter-only %s", async epistemicStatus => {
+  materialHook();
+  judgments = [{...judgments[0],epistemicStatus,supportingEvidenceIds:[],counterEvidenceIds:["paper"]}];
+  await selectSkillJudgment();
+  expect(screen.getByRole("button",{name:/项目判断 · 已选 1/})).toBeTruthy();
+});

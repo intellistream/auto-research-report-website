@@ -6,6 +6,30 @@ from ..project_judgments.reader import Lineage
 from ..project_judgments.store import ProjectJudgmentsStore
 
 
+class _SkillJudgments(ProjectJudgmentsStore):
+    """Collect only IDs from Lineage's live, owner-scoped resolution pass."""
+
+    def _check_visible(self, owner, project, db, control, card):
+        # Ancestors must remain authorized, but cannot satisfy this revision.
+        self.located = set()
+        return super()._check_visible(owner, project, db, control, card)
+
+    def _evidence(self, owner, project, db, control, identity):
+        item, key = super()._evidence(owner, project, db, control, identity)
+        if item.locator.is_resolvable():
+            self.located.add(item.id)
+        return item, key
+
+
+def _located(card, located):
+    support, counter = card.supportingEvidenceIds, card.counterEvidenceIds
+    if not (support or counter) or not located.issuperset(support + counter):
+        return False
+    if card.epistemicStatus == "refuted":
+        return bool(counter)
+    return card.epistemicStatus == "inconclusive" or bool(support)
+
+
 def resolve(store, db, control, manifest):
     refs = manifest.judgmentRefs
     if not refs:
@@ -13,7 +37,7 @@ def resolve(store, db, control, manifest):
     if manifest.mode != "local_skill" or len({r.judgmentId for r in refs}) != len(refs):
         raise fail(422, "invalid_judgment_selection")
     project = manifest.projectId
-    cards = ProjectJudgmentsStore(store.session_access, store.resolver)
+    cards = _SkillJudgments(store.session_access, store.resolver)
     lineage = Lineage(cards, manifest.ownerId, project, db, control)
     context = []
     for ref in refs:
@@ -31,6 +55,7 @@ def resolve(store, db, control, manifest):
             or card.lifecycle != "active"
             or card.needsReview
             or card.dependencyIssues
+            or not _located(card, cards.located)
         ):
             manifest._judgments_stale = True
         context.append(
@@ -57,6 +82,10 @@ def resolve(store, db, control, manifest):
         ).fetchone()[0]
         if expiry is not None:
             manifest._judgment_expiries.append(expiry)
+    if manifest._judgments_stale:
+        # Keep the original refs for authorized historical reads only.
+        manifest._judgments = ()
+        return
     if len(canonical(context).encode()) > 16384:
         raise fail(422, "judgment_context_too_large")
     manifest._judgments = tuple(context)

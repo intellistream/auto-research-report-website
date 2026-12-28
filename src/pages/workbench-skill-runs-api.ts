@@ -1,6 +1,6 @@
 import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
-import { eligible, judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
+import { currentCard, eligible, relationIds, judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
 import { abortable, abortError } from "../abort";
 import { researchValidator as validator } from "./workbench-research-validator";
 import {
@@ -324,13 +324,15 @@ export class WorkbenchSkillRunsApi {
       const changed = () => new AgentApiError(judgmentChanged, "judgment_changed", 409);
       const cards = await Promise.all(refs.map(async ({ judgmentId }) => {
         const page = await api.list(project, { judgmentId }, active);
-        if (page.items.length !== 1 || page.nextCursor || !eligible(page.items[0])) throw changed();
+        if (page.items.length !== 1 || page.nextCursor || !currentCard(page.items[0])) throw changed();
         return page.items[0];
       }));
       check();
       if (!sameRefs(refsFor(cards), refs)) throw changed();
-      const ids = cards.flatMap(card => [...card.counterEvidenceIds, ...(card.experiment?.executionEvidenceIds ?? [])]);
+      const ids = cards.flatMap(card => [...relationIds(card), ...(card.experiment?.executionEvidenceIds ?? [])]);
       const evidence = await new WorkbenchProjectEvidenceApi(this.auth, this.options).byIds(project, ids, active);
+      const pins = new Map(evidence.map(e => [e.id, e]));
+      if (cards.some(card => !eligible(card, pins))) throw changed();
       const labels = new Map(evidence.map(e => [e.id, [e.displayName || e.kind,
         /^v\d+$/.test(e.pinnedRevision) && e.pinnedRevision, e.locator.section,
         e.locator.page && "第 " + e.locator.page + " 页"].filter(Boolean).join(" · ")]));

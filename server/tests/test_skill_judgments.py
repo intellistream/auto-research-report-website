@@ -494,3 +494,139 @@ def test_recovery_after_judgment_deletion_hides_original(runs, selected_turn, ju
     retry = pins.call(runs, "POST", url, json=body | dict(requestKey="new-tab"))
     assert retry.status_code in (404, 409) and original not in retry.text
     assert "matching_turn" not in retry.text and len(go.payloads) == 1
+
+
+def mixed_locators(judgments, side):
+    good = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1}, conditions=cards.CONDITIONS)
+    bad = pins.pin(judgments, conditions=cards.CONDITIONS)
+    assert not any(bad["locator"].values())
+    ids = [good["id"], bad["id"]] if side == "supportingEvidenceIds" else [bad["id"]]
+    card, _ = cards.create(judgments, good, **{side: ids})
+    assert card["lifecycle"] == "active" and card["readiness"] == "ready"
+    assert not card["needsReview"] and not card["dependencyIssues"]
+    return card, good
+
+
+@pytest.mark.parametrize("side", ["supportingEvidenceIds", "counterEvidenceIds"])
+@pytest.mark.parametrize("skill", list(wf.WORKFLOWS))
+def test_mixed_locators_block_before_reservation(
+    runs, judgments, paper, enabled, go, side, skill, monkeypatch, env
+):
+    card, good = mixed_locators(judgments, side)
+    dossier.mock(go)
+    with monkeypatch.context() as guard:
+        guard.setattr(env.control.site_budget, "reserve", lambda *a, **k: pytest.fail("reserved"))
+        denied = lib.post(runs, [paper], judgmentRefs=refs(card))
+        assert denied.status_code == 409 and denied.json()["detail"]["code"] == "judgment_changed"
+        assert cards.call(judgments).json()["items"] == [card]
+        assert not go.payloads and not dossier.nature.calls(runs)
+    # A corrected revision can be used without upgrading the original in place.
+    fixed = cards.revise(judgments, card, good).json()
+    assert fixed["revision"] == 2
+    preview = lib.post(runs, [paper], judgmentRefs=refs(fixed), requestKey="corrected").json()
+    result = lib.confirm(runs, preview, skillKey=skill, workflowVersion="research-v2")
+    assert result.status_code == 202, result.text
+    assert wf.get(runs, result.json()).json()["state"] == "completed"
+    assert go.payloads and not go.model_calls
+
+
+@pytest.mark.parametrize("status", ["refuted", "inconclusive"])
+def test_located_counter_only_is_usable(runs, judgments, paper, enabled, go, status):
+    pin = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1}, conditions=cards.CONDITIONS)
+    # This checkout's old ready writer requires support. Its draft path accepts
+    # the same counter-only relations without changing the shared write contract.
+    card, _ = cards.create(
+        judgments,
+        pin,
+        supportingEvidenceIds=[],
+        counterEvidenceIds=[pin["id"]],
+        epistemicStatus=status,
+        readiness="draft",
+    )
+    dossier.mock(go)
+    preview = lib.post(runs, [paper], judgmentRefs=refs(card)).json()
+    result = lib.confirm(runs, preview, workflowVersion="research-v2")
+    assert result.status_code == 202, result.text
+    assert wf.get(runs, result.json()).json()["state"] == "completed"
+    for request in go.payloads:
+        (selected,) = json.loads(request["messages"][1]["content"])["projectJudgments"]
+        assert selected["epistemicStatus"] == status and not selected["supportingEvidenceIds"]
+        assert selected["counterEvidenceIds"] == [pin["id"]]
+
+
+@pytest.mark.parametrize("phase", ["previewed", "queued", "completed"])
+def test_legacy_mixed_locators_never_reenter_execution(
+    runs, judgments, paper, enabled, go, monkeypatch, env, phase
+):
+    import asyncio
+
+    from research_workbench.agent_skills import judgment_context
+
+    card, _ = mixed_locators(judgments, "counterEvidenceIds")
+    dossier.mock(go)
+    # Seed pre-upgrade states through HTTP. Restore the gate before testing
+    # confirmation, queued dispatch, historical reads and all four new turns.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(judgment_context, "_located", lambda *_: True)
+        preview = lib.post(runs, [paper], judgmentRefs=refs(card)).json()
+        if phase == "queued":
+            legacy.setattr(runs.runner, "executor", None)
+        if phase != "previewed":
+            run = lib.confirm(runs, preview, workflowVersion="research-v2").json()
+            if phase == "completed":
+                run = wf.get(runs, run).json()
+                assert run["state"] == "completed"
+    go.payloads.clear()
+    before = len(dossier.nature.calls(runs))
+    monkeypatch.setattr(env.control.site_budget, "reserve", lambda *a, **k: pytest.fail("reserved"))
+    if phase == "previewed":
+        rejected = lib.confirm(runs, preview, workflowVersion="research-v2")
+        assert rejected.status_code == 409 and "judgment_changed" in rejected.text
+    elif phase == "queued":
+        asyncio.run(runs.runner.execute(runs.actor, run["id"]))
+        blocked = wf.get(runs, run).json()
+        assert blocked["judgmentsNeedReview"] and not blocked["artifacts"]
+    else:
+        assert wf.get(runs, run).json()["judgmentsNeedReview"]
+        assert "仅供追溯" in artifact(runs, run).text
+        url = f"/api/agent/sessions/{run['sessionId']}/research-turns"
+        (item,) = pins.call(runs, "GET", url).json()["items"]
+        assert item["judgmentsNeedReview"] and item["nextAction"] is None
+        aid = run["artifacts"][-1]
+        for intent in ["ask", "challenge", "revise", "append_ablation"]:
+            body = dict(
+                ref=dict(
+                    runId=run["id"], artifactId=aid["id"], revision=aid["revision"], blockId="b1"
+                ),
+                query="验证边界",
+                requestKey=intent,
+                expectedRevision=aid["revision"],
+                intent=intent,
+                judgmentRefs=refs(card),
+                expectedDigest=preview["scopeDigest"],
+            )
+            denied = pins.call(runs, "POST", url, json=body)
+            assert denied.status_code == 409 and "judgment_changed" in denied.text
+        assert cards.call(judgments).json()["items"] == [card]
+        assert (
+            cards.call(judgments, "DELETE", cards.endpoint(env) + "/" + card["id"]).status_code
+            == 204
+        )
+        assert pins.call(runs, "GET", url).json()["items"] == []
+    assert not go.payloads and len(dossier.nature.calls(runs)) == before
+
+
+@pytest.mark.parametrize("status", ["hypothesis", "refuted", "inconclusive"])
+def test_required_relation_missing(runs, judgments, paper, enabled, go, status):
+    pin = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1}, conditions=cards.CONDITIONS)
+    card, _ = cards.create(
+        judgments,
+        pin,
+        readiness="draft",
+        epistemicStatus=status,
+        supportingEvidenceIds=[pin["id"]] if status == "refuted" else [],
+        counterEvidenceIds=[pin["id"]] if status == "hypothesis" else [],
+    )
+    result = lib.post(runs, [paper], judgmentRefs=refs(card))
+    assert result.status_code == 409 and "judgment_changed" in result.text
+    assert not go.payloads

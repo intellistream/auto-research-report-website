@@ -462,7 +462,7 @@ it.each(["ask","challenge","revise","append_ablation"])("confirms only the displ
     const url = String(path);
     if (url.includes("/judgments?")) return Response.json({items:[{...judgmentFixture,counterEvidenceIds:["counter"],
       experiment:{...judgmentFixture.experiment,executionEvidenceIds:[]}}],nextCursor:null});
-    if (url.includes("/evidence?")) return Response.json({items:[{...judgmentEvidenceFixture,id:"counter",displayName:"反例材料"}],nextCursor:null});
+    if (url.includes("/evidence?")) return Response.json({items:[judgmentEvidenceFixture,{...judgmentEvidenceFixture,id:"counter",displayName:"反例材料"}],nextCursor:null});
     if (init?.method === "POST") {
       bodies.push(JSON.parse(String(init.body)));
       return Response.json({...skillRunPartialFixture,id:"child",workflowVersion:"research-v2",judgmentRefs,
@@ -736,4 +736,19 @@ it("prunes only disappeared parents after complete authorized session history", 
   await waitFor(()=>expect(readTurn(missing)).toBeNull());
   expect(readTurn(live)).toBeTruthy();
   expect(readTurn(other)).toBeTruthy();
+});
+
+it.each(["supportingEvidenceIds","counterEvidenceIds"] as const)("blocks confirmation when %s contains an unlocated pin", async side => {
+  const card = {...judgmentFixture,[side]:[...judgmentFixture[side],"unlocated"]};
+  const bad = {...judgmentEvidenceFixture,id:"unlocated",locator:{page:null,section:null,locationId:null,parseVersion:null}};
+  const fetchImpl = vi.fn<typeof fetch>(async path => Response.json({
+    items:String(path).includes("/judgments?") ? [card] : [judgmentEvidenceFixture,bad], nextCursor:null,
+  }));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  render(<WorkbenchResearchTurn {...setup()} api={client} item={pinned}/>);
+  question();
+  await screen.findByText(/请检查支持和反证定位/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(submitButton().disabled).toBe(true);
+  expect(fetchImpl.mock.calls.some(([,init])=>init?.method==="POST")).toBe(false);
 });

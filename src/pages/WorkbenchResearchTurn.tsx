@@ -97,7 +97,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
       if (controller.signal.aborted) return;
       if (error instanceof AgentApiError && [401, 403, 404, 410].includes(error.status))
         invalidate.current?.({ reason: error.status === 401 ? "authorization_expired" : "source_revoked", runId: item.runId });
-      warn("无法核对原判断，请刷新历史或重新选择材料另开任务。");
+      warn("无法核对原判断，请检查支持和反证定位，修订后重新选择材料另开任务。");
     });
     return () => { controller.abort(); signal.removeEventListener("abort", stop); };
   }, [active, ready, item, ref, signal, api, refresh]);

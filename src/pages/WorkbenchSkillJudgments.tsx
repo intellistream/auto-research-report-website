@@ -1,9 +1,10 @@
+import type { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { useEffect, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import type { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import type { FalsifiableJudgmentCard as Card, JudgmentRef } from "./workbench-research-contracts";
 import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
-import { eligible, judgmentLimit, maxJudgments } from "./workbench-skill-judgments";
+import { currentCard, eligible, relationIds, judgmentLimit, maxJudgments } from "./workbench-skill-judgments";
 import "./workbench-skill-judgments.css";
 
 const status = { hypothesis: "假设", supported_in_scope: "条件内支持", refuted: "已反驳", inconclusive: "尚无定论" };
@@ -20,8 +21,8 @@ export function JudgmentSummary({ card, full = false }: { card: Card; full?: boo
   </span>;
 }
 
-export function SkillJudgmentPicker({ api, project, selected, disabled, previewing, onChange, onStale, onDenied }: {
-  api: WorkbenchProjectJudgmentsApi; project: string; selected: Card[]; disabled: boolean; previewing: boolean;
+export function SkillJudgmentPicker({ api, evidence, project, selected, disabled, previewing, onChange, onStale, onDenied }: {
+  evidence: WorkbenchProjectEvidenceApi; api: WorkbenchProjectJudgmentsApi; project: string; selected: Card[]; disabled: boolean; previewing: boolean;
   onChange: (cards: Card[]) => void; onStale: () => void; onDenied: (error: AgentApiError) => void;
 }) {
   const [open, toggle] = useState(false);
@@ -47,14 +48,19 @@ export function SkillJudgmentPicker({ api, project, selected, disabled, previewi
         for (let i = 0; i < pages; i++) {
           const page = await api.list(project, { lifecycle: "active", limit: 25, cursor }, request.signal);
           if (request.signal.aborted) return;
-          cards.push(...page.items.filter(eligible));
+          cards.push(...page.items.filter(currentCard));
           cursor = page.nextCursor ?? undefined;
           if (!cursor) break;
         }
-        if (latest.current.selected.some(old => !cards.some(c => c.id === old.id && c.revision === old.revision))) {
+        const pins = await evidence.byIds(project, cards.flatMap(relationIds), request.signal);
+        if (request.signal.aborted) return;
+        const byId = new Map(pins.map(pin => [pin.id, pin]));
+        const available = cards.filter(card => eligible(card, byId));
+        if (latest.current.selected.some(old => !available.some(c => c.id === old.id && c.revision === old.revision))) {
           latest.current.onStale();
         }
-        setItems(cards); setMore(!!cursor); warn("");
+        setItems(available); setMore(!!cursor);
+        warn(available.length < cards.length ? "部分判断缺少有效的支持或反证定位，请在项目中修订后再选择。" : "");
       } catch (e) {
         if (request.signal.aborted || isAgentAbortError(e)) return;
         setItems([]); setMore(false);
@@ -76,7 +82,7 @@ export function SkillJudgmentPicker({ api, project, selected, disabled, previewi
       request.abort(); clearInterval(timer); window.removeEventListener("focus", read);
       document.removeEventListener("visibilitychange", read);
     };
-  }, [api, project, pages, watch, disabled, refresh]);
+  }, [api, evidence, project, pages, watch, disabled, refresh]);
 
   return <section className="wb-skill-judgments" aria-label="本次项目判断">
     <button type="button" aria-expanded={open} disabled={disabled} onClick={() => {
@@ -123,7 +129,7 @@ export function SkillJudgmentHistory({ api, project, refs, stale, onDenied }: {
     <button type="button" aria-expanded={open} onClick={() => { show([]); fail(false); toggle(!open); }}>
       引用判断 · {refs.length} 条 · {refs.map(r => "v" + r.revision).join("、")}
     </button>
-    {(stale || cards.some(card => !eligible(card))) && <p role="status">项目判断已变更或需复核，仅供历史追溯。</p>}
+    {(stale || cards.some(card => !currentCard(card))) && <p role="status">项目判断已变更或需复核，仅供历史追溯。请核对支持和反证定位后修订。</p>}
     {open && <div className="wb-judgment-list">{failed ? <p role="alert">未能核对原修订，请重新展开。</p> : !cards.length ? <small>正在读取原修订…</small>
       : cards.map(card => <JudgmentSummary key={card.id} card={card} full/>)}</div>}
   </section>;

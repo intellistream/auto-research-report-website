@@ -1,10 +1,27 @@
-import type { FalsifiableJudgmentCard as Card, JudgmentRef } from "./workbench-research-contracts";
+import type { FalsifiableJudgmentCard as Card, JudgmentRef, ProjectEvidenceItem } from "./workbench-research-contracts";
 
 export const maxJudgments = 8;
-export const judgmentChanged = "项目判断已变更或不可用，请重新选择并核对。";
+export const judgmentChanged = "项目判断已变更或不可用，请核对支持和反证定位，修订后重新选择。";
 
-export function eligible(card: Card) {
+export function currentCard(card: Card) {
   return card.lifecycle === "active" && !card.needsReview && !card.dependencyIssues?.length;
+}
+
+export function relationIds(card: Card) {
+  return [...card.supportingEvidenceIds, ...card.counterEvidenceIds];
+}
+
+export function eligible(card: Card, pins: ReadonlyMap<string, ProjectEvidenceItem>) {
+  if (!currentCard(card)) return false;
+  const { supportingEvidenceIds: support, counterEvidenceIds: counter, epistemicStatus: status } = card;
+  if (!support.length && !counter.length) return false;
+  if (status === "refuted" ? !counter.length : status !== "inconclusive" && !support.length) return false;
+  return relationIds(card).every(id => {
+    const pin = pins?.get(id);
+    if (!pin?.pinnedRevision || pin.projectId !== card.projectId) return false;
+    const loc = pin.locator;
+    return !!(loc.page || loc.section?.trim() || (loc.locationId && loc.parseVersion));
+  });
 }
 
 export function refsFor(cards: Card[]): JudgmentRef[] {
