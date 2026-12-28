@@ -68,6 +68,21 @@ SOURCE_SECONDS = 10
 LOG = logging.getLogger(__name__)
 _public_expansions = ContextVar("public_expansions", default=())
 _source_timeout = ContextVar("source_timeout", default=None)
+_PUBLIC_INTEGRITY_ERRORS = ("version_mismatch", "artifact_mismatch")
+
+
+def _degrade_public_scan(context, error):
+    if current_read.get() is None:
+        return
+    if error.code in _PUBLIC_INTEGRITY_ERRORS:
+        timeout = _source_timeout.get()
+        # A conflict reported while joining an expired reader is still fatal.
+        if timeout is not None and timeout.expired():
+            return
+    elif error.code != "source_unavailable":
+        return
+    LOG.warning("public_search_unavailable turn_id=%s reason=%s", context.turn_id, error.code)
+    raise ReadFailure("unavailable") from None
 
 
 async def _joined_read(function, *args, **kwargs):
@@ -1847,22 +1862,10 @@ class SkillRuntime:
                         cancelled=threading.Event(),
                     )
             except SourceResolutionError as exc:
-                if current_read.get() is not None and exc.code in (
-                    "source_unavailable",
-                    "version_mismatch",
-                    "artifact_mismatch",
-                ):
-                    # Discard this optional lane before any hit or provenance is
-                    # published. Selected sources and later live gates still fail closed.
-                    LOG.warning(
-                        "public_search_unavailable turn_id=%s reason=%s", context.turn_id, exc.code
-                    )
-                    raise ReadFailure("unavailable") from None
-                if exc.code in ("version_mismatch", "artifact_mismatch"):
+                _degrade_public_scan(context, exc)
+                if exc.code in _PUBLIC_INTEGRITY_ERRORS:
                     raise fail("not_found") from None
                 if exc.code == "source_unavailable":
-                    if current_read.get() is not None:
-                        raise ReadFailure("unavailable") from None
                     raise PublicSearchUnavailable() from None
                 raise fail("provider_unavailable") from None
             await context.checkpoint()
@@ -1925,13 +1928,7 @@ class SkillRuntime:
                         cancelled=threading.Event(),
                     )
                 except SourceResolutionError as exc:
-                    if exc.code in ("source_unavailable", "version_mismatch", "artifact_mismatch"):
-                        LOG.warning(
-                            "public_search_unavailable turn_id=%s reason=%s",
-                            context.turn_id,
-                            exc.code,
-                        )
-                        raise ReadFailure("unavailable") from None
+                    _degrade_public_scan(context, exc)
                     raise fail("not_found") from None
             else:
                 try:

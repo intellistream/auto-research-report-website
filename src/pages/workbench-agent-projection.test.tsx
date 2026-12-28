@@ -62,7 +62,7 @@ it.each([false, true])("keeps the question visible after not_found and history r
   const detail = { sessionId: "s", title: "离线测试", studyId: "p", memoryMode: "confirm_first" as const,
     turns: [turn], messages: [
       { messageId: "question", turnId: "t", sessionId: "s", role: "user" as const, body: "解释 KV cache", sourceRefs: [], createdAt: at },
-      { messageId: "answer", turnId: "t", sessionId: "s", role: "assistant" as const, body: "已有回答", sourceRefs: [], createdAt: at },
+      { messageId: "answer", turnId: "t", sessionId: "s", role: "assistant" as const, body: "旧回答草稿", sourceRefs: [], createdAt: at },
     ] };
   let state = start();
   state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail });
@@ -71,7 +71,7 @@ it.each([false, true])("keeps the question visible after not_found and history r
   expect(state.sessionDetail?.turns?.[0].referencesUnavailable).toBe(referencesUnavailable);
   render(conversation({ ...state, activeTurn: null }));
   expect(screen.getByText("解释 KV cache")).toBeTruthy();
-  expect(!!screen.queryByText("已有回答")).toBe(!referencesUnavailable);
+  expect(screen.queryByText("旧回答草稿")).toBeNull();
   if (!referencesUnavailable) expect(screen.queryByText(/部分引用已不可用/)).toBeNull();
 });
 

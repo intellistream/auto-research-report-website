@@ -322,15 +322,23 @@ function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): Age
   const state = known.state === "running" && incoming.state === "prepared" ? known.state : incoming.state;
   return state === incoming.state && settlementState === incoming.settlementState ? incoming : { ...incoming, state, settlementState };
 }
-export function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
+function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
   return !!receipt && (!!receipt.referencesUnavailable
     || ["unauthenticated", "authz_stale", "forbidden", "source_revoked"].includes(receipt.errorCode || ""));
+}
+function receiptDenialKey(receipt?: Partial<AgentTurn> | null): "receipt" | "assistant" | undefined {
+  if (turnSourcesUnavailable(receipt)) return "receipt";
+  // A missing resource makes cached output unsafe without identifying a revoked reference.
+  if (receipt?.errorCode === "not_found") return "assistant";
+}
+export function turnAnswerUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
+  return receiptDenialKey(receipt) !== undefined;
 }
 export function savedAnswerState(detail: AgentSessionDetail, live: AgentLiveTurn) {
   const { turnId } = live;
   const receipt = detail.turns?.find(turn => turn.turnId === turnId);
   const answer = detail.messages.find(message => message.turnId === turnId && message.role === "assistant");
-  if (turnSourcesUnavailable(receipt) || answer?.sourceRedacted) return "hidden";
+  if (turnAnswerUnavailable(receipt) || answer?.sourceRedacted) return "hidden";
   // A completed, contiguous lookup can return only a paged tool card.
   if (!answer && !live.bodyIncomplete && !live.replayIncomplete && !live.streamingBody
     && live.toolCalls.some(call => call.notePage || call.feedbackPage)) return "lookup";
@@ -338,7 +346,7 @@ export function savedAnswerState(detail: AgentSessionDetail, live: AgentLiveTurn
 }
 // Only the live buffer needs a complete sequence of deltas. Saved messages have their own source checks.
 export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
-  return turnSourcesUnavailable(receipt) || receipt?.errorCode === "stream_resume_unavailable"
+  return turnAnswerUnavailable(receipt) || receipt?.errorCode === "stream_resume_unavailable"
     || (receipt?.replayStartSeq ?? 1) > 1;
 }
 // The workspace remounts on identity/authz changes. Within this session a
@@ -398,7 +406,8 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
   for (const message of incoming.messages) if (message.sourceRedacted)
     turnDenials.set(message.turnId, { ...turnDenials.get(message.turnId), [message.role]: true });
   for (const turn of incoming.turns || []) {
-    if (turnSourcesUnavailable(turn)) turnDenials.set(turn.turnId, { ...turnDenials.get(turn.turnId), receipt: true });
+    const key = receiptDenialKey(turn);
+    if (key) turnDenials.set(turn.turnId, { ...turnDenials.get(turn.turnId), [key]: true });
     byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), turn));
   }
   const rows = page && state.sessionDetail ? mergeMessagePage(state.sessionDetail.messages, incoming) : incoming.messages;
@@ -436,8 +445,10 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
   if (receipt.sessionId !== state.activeSessionId) return state;
-  if (turnSourcesUnavailable(receipt) && !state.turnDenials.get(receipt.turnId)?.receipt)
-    state = { ...state, turnDenials: new Map(state.turnDenials).set(receipt.turnId, { ...state.turnDenials.get(receipt.turnId), receipt: true }) };
+  const key = receiptDenialKey(receipt);
+  const previous = state.turnDenials.get(receipt.turnId);
+  if (key && !previous?.[key])
+    state = { ...state, turnDenials: new Map(state.turnDenials).set(receipt.turnId, { ...previous, [key]: true }) };
   const denial = state.turnDenials.get(receipt.turnId);
   if (denial) receipt = deniedReceipt(receipt, denial);
   if (state.activeTurn?.turnId === receipt.turnId && liveTurnContentUnavailable(receipt)) state = { ...state, activeTurn: {
