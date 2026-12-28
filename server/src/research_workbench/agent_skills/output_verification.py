@@ -372,12 +372,41 @@ for _name, _rule in (
 
 
 _DOLLAR = re.compile(r"(?<![\\$])\${1,2}(?!\$)")
-_MONEY = re.compile(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[KMBkmb]?(?!\w|\.\d)", re.ASCII)
-_MATH_OPERATOR = re.compile(r"[ \t]*[+\-*/=^_\\<>≤≥×÷]")
-_MATH_CLOSE = {
-    delimiter: re.compile(r"(?<![\\$])" + re.escape(delimiter) + r"(?!\$)")
-    for delimiter in ("$", "$$")
-}
+_MONEY = re.compile(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[KMBkmb万亿]?")
+_PRICE_UNIT = re.compile(
+    r"/(?:\d+(?:\.\d+)?[kKmMbB](?:[ \t]+[A-Za-z]{2,})?"
+    r"|[A-Za-z]{2,}|[\u4e00-\u9fff]+)"
+)
+_CURRENCY_PREFIX = re.compile(r"(?<![A-Za-z])[A-Z]{1,3}$")
+_PRICE_PROSE = re.compile(r"[\u4e00-\u9fff，。；：、！？]|[;:?]")
+
+
+def _price_context(text, start, limit):
+    """Return (amount end, explicit currency/rate) at an independent price."""
+    amount = _MONEY.match(text, start, limit)
+    if not amount:
+        return None
+    end = amount.end()
+    unit = _PRICE_UNIT.match(text, end, limit)
+    if unit:
+        end = unit.end()
+    if end < limit and (text[end].isascii() and (text[end].isalnum() or text[end] == "_")):
+        return None
+    # A one-letter denominator is a mathematical variable, not a price unit.
+    if end < limit and text[end] == "/":
+        return None
+    explicit = bool(_CURRENCY_PREFIX.search(text[max(0, start - 4) : start]))
+    return end, bool(explicit or unit or amount[0][-1] in "万亿")
+
+
+def _price_before_reference(text, start):
+    # Bounded lookback permits rates such as $0.05/token[SID], while ordinary
+    # identifier subscripts remain protected. Math is independently masked.
+    dollar = text.rfind("$", max(0, start - 96), start)
+    if dollar < 0:
+        return False
+    price = _price_context(text, dollar, start)
+    return bool(price and price[0] == start)
 
 
 def _normalize_citation_input(markdown):
@@ -398,31 +427,42 @@ def _normalize_citation_input(markdown):
 
 
 def _mask_math(text):
-    # Unclosed inline math ends at the physical line; unclosed display math
-    # ends at EOF. Both fail closed so formula contents cannot become evidence.
+    # Consume delimiter pairs together. Prices never participate as closing
+    # delimiters; a later independent formula therefore keeps its own opener.
     masked = list(text)
-    cursor = 0
     newlines = [match.start() for match in re.finditer("\n", text)]
-    for opener in _DOLLAR.finditer(text):
-        if opener.start() < cursor:
-            continue
+    dollars = list(_DOLLAR.finditer(text))
+    index = 0
+    while index < len(dollars):
+        opener = dollars[index]
+        index += 1
         line = bisect_left(newlines, opener.end())
         limit = newlines[line] if opener[0] == "$" and line < len(newlines) else len(text)
-        amount = _MONEY.match(text, opener.start(), limit) if opener[0] == "$" else None
-        closer = _MATH_CLOSE[opener[0]].search(text, opener.end(), limit)
-        if amount and (
-            not closer
-            or _MONEY.match(text, closer.start(), limit)
-            or (
-                not text.startswith("$", amount.end())
-                and not _MATH_OPERATOR.match(text, amount.end(), limit)
-            )
-        ):
+        price = _price_context(text, opener.start(), limit) if opener[0] == "$" else None
+        if price and price[1]:
             continue
-        cursor = closer.end() if closer else limit
-        masked[opener.start() : cursor] = [
-            "\n" if c == "\n" else "\0" for c in text[opener.start() : cursor]
+        if opener[0] == "$$":
+            while index < len(dollars) and dollars[index][0] != "$$":
+                index += 1
+        closer = dollars[index] if index < len(dollars) else None
+        paired = bool(closer and closer.start() < limit and closer[0] == opener[0])
+        if paired and opener[0] == "$":
+            paired = not text[closer.start() - 1].isspace() and not (
+                closer.end() < len(text)
+                and text[closer.end()].isascii()
+                and text[closer.end()].isdigit()
+            )
+            paired = paired and not _price_context(text, closer.start(), limit)
+        if price and (not paired or _PRICE_PROSE.search(text, price[0], closer.start())):
+            continue
+        end = closer.end() if paired else limit
+        masked[opener.start() : end] = [
+            "\n" if c == "\n" else "\0" for c in text[opener.start() : end]
         ]
+        # An unclosed formula protects the rest of its physical line (display
+        # math: EOF). Never reinterpret its interior delimiters as new spans.
+        while index < len(dollars) and dollars[index].start() < end:
+            index += 1
     return "".join(masked)
 
 
@@ -467,7 +507,11 @@ def _citation_mask(markdown):
     for match in ORDINARY_REF.finditer(text):
         start, end = match.span()
         before = text[start - 1] if start else ""
-        if before and re.match(r"[A-Za-z0-9_\\!]", before):
+        if (
+            before
+            and re.match(r"[A-Za-z0-9_\\!]", before)
+            and not _price_before_reference(text, start)
+        ):
             protect(start, end)
     normalized_mask = _mask_math("".join(masked))
     if "\r" not in original:
@@ -486,7 +530,11 @@ def _plain_context(text, start, end):
         return False
     before = text[start - 1] if start else ""
     after = text[end] if end < len(text) else ""
-    if before and re.match(r"[A-Za-z0-9_\\\\!]", before):
+    if (
+        before
+        and re.match(r"[A-Za-z0-9_\\\\!]", before)
+        and not _price_before_reference(text, start)
+    ):
         return False
     return not (after and after in "(:")
 
@@ -540,6 +588,15 @@ def _ellipsis_context(text, start, end):
 
 def parse_research_citations(markdown, spans, *, materials=None, include_material=True):
     """One offset-preserving parse supplies grounding, accounting and rendering."""
+    # Every supported reference/diagnostic has brackets or a material opener.
+    # Keep bare SID inputs on the full path too; this shortcut changes neither
+    # the public return shape nor any candidate's parsing/protection semantics.
+    if (
+        "[" not in markdown
+        and not OPEN.search(markdown)
+        and not re.search(r"[0-9a-fA-F]{16}", markdown)
+    ):
+        return CitationParse(markdown, (), ())
     text = _citation_mask(markdown)
     lines = [m.start() for m in re.finditer(r"\r\n?|\n", markdown)]
     normalized, boundaries = _normalize_citation_input(markdown)

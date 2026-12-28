@@ -936,3 +936,145 @@ def test_fix3_repeated_short_formula_scan_has_bounded_linear_growth():
         durations.append((monotonic() - start) / 3)
         assert len(masked) == len(raw)
     assert durations[1] < 1 and durations[1] <= durations[0] * 8 + 0.02
+
+
+@pytest.mark.parametrize("skill", WORKFLOWS)
+@pytest.mark.parametrize("expression", ["10(x + {cite})", "10 x + {cite}", "10! + {cite}"])
+def test_fix4_numeric_formula_pairs_preserve_only_external_evidence(monkeypatch, skill, expression):
+    formula = "$" + expression.format(cite=f"[{SID}]") + "$"
+    raw = formula + f"，结果 [{OTHER}]"
+    result = execute(monkeypatch, raw, WORKFLOWS[skill][0].stageKey, skill=skill)
+    assert formula in result.markdown and result.cited == (OTHER,)
+    assert result.verification["located"] == 1 and result.verification["finish"] == "stop"
+    parsed = parse_research_citations(formula, SPANS)
+    assert parsed.markdown == formula and not parsed.cited and not parsed.records
+    with pytest.raises(StageExecutionError, match="stage_output_invalid"):
+        execute(monkeypatch, reading(formula) + f"\n[{OTHER}]")
+    assert execute(monkeypatch, reading(raw)).verification["finish"] == "stop"
+
+
+@pytest.mark.parametrize("skill", WORKFLOWS)
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"单次 US$0.05/token [{SID}]，性能 $x$",
+        f"价格 $10/次 [{SID}]，设 $x=y$",
+        f"价格 $10/次[{SID}]，设$x=y$",
+        f"成本 $0.05/1M tokens [{SID}]，满足 $a+b=c$",
+        f"单价 $10/月 [{SID}] 与 $20/月 [{OTHER}]，设 $n=2$",
+    ],
+)
+def test_fix4_unit_prices_do_not_steal_independent_math(monkeypatch, skill, raw):
+    expected = {SID, OTHER} if OTHER in raw else {SID}
+    result = execute(monkeypatch, raw, WORKFLOWS[skill][0].stageKey, skill=skill)
+    assert set(result.cited) == expected
+    assert (
+        result.verification["located"] == len(expected) and result.verification["finish"] == "stop"
+    )
+    assert raw[raw.rfind("$") - 1 :] in result.markdown
+    assert execute(monkeypatch, reading(raw)).verification["finish"] == "stop"
+
+
+@pytest.mark.parametrize(
+    "expression", ["10^2 + {cite}", "10_i + {cite}", "10 + x{cite}", "10/x + {cite}"]
+)
+def test_fix4_other_numeric_math_controls(monkeypatch, expression):
+    formula = "$" + expression.format(cite=f"[{SID}]") + "$"
+    for skill, specs in WORKFLOWS.items():
+        result = execute(monkeypatch, formula + f"，结果 [{OTHER}]", specs[0].stageKey, skill=skill)
+        assert formula in result.markdown and set(result.cited) == {OTHER}
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        "$10",
+        "$0.05",
+        "$1,200.50",
+        "$10K",
+        "$2.5M",
+        "$1B",
+        "$10万",
+        "$3亿",
+        "US$0.05",
+        "HK$5",
+        "CA$5",
+        "AU$5",
+        "NT$5",
+        "NZ$5",
+        "SG$5",
+        "S$5",
+        "C$5",
+        "A$5",
+        "USD$12",
+        "-$5",
+        "$0.05/token",
+        "$20/月",
+        "$10/hr",
+        "$5/GB",
+        "$10/req",
+        "$10/sec",
+        "$10/month",
+        "$10/年",
+        "$10/小时",
+        "$10/千次",
+        "$10/1M",
+        "$10/1k",
+        "$0.05/1M tokens",
+    ],
+)
+def test_fix4_currency_and_rate_boundaries(price):
+    for gap in (" ", ""):
+        raw = f"成本 {price}{gap}[{SID}]，公式$x=1$"
+        parsed = parse_research_citations(raw, SPANS)
+        assert parsed.cited == {SID}
+        assert parsed.markdown == f"成本 {price}{gap}[材料:M1 p.7]，公式$x=1$"
+
+
+@pytest.mark.parametrize("tail", ["", f"\n真实依据 [{SID}]", "\n[not-a-citation]"])
+def test_fix4_full_citation_pipeline_has_bounded_runtime(tail):
+    from statistics import median
+
+    durations = []
+    for size in (20000, 40000, 80000):
+        raw = "$x$ " * (size // 4) + tail
+        samples = []
+        for _ in range(3):
+            start = monotonic()
+            parsed = parse_research_citations(raw, SPANS)
+            samples.append(monotonic() - start)
+            assert parsed.cited == ({SID} if SID in tail else set())
+            assert parsed.markdown == raw.replace(f"[{SID}]", "[材料:M1 p.7]")
+        durations.append(median(samples))
+    # Bound the entire parser, including the Markdown candidate path. Do not
+    # assert a complexity class from noisy wall-clock timings on CI hosts.
+    assert max(durations) < 2
+
+
+@pytest.mark.parametrize("raw", ["普通正文", "$x$ " * 5000, "成本 $10，公式 $x$", "\r\n正文\r"])
+def test_fix4_no_candidate_shortcut_is_exact_and_skips_markdown(monkeypatch, raw):
+    from research_workbench.agent_skills import output_verification as output
+
+    original = output._citation_mask
+    called = []
+    monkeypatch.setattr(
+        output, "_citation_mask", lambda text: (called.append(text), original(text))[1]
+    )
+    fast = output.parse_research_citations(raw, SPANS)
+    assert not called and fast == output.CitationParse(raw, (), ())
+    # Force the full path with an opener regex that reports a candidate.
+    monkeypatch.setattr(output, "OPEN", NS(search=lambda text: True, finditer=output.OPEN.finditer))
+    assert output.parse_research_citations(raw, SPANS) == fast and called == [raw]
+
+
+@pytest.mark.parametrize("raw", [f"裸 SID {SID}", "【材料:M1 p.7】", f"[{SID}]", "[待核对页码]"])
+def test_fix4_any_candidate_and_bare_sid_keep_full_protection(monkeypatch, raw):
+    from research_workbench.agent_skills import output_verification as output
+
+    original = output._citation_mask
+    called = []
+    monkeypatch.setattr(
+        output, "_citation_mask", lambda text: (called.append(text), original(text))[1]
+    )
+    output.parse_research_citations(raw, SPANS)
+    assert called == [raw]

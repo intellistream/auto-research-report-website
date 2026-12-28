@@ -40,6 +40,14 @@ it("keeps the unknown HTTP budget cause and unknown-code fallback safe", async (
   const unknown = json({ detail: { code: "not_a_public_code", reason } }, 422);
   expect(parseAgentApiError(unknown, await unknown.json()).code).toBe("request_failed");
 });
+it.each(["billing_unknown", "heading_missing", "untrusted provider text"])("keeps non-budget HTTP reason %s within the budget error boundary", async reason => {
+  const response = json({ detail: { code: "packet_budget_exhausted", reason } }, 422);
+  const error = parseAgentApiError(response, await response.json());
+  expect(error.code).toBe("packet_budget_exhausted");
+  expect(skillRunErrorMessage(error)).toBe("当前上下文无法容纳最小证据包，请缩短问题、调整输出额度或减少材料后重新确认。");
+  expect(skillRunErrorMessage(error)).not.toContain("核销");
+  expect(skillRunErrorMessage(error)).not.toContain(reason);
+});
 
 describe("PR-5 SkillRun HTTP contract", () => {
   const confirmation = { skillKey: "paper_reading", workflowVersion: "v1", expectedDigest: "a".repeat(64),

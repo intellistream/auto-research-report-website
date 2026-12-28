@@ -57,7 +57,11 @@ export function isSkillRunBillingPending(code: string | null | undefined): boole
 export function skillRunErrorMessage(error: unknown): string {
   if (error instanceof AgentApiError && isSkillRunBillingPending(error.code)) return "费用待核销，已禁止自动重跑。请等待费用核销。";
   if (error instanceof AgentApiError && error.status === 422 && error.code === "no_readable_material") return noReadableMaterial;
-  if (error instanceof AgentApiError && error.code === "packet_budget_exhausted") return verificationMessages.get(String(error.details?.reason ?? "")) ?? "当前上下文无法容纳最小证据包，请缩短问题、调整输出额度或减少材料后重新确认。";
+  if (error instanceof AgentApiError && error.code === "packet_budget_exhausted") {
+    const reason = String(error.details?.reason ?? "");
+    if (["packet_query_too_long", "packet_output_too_large", "packet_material_too_large"].includes(reason)) return verificationMessages.get(reason)!;
+    return "当前上下文无法容纳最小证据包，请缩短问题、调整输出额度或减少材料后重新确认。";
+  }
   if (isManifestRebuildError(error)) return "材料或权限已更新，请重建确认卡。";
   const messages: Record<SkillRunErrorKind, string> = {
     authorization_expired: "登录授权已过期，请重新登录。", write_forbidden: "当前为只读权限，无法恢复或取消运行。",
