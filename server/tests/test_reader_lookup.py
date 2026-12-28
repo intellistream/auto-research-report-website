@@ -14,7 +14,13 @@ from research_workbench.app import _BoundaryFastAPI
 from research_workbench.public_content_search import PublicationIndex, Source
 from research_workbench.public_daily_index import DailyEntry
 from research_workbench.reader_delivery import reader_router
-from research_workbench.reader_lookup import LookupIndex, LookupRequest
+from research_workbench.reader_lookup import (
+    _ALIASES,
+    LookupIndex,
+    LookupRequest,
+    _field,
+    _terms,
+)
 from research_workbench.security import StaticCacheToken
 from research_workbench.web import negotiate_encoding
 
@@ -103,6 +109,20 @@ def test_paper_original_title_and_migration_aliases_are_searchable():
         result = idx.query(LookupRequest(keywords=query, scope="papers", limit=3))
         assert result["status"] == "hit", query
         assert result["sources"][0]["id"] == work
+
+
+@pytest.mark.parametrize(("word", "group"), sorted(_ALIASES.items()))
+def test_alias_groups_expand_query_and_searchable_fields_both_ways(word, group):
+    assert _terms(word) == _terms(group[0])
+    for alias in group:
+        assert _terms(alias) == _terms(word)
+        assert word in _field(alias)
+
+
+def test_alias_table_has_no_ambiguous_or_colliding_terms():
+    aliases = [alias for group in _ALIASES.values() for alias in group]
+    assert len(aliases) == len(set(aliases))
+    assert set(_ALIASES).isdisjoint(aliases)
 
 
 def test_scope_bound_to_work_and_published_paragraphs_only():
