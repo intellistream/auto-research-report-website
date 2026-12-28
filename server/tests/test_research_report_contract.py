@@ -406,7 +406,7 @@ def test_final_executor_preserves_literal_quotes_and_drawer_diagnostics(
         assert "single_source_scope" in codes
 
 
-def _offline_executor(monkeypatch, stage, raw, *, extra=0):
+def _offline_executor(monkeypatch, stage, raw, *, extra=0, report_contract_version=None):
     """Use real output processing with only database gates replaced."""
     import asyncio
     from contextlib import nullcontext
@@ -433,7 +433,13 @@ def _offline_executor(monkeypatch, stage, raw, *, extra=0):
                 None,
                 dict(
                     checkpoint_json=json.dumps(
-                        dict(paper=dict(extra=extra, requestBytes=128 * 1024))
+                        dict(
+                            paper=dict(
+                                extra=extra,
+                                requestBytes=128 * 1024,
+                                reportContractVersion=report_contract_version,
+                            )
+                        )
                     )
                 ),
                 None,
@@ -619,7 +625,7 @@ def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
     body = fx.fx.nature.body("causal_chain_reading").replace(
         "### 主要结果\n", "### 主要结果\n[材料:evidence p.3] ", 1
     )
-    spans = {SID: {"text": "Fixed load.", "evidenceId": "evidence"}}
+    spans = {SID: {"text": "Fixed load.", "evidenceId": "evidence", "page": 3}}
     assert complete_reading(body, spans)
     numbered = (
         body.replace("## 问题与动机", "## 1. 问题与动机")

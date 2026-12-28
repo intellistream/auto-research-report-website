@@ -7,6 +7,8 @@ import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
 import { WorkbenchSkillRunsApi as VerificationApi, normalizeVerification, verificationBudget, verificationLocations, verificationNotice, verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import type { ResearchFeed } from "./workbench-research-turns";
+import { AgentApiError } from "./workbench-agent-contracts";
+import { skillRunErrorMessage } from "./workbench-skill-runs-api";
 
 afterEach(cleanup);
 const projection: StageVerification = {
@@ -18,8 +20,12 @@ it("separates locator rate from support and translates every warning", () => {
   expect(verificationSummary({ ...projection, located: 0, atoms: 0 })).toContain("无引文");
   for (const code of ["empty_output", "provider_error", "output_length", "transport_limit", "source_revoked",
     "lease_lost", "billing_unknown", "store_failed", "citation_syntax", "unknown_alias", "page_outside_packet",
-    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified"])
+    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified", "literal_sid", "packet_budget_exhausted"])
     expect(verificationMessages.get(code)).toMatch(/[一-龥]/);
+});
+it("explains minimum packet capacity and keeps billing recovery separate", () => {
+  expect(skillRunErrorMessage(new AgentApiError("", "packet_budget_exhausted", 422))).toContain("缩短问题");
+  expect(skillRunErrorMessage(new AgentApiError("", "billing_unknown", 422))).toContain("禁止自动重跑");
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };

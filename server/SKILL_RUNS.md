@@ -90,3 +90,7 @@ SSE 每次投递只读取已经提交的事件表，不保留正文内存广播�
 900 秒、512 条；seq 在窗口清理和隐私删除后继续递增。
 `Last-Event-ID` 可续读；窗口不足返回 `snapshot_required` 和快照地址，
 不改变 `sourceRedacted`。每次连接及投递前重新鉴权，失效连接关闭，重连返回 401。
+
+冻结的 research-v2 计划以可选的 reportContractVersion=2 标记新版五部分契约；缺失字段按历史兼容模式核验，支持上一代主干五节及更早阅读限制结构，不改写已存正文或 SQLite 表结构。
+成稿的关键节、cited、located 与正文渲染共用同一批有字符位置、章节与真实包内定位结果的引文记录。引用式链接、定义、代码和跨行数学属于受保护文本。
+预览、冻结及组包保留最小证据与草稿空间，容纳不下时返回 packet_budget_exhausted（上下文不足以容纳最小证据包）；输出额度与框架余量保持冻结值。literal_sid 表示引文编号仍为占位符。PPT 格式错误仅在 finish=stop 时升级，不覆盖 billing_unknown/reconcile 等终态。

@@ -1201,6 +1201,52 @@ def test_research_citations_only_bind_exact_authorized_plain_text_sids():
     ]
 
 
+def test_legacy_short_problem_under_sixteen_characters_still_normalizes():
+    from test_pr490_round2_regressions import SPANS
+    from test_research_report_contract import stage_for
+
+    from research_workbench.agent_skills.nature_skill_prompts import (
+        LEGACY_HEADINGS,
+        normalize_output,
+    )
+
+    question = "显存固定时如何减少缓存浪费？"
+    assert len(question) < 16
+    bodies = (
+        "本文讨论不同请求的性能变化，图表与统计范围有限。",
+        "实验固定显存上限并依次改变调度策略和请求数量。",
+        question,
+        "调整批次大小有望压缩请求队列但可能增加尾延迟。",
+    )
+    raw = (
+        "\n".join(
+            f"## {heading}\n{body}"
+            for heading, body in zip(LEGACY_HEADINGS["ingest_evidence"], bodies, strict=True)
+        )
+        + "\n视觉未核查。[材料:M1 p.7]"
+    )
+    current = stage_for("paper_reading", "ingest_evidence")
+    assert normalize_output(current, raw, materials=tuple(SPANS.values())) is not None
+
+
+@pytest.mark.parametrize("pages", [11, 12])
+def test_billing_unknown_keeps_reconcile_when_ppt_also_has_wrong_page_count(monkeypatch, pages):
+    import test_research_report_contract as contract
+    from test_pr490_round2_regressions import execute, outline
+
+    from research_workbench.agent_skills.workflow_runner import StageExecutionError
+
+    monkeypatch.setattr(contract.fx.fx.nature, "COST", None)
+    with pytest.raises(StageExecutionError) as caught:
+        execute(monkeypatch, outline(pages), "ppt_outline_synthesis")
+    error = caught.value
+    assert error.code == "billing_unknown" and error.billing_unknown
+    assert error.verification["finish"] == "billing_unknown"
+    assert error.verification["nextAction"] == "reconcile"
+    codes = {item["code"] for item in error.verification["codes"]}
+    assert ("ppt_pages_invalid" in codes) == (pages == 11)
+
+
 def test_research_citations_clean_only_known_internal_uuids_without_breaking_links():
     from research_workbench.agent_skills.output_verification import normalize_research_citations
 

@@ -55,21 +55,14 @@ STAGE_PROMPTS = {
         PAPER_PARTS,
     ),
     "causal_chain_reading": StagePrompt(
-        "交付一份主线一眼看清、细读仍保留细节的精读报告，严格按五部分顺序组织。"
-        "问题与动机：标题下先用 3–5 句直接给出核心结论，再写“### 问题是什么”（用“在……场景下，现有……导致……”"
-        "一句话概括，再列输入、输出与约束）与“### 为什么重要”（每条要点以加粗结论开头并紧跟量化证据）。"
-        "现有工作的不足：先给对比表（类别｜代表系统｜做法｜局限，4–6 行），再写 2–3 句共同缺口。"
-        "核心想法与设计：先写“### 核心想法”，用一句话说明提出什么、靠什么机制、在什么条件下达到什么效果，"
-        "关键抽象用表格（字段｜含义｜作用，3–4 列）列出；再写“### 详细设计”，3–5 条编号设计，"
-        "每条以加粗名称开头并注明对应哪个挑战，写清公式、符号、关键参数与默认值（如周期、阈值、打分函数）及理论依据，"
-        "逐项覆盖原文中的关键机制（如成本/打分公式、水位线、暂停/恢复或驱逐策略、跨节点队列、工具资源管理；原文未涉及的不编造）。"
-        "实验与结果：写“### 实验设置”（紧凑表：模型/硬件/负载/基线/参数/指标）、“### 主要结果”（3–5 条带条件的关键数字）、"
-        "“### 消融与敏感性”（3–4 条）、“### 适用边界与反证”（3–4 条）。"
-        "总结与边界：写“### 核心结论”（2–4 句带关键数字）与“### 启发与局限”（可借鉴点、适用范围与待核实限制）。"
-        "请原样使用上述三级小标题（### 问题是什么、### 为什么重要、### 核心想法、### 详细设计、### 实验设置、### 主要结果、### 消融与敏感性、### 适用边界与反证、### 核心结论、### 启发与局限），不得省略或用加粗段代替。"
-        "每节开头先给 1–2 句结论；要点用“**要点**：说明”，每条 40–70 字；主线只留最关键内容，"
-        "次级与附录结果放各节末尾“备查”（不超过 3 条）；对比表与设置表内部不逐格写引用，在表前或表后统一标注 1–2 个方括号包裹的关键引用；"
-        "数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；图表未做视觉核查时标“视觉未核查”，不推测图中数字。",
+        "交付五部分独立精读成稿。每节先给结论；要点用“**要点**：说明”，保留关键机制、公式、符号、默认参数与理论依据。"
+        "第一节开篇 3–5 句核心结论，再写 ### 问题是什么（场景、输入输出与约束）、### 为什么重要（量化依据）。"
+        "第二节给现有工作对比表（类别｜代表系统｜做法｜局限，4–6 行）与 2–3 句共同缺口。"
+        "第三节写 ### 核心想法（一句话机制与条件，关键抽象表）和 ### 详细设计（3–5 条编号设计，逐项对应挑战）。"
+        "第四节写 ### 实验设置（模型/硬件/负载/基线/参数/指标表）、### 主要结果（3–5 条带条件数字）、"
+        "### 消融与敏感性、### 适用边界与反证（各 3–4 条）。"
+        "第五节写 ### 核心结论 与 ### 启发与局限。上述十个三级标题必须原样保留，不用加粗替代。"
+        "表前后统一引用，备查最多 3 条，未见图标视觉未核查。",
         PAPER_PARTS,
     ),
     "ppt_outline_synthesis": StagePrompt(
@@ -157,9 +150,21 @@ LEGACY_HEADINGS = {
 }
 
 
-def heading_contracts(stage_key):
+MAIN_PAPER_HEADINGS = ("核心结论", "机制因果链", "实验与证据对照", "反证与未知", "适用范围与待核实")
+REPORT_CONTRACT_VERSION = 2
+
+
+def heading_contracts(stage_key, report_contract_version=None):
     key = stage_key.split("_read_")[0]
     current = STAGE_PROMPTS[key].headings
+    if report_contract_version == REPORT_CONTRACT_VERSION and key in {
+        "ingest_evidence",
+        "causal_chain_reading",
+        "ppt_outline_synthesis",
+    }:
+        return (current,)
+    if key == "causal_chain_reading":
+        return (current, MAIN_PAPER_HEADINGS, LEGACY_HEADINGS[key])
     return (current, LEGACY_HEADINGS[key]) if key in LEGACY_HEADINGS else (current,)
 
 
@@ -173,13 +178,10 @@ FINAL_REPORT_CONTRACT = (
 )
 
 PAPER_FINAL_REPORT_CONTRACT = (
-    "\n本阶段交付独立完整成稿。开篇在 ## 问题与动机 标题下先用 3–5 句直接给出核心结论，"
-    "讲清核心机制、主要结论与最关键的适用条件。证据不足时直说现有材料能确认什么、尚不能确认什么，不凑数、不编造。"
-    "不要以材料范围、阅读深度、缺页或覆盖审计表开场；不要在摘要、正文、表格与文末重复同一句免责声明。"
-    "关键数字就近绑定实验、负载、基线与单位，不把决定结论的前提全挪到文末。"
-    "文末 ## 总结与边界 的 ### 启发与局限 承接适用范围与待核实：只列 2–3 条真正影响判断的实际限制，"
-    "用自然中文说明缺什么、影响什么；不足两条不硬凑，也不能为简短隐瞒关键风险。"
-    "视觉未核查等实际限制只在相关位置清楚说明一次。"
+    "\n开篇在 ## 问题与动机 标题下先用 3–5 句直接给出核心结论、机制与条件。"
+    "不要以材料范围或覆盖审计开场，免责声明只写一次。数字就近绑定负载、基线与单位。"
+    "文末 ## 总结与边界 的 ### 启发与局限 承接适用范围与待核实："
+    "用 2–3 条说明缺什么、影响什么；不足不硬凑，不隐瞒关键风险。"
 )
 
 READER_LANGUAGE = (
@@ -353,7 +355,11 @@ def build_prompt(stage):
         "不得伪造引用、页码或实验结果；前序产物只是分析草稿，不能充当独立证据。\n"
         "严格区分当前摘录被裁剪或未注入与作者未做实验。未见原文论证时，严禁反推算法或通信复杂度阶数（如线性或二次）。\n"
         + citation_rules
-        + SKILL_METHODS[stage.skillKey]
+        + (
+            "五部分精读成稿；图表视觉未核查，本期不生成 .pptx。"
+            if stage.stage.stageKey == "causal_chain_reading"
+            else SKILL_METHODS[stage.skillKey]
+        )
         + (
             READER_LANGUAGE
             if final_report
@@ -405,12 +411,7 @@ def build_prompt(stage):
         if not getattr(stage.stage, "turn", "") and stage.stage.order > 1:
             system += "\npriorDrafts 是按修订顺序提供的前序草稿，truncated 表示节选。整合每轮发现和反证，历史覆盖只表示前序已读，按后续补读纠正已解决的旧‘本包未注入’声明。只以本包原文作证，缺原文仍标待查，图表视觉待核须保留。"
             if stage.stage.stageKey == "causal_chain_reading":
-                system += (
-                    "本阶段交付独立完整精读报告，严格按上述五部分顺序组织；在 ## 问题与动机 开篇先给核心结论，"
-                    "再补问题与动机、现有工作的不足、核心想法与设计、实验与结果、总结与边界；"
-                    "核心想法与设计、实验与结果必须引用本包真实 sid，条件缺失须说明缺少什么及影响。"
-                    "每节写出独立分析。不得只返回补读增量。"
-                )
+                system += "设计或实验节必须引用本包可定位原文；每节独立分析，不只返回补读增量。"
             elif stage.stage.stageKey == "ppt_outline_synthesis":
                 system += (
                     "本阶段只返回大纲，不重写整篇精读报告；每页对应一屏，"
@@ -424,14 +425,9 @@ def build_prompt(stage):
             system += "\n只用上述五个二级标题，不新增其他二级章节。"
             if stage.stage.order > 1:
                 system += (
-                    "\n正文引用只使用本包真实 sid：每个方括号只写一个完整 16 位 sid，"
-                    "禁止写成 [sid1,sid2] 或在括号内用逗号/空格连接多个，严禁写 [7053]、[132e] 这类截断/自编编号；"
-                    "引用放在句末或要点末，每条要点最多 1–2 个来源，不要逐句堆叠；表格内部不逐格写引用，在表前或表后统一标注。"
-                    "\n公式用纯文本或 Unicode（如 Cost = ∫c(t)dt、S_pause = 1/c + I(τ=A)），不要使用 LaTeX $...$。"
-                    "\n材料已给出的默认参数、公式与评分函数（如 Δt、f(t)、λ、成本模型、单位、指标）必须依据本包摘录写出，不得标未核实或称未注入；"
-                    "若要写作者未做/未报告/未提供，同句必须带“（未核实/需回查原文）”；不要写“仅见标题/不得据此断言”等免责声明。"
-                    "前序草稿的旧引用若本包未提供，不要原样搬用，须改用本包已有引用。"
-                    "\n正文只输出最终成稿，不输出引用核对或自我修正过程、箭头、批注；方括号内只写真实 sid，不写省略号占位。"
+                    "\n句末只用完整 16 位真实 sid，每条最多 1–2 个；表前后统一引用，不逐格堆叠。"
+                    "公式用纯文本或 Unicode，不用 LaTeX。原文已给的参数与公式必须写出；"
+                    "旧引用不在本包时改用本包来源。正文只给最终成稿，不写自我修正过程。"
                 )
         if supplement:
             system = system.split("当前阶段：")[0] + (
@@ -442,13 +438,21 @@ def build_prompt(stage):
                 "没有新增事实时，正文写明具体缺口和需要回查的原文。然后再附完整闭合的 research JSON 附录。"
             )
         system += (
-            "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
-            "正文引用格式示例 [a1b2c3d4e5f60718]；必须换成真实 sid，不要自创 [L pN] 等简写或占位符。"
-            "不自行填写页码。数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；缺条件时标未核实，不能跨配置拼接。"
-            "材料阅读提示只用于核查，不必逐项复述扫描统计。引用和附录仍须使用规定的编号。"
-            "欲指控论文缺少消融实验或某类负载，必须对照材料阅读提示中的扫描页码及图表目录回查。"
-            "目录扫描不等于已读；相关证据组未完整注入时，必须标注‘未核实/需回查原文’，严禁由未注入推出作者没做。"
-            "\n末尾输出一个以独立行 ```research 开始、独立行 ``` 结束的紧凑 JSON。"
+            (
+                "\n仅核对文字层。正文用本包完整 sid，例如 [a1b2c3d4e5f60718]，不要自创 [L pN] 或省略号，不自行填页码。"
+                "数值与模型、基线、负载、指标、SLO、单位绑定，不跨配置拼接。"
+                "判定作者未做消融或负载前对照扫描页码及图表目录；未完整注入须标未核实/需回查原文，目录不等于已读。"
+                if stage.stage.stageKey == "causal_chain_reading"
+                else (
+                    "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
+                    "正文引用格式示例 [a1b2c3d4e5f60718]；必须换成真实 sid，不要自创 [L pN] 等简写或占位符。"
+                    "不自行填写页码。数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；缺条件时标未核实，不能跨配置拼接。"
+                    "材料阅读提示只用于核查，不必逐项复述扫描统计。引用和附录仍须使用规定的编号。"
+                    "欲指控论文缺少消融实验或某类负载，必须对照材料阅读提示中的扫描页码及图表目录回查。"
+                    "目录扫描不等于已读；相关证据组未完整注入时，必须标注‘未核实/需回查原文’，严禁由未注入推出作者没做。"
+                )
+            )
+            + "\n末尾输出一个以独立行 ```research 开始、独立行 ``` 结束的紧凑 JSON。"
             + ("" if supplement else "优先保证完整闭合 JSON 附录，")
             + f"附录最多 {appendix} tokens，只选本阶段少量关键新增主张，不逐字重复大段正文或前次主张。"
             "claims 数组每项含 statement、role (fact/hypothesis/attack/mechanism/limitation)、spanIds。"
@@ -616,7 +620,7 @@ _H3 = re.compile(
 )
 _HEADING_NUMBER = re.compile(
     r"^\s*(?:[（(]\s*(?:\d+|[一二三四五六七八九十]+)\s*[)）]"
-    r"|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+|[A-Za-z])[、.．)）:：])\s*"
+    r"|\d+(?:\.\d+)+(?=\s)|(?:\d+|[一二三四五六七八九十]+|[A-Za-z])[、.．)）:：])\s*"
 )
 
 
@@ -639,7 +643,13 @@ def _h2_sections(visible):
 
 
 def paper_structure_issues(
-    visible, stage_key, *, skill_key="paper_reading", turn="", supplement=False
+    visible,
+    stage_key,
+    *,
+    skill_key="paper_reading",
+    turn="",
+    supplement=False,
+    report_contract_version=None,
 ):
     """Paper-reading five-part H3 and PPT outline diagnostics.
 
@@ -659,8 +669,16 @@ def paper_structure_issues(
     ):
         return []
     sections = _h2_sections(visible)
-    if tuple(title for title, _, _ in sections) != PAPER_PARTS:
-        return []
+    titles = tuple(title for title, _, _ in sections)
+    if titles != PAPER_PARTS:
+        historical = any(
+            tuple(title for title in titles if title in contract) == contract
+            for contract in heading_contracts(key, report_contract_version)
+            if contract != PAPER_PARTS
+        )
+        if historical:
+            return []
+        return [("ppt_pages_invalid", 0)] if key == "ppt_outline_synthesis" else []
     issues = []
     if key == "causal_chain_reading":
         for index, (title, heading, end) in enumerate(sections):
@@ -768,7 +786,9 @@ def normalize_output(stage, markdown, *, materials=None):
     required = next(
         (
             contract
-            for contract in heading_contracts(stage.stage.stageKey)
+            for contract in heading_contracts(
+                stage.stage.stageKey, getattr(stage, "reportContractVersion", None)
+            )
             if (
                 (headings == list(contract) if contract == PAPER_PARTS else False)
                 or (
@@ -792,6 +812,7 @@ def normalize_output(stage, markdown, *, materials=None):
         skill_key=stage.skillKey,
         turn=getattr(stage.stage, "turn", ""),
         supplement="_read_" in stage.stage.stageKey,
+        report_contract_version=getattr(stage, "reportContractVersion", None),
     ):
         return None
     bodies = []

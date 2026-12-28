@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from types import SimpleNamespace
 from typing import Annotated
 from uuid import NAMESPACE_URL, uuid5
 
@@ -334,6 +335,19 @@ def preview_library(store, actor, session, body):
                 stages = [
                     packet.configured_stages(store, skill, "research-v2") for skill in WORKFLOWS
                 ]
+                for spec in packet.configured_stages(store, "paper_reading", "research-v2"):
+                    packet.require_packet_room(
+                        SimpleNamespace(
+                            stage=spec,
+                            query=manifest.query,
+                            skillKey="paper_reading",
+                            workflowVersion="research-v2",
+                            materials=(),
+                            completedArtifacts=(),
+                        ),
+                        window,
+                        limit,
+                    )
                 cost = packet.planning_cost(db, manifest, {s["sid"]: s for s in excerpts})
                 calls = max(
                     len(group)

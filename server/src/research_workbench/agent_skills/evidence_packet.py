@@ -15,6 +15,7 @@ from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
 from .nature_skill_prompts import (
     FINAL_DRAFT_STAGES,
+    REPORT_CONTRACT_VERSION,
     build_prompt,
     clip_utf8,
     coverage_input,
@@ -108,18 +109,46 @@ def order(spans, query, skill=None):
         )
         if not paper:
             return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
-        # Keep query hits, tables/counterexamples and motivation ahead of
-        # unlimited deep method paragraphs; cap the latter's first-packet share.
+        # Semantic quotas are shared across every method subpath. Reserve a
+        # representative of each high-value category before any deep methods.
+        categories = [[] for _ in range(6)]
+        methods = []
+        for i in ids:
+            span = spans[i]
+            path = " ".join(span["sectionPath"]).lower()
+            text = span["text"].lower()
+            if span["kind"] == "heading":
+                continue
+            if re.search(r"abstract|摘要", path):
+                categories[0].append(i)
+            if re.search(r"intro|background|motivation|problem|背景|动机|问题|挑战", path):
+                categories[1].append(i)
+            if any(term in text or term in path for term in terms):
+                categories[2].append(i)
+            if span["kind"] in ("caption", "table", "table_header"):
+                categories[3].append(i)
+            if re.search(
+                r"however|contrary|except|ablation|counterevidence|反例|相反|反证|消融", text
+            ):
+                categories[4].append(i)
+            if re.search(r"limitation|局限|限制", path):
+                categories[5].append(i)
+            if re.search(deep_pattern, path):
+                methods.append(i)
+        reserved = [group[0] for group in categories if group]
+        # Up to four opening paragraphs can be useful for short papers.
+        opening = [*categories[0][:2], *categories[1][:4]]
         return list(
             dict.fromkeys(
                 [
-                    *core.values(),
+                    *reserved,
+                    *opening,
                     *anchors,
                     *targets,
-                    *motivation[:4],
-                    *deep[:6],
+                    *methods[:6],
                     *links,
                     *other,
+                    *ids,
                 ]
             )
         )
@@ -744,6 +773,18 @@ def planning_cost(db, manifest, spans):
     return input_cost(named_spans(db, manifest, spans).values())
 
 
+def require_packet_room(stage, window, request_bytes):
+    """Reject oversized input before admission; keep output and frame frozen."""
+    messages = build_prompt(stage).messages
+    # Reserve real excerpt coordinates and, for synthesis, a small prior draft.
+    reserve = 512 + (512 if stage.stage.order > 1 else 0)
+    if (
+        message_tokens(messages) + stage.stage.max_output_tokens + reserve > window
+        or size(messages) + FRAME_BYTES + reserve > request_bytes
+    ):
+        raise fail(422, "packet_budget_exhausted")
+
+
 def extra_reads(cost, query, window, request_bytes, output):
     wire, tokens = cost
     question = json.dumps(query, ensure_ascii=False)
@@ -1357,6 +1398,7 @@ def build(store, db, manifest, row, spec):
         workflowVersion="research-v2",
         materials=(),
         completedArtifacts=(),
+        reportContractVersion=plan.get("reportContractVersion"),
     )
     window = min(plan["window"], getattr(store, "paper_window", plan["window"]))
     request_bytes = min(
@@ -1367,6 +1409,7 @@ def build(store, db, manifest, row, spec):
         window = min(window, route["window"])
         request_bytes = min(request_bytes, route["requestBytes"])
     empty = build_prompt(stage).messages
+    require_packet_room(stage, window, request_bytes)
     available = request_bytes - size(empty) - FRAME_BYTES
     remaining = window - spec.max_output_tokens - message_tokens(empty)
     if "requestBytes" not in plan:
@@ -1592,6 +1635,20 @@ def freeze(store, db, manifest, stages, preview, *, skill=None):
     window = store.paper_window
     output = {s.stageKey: s.max_output_tokens for s in stages}
     request_bytes = min(REQUEST_BYTES, getattr(store, "paper_request_bytes", REQUEST_BYTES))
+    if skill == "paper_reading":
+        for spec in stages:
+            require_packet_room(
+                SimpleNamespace(
+                    stage=spec,
+                    query=manifest.query,
+                    skillKey=skill,
+                    workflowVersion="research-v2",
+                    materials=(),
+                    completedArtifacts=(),
+                ),
+                window,
+                request_bytes,
+            )
     extra = extra_reads(
         planning_cost(db, manifest, spans),
         manifest.query,
@@ -1610,6 +1667,7 @@ def freeze(store, db, manifest, stages, preview, *, skill=None):
             else {}
         ),
         **(route_record(route) if ROUTE_FIELDS.intersection(preview) else {}),
+        reportContractVersion=REPORT_CONTRACT_VERSION,
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,

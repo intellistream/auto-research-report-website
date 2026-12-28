@@ -40,6 +40,7 @@ class StageInput:
     identity: object = field(default=None, repr=False)
     lease: object = field(default=None, repr=False)
     deadline: float | None = None
+    reportContractVersion: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,6 +400,16 @@ class WorkflowRunner:
                 )
             raise
         except HTTPException as error:
+            if error.status_code == 422 and error.detail.get("code") == "packet_budget_exhausted":
+                await self._stop(
+                    identity,
+                    lease,
+                    spec,
+                    attempt,
+                    state="partial",
+                    error_code="packet_budget_exhausted",
+                )
+                return
             if error.status_code not in {401, 403, 404, 409}:
                 raise
             code = error.detail.get("code") if error.status_code == 409 else None

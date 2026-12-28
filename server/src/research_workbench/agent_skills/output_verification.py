@@ -1,7 +1,9 @@
 """Bounded locator checks. A page hit never proves a claim."""
 
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from .claim_checks import research_block
 from .nature_skill_prompts import (
@@ -344,11 +346,45 @@ def _mask_math(masked):
     def blank(match):
         return "".join("\n" if char == "\n" else "\0" for char in match[0])
 
-    return re.sub(r"(?<!\\)\$\$[^\n$]+\$\$|(?<!\\)\$[^\n$]+\$", blank, masked)
+    masked = re.sub(r"(?<!\\)\$\$(?s:.*?)\$\$", blank, masked)
+    return re.sub(r"(?<![\\$])\$(?!\$)[^\n$]+\$(?!\$)", blank, masked)
 
 
 def _citation_mask(markdown):
-    return _mask_math(text_nodes(markdown))
+    text = _mask_math(text_nodes(markdown))
+    masked = list(text)
+
+    def protect(start, end):
+        masked[start:end] = ["\n" if c == "\n" else "\0" for c in text[start:end]]
+
+    lines = text.splitlines(True)
+    definitions = reference_lines(lines)
+    labels = {key for key, _, _ in definitions.values()}
+    offset = 0
+    for number, line in enumerate(lines, 1):
+        if number in definitions or REFERENCE.match(line):
+            protect(offset, offset + len(line))
+        offset += len(line)
+    for match in ORDINARY_REF.finditer(text):
+        start, end = match.span()
+        if "\0" in text[start:end]:
+            continue
+        before = text[start - 1] if start else ""
+        if before and re.match(r"[A-Za-z0-9_$)\\!]", before):
+            protect(start, end)
+            continue
+        # Full/collapsed reference links are protected even before their
+        # definition is supplied. Shortcut links need an actual definition.
+        full_link = match[2] is not None and (
+            not re.match(r"材料\s*[:：]", match[1]) or label(match[2]) in labels
+        )
+        if full_link or label(match[1]) in labels:
+            protect(start, end)
+            continue
+        stop = link_end(text, start, end, labels, set())
+        if stop > end:
+            protect(start, stop)
+    return "".join(masked)
 
 
 def _plain_context(text, start, end):
@@ -371,83 +407,170 @@ def _citation_text(span, sid):
     return f"[材料:{evidence}{f' p.{page}' if page else ''}]"
 
 
-def normalize_research_citations(markdown, spans):
-    """Resolve only plain-text citation nodes once for verification and display.
+@dataclass(frozen=True, slots=True)
+class CitationRecord:
+    start: int
+    end: int
+    block: int
+    section: str
+    sid: str | None
+    locator: str | None
+    located: bool
+    error: str | None = None
 
-    Code, links, math, array subscripts and existing material labels are left
-    untouched. Only exact 16-hex authorized sids become citations; malformed or
-    unknown bracketed sids are diagnosed without truncating or guessing.
-    """
+
+@dataclass(frozen=True, slots=True)
+class CitationParse:
+    markdown: str
+    records: tuple[CitationRecord, ...]
+    issues: tuple[tuple[str, int], ...]
+
+    @property
+    def cited(self):
+        return {record.sid for record in self.records if record.located and record.sid}
+
+
+def _ellipsis_context(text, start, end):
+    # A truncated hexadecimal example is ordinary text unless the surrounding
+    # sentence explicitly identifies it as a citation.
+    left = text[max(0, start - 32) : start].rsplit("\n", 1)[-1]
+    right = text[end : end + 32].split("\n", 1)[0]
+    return bool(re.search(r"引文|引用|出处|\b(?:citation|cite|source)\b", left + right, re.I))
+
+
+def parse_research_citations(markdown, spans, *, materials=None, include_material=True):
+    """One offset-preserving parse supplies grounding, accounting and rendering."""
     text = _citation_mask(markdown)
-    known_uuids = set()
-    for span in spans.values():
-        for value in span.values():
-            if isinstance(value, str):
-                known_uuids.update(match[0].casefold() for match in _UUID.finditer(value))
-    pieces, cursor, cited, issues = [], 0, set(), []
+    lines = [m.start() for m in re.finditer("\n", markdown)]
+    headings = list(_H2.finditer(text_nodes(markdown)))
+    heading_offsets = [heading.start() for heading in headings]
+    titles = [normalize_heading(heading[1] or heading[2] or "") for heading in headings]
+    prefixes = {sid[:n].casefold() for sid in spans for n in range(8, 16)}
+    known_uuids = {
+        match[0].casefold()
+        for span in spans.values()
+        for key in ("sid", "sourceKey", "evidenceId", "locationId", "id", "fileId", "nodeId")
+        for value in (str(span.get(key, "")),)
+        if not re.search(r"(?:https?|ftp)://", value, re.I)
+        for match in _UUID.finditer(value)
+    }
+    packet = list(spans.values()) if materials is None else materials
+    sources = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    by_evidence = defaultdict(list)
+    for sid, span in spans.items():
+        if span.get("text", "").strip() and span.get("evidenceId"):
+            by_evidence[span["evidenceId"]].append(sid)
+    for item in packet:
+        if item.get("text", "").strip() and item.get("evidenceId"):
+            version = (item.get("sourceKey"), item.get("parseVersion"), item.get("revision"))
+            sources[item["evidenceId"]][version][item.get("page")].append(item["text"])
+    aliases = _material_ids([item for item in packet if item.get("evidenceId")])
+    edits, records, issues = [], [], []
 
-    def replace(start, end, value, *, code=None):
-        nonlocal cursor
-        pieces.extend((markdown[cursor:start], value))
-        cursor = end
-        if code:
-            issues.append((code, markdown.count("\n", 0, start) + 1))
+    def location(start):
+        index = bisect_right(heading_offsets, start) - 1
+        return bisect_right(lines, start) + 1, titles[index] if index >= 0 else ""
 
-    def material(token):
-        sid = token.casefold()
-        if sid in spans:
-            cited.add(sid)
-            return _citation_text(spans[sid], sid), None
-        return PENDING, "unknown_alias"
+    def record(start, end, sid, locator, error):
+        block, section = location(start)
+        records.append(
+            CitationRecord(start, end, block, section, sid, locator, error is None, error)
+        )
+        if error:
+            issues.append((error, block))
 
+    def material_sid(identity, atom):
+        candidates = by_evidence.get(identity, ())
+        if atom is not None:
+            lo, hi = int(atom[1]), int(atom[2] or atom[1])
+            candidates = [sid for sid in candidates if lo <= (spans[sid].get("page") or 0) <= hi]
+        return tuple(candidates)
+
+    if include_material:
+        offset = 0
+        for line in text.splitlines(True):
+            cursor = 0
+            for match in OPEN.finditer(line):
+                if match.start() < cursor or not _plain_context(line, match.start(), match.end()):
+                    continue
+                stop, key, atoms, error = parse(line.replace("\t", " ").replace("　", " "), match)
+                start, end = offset + match.start(), offset + stop
+                values = []
+                for atom in atoms or [None]:
+                    identity = aliases.get(key, key)
+                    code, value = (error, None) if error else locate(identity, atom, sources)
+                    values.append(value or PENDING)
+                    sids = material_sid(identity, atom) if not code else ()
+                    # Each authorized page atom is one located citation record.
+                    record(start, end, sids[0] if sids else None, value, code)
+                edits.append((start, end, "".join(values)))
+                cursor = stop
+            offset += len(line)
     for match in _MARKDOWN_BRACKET.finditer(text):
         start, stop = match.span()
-        if start < cursor or not _plain_context(text, start, stop):
+        if not _plain_context(text, start, stop):
             continue
         double = match[1] is not None
         content = match[1] if double else match[2]
         if re.match(r"\s*材料\s*[:：]", content):
             continue
-        if double:
-            if re.fullmatch(r"[0-9a-fA-F]{16}", content):
-                value, code = material(content)
-                replace(start, stop, value, code=code)
+        parts = [part.strip() for part in re.split(r"[,，、;；]", content)]
+        if all(re.fullmatch(r"[0-9a-fA-F]{16}", part) for part in parts):
+            values = []
+            for token in parts:
+                sid = token.casefold()
+                span = spans.get(sid)
+                error = (
+                    None
+                    if span is not None and span.get("text", "provided").strip()
+                    else "unknown_alias"
+                )
+                value = _citation_text(span, sid) if error is None else PENDING
+                values.append(value)
+                record(
+                    start,
+                    stop,
+                    sid if error is None else None,
+                    value if error is None else None,
+                    error,
+                )
+            edits.append((start, stop, "".join(values)))
+        elif not double and (
+            re.fullmatch(r"[0-9a-fA-F]{8,15}", content)
+            and content.casefold() in prefixes
+            or re.fullmatch(r"[0-9a-fA-F]{17,40}", content)
+        ):
+            record(start, stop, None, None, "citation_syntax")
+            edits.append((start, stop, PENDING))
+        elif _UUID.fullmatch(content) and content.casefold() in known_uuids:
+            edits.append((start, stop, ""))
+    placeholders = list(PLACEHOLDER.finditer(text))
+    placeholders.extend(
+        match
+        for match in ELLIPSIS.finditer(text)
+        if _ellipsis_context(text, match.start(), match.end())
+    )
+    for match in placeholders:
+        if _plain_context(text, match.start(), match.end()):
+            issues.append(("literal_sid", location(match.start())[0]))
+            edits.append((*match.span(), PENDING))
+    pieces, cursor = [], 0
+    for start, end, value in sorted(edits):
+        if start < cursor:
             continue
-        if re.fullmatch(r"[0-9a-fA-F]{16}", content):
-            value, code = material(content)
-            replace(start, stop, value, code=code)
-            continue
-        if re.fullmatch(r"[0-9a-fA-F]{8,15}", content):
-            if any(sid.startswith(content.casefold()) for sid in spans):
-                replace(start, stop, PENDING, code="citation_syntax")
-            continue
-        if re.fullmatch(r"[0-9a-fA-F]{17,40}", content):
-            replace(start, stop, PENDING, code="citation_syntax")
-            continue
-        if re.search(r"[,，、;；]", content):
-            parts = [part.strip() for part in re.split(r"\s*[,，、;；]\s*", content)]
-            if len(parts) >= 2 and all(re.fullmatch(r"[0-9a-fA-F]{16}", part) for part in parts):
-                values, codes = [], []
-                for part in parts:
-                    value, code = material(part)
-                    values.append(value)
-                    if code:
-                        codes.append(code)
-                if len(codes) == 0:
-                    replace(start, stop, "".join(values))
-                else:
-                    # Keep every resolved page, but retain one diagnostic per
-                    # unknown item instead of silently dropping or binding it.
-                    line = markdown.count("\n", 0, start) + 1
-                    replace(start, stop, "".join(values))
-                    issues.extend((code, line) for code in codes)
-                continue
-        if _UUID.fullmatch(content) and content.casefold() in known_uuids:
-            # Remove only a known internal identifier, never arbitrary prose
-            # or Markdown link labels, and do not swallow adjacent spaces.
-            replace(start, stop, "")
+        pieces.extend((markdown[cursor:start], value))
+        cursor = end
     pieces.append(markdown[cursor:])
-    return "".join(pieces), cited, issues
+    return CitationParse(
+        "".join(pieces), tuple(sorted(records, key=lambda r: r.start)), tuple(issues)
+    )
+
+
+def normalize_research_citations(markdown, spans):
+    # Preserve the public helper's historical tuple API. The executor retains
+    # the full parse, including actual page-location failures.
+    parsed = parse_research_citations(markdown, spans, include_material=False)
+    return parsed.markdown, parsed.cited, list(parsed.issues)
 
 
 def parse(text, match):
@@ -549,26 +672,10 @@ def _reading_prose(section, title):
     return _substantive_body(_PLACEHOLDER.sub("", section))
 
 
-def _has_grounded_reference(section, spans):
-    aliases = set()
-    for sid, span in spans.items():
-        if not span.get("text", "").strip():
-            continue
-        aliases.add(sid.casefold())
-        if span.get("evidenceId"):
-            aliases.add(str(span["evidenceId"]).casefold())
-    for match in re.finditer(r"\[材料[:：]\s*([^\s\]]+)", section):
-        if match[1].casefold() in aliases:
-            return True
-    for match in re.finditer(r"\[([0-9a-fA-F]{16})\]", section):
-        sid = match[1].casefold()
-        if sid in spans and spans[sid].get("text", "").strip():
-            return True
-    return False
-
-
-def complete_reading(markdown, spans):
+def complete_reading(markdown, spans, *, citations=None, report_contract_version=None):
     """Check visible prose, not the research appendix, metadata or code examples."""
+    citations = citations or parse_research_citations(markdown, spans)
+    grounded_sections = {record.section for record in citations.records if record.located}
     visible = text_nodes(markdown)
     headings = list(_H2.finditer(visible))
     sections = [
@@ -589,6 +696,12 @@ def complete_reading(markdown, spans):
             prose = _reading_prose(section, title)
             if len(prose) < 8 or len(set(prose)) < 5 or prose in bodies:
                 return False
+            if title == "现有工作的不足" and not re.search(
+                r"不足|缺口|局限|然而|但是|不能|无法|未能|忽略|缺乏|缺少|限制|相比|相较|对比|相比之下|导致|看不到|不了解|\b(?:lack|limit|however|unlike|gap)\b",
+                prose,
+                re.I,
+            ):
+                return False
             bodies.add(prose)
             h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(raw)]
             for expected in PAPER_SUBHEADINGS.get(title, ()):
@@ -604,10 +717,12 @@ def complete_reading(markdown, spans):
                 sub_prose = _reading_prose(sub, expected)
                 if len(sub_prose) < 6 or len(set(sub_prose)) < 4:
                     return False
-            if title in {"核心想法与设计", "实验与结果"} and _has_grounded_reference(raw, spans):
+            if title in {"核心想法与设计", "实验与结果"} and title in grounded_sections:
                 grounded = True
         return grounded
-    contracts = heading_contracts("causal_chain_reading")
+    contracts = heading_contracts("causal_chain_reading", report_contract_version)
+    if len(contracts) == 1:
+        return False
     required = set().union(*contracts)
     intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
     bodies, titles = set(), []
@@ -625,14 +740,10 @@ def complete_reading(markdown, spans):
             return False
         titles.append(title)
         bodies.add(prose)
-        if title in {"机制因果链", "实验与证据对照"} and _has_grounded_reference(raw, spans):
+        if title in {"机制因果链", "实验与证据对照"} and title in grounded_sections:
             grounded = True
-    legacy = (
-        contracts[1]
-        if len(contracts) > 1
-        else ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制")
-    )
-    accepted = [legacy]
+    legacy = ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制")
+    accepted = list(contracts[1:])
     accepted.extend(((*intros[:2], *legacy), (intros[2], *legacy), (intros[3], *legacy)))
     return grounded and tuple(titles) in accepted
 
@@ -710,7 +821,17 @@ def merge_claim_diagnostics(diagnostic, warnings, details):
     diagnostic.update(details)
 
 
-def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, citation_issues=()):
+def verify(
+    stage,
+    markdown,
+    materials,
+    *,
+    finish="stop",
+    elapsed=0,
+    chars=None,
+    citation_issues=(),
+    citations=None,
+):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []
     if research:
@@ -719,6 +840,11 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
         markdown, _, appendix_codes, recovery = research_block(markdown)
         if recovery and recovery["retryRequired"] and finish == "stop":
             finish = "stage_output_invalid"
+    if research:
+        if citations is None:
+            spans = {item["sid"]: item for item in materials if item.get("sid")}
+            citations = parse_research_citations(markdown, spans, materials=materials)
+        markdown = citations.markdown
     sources = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     aliases = _material_ids(materials)
     for item in materials:
@@ -749,6 +875,12 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
         issue(code)
     for code, block in citation_issues:
         issue(code, block)
+    if research:
+        groups = len({(record.start, record.end) for record in citations.records})
+        atoms = len(citations.records)
+        located = sum(record.located for record in citations.records)
+        for code, block in citations.issues:
+            issue(code, block)
     masked = text_nodes(markdown)
     # Replace visible placeholders explicitly; a legal-looking page elsewhere
     # cannot turn these unresolved citations into grounded evidence.
@@ -756,12 +888,14 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
     placeholders = [
         match
         for match in PLACEHOLDER.finditer(citation_mask)
+        if not research
         if _plain_context(citation_mask, match.start(), match.end())
     ]
     placeholders.extend(
         match
         for match in ELLIPSIS.finditer(citation_mask)
-        if any(char.isdigit() for char in match[1])
+        if not research
+        and _ellipsis_context(citation_mask, match.start(), match.end())
         and _plain_context(citation_mask, match.start(), match.end())
     )
     placeholders.sort(key=lambda match: match.start())
@@ -831,7 +965,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
                     and ref[1] != "待核对页码"
                 ):
                     shared.add(ref.start(2) - 1)
-        for match in OPEN.finditer(locators):
+        for match in () if research else OPEN.finditer(locators):
             if match.start() < cursor or match.start() in shared:
                 continue
             if labels:
@@ -862,8 +996,9 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
         append(raw[cursor:])
     if finish == "stop" and not atoms and sources:
         issue("missing_citation", len(lines))
-        append("\n")
-        marker(PENDING)
+        if not research:
+            append("\n")
+            marker(PENDING)
     for key, index, last, removable in definition_parts:
         if key in used and key not in ordinary:
             original = pieces[index]
@@ -884,7 +1019,9 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
     for index in material_parts:
         pieces[index] = SUFFIX.sub(unbind, pieces[index])
     sections = list(_H2.finditer(masked))
-    contracts = heading_contracts(stage.stage.stageKey)
+    contracts = heading_contracts(
+        stage.stage.stageKey, getattr(stage, "reportContractVersion", None)
+    )
     required = set().union(*contracts)
     titles = [normalize_heading(heading[1] or heading[2] or "") for heading in sections]
     turn = getattr(stage.stage, "turn", "")
@@ -930,6 +1067,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, 
             skill_key=stage.skillKey,
             turn=turn,
             supplement=supplement,
+            report_contract_version=getattr(stage, "reportContractVersion", None),
         ):
             issue(code, block)
     if stage.skillKey == "paper_reading" and markdown:
