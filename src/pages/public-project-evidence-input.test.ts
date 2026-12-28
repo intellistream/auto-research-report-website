@@ -40,6 +40,11 @@ describe("fixed public source pin inputs", () => {
     expect(card).toMatchObject({ paperIdentity: { version: 1 }, readDepth: "sections" });
     expect(card.references[0].section).toContain("§3.3"); expect(card.references[0].section).toContain("§4.1");
     expect(card.limitations.join(" ")).toContain("CANN"); expect(card.conditions.unknownFields).toHaveLength(8);
+    expect(card.content?.scope).toBe("editorial_card");
+    expect(card.content?.excerpts[0]).toMatchObject({ refId: card.references[0].refId });
+    expect(card.content?.excerpts[0].text).toContain("CUDA");
+    expect(card.content?.paragraphs.length).toBeGreaterThan(2);
+    expect(catalog.cards.every(card => card.content?.paragraphs.every(text => typeof text === "string"))).toBe(true);
     expect(catalog.cards.some(card => card.sourceKey.startsWith("card:pd-disaggregation:"))).toBe(true);
     expect(new Set(catalog.cards.map(card => card.sourceKey)).size).toBe(catalog.cards.length);
   });
@@ -53,8 +58,9 @@ sys.path.insert(0,'server/src')
 from fastapi import HTTPException
 from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.project_evidence.public_cards import resolve_public_card
+from research_workbench.agent_runtime.card_evidence import read_body,NOTICE
 from research_workbench.research_contracts import EvidenceLocator,ProjectEvidenceItem
-raw=sys.stdin.buffer.read(); doc=json.loads(raw); rev=hashlib.sha256(raw).hexdigest(); count=0; unknown=0
+raw=sys.stdin.buffer.read(); doc=json.loads(raw); rev=hashlib.sha256(raw).hexdigest(); count=0; unknown=0; bodies=0; excerpts=0
 with tempfile.TemporaryDirectory() as folder:
  root=Path(folder).resolve(); (root/'card-evidence').mkdir(); files={}
  for name,data in {f'card-evidence/{rev}.json':raw,'card-evidence/index.json':json.dumps(dict(version=rev,sourceKeys=[r['sourceKey'] for r in doc['cards']])).encode()}.items():
@@ -66,10 +72,18 @@ with tempfile.TemporaryDirectory() as folder:
   except HTTPException as e:
    assert e.status_code==422 and card['paperIdentity']['arxivId'] and card['paperIdentity']['version'] is None; unknown+=1; continue
   ProjectEvidenceItem(id='fixture',projectId='fixture',sourceKey=card['sourceKey'],pinnedRevision=rev,kind=p.kind,paperIdentity=p.identity,locator=p.locator,limitations=list(p.limitations),revision=1,**p.metadata); count+=1
-print(json.dumps(dict(valid=count,unknown=unknown)))`;
+  body=read_body(public,dict(sourceKey=card['sourceKey'],pinnedRevision=rev,locator=loc.model_dump()))
+  assert body['scope']=='editorial_card' and NOTICE in body['excerpt'] and body['readDepth']==card['readDepth']; bodies+=1
+  for ref in card['references']:
+   selected=EvidenceLocator(page=None,section=ref['section'],locationId=ref['refId'],parseVersion=rev)
+   part=read_body(public,dict(sourceKey=card['sourceKey'],pinnedRevision=rev,locator=selected.model_dump()))
+   quote=next(row['text'] for row in card['content']['excerpts'] if row['refId']==ref['refId'])
+   assert quote in part['excerpt'] and ref['section'] in part['title']; excerpts+=1
+print(json.dumps(dict(valid=count,unknown=unknown,bodies=bodies,excerpts=excerpts)))`;
     const catalog = publicCardCatalog({ aclgraph: ACLGRAPH_PROBLEMS, "pd-disaggregation": pdProblems });
     const result = JSON.parse(execFileSync(process.env.RESEARCH_WORKBENCH_PYTHON || "python3", ["-c", script], { input: JSON.stringify(catalog), encoding: "utf8" }));
     expect(result.valid + result.unknown).toBe(catalog.cards.length);
     expect(result.valid).toBeGreaterThan(20);
+    expect(result.bodies).toBe(result.valid); expect(result.excerpts).toBeGreaterThan(result.bodies);
   });
 });
