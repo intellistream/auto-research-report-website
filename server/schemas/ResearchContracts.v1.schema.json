@@ -1600,6 +1600,21 @@
     "ResearchTurnInput": {
       "additionalProperties": false,
       "properties": {
+        "expectedDigest": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expecteddigest"
+        },
         "expectedRevision": {
           "maximum": 2147483647,
           "minimum": 1,
@@ -1615,6 +1630,14 @@
           ],
           "title": "Intent",
           "type": "string"
+        },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
+          "type": "array"
         },
         "query": {
           "maxLength": 4000,

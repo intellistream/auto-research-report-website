@@ -512,6 +512,15 @@ class ResearchReference(StrictContract):
 
 
 class ResearchTurnInput(ResumeSkillRun):
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
+    expectedDigest: Digest | None = None
+
+    def fingerprint_payload(self):
+        # Empty selection keeps pre-judgment request keys replayable.
+        if not self.judgmentRefs and self.expectedDigest is None:
+            return self.model_dump(exclude={"judgmentRefs", "expectedDigest"})
+        return self.model_dump()
+
     ref: ResearchReference
     intent: Literal["ask", "challenge", "revise", "append_ablation"]
     query: str = Field(min_length=1, max_length=4000)

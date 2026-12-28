@@ -62,7 +62,15 @@ def create(store, actor, sid, body):
         if row["session_id"] != sid:
             raise fail(404, "not_found")
         require_final(db, ref.runId, ref.artifactId, ref.revision)
-        fingerprint = digest([sid, body.model_dump()])
+        if body.judgmentRefs != manifest.judgmentRefs or body.expectedDigest != (
+            manifest.digest if manifest.judgmentRefs else None
+        ):
+            error = fail(409, "judgment_confirmation_required")
+            error.detail["message"] = (
+                "请刷新历史并确认本轮使用原稿的全部固定判断及材料摘要，或重新预览材料另开任务。"
+            )
+            raise error
+        fingerprint = digest([sid, body.fingerprint_payload()])
         prior = db.execute(
             "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
         ).fetchone()
@@ -416,6 +424,7 @@ def history(store, actor, sid, cursor):
                     **(
                         dict(
                             judgmentRefs=view.judgmentRefs,
+                            scopeDigest=manifest.digest,
                             judgmentsNeedReview=view.judgmentsNeedReview,
                         )
                         if view.judgmentRefs

@@ -75,7 +75,11 @@ def build_skill_run_router(
     async def body(request, model):
         parameters(request, set())
         return model.model_validate(
-            await strict_body(request, set(model.model_fields), set(model.model_fields))
+            await strict_body(
+                request,
+                set(model.model_fields),
+                {k for k, v in model.model_fields.items() if v.is_required()},
+            )
         )
 
     @router.post("/sessions/{sessionId}/skill-runs", status_code=202, response_model=SkillRunView)

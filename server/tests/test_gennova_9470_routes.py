@@ -123,7 +123,15 @@ def bound_final_case(final_draft_case, sql_env, monkeypatch):
         preview = {k: deepcopy(store.plan[k]) for k in packets.ROUTE_FIELDS if k in store.plan}
         materials = [dict(sid="0123456789abcdef", text="Controlled evidence", sourceKey="source")]
         manifest = SimpleNamespace(
-            id="manifest", projectId="project", digest="material-scope", receipts=[], materials=[]
+            judgmentRefs=[],
+            _judgments=(),
+            _judgments_stale=False,
+            _judgment_expiries=[],
+            id="manifest",
+            projectId="project",
+            digest="material-scope",
+            receipts=[],
+            materials=[],
         )
         row = dict(
             run_id="run",
@@ -1322,7 +1330,7 @@ def _fix2_turn_request_digest(info, question):
             requestKey="local-request",
         )
     )
-    return packets.digest(["session", request.model_dump()])
+    return packets.digest(["session", request.fingerprint_payload()])
 
 
 @pytest.fixture
@@ -1792,6 +1800,10 @@ def fix3_production_case(sql_env, monkeypatch):
             control=sql_env.control, ledger=sql_env.ledger, clock=lambda: state.now
         )
         manifest = SimpleNamespace(
+            judgmentRefs=[],
+            _judgments=(),
+            _judgments_stale=False,
+            _judgment_expiries=[],
             id="10000000-1111-4222-8333-444444444444",
             projectId="20000000-1111-4222-8333-444444444444",
             query="Compare latency",

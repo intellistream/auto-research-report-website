@@ -40,7 +40,7 @@ export type ResearchReference = { "runId": string; "artifactId": string; "revisi
 
 export type ResearchRunMaterialManifest = { "schemaVersion": 1; "id": string; "ownerId": string; "projectId": string; "sessionId": string; "revision": number; "authzVersion": number; "query": string; "days": number; "mode": "public_only" | "local_context" | "private_materials" | "deep_research" | "local_skill"; "digest": string; "judgmentRefs"?: Array<JudgmentRef>; "materials": Array<MaterialSelection>; "receipts": Array<MaterialReceipt>; };
 
-export type ResearchTurnInput = { "expectedRevision": number; "requestKey": string; "ref": ResearchReference; "intent": "ask" | "challenge" | "revise" | "append_ablation"; "query": string; };
+export type ResearchTurnInput = { "expectedRevision": number; "requestKey": string; "judgmentRefs"?: Array<JudgmentRef>; "expectedDigest"?: (string | null); "ref": ResearchReference; "intent": "ask" | "challenge" | "revise" | "append_ablation"; "query": string; };
 
 export type ResumeSkillRun = { "expectedRevision": number; "requestKey": string; };
 

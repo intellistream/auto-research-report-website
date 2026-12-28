@@ -472,7 +472,7 @@ def test_fix1_preview_library_real_response_has_one_complete_route_envelope(monk
     store = NS(packet_config=AnswerLLMConfig(), final_draft_model=model)
     expected_route = packets.current_final_draft_route(store)
     metadata = packets.route_record(expected_route) | dict(
-        request=library.digest(["session", body.model_dump()]),
+        request=library.digest(["session", body.model_dump(exclude={"judgmentRefs"})]),
         ranges={},
         expiresAt=1000,
         estimatedMaxCalls=3,

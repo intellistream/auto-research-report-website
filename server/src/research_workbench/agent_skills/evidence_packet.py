@@ -410,7 +410,7 @@ def stage_final_draft_route(store, plan, spec, *, config=None):
     return route
 
 
-def checked_turn(store, db, row, cp, spec=None):
+def checked_turn(store, db, row, cp, manifest, spec=None):
     """Only a complete child task with its own persisted question is local."""
     info = cp.get("turn")
     if "turn" in cp and info is None:
@@ -472,9 +472,11 @@ def checked_turn(store, db, row, cp, spec=None):
                 query=json.loads(question[0])["query"],
                 expectedRevision=ref.revision,
                 requestKey=row["request_key"],
+                judgmentRefs=getattr(manifest, "judgmentRefs", []),
+                expectedDigest=manifest.digest if getattr(manifest, "judgmentRefs", []) else None,
             )
         )
-        if cp.get("requestDigest") != digest([row["session_id"], request.model_dump()]):
+        if cp.get("requestDigest") != digest([row["session_id"], request.fingerprint_payload()]):
             raise ValueError
         if spec is not None and (
             spec.turn != info["intent"] or spec.requiredOutputKind != info["kind"]
@@ -580,7 +582,7 @@ def confirmation_root(store, db, row, cp, manifest, *, spec=None):
         if row["run_id"] in visited:
             raise fail(409, "model_route_conflict")
         visited.add(row["run_id"])
-        local = checked_turn(store, db, row, cp, spec)
+        local = checked_turn(store, db, row, cp, manifest, spec)
         validate_route_record(cp["paper"], paper=True)
         if cp["paper"].get("scope") != manifest.digest or digest(cp["paper"]) != digest(paper):
             raise fail(409, "model_route_conflict")
@@ -653,7 +655,7 @@ def confirmation_root(store, db, row, cp, manifest, *, spec=None):
 def checkpoint_route(store, db, row, manifest, *, config=None, spec=None):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
-    turn = checked_turn(store, db, row, cp, spec)
+    turn = checked_turn(store, db, row, cp, manifest, spec)
     route = recheck_final_draft_route(store, plan, config=config, turn=turn, paper=True)
     identity = "local-turn-v1" if turn else route_identity(plan, paper=True)
     if manifest is not None and callable(getattr(store, "_row", None)):
