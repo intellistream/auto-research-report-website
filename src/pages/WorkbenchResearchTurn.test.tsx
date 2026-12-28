@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { judgmentFixture, judgmentEvidenceFixture } from "./workbench-project-judgments-fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { clearPendingTurns, readTurn, reserveTurn, turnSlot } from "./workbench-turn-recovery";
+import { webcrypto } from "node:crypto";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { AgentApiError } from "./workbench-agent-contracts";
 import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
 import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
@@ -9,7 +11,8 @@ import { useResearchTurns, mergeTurns, type ResearchItem, type ResearchFeed, typ
 import { WorkbenchSkillRunsApi, type StageVerification } from "./workbench-skill-runs-api";
 import { skillRunPartialFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+beforeEach(()=>vi.stubGlobal("crypto",webcrypto));
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const ref = { runId:"r", artifactId:"a", revision:2, blockId:"b3" };
 const item: ResearchItem = { ...skillRunPartialFixture, ref, runId:"r", summary:"实验限制", stage:null, state:"completed",
   createdAt:1, artifactRefs:[], nextAction:"read" };
@@ -17,7 +20,7 @@ const api = new WorkbenchSkillRunsApi({getCsrfToken: () => "csrf"});
 function setup() {
   const feed = { writable:true, target:ref, options:{ signal:new AbortController().signal }, reload:vi.fn(),
     select:vi.fn(), focus:vi.fn(), record:vi.fn(), accepted:vi.fn() } as unknown as ResearchFeed;
-  return { api, feed, open:vi.fn(), canWrite:true, item };
+  return { owner:"owner", api, feed, open:vi.fn(), canWrite:true, item };
 }
 
 it("merges duplicate frames and never rolls a revision back", () => {
@@ -51,7 +54,8 @@ it.each(["ask", "challenge", "revise", "append_ablation"] as const)("submits %s 
   render(<WorkbenchResearchTurn {...props}/>);
   fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
   fireEvent.change(screen.getByLabelText("针对引用段落提问"), {target:{value:"检验反证"}});
-  fireEvent.click(screen.getByRole("button", {name:/提交.+（可能计费）/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
   await waitFor(() => expect(submit).toHaveBeenCalledWith("s1",{ref,query:"检验反证",intent,expectedRevision:2,requestKey:expect.any(String)},props.feed.options));
 });
 it("preserves the diff on 409, then clears it on revocation", async () => {
@@ -471,7 +475,7 @@ it.each(["ask","challenge","revise","append_ablation"])("confirms only the displ
   const view = render(<WorkbenchResearchTurn {...props} api={client} item={page.items[0]}/>);
   fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
   question();
-  const box = await screen.findByRole("checkbox") as HTMLInputElement;
+  const box = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
   expect(box.checked).toBe(false);
   expect(view.container.textContent).toContain(judgmentFixture.claim);
   expect(view.container.textContent).toContain("v1 · 假设");
@@ -480,6 +484,7 @@ it.each(["ask","challenge","revise","append_ablation"])("confirms only the displ
   expect(submitButton().disabled).toBe(true);
   expect(bodies).toEqual([]);
   fireEvent.click(box);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
   fireEvent.click(submitButton());
   await waitFor(()=>expect(props.feed.focus).toHaveBeenCalledWith("child"));
   expect(bodies).toEqual([{ref,query:"验证边界",intent,expectedRevision:2,requestKey:expect.any(String),judgmentRefs,expectedDigest:scopeDigest}]);
@@ -498,23 +503,23 @@ it("requires fresh confirmation after edits, reconnect, changed history and revo
   const props = setup();
   const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
   question();
-  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
   question("修改问题");
   expect(submitButton().disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:"challenge"}});
   expect(submitButton().disabled).toBe(true);
   for (const event of ["offline","online"]) {
-    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
     fireEvent(window,new Event(event));
     expect(submitButton().disabled).toBe(true);
   }
-  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
   view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,scopeDigest:"b".repeat(64)}}/>);
   expect(submitButton().disabled).toBe(true);
-  await screen.findByRole("checkbox");
+  await screen.findByRole("checkbox",{name:/本轮/});
   view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,judgmentsNeedReview:true}}/>);
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
   expect(view.container.textContent).not.toContain(judgmentFixture.claim);
 });
 
@@ -527,11 +532,12 @@ it("reuses the key only on explicit retry and reloads history on a confirmation 
   render(<WorkbenchResearchTurn {...props} item={pinned}/>);
   question();
   for (let n=1;n<=2;n++) {
-    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+    await waitFor(()=>expect(submitButton().disabled).toBe(false));
     fireEvent.click(submitButton());
     await screen.findByRole("alert");
     if (n === 1) expect(submitButton().disabled).toBe(true);
-    else expect(screen.queryByRole("checkbox")).toBeNull();
+    else expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
     expect(submit).toHaveBeenCalledTimes(n);
   }
   expect(submit.mock.calls[0][1]).toEqual(submit.mock.calls[1][1]);
@@ -545,7 +551,7 @@ it("rejects superseded judgment revisions before showing their content", async (
   const view = render(<WorkbenchResearchTurn {...setup()} api={client} item={pinned}/>);
   await screen.findByText(/无法核对原判断/);
   expect(view.container.textContent).not.toContain(judgmentFixture.claim);
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
 });
 
 it("clears a rejected selection and never replays after access loss", async () => {
@@ -557,7 +563,8 @@ it("clears a rejected selection and never replays after access loss", async () =
   vi.spyOn(client,"focusedJudgments").mockResolvedValue(review);
   const view = render(<WorkbenchResearchTurn {...props} item={pinned} api={client}/>);
   question();
-  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
   fireEvent.click(submitButton());
   await screen.findByText("原判断或材料已不可用。");
   expect(invalidate).toHaveBeenCalled();
@@ -574,7 +581,7 @@ it("ignores a late judgment read after the parent authorization scope ends", asy
   const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
   await act(async()=>{ controller.abort(); resolve(review); });
   expect(view.container.textContent).not.toContain(judgmentFixture.claim);
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
 });
 
 it("preserves the wire confirmation error for a history refresh", async () => {
@@ -582,4 +589,102 @@ it("preserves the wire confirmation error for a history refresh", async () => {
   const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
   await expect(client.submitResearchTurn("s1",{query:"核对",intent:"ask",ref,expectedRevision:2,requestKey:"key"},{}))
     .rejects.toMatchObject({code:"judgment_confirmation_required",status:409});
+});
+
+it("recovers a received POST after unmount and re-entry without another execution", async () => {
+  const props = setup();
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const executed = new Set<string>();
+  const submit = vi.spyOn(api,"submitResearchTurn").mockImplementation(async (_,body) => {
+    executed.add(body.requestKey);
+    if (submit.mock.calls.length === 1) throw new AgentApiError("lost","network_error",0);
+    return {...skillRunPartialFixture,judgmentRefs,state:"completed"};
+  });
+  const first = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByRole("alert");
+  first.unmount();
+  render(<WorkbenchResearchTurn {...setup()} item={{...pinned}}/>);
+  const box = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  expect(submit).toHaveBeenCalledOnce();
+  question();
+  fireEvent.click(box);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(submit).toHaveBeenCalledTimes(2));
+  expect(executed.size).toBe(1);
+});
+
+it("isolates pending keys by owner, project, session and parent and clears only this feature on logout", async () => {
+  const slot = await turnSlot("user","project","session","parent");
+  const key = reserveTurn(slot,null,false);
+  expect(Object.keys(sessionStorage)).toEqual([expect.stringMatching(/^wb:turn:v1:[0-9a-f]{64}$/)]);
+  expect(sessionStorage.getItem(slot)).toBe(key);
+  for (const args of [["other","project","session","parent"],["user","other","session","parent"],
+    ["user","project","other","parent"],["user","project","session","other"]] as const)
+    expect(readTurn(await turnSlot(args[0],args[1],args[2],args[3]))).toBeNull();
+  sessionStorage.setItem("other-feature","keep");
+  clearPendingTurns();
+  expect(readTurn(slot)).toBeNull();
+  expect(sessionStorage.getItem("other-feature")).toBe("keep");
+  expect(()=>reserveTurn(slot,key,false)).toThrow();
+});
+
+it.each(["revoked","changed"])("drops the pending key for a %s parent", async reason => {
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  reserveTurn(slot,null,false);
+  render(<WorkbenchResearchTurn {...setup()} item={{...pinned,state:reason==="revoked"?"revoked":"completed",judgmentsNeedReview:reason==="changed"}}/>);
+  await waitFor(()=>expect(readTurn(slot)).toBeNull());
+  expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
+});
+
+it("retains the old key on a conflict until the user explicitly starts a new unpinned turn", async () => {
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  const key = reserveTurn(slot,null,false);
+  const submit = vi.spyOn(api,"submitResearchTurn")
+    .mockRejectedValueOnce(new AgentApiError("conflict","request_key_conflict",409))
+    .mockResolvedValue(skillRunPartialFixture);
+  render(<WorkbenchResearchTurn {...setup()}/>);
+  question("另一种验证");
+  const fresh = await screen.findByLabelText(/放弃恢复/);
+  fireEvent.click(submitButton());
+  await screen.findByText(/与未决提交不一致/);
+  expect(readTurn(slot)).toBe(key);
+  expect(submit.mock.calls[0][1].requestKey).toBe(key);
+  fireEvent.click(fresh);
+  expect(submit).toHaveBeenCalledOnce();
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(readTurn(slot)).toBeNull());
+  expect(submit.mock.calls[1][1].requestKey).not.toBe(key);
+  expect(submit.mock.calls[1][1]).not.toHaveProperty("judgmentRefs");
+  expect(submit.mock.calls[1][1]).not.toHaveProperty("expectedDigest");
+});
+
+it("blocks duplicate recovery while a prior child awaits charge reconciliation", async () => {
+  const props = setup();
+  props.feed.items = [{...item, state:"failed",runId:"child",errorCode:"billing_unknown"}];
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  const key = reserveTurn(slot,null,false);
+  const submit = vi.spyOn(api,"submitResearchTurn");
+  render(<WorkbenchResearchTurn {...props}/>);
+  question();
+  await screen.findByLabelText(/放弃恢复/);
+  expect(submitButton().disabled).toBe(true);
+  expect(readTurn(slot)).toBe(key);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("never dispatches a write if the tab cannot save its recovery key", async () => {
+  const submit = vi.spyOn(api,"submitResearchTurn");
+  vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("quota");});
+  render(<WorkbenchResearchTurn {...setup()}/>);
+  question();
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByText(/无法安全保存/);
+  expect(submit).not.toHaveBeenCalled();
 });

@@ -629,7 +629,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   const researchTurns = feed.items.map(item => <WorkbenchResearchTurn key={scope + item.runId} item={item}
-    feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
+    owner={authzEpoch.replace(/:\d+:\d+$/, "")} feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
       setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
   const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&

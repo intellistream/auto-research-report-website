@@ -1,3 +1,4 @@
+import { forgetTurn, readTurn, reserveTurn, turnSlot } from "./workbench-turn-recovery";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, ClipboardCheck, FileText, FlaskConical, ScanSearch } from "lucide-react";
 import { JudgmentSummary } from "./WorkbenchSkillJudgments";
@@ -51,7 +52,13 @@ export function Difference({ diff }: Pick<ResearchItem,"diff">) {
     <p>原文</p><pre>{diff.before}</pre><p>提案</p><pre>{diff.after}</pre></details>;
 }
 
-export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
+function pendingCharge(row: ResearchItem) {
+  return isSkillRunBillingPending(row.errorCode) || ["sent_unknown", "pending"].includes(row.errorCode ?? "")
+    || row.verification?.nextAction === "reconcile";
+}
+
+export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }: {
+  owner: string;
   item: ResearchItem; feed: ResearchFeed; api: WorkbenchSkillRunsApi; open: () => void; canWrite: boolean;
 }) {
   const [blocked, block] = useState<ResearchItem>();
@@ -95,21 +102,54 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
     return () => { controller.abort(); signal.removeEventListener("abort", stop); };
   }, [active, ready, item, ref, signal, api, refresh]);
   useEffect(() => {
-    if (!active) return;
-    const reset = () => { confirm(false); retry(n => n + 1); };
+    if (!ref) return;
+    const reset = () => { startNew(false); confirm(false); retry(n => n + 1); };
+    const leave = () => { write(""); startNew(false); confirm(false); };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { leave(); retry(n => n + 1); void feed.reload(true); }
+    };
+    window.addEventListener("pagehide", leave); window.addEventListener("pageshow", restore);
     window.addEventListener("offline", reset); window.addEventListener("online", reset);
-    return () => { window.removeEventListener("offline", reset); window.removeEventListener("online", reset); };
-  }, [active]);
+    return () => {
+      window.removeEventListener("pagehide", leave); window.removeEventListener("pageshow", restore);
+      window.removeEventListener("offline", reset); window.removeEventListener("online", reset);
+    };
+  }, [ref, feed]);
   const needsConsent = hasPins && !(ready && confirmed && review);
-  const billingPending = isSkillRunBillingPending(item.errorCode) || ["sent_unknown", "pending"].includes(item.errorCode ?? "") || item.verification?.nextAction === "reconcile";
+  const billingPending = pendingCharge(item) || !!ref && !!feed.items?.some(row =>
+    row.ref?.runId === item.runId && row.sessionId === item.sessionId && row.projectId === item.projectId && pendingCharge(row));
   const request = useRef({ input: "", key: "" });
+  const [ticket, setTicket] = useState<{slot:string; key:string|null}>();
+  const [fresh, startNew] = useState(false);
+  const [storageError, failed] = useState(false);
+  const editing = !!ref && !stale && canWrite && feed.writable;
+  useLayoutEffect(() => {
+    setTicket(undefined); startNew(false); failed(false); confirm(false);
+    if (!editing && !stale && item.state !== "revoked") return;
+    let live = true;
+    turnSlot(owner, item.projectId, item.sessionId, item.runId).then(slot => {
+      if (!live || signal.aborted) return;
+      const key = readTurn(slot);
+      if (stale || item.state === "revoked") {
+        if (key) forgetTurn(slot,key);
+      } else setTicket({slot,key});
+    }).catch(() => { if (live) failed(true); });
+    return () => { live = false; };
+  }, [owner, item.projectId, item.sessionId, item.runId, item.state, editing, stale, signal]);
   async function send(accept: boolean) {
-    if (stale || busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
-    if (!accept && needsConsent) return;
+    if (stale || busy || !canWrite || !feed.writable || feed.options.signal.aborted || billingPending) return;
+    if (!accept && (needsConsent || !ticket || storageError || !ref)) return;
     pending(true); setError("");
-    const input = JSON.stringify(accept ? [item.runId,"accept"] : [item.projectId,item.sessionId,ref,query,intent,item.judgmentRefs,digest]);
-    if (input !== request.current.input) request.current = { input, key: crypto.randomUUID() };
-    const requestKey = request.current.key;
+    let requestKey: string;
+    if (accept) {
+      if (request.current.input !== item.runId) request.current = { input:item.runId, key:crypto.randomUUID() };
+      requestKey = request.current.key;
+    } else if (ticket) {
+      try {
+        requestKey = reserveTurn(ticket.slot, ticket.key, fresh);
+        setTicket({slot:ticket.slot,key:requestKey}); startNew(false);
+      } catch { failed(true); pending(false); confirm(false); return; }
+    } else return;
     try {
       if (accept && item.ref) {
         await api.acceptResearchTurn(item.runId, { expectedRevision: item.ref.revision, requestKey }, feed.options);
@@ -120,14 +160,20 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
         const run = await api.submitResearchTurn(item.sessionId, { ref, query, intent, expectedRevision: ref.revision, requestKey, ...selection }, feed.options);
         if (!sameRefs(run.judgmentRefs, item.judgmentRefs)) throw new AgentApiError("Invalid response", "invalid_response", 200);
         if (feed.options.signal.aborted) return;
+        if (ticket) { forgetTurn(ticket.slot,requestKey); setTicket(undefined); }
         feed.record(run); feed.select(undefined); feed.focus(run.id); write(""); await feed.reload();
       }
     } catch (e) {
+      if (!accept && ticket && e instanceof AgentApiError &&
+          ([401,403,404,410].includes(e.status) || ["source_revoked","judgment_changed","judgment_confirmation_required"].includes(e.code)))
+        forgetTurn(ticket.slot,requestKey);
       if (feed.options.signal.aborted) return;
-      if (e instanceof AgentApiError && ["judgment_changed", "judgment_confirmation_required"].includes(e.code)) {
+      if (!accept && e instanceof AgentApiError && e.code === "request_key_conflict") {
+        setError("与未决提交不一致。请核对原操作、段落和问题，或明确选择新一轮。");
+      } else if (e instanceof AgentApiError && ["judgment_changed", "judgment_confirmation_required"].includes(e.code)) {
         block(item);
         setError("判断或材料范围已变化，请刷新历史并重新确认。"); await feed.reload(true);
-      } else if (hasPins && e instanceof AgentApiError && ([401,403,404,410].includes(e.status) || e.code === "source_revoked")) {
+      } else if ((hasPins || !accept) && e instanceof AgentApiError && ([401,403,404,410].includes(e.status) || e.code === "source_revoked")) {
         block(item);
         setError("原判断或材料已不可用。");
       } else if (e instanceof AgentApiError && e.code === "revision_conflict") {
@@ -150,12 +196,19 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
     {winner && !item.accepted && current?.diff && <details open><summary>已采纳的 v{winner.revision}</summary>
       <Difference diff={current.diff}/></details>}
     {item.accepted ? <strong>已采纳新版本</strong> : item.diff && !winner && !stale && canWrite && feed.writable &&
-      <button disabled={busy} onClick={() => void send(true)}>采纳新版本</button>}
+      <button disabled={busy || billingPending} onClick={() => void send(true)}>采纳新版本</button>}
     {ref && !stale && canWrite && feed.writable && <div className="wb-turn-editor">
       <strong>引用 v{ref.revision} · 第 {ref.blockId.slice(1)} 行</strong>
-      <select aria-label="研究操作" value={intent} disabled={busy} onChange={e => { confirm(false); choose(e.target.value as typeof intent); }}>
+      <select aria-label="研究操作" value={intent} disabled={busy} onChange={e => { startNew(false); confirm(false); choose(e.target.value as typeof intent); }}>
         {Object.entries(intents).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select>
-      <textarea autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} disabled={busy} onChange={e => { confirm(false); write(e.target.value); }}/>
+      <textarea autoComplete="off" autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} disabled={busy} onChange={e => { startNew(false); confirm(false); write(e.target.value); }}/>
+      {storageError ? <p role="alert">无法安全保存或核对请求，请刷新并检查任务历史后再试。</p>
+        : !ticket ? <small>正在核对未决提交…</small> : ticket.key && <section>
+          <p>上次提交可能已执行，请先查看任务历史及费用。恢复时请使用原段落、操作和问题。</p>
+          <label><input autoComplete="off" type="checkbox" disabled={busy || billingPending} checked={fresh}
+            onChange={e => { startNew(e.target.checked); confirm(false); }}/>
+            放弃恢复并另开一轮（可能重复计费）</label>
+        </section>}
       {hasPins && <section className="wb-turn-consent" aria-label="本轮判断确认">
         {!ready || reviewError ? <><p role="alert">{reviewError || "尚未核对原稿的判断范围。"}</p>
           <button type="button" disabled={busy} onClick={() => { retry(n => n + 1); void feed.reload(); }}>刷新历史</button></>
@@ -169,12 +222,12 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
                   {experiment.executionEvidenceIds.map(id => <span key={id}> · {review.labels.get(id)}</span>)}</p>}
               </div>;
             })}</div>
-            <label><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)}/>
+            <label><input autoComplete="off" type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)}/>
               本轮{intents[intent]}确认再次发送原稿选段及以上 {review.cards.length} 条判断</label>
             <small>若要更换或移除判断，请重新预览材料另开任务。</small>
           </>}
       </section>}
-      <button disabled={busy || needsConsent || !query.trim()} onClick={() => void send(false)}>提交{intents[intent]}（可能计费）</button>
+      <button disabled={busy || billingPending || !ticket || storageError || needsConsent || !query.trim()} onClick={() => void send(false)}>{ticket?.key && !fresh ? "恢复提交" : "提交"}{intents[intent]}（可能计费）</button>
       <button disabled={busy} onClick={() => feed.select(undefined)}>取消引用</button>
     </div>}
     {error && <p role="alert">{error}</p>}
