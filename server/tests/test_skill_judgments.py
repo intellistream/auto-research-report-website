@@ -251,3 +251,192 @@ def test_artifact_binding_mismatch_fails_closed(runs, judgments, env):
         )
     assert artifact(runs, run).json()["markdown"] == ""
     assert wf.get(runs, run).json()["sourceRedacted"]
+
+
+def test_preview_legacy_empty_and_changed_selection_replay(runs, judgments, paper, enabled):
+    card, _ = cards.create(judgments)
+    original = lib.post(runs, [paper]).json()
+    assert lib.post(runs, [paper], judgmentRefs=[]).json() == original
+    assert lib.post(runs, [paper], judgmentRefs=refs(card)).status_code == 409
+    chosen = lib.post(runs, [paper], judgmentRefs=refs(card), requestKey="chosen")
+    assert chosen.status_code == 201
+    assert (
+        lib.post(runs, [paper], judgmentRefs=refs(card), requestKey="chosen").json()
+        == chosen.json()
+    )
+    assert lib.post(runs, [paper], judgmentRefs=[], requestKey="chosen").status_code == 409
+
+
+@pytest.fixture
+def selected_turn(runs, judgments, paper, enabled, go):
+    card, pin = cards.create(judgments)
+    dossier.mock(go)
+    data = lib.post(runs, [paper], judgmentRefs=refs(card)).json()
+    parent = wf.get(runs, lib.confirm(runs, data, workflowVersion="research-v2").json()).json()
+    aid = parent["artifacts"][-1]
+    url = f"/api/agent/sessions/{parent['sessionId']}/research-turns"
+    item = pins.call(runs, "GET", url).json()["items"][0]
+    assert item["scopeDigest"] == data["scopeDigest"]
+    body = dict(
+        ref=dict(runId=parent["id"], artifactId=aid["id"], revision=aid["revision"], blockId="b1"),
+        query="调整实验条件",
+        requestKey="new",
+        expectedRevision=aid["revision"],
+        intent="revise",
+        judgmentRefs=item["judgmentRefs"],
+        expectedDigest=item["scopeDigest"],
+    )
+    go.payloads.clear()
+    return card, pin, parent, url, body
+
+
+@pytest.mark.parametrize("intent", ["ask", "challenge", "revise", "append_ablation"])
+def test_turn_requires_exact_selection_and_isolates_receipts(runs, selected_turn, go, intent):
+    card, _, parent, url, body = selected_turn
+    body["intent"] = intent
+    bare = {k: v for k, v in body.items() if k not in {"judgmentRefs", "expectedDigest"}}
+    for invalid in (
+        bare,
+        body | dict(judgmentRefs=[]),
+        body | dict(expectedDigest=None),
+        body | dict(expectedDigest="0" * 64),
+        body | dict(judgmentRefs=refs(card | {"revision": 2})),
+    ):
+        denied = pins.call(runs, "POST", url, json=invalid)
+        assert (
+            denied.status_code == 409
+            and denied.json()["detail"]["code"] == "judgment_confirmation_required"
+        )
+    assert not go.payloads and len(pins.call(runs, "GET", url).json()["items"]) == 1
+    initial = pins.call(runs, "POST", url, json=body).json()
+    assert initial["state"] == "queued"
+    assert all(r["status"] == "not_sent" and not r["consumedDigest"] for r in initial["receipts"])
+    result = wf.get(runs, initial).json()
+    assert result["state"] == "completed", result
+    assert result["receipts"][0]["status"] == "consumed"
+    assert pins.call(runs, "POST", url, json=body).json()["id"] == result["id"]
+    assert len(go.payloads) == 1 and go.model_calls == 0
+    assert (
+        json.loads(go.payloads[0]["messages"][1]["content"])["projectJudgments"][0]["claim"]
+        == card["claim"]
+    )
+    assert wf.get(runs, parent).json()["receipts"] == parent["receipts"]
+
+
+@pytest.mark.parametrize("when", ["admission", "save", "revoke", "source"])
+def test_turn_drift_preserves_actual_charge_without_replay(
+    runs, judgments, selected_turn, go, monkeypatch, when, env, paper
+):
+    card, pin, parent, url, body = selected_turn
+    name = "admit_model_request" if when == "admission" else "finish_stage"
+    original = getattr(runs.runs, name)
+    before = len(dossier.nature.calls(runs))
+
+    def change(*args):
+        if when == "admission":
+            result = original(*args)
+        if when == "source":
+            env.kb._record_revocation(wf.OWNER, "local_file", paper["fileId"])
+        elif when == "revoke":
+            assert (
+                cards.call(judgments, "DELETE", cards.endpoint(env) + "/" + card["id"]).status_code
+                == 204
+            )
+        else:
+            assert cards.revise(judgments, card, pin, claim="New scope").status_code == 200
+        return result if when == "admission" else original(*args)
+
+    monkeypatch.setattr(runs.runs, name, change)
+    initial = pins.call(runs, "POST", url, json=body).json()
+    result = wf.get(runs, initial).json()
+    assert not result["artifacts"] and result["state"] in ("failed", "revoked", "partial"), result
+    assert (
+        result["sourceRedacted"] if when in ("revoke", "source") else result["judgmentsNeedReview"]
+    )
+    if when == "save":
+        assert result["errorCode"] == "judgment_changed" and result["nextStage"] is None
+    assert pins.call(runs, "POST", url, json=body).status_code == 409
+    rid = initial["id"]
+    # A parent artifact ID cannot make a failed child exportable.
+    aid = body["ref"]["artifactId"]
+    export = f"/api/agent/skill-runs/{rid}/artifacts/{aid}/export?revision={body['expectedRevision']}&format=md"
+    assert pins.call(runs, "GET", export).status_code in (404, 409)
+    for path, rev in (
+        (f"research-turns/{rid}/accept", body["expectedRevision"]),
+        (f"skill-runs/{rid}/resume", result["revision"]),
+    ):
+        assert (
+            pins.call(
+                runs,
+                "POST",
+                "/api/agent/" + path,
+                json=dict(requestKey="retry", expectedRevision=rev),
+            ).status_code
+            == 409
+        )
+    assert len(go.payloads) == int(when != "admission")
+    assert len(dossier.nature.calls(runs)) == before + 1
+    (attempt,) = [r for r in dossier.nature.attempts(runs) if r["run_id"] == rid]
+    if when == "admission":
+        assert attempt["billing_state"] == "none" and attempt["cost_units"] == 0
+        assert result["receipts"][0]["status"] == "not_sent"
+    else:
+        assert (
+            attempt["billing_state"] == "settled" and attempt["cost_units"] == dossier.nature.COST
+        )
+    assert go.model_calls == 0
+
+
+def test_parallel_siblings_cancel_and_legacy_receipts(runs, selected_turn, go, env):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, _, parent, url, body = selected_turn
+    executor, runs.runner.executor = runs.runner.executor, None
+
+    def queue(key):
+        return pins.call(runs, "POST", url, json=body | dict(requestKey=key)).json()
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(queue, ["first", "second"])
+    assert first["id"] != second["id"]
+    assert all(r["receipts"][0]["status"] == "not_sent" for r in (first, second))
+    runs.runner.executor = executor
+    asyncio.run(runs.runner.execute(runs.actor, first["id"]))
+    sent = wf.get(runs, first).json()
+    assert sent["receipts"][0]["status"] == "consumed"
+    with env.kb.transaction(wf.OWNER) as db:
+        # A previously deployed writer may have persisted a sibling's status.
+        db.execute(
+            "UPDATE agent_material_manifests SET body_json=json_set(body_json,'$.receipts',json(?)) WHERE manifest_id=?",
+            (json.dumps(sent["receipts"]), parent["manifestId"]),
+        )
+    cancelled = pins.call(
+        runs,
+        "POST",
+        f"/api/agent/skill-runs/{second['id']}/cancel",
+        json=dict(expectedRevision=second["revision"]),
+    ).json()
+    assert cancelled["state"] == "cancelled" and cancelled["receipts"][0]["status"] == "not_sent"
+    assert wf.get(runs, parent).json()["receipts"] == parent["receipts"]
+    assert wf.get(runs, first).json()["receipts"] == sent["receipts"]
+    assert len(go.payloads) == 1
+
+
+def test_unconfirmed_delivery_does_not_claim_consumption(runs, selected_turn, go):
+    import httpx
+
+    _, _, parent, url, body = selected_turn
+
+    def interrupted(key):
+        raise httpx.ReadTimeout("offline")
+
+    go.failure = interrupted
+    initial = pins.call(runs, "POST", url, json=body).json()
+    result = wf.get(runs, initial).json()
+    (receipt,) = result["receipts"]
+    assert receipt["status"] == "failed" and receipt["reason"] == "delivery_unconfirmed"
+    assert not receipt["consumedDigest"] and not receipt["consumerStage"]
+    assert pins.call(runs, "POST", url, json=body).json()["id"] == initial["id"]
+    assert wf.get(runs, parent).json()["receipts"] == parent["receipts"]
+    assert len(go.payloads) == 1 and not go.model_calls

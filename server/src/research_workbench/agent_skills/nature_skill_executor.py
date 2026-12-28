@@ -431,12 +431,21 @@ class NatureSkillExecutor:
         async def admission():
             nonlocal send_error, sent
             try:
-                if stage.workflowVersion == "research-v2":
+                if stage.workflowVersion == "research-v2" or stage.judgments:
 
                     def check_selection():
+                        from .judgment_context import require_current
+
                         with self.store.fenced(stage.identity, stage.lease) as values:
                             if not values:
                                 raise StageExecutionError("source_revoked", cost_units=0)
+                            manifest = values[3]
+                            if stage.judgments or getattr(manifest, "judgmentRefs", ()):
+                                require_current(manifest)
+                                if stage.judgments != manifest._judgments:
+                                    raise StageExecutionError("judgment_changed", cost_units=0)
+                            if stage.workflowVersion != "research-v2":
+                                return
                             _, current = checkpoint_route(
                                 self.store,
                                 values[0],
@@ -464,7 +473,7 @@ class NatureSkillExecutor:
                     )
 
                 await worker(admit)
-                if stage.workflowVersion == "research-v2":
+                if stage.workflowVersion == "research-v2" or stage.judgments:
                     await worker(check_selection)
                 if stage.deadline and monotonic() >= stage.deadline:
                     raise TimeoutError

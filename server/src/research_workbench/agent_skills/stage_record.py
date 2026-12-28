@@ -230,11 +230,6 @@ def reconcile(store, db, control, row, owner):
         )
         if result[0] == "none":
             drop_intent(db, run, stage, attempt)
-        if result[0] == "none" and current:
-            db.execute(
-                "UPDATE agent_material_manifests SET body_json=json_set(body_json,'$.receipts',json(?)) WHERE manifest_id=? AND state='confirmed'",
-                (prior, row["manifest_id"]),
-            )
         elif current and stage not in json.loads(row["checkpoint_json"])["completedStages"]:
             # No committed output. Preserve the draft, never queue another paid call.
             project_failure(db, row, stage, attempt, until, "store_failed")

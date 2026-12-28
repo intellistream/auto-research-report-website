@@ -122,3 +122,24 @@ CommonMark 代码、HTML、注释和链接节点不参与正文引文绑定；�
 联调需验证四入口显式选择与空选择、切账号/项目、确认后改版、撤回、来源撤权、
 历史导出及断线恢复。上线前另用固定材料和版本盲评条件保真、反证与允许放弃，
 并独立核对 #274 的深研材料消费回执。离线接口测试不能代替上述验收。
+
+### 定点追问与运行回执
+
+- 从 `GET /api/agent/sessions/{sid}/research-turns` 读取原稿。含判断的条目提供
+  `judgmentRefs` 和 `scopeDigest`。对 `ask / challenge / revise / append_ablation`
+  每次均先展示原修订、条件、关联反证及实验，说明将再次发送判断和原稿选段。
+  只有用户本轮确认后，才在同路径 POST 的原字段之外提交完整、同序的
+  `judgmentRefs` 和 `expectedDigest=scopeDigest`。禁止默认勾选或自动补发。
+  无判断时省略两字段，也可传空引用数组。不接受借追问扩选。
+- 收到 409 `judgment_confirmation_required` 时刷新历史并重新确认。若用户不希望
+  发送全部原判断，应重新预览材料并另开独立运行，不传原段落、反证或其他衍生内容。
+  断线重试沿用原请求键及完整请求。改选另用新键。收到 `judgment_changed`、
+  `judgmentsNeedReview=true` 或撤权时禁用接受、继续和复用。已保存历史稿仅可追溯。
+  发送前和提交结果时分别重验。提交前漂移不新增产物，已发生的费用照实结算。
+- 展示当前 `SkillRunView.receipts`。按运行、阶段和尝试保存摘录摘要，展示本运行
+  最近已证实纳入的阶段。新追问排队时为 `not_sent`。未发送的重试不覆盖之前的纳入。
+  `failed/delivery_unconfirmed` 表示待核实，`failed/legacy_receipt_unverified`
+  表示旧稿缺少独立记录。历史事实沿用见覆盖说明。判断引用仅记录选择。
+- 与 #274 共用材料清单、预览摘要和契约。清单上的状态不能作为本次运行回执。
+  本地摘录的 `consumed` 仅说明进入已确认的请求，不证明模型理解，也不能用作深研
+  Engine 接收或纳入的依据。深研仍须按自己的执行身份和范围独立对账。

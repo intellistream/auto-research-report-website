@@ -17,6 +17,7 @@ from ..agent_storage.queries import EXECUTING_FOR_OWNER
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research_contracts import (
+    MaterialReceipt,
     ResearchReference,
     SkillArtifact,
     SkillArtifactIndex,
@@ -221,12 +222,60 @@ class ArtifactStore(MaterialManifestStore):
         ).fetchone():
             raise fail(409, "source_unavailable")
 
+    @staticmethod
+    def _run_receipts(db, row, checkpoint, manifest):
+        # A manifest describes selection only. Even pre-upgrade "consumed"
+        # fields on it cannot establish which sibling actually sent a packet.
+        if not manifest:
+            return []
+        receipts = {
+            r.evidenceId: MaterialReceipt(
+                evidenceId=r.evidenceId,
+                status="not_sent",
+                reason="local_consumption_pending",
+                consumerStage=None,
+                consumedDigest=None,
+            )
+            for r in manifest.receipts
+        }
+        attempts = checkpoint.get("excerptDigests", {})
+        if not attempts:
+            if checkpoint.get("completedStages"):
+                for receipt in receipts.values():
+                    receipt.status, receipt.reason = "failed", "legacy_receipt_unverified"
+            return list(receipts.values())
+        for stage, attempt, state, billing in db.execute(
+            "SELECT stage,attempt,state,billing_state FROM agent_skill_stage_attempts "
+            "WHERE run_id=? ORDER BY rowid",
+            (row["run_id"],),
+        ):
+            parts = attempts.get(stage, {}).get(str(attempt))
+            if parts is None:
+                continue
+            # Admission is intent. Only a settled call or completed local
+            # executor establishes use. An unsent retry cannot erase prior use.
+            if billing == "unknown_pending":
+                for key, receipt in receipts.items():
+                    if key in parts and receipt.status != "consumed":
+                        receipt.status, receipt.reason = "failed", "delivery_unconfirmed"
+                continue
+            if billing != "settled" and state != "completed":
+                continue
+            for key, receipt in receipts.items():
+                if key in parts:
+                    receipt.status, receipt.reason = "consumed", None
+                    receipt.consumerStage, receipt.consumedDigest = stage, parts[key]
+                elif receipt.status != "consumed":
+                    receipt.status, receipt.reason = "excluded", "not_in_stage_context"
+        return list(receipts.values())
+
     def _run_view(self, db, row, manifest):
         checkpoint = json.loads(row["checkpoint_json"])
+        receipts = ArtifactStore._run_receipts(db, row, checkpoint, manifest)
         if manifest and row["workflow_version"] == "research-v2":
-            for receipt in manifest.receipts:
+            for receipt in receipts:
                 stats = checkpoint.get("coverage", {}).get(receipt.evidenceId)
-                if stats:
+                if stats and receipt.status != "failed":
                     receipt.reason = (
                         "定点重读 · " if "turn" in checkpoint else ""
                     ) + packets.summary(stats)
@@ -269,7 +318,7 @@ class ArtifactStore(MaterialManifestStore):
                     (row["run_id"],),
                 )
             ],
-            receipts=manifest.receipts if manifest else [],
+            receipts=receipts,
             sourceRedacted=row["state"] == "revoked",
         )
 
@@ -857,34 +906,29 @@ class ArtifactStore(MaterialManifestStore):
         with self.fenced(identity, lease) as values:
             if values is None:
                 raise fail(409, "source_revoked")
-            db, _, row, _ = values
+            db, _, row, manifest = values
+            require_current(manifest)
             self._attempt(db, row, lease, spec, attempt)
             db.execute(
                 "UPDATE agent_skill_stage_attempts SET billing_state='unknown_pending' WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                 (lease.run_id, row["workflow_version"], spec.stageKey, attempt, lease.epoch),
             )
 
-    def _record_excerpts(self, db, manifest, spec, materials):
+    @staticmethod
+    def _record_excerpts(db, row, spec, attempt, materials):
         grouped = {}
         for item in materials:
             grouped.setdefault(item["evidenceId"], []).append(item)
-        for receipt in manifest.receipts:
-            parts = grouped.get(receipt.evidenceId)
-            if not parts:
-                if receipt.status != "consumed":
-                    receipt.status, receipt.reason = "excluded", "not_in_stage_context"
-                    receipt.consumedDigest, receipt.consumerStage = None, None
-                continue
-            receipt.status, receipt.reason = "consumed", None
-            receipt.consumerStage = spec.stageKey
-            # Preserve the single-excerpt contract, bind every coordinate for multiple excerpts.
+        digests = {}
+        for key, parts in grouped.items():
             content = parts[0]["text"] if len(parts) == 1 else canonical(parts)
-            receipt.consumedDigest = hashlib.sha256(content.encode()).hexdigest()
-        body = json.loads(self._row(db, manifest.id)["body_json"])
-        body["receipts"] = [r.model_dump() for r in manifest.receipts]
+            digests[key] = hashlib.sha256(content.encode()).hexdigest()
+        checkpoint = json.loads(row["checkpoint_json"])
+        attempts = checkpoint.setdefault("excerptDigests", {}).setdefault(spec.stageKey, {})
+        attempts[str(attempt)] = digests
         db.execute(
-            "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
-            (canonical(body), manifest.id),
+            "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+            (canonical(checkpoint), row["run_id"]),
         )
 
     def paper_plan(self, identity, lease, stages):
@@ -938,7 +982,14 @@ class ArtifactStore(MaterialManifestStore):
                 materials = self._excerpts(db, manifest)
             require_current(manifest)
             if record_consumption:
-                self._record_excerpts(db, manifest, spec, materials)
+                attempt = db.execute(
+                    "SELECT attempt FROM agent_skill_stage_attempts WHERE run_id=? AND stage=? "
+                    "AND lease_epoch=? AND state='running'",
+                    (lease.run_id, spec.stageKey, lease.epoch),
+                ).fetchone()
+                if not attempt:
+                    raise fail(409, "stage_attempt_conflict")
+                self._record_excerpts(db, row, spec, attempt[0], materials)
             return (materials, manifest._judgments) if with_judgments else materials
 
     def model_context(self, identity, lease, spec, attempt):
@@ -1025,7 +1076,7 @@ class ArtifactStore(MaterialManifestStore):
                         stage_record.cutoff(db, manifest, self.clock(), lease.run_id),
                     ),
                 )
-            previous_receipts = [r.model_dump() for r in manifest.receipts]
+            previous_receipts = []  # Legacy repair cursor. Attempt billing now gates projection.
             if call.get("verification"):
                 stage_record.remember(
                     db,
@@ -1035,7 +1086,7 @@ class ArtifactStore(MaterialManifestStore):
                     previous_receipts,
                     stage_record.cutoff(db, manifest, self.clock(), lease.run_id),
                 )
-            self._record_excerpts(db, manifest, spec, materials)
+            self._record_excerpts(db, row, spec, attempt, materials)
             db.execute(
                 "UPDATE agent_skill_stage_attempts SET billing_state='unknown_pending' WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                 (lease.run_id, row["workflow_version"], spec.stageKey, attempt, lease.epoch),
@@ -1076,36 +1127,13 @@ class ArtifactStore(MaterialManifestStore):
                 stage_record.forget(db, lease.run_id, spec.stageKey, attempt)
             if not_sent:
                 stage_record.drop_intent(db, lease.run_id, spec.stageKey, attempt)
-                row = db.execute(
-                    "SELECT m.manifest_id,m.body_json FROM agent_material_manifests m "
-                    "JOIN agent_skill_runs r ON r.manifest_id=m.manifest_id WHERE r.run_id=?",
-                    (lease.run_id,),
-                ).fetchone()
-                if row:
-                    body = json.loads(row["body_json"])
-                    previous = {r["evidenceId"]: r for r in previous_receipts}
-                    for receipt in body.get("receipts", []):
-                        if receipt.get("consumerStage") == spec.stageKey:
-                            prior = previous.get(receipt["evidenceId"])
-                            if prior and prior["status"] == "consumed":
-                                receipt.update(prior)
-                            else:
-                                receipt.update(
-                                    status="not_sent",
-                                    reason="model_request_not_sent",
-                                    consumedDigest=None,
-                                    consumerStage=None,
-                                )
-                    db.execute(
-                        "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
-                        (canonical(body), row["manifest_id"]),
-                    )
 
     def finish_stage(self, identity, lease, spec, attempt, result, next_stage):
         with self.fenced(identity, lease) as values:
             if values is None:
                 return False
             db, control, row, manifest = values
+            require_current(manifest)
             billing_state = self._attempt(db, row, lease, spec, attempt)
             if (
                 not isinstance(result.markdown, str)
@@ -1361,6 +1389,7 @@ class ArtifactStore(MaterialManifestStore):
                 self._attempt(db, row, lease, spec, attempt)
             if (
                 verification
+                and not manifest._judgments_stale
                 and attempt is not None
                 and _output_route_valid(self, db, row, manifest, spec)
             ):
