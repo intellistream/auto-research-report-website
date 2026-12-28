@@ -201,6 +201,7 @@ async function checkSelectionPanel(page, base) {
   const viewport = page.viewportSize();
   await page.goto(base + "/reports/latest", { waitUntil: "networkidle" });
   const paragraph = page.locator(".reader-article [data-report-pointer]:visible").filter({ hasText: /\S/ }).first();
+  await paragraph.scrollIntoViewIfNeeded();
   await paragraph.evaluate(element => {
     const range = document.createRange();
     range.selectNodeContents(element);

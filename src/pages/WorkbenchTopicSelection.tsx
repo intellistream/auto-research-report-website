@@ -197,8 +197,9 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
         const above = box.top - size.height - 10;
         if (box.bottom + 10 <= y) y = box.bottom + 10;
         else if (above >= top + 8) y = above;
-        y = Math.max(top + 8, y);
       }
+      const maxY = Math.max(top + 8, top + height - size.height - 12);
+      y = Math.min(maxY, Math.max(top + 8, y));
       // Keep the previous question's actions reachable while this quote waits for a retry.
       if (pending?.isConnected) {
         const area = pending.getBoundingClientRect();
