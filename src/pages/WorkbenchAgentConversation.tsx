@@ -118,6 +118,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
   const pendingAnswer = props.floating && turn.state === "failed" && !settled && turn.errorCode === "provider_unavailable";
   const charge = props.chargeReader;
   const showCharge = charge && settled && turn.state === "failed" && !props.hidden && !props.disabled
+    && agentTurnRequestCategory(turn) === "ordinary"
     && turn.sessionId === props.state.activeSessionId && !turn.referencesUnavailable && !question?.sourceRedacted
     && !props.state.turnDenials.get(turn.turnId)?.receipt
     && !turn.requestedSkill && !question?.requestedSkill && (!turn.retryInput?.tool

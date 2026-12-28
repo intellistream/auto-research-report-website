@@ -4155,6 +4155,17 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 
+  it("integrates charge-read authorization failure by clearing the prior private content", async () => {
+    seed({ state: "failed", settlementState: "settled" });
+    intercept = path => path === budgetPath ? json(budget) : undefined;
+    show(); await screen.findByText(/0\.000000001 USD/);
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    intercept = path => path === budgetPath ? json({ detail: { code: "unauthenticated" } }, 401) : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(screen.queryByText("恢复原问题")).toBeNull());
+    expect(screen.queryByText(/模型预算已扣/)).toBeNull(); expect(turnPosts()).toHaveLength(0);
+  });
+
   it.each(["session", "project", "viewer", "account", "revoked"])("drops late budget replies after %s changes", async change => {
     const turn = seed({ state: "failed", settlementState: "settled" });
     const late = deferred<Response>();
@@ -7169,6 +7180,46 @@ describe("issue 494 consecutive ordinary QA failures", () => {
     return history[1];
   }
   const latestCard = () => document.querySelector('[data-turn-id="qa-latest"]') as HTMLElement;
+
+  it.each(["public_daily_search", "research_query"] as const)("integrates contradictory %s metadata as a boundary before details and pages erase it", async skill => {
+    const latest = seedConsecutive(), first = turns["qa-first"];
+    Object.assign(first, { settlementState: "settled", requestedSkill: null });
+    details.s1.messages[0].requestedSkill = skill;
+    const path = `/api/agent/turns/${first.turnId}/charge-receipt`;
+    intercept = url => url === path ? json({ version: 1, turnId: first.turnId, status: "charged", amountNusd: "1" }) : undefined;
+    const assertBoundary = () => {
+      expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+      expect(calls(path)).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    };
+    const view = show(); await ready(); assertBoundary(); view.unmount();
+    let paged = false;
+    intercept = (url, init) => {
+      if (url === path) return json({ version: 1, turnId: first.turnId, status: "charged", amountNusd: "1" });
+      const parsed = new URL(url, "https://fixture.test");
+      if (parsed.pathname !== "/api/agent/sessions/s1" || (init.method || "GET") !== "GET") return;
+      if (parsed.searchParams.get("turns_cursor") === "contradictory") {
+        paged = true;
+        return json({ ...details.s1, turns: [first], messages: details.s1.messages.slice(0, 1), turnsNextCursor: null });
+      }
+      return json(paged ? details.s1 : { ...details.s1, turns: [latest], messages: details.s1.messages.slice(1), turnsNextCursor: "contradictory" });
+    };
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" })); await flush(); assertBoundary();
+    details.s1.messages[0].requestedSkill = null;
+    fireEvent.click(within(document.querySelector('[data-turn-id="qa-first"]') as HTMLElement).getByRole("button", { name: "刷新状态" }));
+    await flush(); assertBoundary();
+  });
+
+  it.each(["public_daily_search", "research_query", "unknown"] as const)("integrates denied or unknown %s classification without an ordinary charge read", async skill => {
+    seedConsecutive();
+    const first = turns["qa-first"], path = `/api/agent/turns/${first.turnId}/charge-receipt`;
+    Object.assign(first, { state: "failed", settlementState: "settled", errorCode: "not_found",
+      requestedSkill: skill === "unknown" ? undefined : skill });
+    intercept = url => url === path ? json({ version: 1, turnId: first.turnId, status: "not_charged", amountNusd: "0" }) : undefined;
+    show(); await ready();
+    expect(calls(path)).toHaveLength(0); expect(screen.queryByText(/模型预算未扣费/)).toBeNull();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull(); expect(turnPosts()).toHaveLength(0);
+  });
 
   it.each(["public_daily_search", "research_query"].flatMap(skill => ["not_found", "source_revoked"].map(code => [skill, code] as const)))
     ("keeps explicit %s outside ordinary failure counts through denied details, pages and refresh (%s)", async (skill, code) => {

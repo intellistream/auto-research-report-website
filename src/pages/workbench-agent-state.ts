@@ -314,6 +314,15 @@ function mergeRequestCategory(known: AgentTurn | undefined, incoming: AgentTurn)
   // definite skill evidence can only make the failure boundary stricter.
   return category === "skill" || previous === "skill" ? "skill" : previous;
 }
+function messageRequestCategory(turn: AgentTurn, messages: AgentMessage[]) {
+  // Inspect authorized message metadata before the receipt overwrites it. A
+  // contradiction can only exclude ordinary QA; retain no skill name here.
+  const explicitSkill = messages.some(message => message.role === "user" && !message.sourceRedacted
+    && message.sessionId === turn.sessionId && message.turnId === turn.turnId
+    && (!turn.userMessageId || message.messageId === turn.userMessageId)
+    && agentTurnRequestCategory({ requestedSkill: message.requestedSkill }) === "skill");
+  return explicitSkill ? { ...turn, [agentRequestCategory]: "skill" as const } : turn;
+}
 // A turn cannot restart or become unsettled. Keep newer visibility and
 // reference metadata even if the execution snapshot itself is lagging.
 function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): AgentTurn {
@@ -417,7 +426,7 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
   for (const turn of incoming.turns || []) {
     const key = receiptDenialKey(turn);
     if (key) turnDenials.set(turn.turnId, { ...turnDenials.get(turn.turnId), [key]: true });
-    byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), turn));
+    byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), messageRequestCategory(turn, incoming.messages)));
   }
   const rows = page && state.sessionDetail ? mergeMessagePage(state.sessionDetail.messages, incoming) : incoming.messages;
   const visibleIds = new Set(rows.map(message => message.turnId));
@@ -454,6 +463,7 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
   if (receipt.sessionId !== state.activeSessionId) return state;
+  receipt = messageRequestCategory(receipt, state.sessionDetail?.messages || []);
   receipt = { ...receipt, [agentRequestCategory]: mergeRequestCategory(state.sessionDetail?.turns?.find(turn => turn.turnId === receipt.turnId), receipt) };
   const key = receiptDenialKey(receipt);
   const previous = state.turnDenials.get(receipt.turnId);
