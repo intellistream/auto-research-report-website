@@ -21,17 +21,103 @@ _PR = re.compile(r"github:vllm-project/(vllm(?:-ascend)?)#([1-9][0-9]{0,9})")
 _PAPER = re.compile(r"paper:([0-9]{4}\.[0-9]{4,5}(?:v[1-9][0-9]{0,3})?)")
 _PART = re.compile(r"[a-z0-9]+|[\u3400-\u9fff]+")
 _INPUT = r"^[a-zA-Z0-9\u3400-\u9fff# ._\-]+$"
-# Keep English technical searches useful on the Chinese daily reader.
+# Keep English technical searches useful on the Chinese daily reader. Each
+# group maps a canonical term to its common English inflections and Chinese
+# equivalents; keep aliases unique across groups so query and field expansion
+# agree in both directions.
 _ALIASES = {
+    # Execution and batching
     "prefill": ("预填充", "预填"),
     "decode": ("解码", "decoding"),
-    "kv": ("键值",),
-    "cache": ("缓存",),
+    "inference": ("推理",),
+    "serving": ("服务",),
+    "generation": ("生成",),
+    "training": ("训练", "train", "trained"),
+    "batch": ("批处理", "批大小", "batching"),
     "chunked": ("分块", "分片预填"),
-    "wait": ("等待", "waiting"),
-    "quantization": ("量化",),
-    "scheduling": ("调度",),
+    "continuous": ("连续",),
+    "dynamic": ("动态",),
+    "static": ("静态",),
+    "speculative": ("投机", "推测"),
+    "quantization": ("量化", "quantize", "quantized"),
+    "distillation": ("蒸馏", "distill"),
+    "pruning": ("剪枝", "prune", "pruned"),
+    "compression": ("压缩", "compress", "compressed"),
+    "sparse": ("稀疏", "sparsity"),
+    "paged": ("分页", "paging"),
+    # Memory, attention and data movement
+    "kv": ("键值",),
+    "cache": ("缓存", "caching", "cached"),
     "attention": ("注意力",),
+    "memory": ("显存", "内存"),
+    "bandwidth": ("带宽",),
+    "context": ("上下文",),
+    "prefix": ("前缀",),
+    "token": ("词元", "tokens"),
+    "sequence": ("序列",),
+    "window": ("窗口",),
+    "offload": ("卸载", "offloading", "offloaded"),
+    "eviction": ("驱逐", "淘汰", "evict"),
+    "preemption": ("抢占", "preempt"),
+    "reuse": ("复用", "重用", "reusing"),
+    "transfer": ("传输", "搬运"),
+    "migration": ("迁移", "migrate", "migrating"),
+    "recomputation": ("重计算", "recompute"),
+    "fusion": ("融合", "fused"),
+    # Parallelism, scheduling and systems
+    "parallel": ("并行", "parallelism"),
+    "distributed": ("分布式",),
+    "pipeline": ("流水线",),
+    "disaggregation": ("分离", "解耦", "disaggregated"),
+    "tensor": ("张量",),
+    "expert": ("专家", "experts"),
+    "routing": ("路由",),
+    "scheduling": ("调度", "scheduler"),
+    "wait": ("等待", "waiting"),
+    "queue": ("队列", "排队", "queuing", "queueing"),
+    "priority": ("优先级",),
+    "kernel": ("内核", "算子", "operator", "operators"),
+    "communication": ("通信",),
+    "computation": ("计算",),
+    "shared": ("共享", "sharing"),
+    "overlap": ("重叠", "掩盖"),
+    "asynchronous": ("异步", "async"),
+    "compilation": ("编译", "compile", "compiled"),
+    "bottleneck": ("瓶颈",),
+    "acceleration": ("加速", "accelerate", "accelerating", "speedup", "提速"),
+    # Models and modalities
+    "model": ("模型", "models"),
+    "weight": ("权重", "weights"),
+    "activation": ("激活",),
+    "parameter": ("参数", "parameters"),
+    "embedding": ("嵌入",),
+    "language": ("语言",),
+    "vision": ("视觉",),
+    "multimodal": ("多模态",),
+    "diffusion": ("扩散",),
+    "agent": ("智能体", "agents"),
+    "tool": ("工具", "tools"),
+    # Performance and evaluation
+    "latency": ("延迟", "时延"),
+    "throughput": ("吞吐", "吞吐量"),
+    "overhead": ("开销",),
+    "performance": ("性能",),
+    "efficiency": ("效率",),
+    "utilization": ("利用率",),
+    "capacity": ("容量",),
+    "traffic": ("流量",),
+    "workload": ("负载", "工作负载"),
+    "optimization": ("优化", "optimize", "optimized"),
+    "request": ("请求",),
+    "response": ("响应",),
+    "accuracy": ("准确率", "准确度"),
+    "precision": ("精度", "精确度"),
+    "evaluation": ("评估",),
+    "benchmark": ("基准", "基准测试", "评测", "benchmarking"),
+    "retrieval": ("检索",),
+    "reranking": ("重排", "重排序", "rerank"),
+    "indexing": ("索引",),
+    "selection": ("选择",),
 }
 _EQUIVALENTS = {alias: word for word, group in _ALIASES.items() for alias in group}
 _PER_ENTRY = 3500
@@ -164,7 +250,8 @@ class LookupIndex:
                     paragraphs.append(text[:remaining])
                     remaining -= len(paragraphs[-1])
                 title = entry.title[:155]
-                heading = _field(title)
+                original_title = entry.original_title[:300]
+                heading = _field(" ".join(part for part in (title, original_title) if part))
                 # Do not make the repository name in every work ID a text hit.
                 ident = entry.work.split("#")[-1].removeprefix("paper:")
                 tags_text = tags.get((day, entry.work), "")

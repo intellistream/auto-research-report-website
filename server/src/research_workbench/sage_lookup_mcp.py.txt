@@ -17,6 +17,53 @@ from pydantic import Field
 ORIGIN = "https://workbench.sage.org.ai"
 PATH = "/api/reader/lookup"
 PATTERN = r"^[a-zA-Z0-9\u3400-\u9fff# ._\-]+$"
+RETRY_DELAY = 0.3
+_RETRYABLE_STATUS = frozenset({408, 425, 429})
+
+
+def _failure(exc: Exception) -> tuple[str, bool]:
+    """Describe a failed attempt without echoing the caller's query."""
+    if isinstance(exc, httpx2.HTTPStatusError):
+        status = exc.response.status_code
+        if status in _RETRYABLE_STATUS or 500 <= status < 600:
+            return f"服务暂时不可用（HTTP {status}）", True
+        return f"请求未被接受（HTTP {status}）", False
+    timeout_error = getattr(httpx2, "TimeoutException", None)
+    if isinstance(exc, TimeoutError) or (
+        isinstance(timeout_error, type) and isinstance(exc, timeout_error)
+    ):
+        return "请求超时", True
+    if isinstance(exc, ValueError):
+        return "返回内容格式异常", False
+    return "连接中断或网络异常", True
+
+
+async def _lookup_once(client: httpx2.AsyncClient, args: dict[str, Any]) -> dict[str, Any]:
+    # The caller cannot supply destinations, headers or credentials.
+    request = httpx2.Request("POST", ORIGIN + PATH, headers={"Origin": ORIGIN}, json=args)
+    async with asyncio.timeout(15):
+        response = await client.send(request, follow_redirects=False)
+    response.raise_for_status()
+    return response.json()
+
+
+async def _lookup(client: httpx2.AsyncClient, args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return await _lookup_once(client, args)
+    except (httpx2.HTTPError, TimeoutError, ValueError) as exc:
+        reason, retryable = _failure(exc)
+        if not retryable:
+            raise ToolError(f"日报查询未完成：{reason}。当前不适合直接重试。") from None
+        await asyncio.sleep(RETRY_DELAY)
+    try:
+        return await _lookup_once(client, args)
+    except (httpx2.HTTPError, TimeoutError, ValueError) as exc:
+        reason, retryable = _failure(exc)
+        if retryable:
+            raise ToolError(
+                f"日报查询未完成：{reason}，已自动重试 1 次仍失败。可以稍后重试。"
+            ) from None
+        raise ToolError(f"日报查询未完成：{reason}。当前不适合直接重试。") from None
 
 
 def build_server(client: httpx2.AsyncClient) -> MCPServer:
@@ -44,19 +91,7 @@ def build_server(client: httpx2.AsyncClient) -> MCPServer:
         args = {"keywords": keywords, "scope": scope, "limit": limit}
         if max_age_hours is not None:
             args["max_age_hours"] = max_age_hours
-        try:
-            # The caller cannot supply destinations, headers or credentials.
-            request = httpx2.Request(
-                "POST", ORIGIN + PATH, headers={"Origin": ORIGIN}, json=args
-            )
-            async with asyncio.timeout(15):
-                response = await client.send(request, follow_redirects=False)
-            response.raise_for_status()
-            data = response.json()
-        except httpx2.HTTPStatusError as exc:
-            raise ToolError(f"日报接口返回 HTTP {exc.response.status_code}。") from None
-        except (httpx2.HTTPError, TimeoutError, ValueError):
-            raise ToolError("日报接口暂不可用，请稍后重试。") from None
+        data = await _lookup(client, args)
         if (
             not isinstance(data, dict)
             or data.get("scope") != "public_daily"
@@ -65,7 +100,7 @@ def build_server(client: httpx2.AsyncClient) -> MCPServer:
             or not isinstance(data.get("sources"), list)
             or len(data["sources"]) > limit
         ):
-            raise ToolError("日报接口返回格式异常。")
+            raise ToolError("日报查询未完成：返回格式异常。当前不适合直接重试。")
         return data
 
     return server

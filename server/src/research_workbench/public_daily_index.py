@@ -25,6 +25,7 @@ class DailyEntry:
     searchable: str
     pointer: str
     roles: tuple[str | None, ...] = ()
+    original_title: str = ""
 
 
 def daily_entries(report):
@@ -38,6 +39,16 @@ def daily_entries(report):
             # Never walk all entry values: structured would duplicate the prose.
             text = _text(entry.get("paragraphs", []))
             work = entry.get("workId", "")
+            original_title = next(
+                (
+                    item["text"]
+                    for item in entry.get("supplements", [])
+                    if isinstance(item, dict)
+                    and item.get("kind") == "paper_title"
+                    and isinstance(item.get("text"), str)
+                ),
+                "",
+            )
             links = (
                 part["url"]
                 for paragraph in entry.get("paragraphs", [])
@@ -58,6 +69,7 @@ def daily_entries(report):
                 tuple(role for _, role, _ in v2_entry_rows(entry))
                 if report.get("schemaVersion") == 2
                 else (),
+                original_title,
             )
 
 
