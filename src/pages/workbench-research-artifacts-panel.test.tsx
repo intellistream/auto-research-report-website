@@ -550,7 +550,7 @@ describe("synthetic owner A / project A golden flow", () => {
     await screen.findByText("视觉未核查");
     expect(screen.getByText("阶段草稿", { selector: "strong" })).toBeTruthy();
     openRunDetails();
-    expect(screen.getByText("提取证据、拆解因果链")).toBeTruthy();
+    expect(screen.getByText("提取证据、精读成稿")).toBeTruthy();
     expect(screen.getAllByText("组会提纲").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "继续下一阶段" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
@@ -570,7 +570,7 @@ describe("synthetic owner A / project A golden flow", () => {
     act(() => mock.streams[0].send(encode(event("run.heartbeat", { heartbeatAt: "2026-12-10T02:30:00Z" }, 6, 6))));
     await screen.findByText("2026-12-10T02:30:00Z");
     const phase = screen.getByText("当前阶段").parentElement!;
-    expect(phase.textContent).toContain("拆解因果链"); expect(phase.textContent).not.toContain("heartbeat");
+    expect(phase.textContent).toContain("精读成稿"); expect(phase.textContent).not.toContain("heartbeat");
   });
   it.each(["billing_reconciliation_required", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));

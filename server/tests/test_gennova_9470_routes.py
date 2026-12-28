@@ -855,7 +855,7 @@ def final_draft_case(sql_env, monkeypatch):
             records.append(kwargs)
 
     monkeypatch.setattr(nature, "extract", lambda raw, *args, **kwargs: (raw, []))
-    monkeypatch.setattr(nature, "complete_reading", lambda *args: True)
+    monkeypatch.setattr(nature, "complete_reading", lambda *args, **kwargs: True)
     monkeypatch.setattr(nature, "normalize_output", lambda stage, raw, **kwargs: raw)
     monkeypatch.setattr(
         nature,
@@ -1539,7 +1539,7 @@ def test_fix2_positional_freeze_wrapper_keeps_disabled_legacy_but_refuses_kimi(
     fix2_case, sql_env, monkeypatch, model
 ):
     case = fix2_case(model=model, legacy=True, skill="paper_reading", key="causal_chain_reading")
-    monkeypatch.setattr(nature, "complete_reading", lambda *args: False)
+    monkeypatch.setattr(nature, "complete_reading", lambda *args, **kwargs: False)
     assert "requestBytes" not in case.store.plan
     if model:
         with pytest.raises(StageExecutionError):
@@ -1777,7 +1777,7 @@ def fix3_production_case(sql_env, monkeypatch):
     state = SimpleNamespace(now=1000, requests=[], billing=[], hook=None)
     monkeypatch.setattr(stage_record, "cutoff", lambda *args: 1000 + 90 * 86400)
     monkeypatch.setattr(nature, "extract", lambda raw, *args, **kwargs: (raw, []))
-    monkeypatch.setattr(nature, "complete_reading", lambda *args: True)
+    monkeypatch.setattr(nature, "complete_reading", lambda *args, **kwargs: True)
     monkeypatch.setattr(
         nature,
         "verify",

@@ -62,17 +62,29 @@ def answer(go, key):
     if "_read_" in key:
         text = f"### 新增证据\n{key} 这一包补充固定负载下的测试证据。"
     elif key == "causal_chain_reading":
-        text = (
-            "## 背景\n基础精读发现吞吐受到混合请求长度和到达时间的影响。\n## 核心问题\n如何兼顾尾延迟和吞吐？\n"
-            + fx.nature.body(key).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
-        )
-        for heading in ["硬件与负载", "SLO 条件", "对照基线", "实验结果", "复现方案"]:
-            text += f"\n### {heading}\n{heading}需要在 A100 固定负载和延迟 SLO 下对照测量吞吐，尚缺具体阈值。 [{sid}]"
+        text = fx.nature.body(key).replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
     elif key == "ppt_outline_synthesis":
-        text = "\n".join(
-            f"### 第{i}页 实验条件\n固定负载的吞吐随请求分布变化，需逐项对照硬件和延迟目标。 [{sid}]"
-            for i in range(1, 13)
-        )
+        pages = {
+            "问题与动机": ("标题与定位", "问题是什么", "为什么重要"),
+            "现有工作的不足": ("请求级系统局限", "容器级编排器局限"),
+            "核心想法与设计": ("核心想法", "详细设计", "水位线策略"),
+            "实验与结果": ("实验设置", "主要结果", "消融与反例"),
+            "总结与边界": ("核心结论", "启发与局限"),
+        }
+        lines, page = [], 0
+        for part in fx.nature.STAGE_PROMPTS[key].headings:
+            lines.append(f"## {part}")
+            for title in pages[part]:
+                page += 1
+                lines.extend(
+                    (
+                        f"### 第{page}页｜{title}",
+                        f"- {title}：固定负载下说明机制与适用条件。",
+                        f"- 结果与同一基线、硬件和负载绑定。 [{sid}]",
+                        "",
+                    )
+                )
+        text = "\n".join(lines) + "\n视觉未核查。"
     else:
         text = fx.nature.body(key)
     return fx.nature.response(
@@ -134,17 +146,29 @@ def test_dense_reading(runs, env, paper, go, enabled):
     drafts = packets_sent[-2][0]["priorDrafts"]
     assert len(drafts) == maximum - 2
     assert all(key in d["markdown"] for key, d in zip(go.calls[1:-2], drafts[1:], strict=True))
-    assert "实验与证据对照" in packets_sent[-1][0]["priorDrafts"][0]["markdown"]
+    assert "现有工作的不足" in packets_sent[-1][0]["priorDrafts"][0]["markdown"]
     ready = {a["kind"]: a for a in run["artifacts"] if a["state"] == "ready"}
     assert set(ready) == {"reading_note", "ppt_outline"}
+    from research_workbench.agent_skills.nature_skill_prompts import (
+        _H2,
+        PAPER_PARTS,
+        normalize_heading,
+    )
+
+    outline_markdown = export(runs, run, ready["ppt_outline"], "md").text
+    assert [
+        normalize_heading(match[1] or match[2] or "") for match in _H2.finditer(outline_markdown)
+    ] == list(PAPER_PARTS)
+    assert outline_markdown.count("### 第") == 13
     note = ready["reading_note"]
     assert note["revision"] == maximum - 1
     markdown = export(runs, run, note, "md").text
     for word in [
-        "背景",
-        "核心问题",
-        "机制因果链",
-        "实验与证据对照",
+        "问题与动机",
+        "现有工作的不足",
+        "核心想法与设计",
+        "实验与结果",
+        "总结与边界",
         "A100",
         "SLO",
         "负载",
@@ -425,8 +449,8 @@ def test_delta_with_real_locator_and_appendix_is_not_final(
         if shell:
             text = "\n".join(
                 f"## {title}\n{title}：暂无相关内容，请等待补充。"
-                + (f" [{sid}]" if title == "机制因果链" else "")
-                for title in ("背景与核心问题", *fx.nature.STAGE_PROMPTS[key].headings)
+                + (f" [{sid}]" if title == "问题与动机" else "")
+                for title in fx.nature.STAGE_PROMPTS[key].headings
             )
         else:
             text += f" [{sid}]"
@@ -543,30 +567,52 @@ def test_reading_sections_need_distinct_prose_and_evidence():
     sid = "0123456789abcdef"
     spans = {sid: {"text": "Fixed load."}}
     text = (
-        "## 背景与核心问题\n长短请求混合时怎样降低尾延迟？\n"
-        f"## 机制因果链\n分块调度缩短排队时间。 [{sid}]\n"
-        "## 实验与证据对照\n固定负载下比较吞吐。\n"
-        "## 反证与未知\n缺少峰值流量下的结果。\n"
-        "## 阅读限制\n未披露显存容量，无法复算。"
+        "## 问题与动机\n分块调度缩短排队时间并降低尾延迟，需要在固定负载下验证。\n\n"
+        "### 问题是什么\n长短请求混合时怎样降低排队延迟与尾延迟？\n\n"
+        "### 为什么重要\n尾延迟影响在线服务体验，并决定相同硬件下的推理成本。\n\n"
+        "## 现有工作的不足\n现有连续批处理看不到未来请求长度，导致长短请求互相干扰并拉高尾延迟。\n\n"
+        "## 核心想法与设计\n### 核心想法\n按请求长度分块调度并预留高优先级通道，减少长请求阻塞。\n\n"
+        "### 详细设计\n给出块大小、优先级、通道配额与资源约束，并说明默认参数依据。\n\n"
+        "## 实验与结果\n### 实验设置\n固定负载下比较吞吐与尾延迟，记录硬件、模型和基线配置。\n\n"
+        f"### 主要结果\n在峰值流量下给出关键测量与对照结果。 [{sid}]\n\n"
+        "### 消融与敏感性\n消融块大小和优先级策略，比较不同负载下的性能变化。\n\n"
+        "### 适用边界与反证\n峰值流量与突发请求可能抵消收益，需要保留反例说明。\n\n"
+        "## 总结与边界\n### 核心结论\n结论表明分块调度在固定负载下降低尾延迟。\n\n"
+        "### 启发与局限\n未披露显存容量，无法复算全部上限，结论仅适用于已测工况。"
     )
     assert complete_reading(text, spans)
     assert not complete_reading(text, {})
-    for empty in (
-        "无",
-        "暂无数据，待补充",
-        "固定负载下比较吞吐。",
-        "1. 机制因果链：暂无相关内容，请等待补充。",
-        "无相关内容、暂无、无内容、略、待完善、待补充",
-        "N/A, TBD, None",
-    ):
-        assert not complete_reading(text.replace("分块调度缩短排队时间。", empty), spans)
+    # Grounding in the opening or closing section alone is insufficient.
+    assert not complete_reading(
+        text.replace(f" [{sid}]", "").replace("### 为什么重要\n", f"### 为什么重要\n[{sid}] "),
+        spans,
+    )
+    # Extra H2 sections and empty H3/H2 shells fail closed.
+    assert not complete_reading(text + "\n\n## 审稿意见\n额外章节不应通过结构检查。", spans)
+    assert not complete_reading(text.replace("长短请求混合时怎样降低排队延迟与尾延迟？", ""), spans)
+    assert not complete_reading(
+        text.replace("现有连续批处理看不到未来请求长度，导致长短请求互相干扰并拉高尾延迟。", ""),
+        spans,
+    )
+    # Numbered H2 labels are normalized, but placeholder sections remain empty.
+    numbered = text.replace("## 问题与动机", "## 1. 问题与动机").replace(
+        "## 实验与结果", "## 四、实验与结果"
+    )
+    assert complete_reading(numbered, spans)
+    for empty in ("无", "暂无数据，待补充", "无相关内容、暂无、无内容、略、待完善、待补充", "N/A"):
+        assert not complete_reading(
+            text.replace("分块调度缩短排队时间并降低尾延迟，需要在固定负载下验证。", empty).replace(
+                "固定负载下比较吞吐与尾延迟，记录硬件、模型和基线配置。", empty
+            ),
+            spans,
+        )
 
 
 def test_legacy_only_publishes_ready_terminal(runs, env, paper, go, enabled, monkeypatch):
     freeze = packets.freeze
 
-    def legacy(*args):
-        plan, spans = freeze(*args)
+    def legacy(*args, **kwargs):
+        plan, spans = freeze(*args, **kwargs)
         del plan["requestBytes"]
         return plan, spans
 
@@ -595,7 +641,14 @@ def test_legacy_only_publishes_ready_terminal(runs, env, paper, go, enabled, mon
 )
 def test_numbered_repeated_section_labels_are_not_analysis(body):
     sid = "0123456789abcdef"
-    titles = ("背景与核心问题", *fx.nature.STAGE_PROMPTS["causal_chain_reading"].headings)
+    titles = (
+        "背景与核心问题",
+        "核心结论",
+        "机制因果链",
+        "实验与证据对照",
+        "反证与未知",
+        "适用范围与待核实",
+    )
     text = "\n".join(
         f"## {title}\n（{i}）【{title}】：{title}（{body}） [{sid}]"
         for i, title in enumerate(titles, 1)

@@ -160,21 +160,88 @@ def test_runner_final_route_and_exact_existing_budget_overrides_survive(tmp_path
         assert key in CONFIG_KEYS
 
 
+def paper_body():
+    return (
+        "## 问题与动机\n"
+        "现有材料支持优先检验缓存复用是否减少容量损失，但尚不能确认端到端收益。\n\n"
+        "### 问题是什么\n"
+        "固定显存下，多轮请求交替执行会反复驱逐缓存并触发重算，如何减少缓存浪费？\n\n"
+        "### 为什么重要\n"
+        "按请求级调度看不到工作流局部性，会反复驱逐缓存并增加端到端延迟。\n\n"
+        "## 现有工作的不足\n"
+        "按请求级和容器级两类归纳：请求级系统看不到工作流局部性，容器级编排器不了解推理状态，缺少程序级统一视图。\n\n"
+        "## 核心想法与设计\n"
+        "### 核心想法\n"
+        "把整条智能体工作流抽象为程序并统一成本模型，按上下文长度最短优先驱逐，并用高低水位暂停与恢复控制显存占用。\n\n"
+        "### 详细设计\n"
+        "1. **成本模型**：按上下文长度与重算成本定义打分函数 S_pause = 1/c + I(τ=A)，说明默认阈值与符号含义。\n"
+        "2. **水位线策略**：设置高低水位线，在显存压力上升时暂停可恢复工作流并按最短上下文优先驱逐。\n\n"
+        "## 实验与结果\n"
+        "### 实验设置\n"
+        "在同硬件预算（A100）下对照 vLLM 与 Continuum，固定模型、负载、SLO 与测量窗口。\n\n"
+        "### 主要结果\n"
+        "在同硬件预算下记录吞吐、KV 命中率、端到端延迟与磁盘占用，并给出关键结果及适用条件。\n\n"
+        "### 消融与敏感性\n"
+        "消融成本模型与高低水位策略，比较不同上下文复用率对收益的影响。\n\n"
+        "### 适用边界与反证\n"
+        "若工具时延极低或上下文几乎不复用，则程序级调度的收益会下降，需要独立测量确认。\n\n"
+        "## 总结与边界\n"
+        "### 核心结论\n"
+        "结论支持将优化对象从单次请求上移到整条工作流，收益依赖工具时延与上下文复用率。\n\n"
+        "### 启发与局限\n"
+        "跨节点恢复需按重算计入成本；摘录未给出完整误差范围，不能将单个观测推广到所有工况。\n\n"
+        "视觉未核查。"
+    )
+
+
+def outline_body():
+    parts = {
+        "问题与动机": ("标题与定位", "问题是什么", "为什么重要"),
+        "现有工作的不足": ("请求级系统局限", "容器级编排器局限"),
+        "核心想法与设计": ("核心想法", "详细设计", "水位线策略"),
+        "实验与结果": ("实验设置", "主要结果", "消融与反例"),
+        "总结与边界": ("核心结论", "启发与局限"),
+    }
+    count = 0
+    lines = []
+    for part in STAGE_PROMPTS["ppt_outline_synthesis"].headings:
+        lines.append(f"## {part}")
+        for title in parts[part]:
+            count += 1
+            lines.extend(
+                (
+                    f"### 第{count}页｜{title}",
+                    f"- {title}：固定负载下说明核心机制与适用条件。",
+                    "- 关键数字需与同一基线、硬件和负载绑定。",
+                    "",
+                )
+            )
+    while count < 12:
+        count += 1
+        lines.extend(
+            (
+                f"### 第{count}页｜补充边界",
+                "- 补充边界条件与反证。",
+                "- 保持与主要结论一致。",
+                "",
+            )
+        )
+    return "\n".join(lines) + "\n视觉未核查。"
+
+
 def body(stage_key):
+    if stage_key == "causal_chain_reading":
+        return paper_body()
+    if stage_key == "ppt_outline_synthesis":
+        return outline_body()
     sections = {
         "核心结论": "现有材料支持优先检验缓存复用是否减少容量损失，但尚不能确认端到端收益。应固定显存和请求分布，区分碎片与排队机制。只有中介量与端到端测量一致时，才能在该工况内支持性能结论。",
         "适用范围与待核实": "当前缺少完整请求分布，无法估算高峰工况下的收益；尚未核查图形，不能根据图中趋势补写数值。",
-        "材料范围与限制": "本次仅阅读用户选择的定位摘录，未选页面不在解释范围，完整实验设置仍需原文核查。",
-        "背景": "固定显存下的缓存分配可能留下不能复用的空洞，使并发请求受到内存占用约束。",
-        "核心问题": "显存固定时如何减少缓存浪费？",
-        "初步机制因果链": "分配粒度改变可能影响空洞数量，再影响有效容量；这两条因果边都需要独立测量。",
-        "机制因果链": "缓存块释放到复用之间的等待可能限制可用容量，需用分配轨迹区分碎片与排队因素。",
-        "实验与证据对照": "同硬件基线应固定请求分布和调参次数，同时记录峰值显存与吞吐，当前摘录不足以确认收益。",
-        "反证与未知": "若缓存已充分复用仍出现容量下降，则碎片解释不足，应检查预留空间和调度开销。",
-        "阅读限制": "摘录未给出完整误差范围和全部工况，因此不能将单个观测推广到所有输入长度。",
-        "背景与核心问题": "服务受固定内存约束时，需要区分容量损失来自空洞还是保守预留，才能界定优化目标。",
-        "机制与证据总结": "现有分析支持将分配轨迹作为机制检验入口，但尚不能证明改动粒度会带来端到端收益。",
-        "组会汇报 PPT 大纲": "第一页交代显存约束，第二页解释缓存分配链，第三页列基线与反证；本期不直接生成 .pptx。",
+        "问题与动机": "固定显存时如何减少缓存浪费？显存固定时多轮请求交替执行，按请求调度会反复驱逐缓存并触发重算，因此需要程序级统一调度。",
+        "现有工作的不足": "按请求级和容器级两类归纳：请求级系统看不到工作流局部性，容器级编排器不了解推理状态，缺少程序级统一视图。",
+        "核心想法与设计": "把整条智能体工作流抽象为程序并统一成本模型，按上下文长度最短优先驱逐，并用高低水位暂停与恢复控制显存占用。",
+        "实验与结果": "在同硬件预算下对照 vLLM 与 Continuum，记录吞吐、KV 命中率、端到端延迟、磁盘占用与消融结果，并标注实验条件。",
+        "总结与边界": "结论支持将优化对象从单次请求上移到整条工作流；收益依赖工具时延与上下文复用率，跨节点恢复需按重算计入成本。",
         "问题七要素": "场景为固定显存服务，触发条件是变长请求混合；对象是缓存分配，现有行为及资源影响需采样确认。",
         "现实边界线": "边界线左侧只列摘录已经支持的条件，右侧保留分配粒度影响有效容量这一待验证假设。",
         "线左：已核实事实": "已取得的仅为本次授权文字范围；没有独立运行记录，故不把性能变化列为已核实事实。",
@@ -275,7 +342,11 @@ class GoMock:
         if materials and text:
             excerpt = materials[0]
             page = " p." + str(excerpt["page"]) if excerpt.get("page") else ""
-            text += f"\n[材料:{excerpt['evidenceId']}{page}]"
+            citation = f"[材料:{excerpt['evidenceId']}{page}]"
+            if key == "causal_chain_reading" and "### 主要结果\n" in text and "[材料:" not in text:
+                text = text.replace("### 主要结果\n", f"### 主要结果\n{citation} ", 1)
+            else:
+                text += f"\n{citation}"
         return response(text)
 
     def client(self, config):
@@ -352,7 +423,16 @@ def test_four_nature_skills_real_go_protocol_prompts_artifacts_and_ledgers(runs,
         assert excerpt["text"] == PRIVATE
     all_prompts = str(go.payloads)
     for marker in {
-        "paper_reading": ["机制因果链", "实验与证据对照", "PPT 大纲", "视觉未核查", ".pptx"],
+        "paper_reading": [
+            "问题与动机",
+            "现有工作的不足",
+            "核心想法与设计",
+            "实验与结果",
+            "总结与边界",
+            "PPT",
+            "视觉未核查",
+            ".pptx",
+        ],
         "problem_definition": [
             "现实边界线",
             "限制墙",
@@ -1012,18 +1092,23 @@ def test_repeated_or_generic_sections_are_failed_after_known_usage(runs, env, go
     view, _, _ = local_manifest(runs, env)
 
     def transform(key, text):
-        paragraphs = ["这个问题值得进一步深入研究，我们将在后续工作中持续关注。"] * 4
+        count = len(STAGE_PROMPTS[key].headings)
+        paragraphs = ["这个问题值得进一步深入研究，我们将在后续工作中持续关注。"] * count
         if variant == "identical":
             # Also reject repeated domain text, even when it is not a known
             # boilerplate phrase and has enough length/character diversity.
-            paragraphs = ["固定显存需要同时记录空洞容量和分配耗时，才能判断复用机制的代价。"] * 4
-        if variant == "generic_variations":
             paragraphs = [
+                "固定显存需要同时记录空洞容量和分配耗时，才能判断复用机制的代价。"
+            ] * count
+        if variant == "generic_variations":
+            variations = [
                 "这个问题值得进一步深入研究。",
                 "该方向需要进一步研究。",
                 "我们将在后续工作中持续关注。",
                 "未来将继续探索，后续工作将持续关注。",
+                "这个问题需要进一步研究。",
             ]
+            paragraphs = [variations[i % len(variations)] for i in range(count)]
         return (
             "\n\n".join(
                 f"## {heading}\n{paragraphs[i]}"
@@ -1042,18 +1127,192 @@ def test_repeated_or_generic_sections_are_failed_after_known_usage(runs, env, go
 
 
 @pytest.mark.parametrize(
-    "question,valid", [("显存固定时如何减少缓存浪费？", True), ("", False), ("待补充", False)]
+    "section,valid",
+    [
+        ("显存固定时如何减少缓存浪费与重算开销？", True),
+        ("", False),
+        ("待补充", False),
+    ],
 )
-def test_concise_specific_core_question_and_empty_section(runs, go, question, valid):
-    normal = "显存固定时如何减少缓存浪费？"
-    assert len(normal) < 16
-    go.transform = lambda key, text: text.replace(normal, question)
+def test_concise_specific_problem_section_and_empty_section(runs, go, section, valid):
+    def transform(key, text):
+        marker = {
+            "ingest_evidence": "## 问题与动机\n",
+            "causal_chain_reading": "### 问题是什么\n",
+        }.get(key)
+        if marker is None:
+            return text
+        head, sep, rest = text.partition(marker)
+        if not sep:
+            return text
+        _, _, tail = rest.partition("\n\n")
+        return head + sep + section + "\n\n" + tail
+
+    go.transform = transform
     initial, _ = wf.create(runs)
     final = wf.get(runs, initial).json()
-    assert final["state"] == ("completed" if valid else "failed")
+    assert final["state"] == ("completed" if valid else "failed"), (
+        final["state"],
+        final["errorCode"],
+        final["completedStages"],
+        final["nextStage"],
+    )
     assert len(go.calls) == (3 if valid else 1)
     if not valid:
         assert final["artifacts"] == [] and final["errorCode"] == "stage_output_invalid"
+
+
+def test_research_citations_only_bind_exact_authorized_plain_text_sids():
+    from research_workbench.agent_skills.output_verification import (
+        PENDING,
+        normalize_research_citations,
+    )
+
+    a, b = "0123456789abcdef", "fedcba9876543210"
+    spans = {
+        a: dict(evidenceId="ea", page=3),
+        b: dict(evidenceId="eb", page=None),
+    }
+    raw = (
+        f"a [{a}] b [{a},{b}] double [[{b}]] "
+        "arr[12345678] $x[12345678]$ [deadbeef] [12345678](https://example.org) "
+        f"`[{a}]` [材料:M1 p.1] [\n{a},{b}\n] "
+        f"[{a}{b}] [{a}0] [{a[:8]}] [ffffffffffffffff]"
+    )
+    rendered, cited, issues = normalize_research_citations(raw, spans)
+    assert "a [材料:ea p.3] b [材料:ea p.3][材料:eb] double [材料:eb]" in rendered
+    for untouched in (
+        "arr[12345678]",
+        "$x[12345678]$",
+        "[deadbeef]",
+        "[12345678](https://example.org)",
+        f"`[{a}]`",
+        "[材料:M1 p.1]",
+        f"[\n{a},{b}\n]",
+    ):
+        assert untouched in rendered
+    assert rendered.count(PENDING) == 4
+    assert cited == {a, b}
+    assert sorted(code for code, _ in issues) == [
+        "citation_syntax",
+        "citation_syntax",
+        "citation_syntax",
+        "unknown_alias",
+    ]
+
+
+def test_legacy_short_problem_under_sixteen_characters_still_normalizes():
+    from test_pr490_round2_regressions import SPANS
+    from test_research_report_contract import stage_for
+
+    from research_workbench.agent_skills.nature_skill_prompts import (
+        LEGACY_HEADINGS,
+        normalize_output,
+    )
+
+    question = "显存固定时如何减少缓存浪费？"
+    assert len(question) < 16
+    bodies = (
+        "本文讨论不同请求的性能变化，图表与统计范围有限。",
+        "实验固定显存上限并依次改变调度策略和请求数量。",
+        question,
+        "调整批次大小有望压缩请求队列但可能增加尾延迟。",
+    )
+    raw = (
+        "\n".join(
+            f"## {heading}\n{body}"
+            for heading, body in zip(LEGACY_HEADINGS["ingest_evidence"], bodies, strict=True)
+        )
+        + "\n视觉未核查。[材料:M1 p.7]"
+    )
+    current = stage_for("paper_reading", "ingest_evidence")
+    assert normalize_output(current, raw, materials=tuple(SPANS.values())) is not None
+
+
+@pytest.mark.parametrize("pages", [11, 12])
+def test_billing_unknown_keeps_reconcile_when_ppt_also_has_wrong_page_count(monkeypatch, pages):
+    import test_research_report_contract as contract
+    from test_pr490_round2_regressions import execute, outline
+
+    from research_workbench.agent_skills.workflow_runner import StageExecutionError
+
+    monkeypatch.setattr(contract.fx.fx.nature, "COST", None)
+    with pytest.raises(StageExecutionError) as caught:
+        execute(monkeypatch, outline(pages), "ppt_outline_synthesis")
+    error = caught.value
+    assert error.code == "billing_unknown" and error.billing_unknown
+    assert error.verification["finish"] == "billing_unknown"
+    assert error.verification["nextAction"] == "reconcile"
+    codes = {item["code"] for item in error.verification["codes"]}
+    assert ("ppt_pages_invalid" in codes) == (pages == 11)
+
+
+def test_research_citations_clean_only_known_internal_uuids_without_breaking_links():
+    from research_workbench.agent_skills.output_verification import normalize_research_citations
+
+    sid = "0123456789abcdef"
+    known = "00000000-1111-4222-8333-444444444444"
+    unknown = "11111111-2222-4333-8444-555555555555"
+    spans = {sid: dict(evidenceId="ea", sourceKey="local_file:" + known)}
+    raw = f"内部[{known}]与 [{unknown}] 和 [{known}](https://example.org)"
+    rendered, cited, issues = normalize_research_citations(raw, spans)
+    assert rendered == f"内部与 [{unknown}] 和 [{known}](https://example.org)"
+    assert cited == set() and issues == []
+
+
+def test_research_citations_ignore_inline_code_and_do_not_cross_lines():
+    from research_workbench.agent_skills.output_verification import normalize_research_citations
+
+    sid = "0123456789abcdef"
+    other = "fedcba9876543210"
+    spans = {sid: dict(evidenceId="ea", page=1), other: dict(evidenceId="eb", page=2)}
+    raw = f"`[{sid},{other}]` 与 `[{sid}]`\n[{sid},\n{other}]"
+    rendered, cited, issues = normalize_research_citations(raw, spans)
+    assert rendered == raw and cited == set() and issues == []
+
+
+def test_paper_reading_uses_five_part_chinese_structure():
+    parts = ("问题与动机", "现有工作的不足", "核心想法与设计", "实验与结果", "总结与边界")
+    for key in ("ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"):
+        assert STAGE_PROMPTS[key].headings == parts
+
+    def prompt(spec):
+        return build_prompt(
+            SimpleNamespace(
+                stage=spec,
+                skillKey="paper_reading",
+                workflowVersion="research-v2",
+                materials=(),
+                query="q",
+                completedArtifacts=(),
+            )
+        ).messages[0]["content"]
+
+    first = prompt(WORKFLOWS["paper_reading"][0])
+    assert all("## " + part in first for part in parts)
+    assert "审稿" not in first and "Major/Minor" not in first
+
+    final = prompt(WORKFLOWS["paper_reading"][1])
+    for phrase in (
+        "问题是什么",
+        "为什么重要",
+        "对比表",
+        "共同缺口",
+        "核心想法",
+        "详细设计",
+        "实验设置",
+        "主要结果",
+        "消融与敏感性",
+        "适用边界与反证",
+        "核心结论",
+        "启发与局限",
+        "不新增其他二级章节",
+        "不要自创 [L pN]",
+    ):
+        assert phrase in final, phrase
+
+    outline = prompt(WORKFLOWS["paper_reading"][2])
+    assert "### 第N页｜页标题" in outline and "只返回大纲，不重写整篇精读报告" in outline
 
 
 def queued_run(runs, view):

@@ -27,7 +27,7 @@ const workflows = {
   deep_research: [],
 };
 const stages = new Map(Object.entries({
-  ingest_evidence: "提取证据", causal_chain_reading: "拆解因果链", ppt_outline_synthesis: "组会提纲",
+  ingest_evidence: "提取证据", causal_chain_reading: "精读成稿", ppt_outline_synthesis: "组会提纲",
   boundary_extraction: "界定问题", limitation_wall_analysis: "梳理限制", route_card_drafting: "形成探新卡",
   falsification_hypothesis: "提出可证伪假设", minimal_experiment_plan: "设计最小实验",
   claim_evidence_audit: "核对主张与证据", weakness_and_rebuttal_diagnosis: "诊断漏洞与回应",
@@ -768,7 +768,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 <div><dt>已完成阶段</dt><dd>{run.completedStages.map(stage => stages.get(stage) ?? stage).join("、") || "暂无"}</dd></div>
                 <div><dt>下一阶段</dt><dd>{run.nextStage ? stages.get(run.nextStage) ?? run.nextStage : "无"}</dd></div>
                 <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
-                {run.errorCode && <div><dt>异常标识</dt><dd>{run.errorCode}</dd></div>}
+                {run.errorCode && <div><dt>异常标识</dt><dd>{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</dd></div>}
               </dl>
               <h5>过程与费用回执</h5><ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
                 <strong>{evidence.find(source => source.id === receipt.evidenceId)?.displayName || receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}

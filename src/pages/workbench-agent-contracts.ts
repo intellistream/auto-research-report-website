@@ -144,7 +144,7 @@ const SAFE_DIAGNOSTIC_CODES = new Set([...Object.keys(SAFE_ERROR_MESSAGES),
   "confirmation_mismatch", "already_confirmed", "memory_not_enabled", "content_gone", "readonly", "move_failed", "unavailable",
   "account_bytes_exceeded", "account_files_exceeded", "encoding_unsupported", "invalid_content", "upload_in_progress", "csrf_failed",
   "billing_unknown", "unknown_pending", "billing_reconciliation_required", "no_readable_material", "duplicate_evidence",
-  "stage_executor_unavailable", "access_lost", "manifest_revoked", "lease_lost",
+  "stage_executor_unavailable", "access_lost", "manifest_revoked", "lease_lost", "packet_budget_exhausted",
   "confirmation_required", "manifest_changed", "source_revision_changed", "dependencies_changed", "source_unavailable",
   "confirmation_changed", "authorization_expired", "revision_conflict", "manifest_rebuild_required", "request_key_conflict",
   // Generic rejection codes retained by the frozen typed client contracts.

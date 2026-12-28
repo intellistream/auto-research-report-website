@@ -15,6 +15,7 @@ from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
 from .nature_skill_prompts import (
     FINAL_DRAFT_STAGES,
+    REPORT_CONTRACT_VERSION,
     build_prompt,
     clip_utf8,
     coverage_input,
@@ -38,7 +39,8 @@ def metadata(store, db, manifest):
     return json.loads(store._row(db, manifest.id)["body_json"]).get("_preview", {})
 
 
-def order(spans, query):
+def order(spans, query, skill=None):
+    paper = skill == "paper_reading"
     terms = set(re.findall(r"[\w.-]+|[%×]", query.lower()))
     for group in (
         "latency delay 延迟",
@@ -52,19 +54,37 @@ def order(spans, query):
     for sid, s in spans.items():
         if s["text"] and s["kind"] != "axis":
             groups.setdefault(s["sourceKey"], []).append(sid)
+    core_pattern = (
+        r"abstract|introduction|background|motivation|problem|method|design|implementation|"
+        r"algorithm|experiment|evaluation|result|limitation|conclusion|摘要|背景|问题|动机|"
+        r"方法|设计|实现|算法|实验|评估|结果|局限|结论"
+        if paper
+        else r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录"
+    )
+    deep_pattern = (
+        r"method|design|implementation|algorithm|experiment|evaluation|result|"
+        r"方法|设计|实现|算法|实验|评估|结果"
+    )
+    motivation_pattern = r"intro|background|motivation|problem|abstract|摘要|背景|问题|动机|挑战"
 
     def rank(ids):
-        core, anchors, targets, other = {}, [], [], []
+        core, deep, anchors, targets, motivation, other = {}, [], [], [], [], []
         refs = set()
         for i in ids:
             s = spans[i]
             path = " ".join(s["sectionPath"]).lower()
             text = s["text"].lower()
-            if s["kind"] != "heading" and re.search(
-                r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录",
-                path,
-            ):
+            if s["kind"] != "heading" and re.search(core_pattern, path):
                 core.setdefault(path, i)
+                if (
+                    paper
+                    and s["kind"] == "body"
+                    and len(s["sectionPath"]) >= 2
+                    and re.search(deep_pattern, path)
+                ):
+                    deep.append(i)
+            if paper and s["kind"] == "body" and re.search(motivation_pattern, path):
+                motivation.append(i)
             if s["kind"] in ("caption", "table", "table_header"):
                 anchors.append(i)
                 refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
@@ -87,7 +107,51 @@ def order(spans, query):
                 )
             )
         )
-        return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
+        if not paper:
+            return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
+        # Semantic quotas are shared across every method subpath. Reserve a
+        # representative of each high-value category before any deep methods.
+        categories = [[] for _ in range(6)]
+        methods = []
+        for i in ids:
+            span = spans[i]
+            path = " ".join(span["sectionPath"]).lower()
+            text = span["text"].lower()
+            if span["kind"] == "heading":
+                continue
+            if re.search(r"abstract|摘要", path):
+                categories[0].append(i)
+            if re.search(r"intro|background|motivation|problem|背景|动机|问题|挑战", path):
+                categories[1].append(i)
+            if any(term in text or term in path for term in terms):
+                categories[2].append(i)
+            if span["kind"] in ("caption", "table", "table_header"):
+                categories[3].append(i)
+            if re.search(
+                r"however|contrary|except|ablation|counterevidence|反例|相反|反证|消融", text
+            ):
+                categories[4].append(i)
+            if re.search(r"limitation|局限|限制", path):
+                categories[5].append(i)
+            if re.search(deep_pattern, path):
+                methods.append(i)
+        reserved = [group[0] for group in categories if group]
+        # Up to four opening paragraphs can be useful for short papers.
+        opening = [*categories[0][:2], *categories[1][:4]]
+        return list(
+            dict.fromkeys(
+                [
+                    *reserved,
+                    *opening,
+                    *anchors,
+                    *targets,
+                    *methods[:6],
+                    *links,
+                    *other,
+                    *ids,
+                ]
+            )
+        )
 
     return [i for row in zip_longest(*(rank(ids) for ids in groups.values())) for i in row if i]
 
@@ -709,6 +773,46 @@ def planning_cost(db, manifest, spans):
     return input_cost(named_spans(db, manifest, spans).values())
 
 
+def packet_budget_error(reason):
+    error = fail(422, "packet_budget_exhausted")
+    error.detail["reason"] = reason
+    return error
+
+
+def require_packet_room(stage, window, request_bytes):
+    """Reject oversized input before admission; keep output and frame frozen."""
+    messages = build_prompt(stage).messages
+    reserve = 512 + (512 if stage.stage.order > 1 else 0)
+    if (
+        message_tokens(messages) + stage.stage.max_output_tokens + reserve > window
+        or size(messages) + FRAME_BYTES + reserve > request_bytes
+    ):
+        empty_query = SimpleNamespace(
+            **(
+                vars(stage)
+                if hasattr(stage, "__dict__")
+                else {
+                    "stage": stage.stage,
+                    "workflowVersion": stage.workflowVersion,
+                    "skillKey": stage.skillKey,
+                    "materials": stage.materials,
+                    "completedArtifacts": stage.completedArtifacts,
+                }
+            )
+        )
+        empty_query.query = ""
+        baseline = build_prompt(empty_query).messages
+        reason = (
+            "packet_output_too_large"
+            if (
+                message_tokens(baseline) + stage.stage.max_output_tokens + reserve > window
+                or size(baseline) + FRAME_BYTES + reserve > request_bytes
+            )
+            else "packet_query_too_long"
+        )
+        raise packet_budget_error(reason)
+
+
 def extra_reads(cost, query, window, request_bytes, output):
     wire, tokens = cost
     question = json.dumps(query, ensure_ascii=False)
@@ -1322,6 +1426,7 @@ def build(store, db, manifest, row, spec):
         workflowVersion="research-v2",
         materials=(),
         completedArtifacts=(),
+        reportContractVersion=plan.get("reportContractVersion"),
     )
     window = min(plan["window"], getattr(store, "paper_window", plan["window"]))
     request_bytes = min(
@@ -1332,6 +1437,7 @@ def build(store, db, manifest, row, spec):
         window = min(window, route["window"])
         request_bytes = min(request_bytes, route["requestBytes"])
     empty = build_prompt(stage).messages
+    require_packet_room(stage, window, request_bytes)
     available = request_bytes - size(empty) - FRAME_BYTES
     remaining = window - spec.max_output_tokens - message_tokens(empty)
     if "requestBytes" not in plan:
@@ -1393,7 +1499,7 @@ def build(store, db, manifest, row, spec):
                 history.setdefault(claim["spanIds"][0], {})[
                     digest([claim["statement"], claim["conditions"], claim["status"]])
                 ] = claim
-    ids = order(spans, manifest.query)
+    ids = order(spans, manifest.query, skill=row["skill_key"])
     units, directory = evidence_groups(spans)
     by_id = {sid: unit for unit in units for sid in unit}
     fresh = [i for i in ids if i not in sent]
@@ -1517,7 +1623,7 @@ def build(store, db, manifest, row, spec):
         # every proposal; one oversized proposal must not erase an affordable one.
         items = select(exact=True)
     if not items:
-        return [], None, spans, issues
+        return [], None, spans, issues | {"packetBudgetReason": "packet_material_too_large"}
     if (
         "requestBytes" in plan
         and "_read_" in spec.stageKey
@@ -1541,7 +1647,7 @@ def build(store, db, manifest, row, spec):
     )
 
 
-def freeze(store, db, manifest, stages, preview):
+def freeze(store, db, manifest, stages, preview, *, skill=None):
     if "snapshot" in preview:
         from .library_preview import verify_preview
 
@@ -1552,11 +1658,25 @@ def freeze(store, db, manifest, stages, preview):
         stages = [replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in stages]
     ranges = preview.get("ranges", {})
     spans, issues = index(store, db, manifest, ranges)
-    if not order(spans, manifest.query):
+    if not order(spans, manifest.query, skill=skill):
         raise fail(422, "no_readable_material")
     window = store.paper_window
     output = {s.stageKey: s.max_output_tokens for s in stages}
     request_bytes = min(REQUEST_BYTES, getattr(store, "paper_request_bytes", REQUEST_BYTES))
+    if skill == "paper_reading":
+        for spec in stages:
+            require_packet_room(
+                SimpleNamespace(
+                    stage=spec,
+                    query=manifest.query,
+                    skillKey=skill,
+                    workflowVersion="research-v2",
+                    materials=(),
+                    completedArtifacts=(),
+                ),
+                window,
+                request_bytes,
+            )
     extra = extra_reads(
         planning_cost(db, manifest, spans),
         manifest.query,
@@ -1575,6 +1695,7 @@ def freeze(store, db, manifest, stages, preview):
             else {}
         ),
         **(route_record(route) if ROUTE_FIELDS.intersection(preview) else {}),
+        reportContractVersion=REPORT_CONTRACT_VERSION,
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,

@@ -439,7 +439,7 @@ class ArtifactStore(MaterialManifestStore):
             )
             if research:
                 checkpoint["paper"], spans = packets.freeze(
-                    self, db, view.manifest, stages, preview
+                    self, db, view.manifest, stages, preview, skill=body.skillKey
                 )
                 checkpoint["parents"] = paper_dossier.parents(
                     self, db, control, identity, view.manifest, spans
@@ -900,11 +900,12 @@ class ArtifactStore(MaterialManifestStore):
             if values is None:
                 return None
             db, _, row, manifest = values
-            materials = (
-                packets.build(self, db, manifest, row, spec)[0]
-                if row["workflow_version"] == "research-v2"
-                else self._excerpts(db, manifest)
-            )
+            if row["workflow_version"] == "research-v2":
+                materials, _, _, issues = packets.build(self, db, manifest, row, spec)
+                if not materials and issues.get("packetBudgetReason"):
+                    raise packets.packet_budget_error(issues["packetBudgetReason"])
+            else:
+                materials = self._excerpts(db, manifest)
             if record_consumption:
                 self._record_excerpts(db, manifest, spec, materials)
             return materials

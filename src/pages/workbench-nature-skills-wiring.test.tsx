@@ -988,7 +988,7 @@ it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, mani
   expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
   await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.phase", { phase: "causal_chain_reading" }, 6, 6)));
     streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.heartbeat", { heartbeatAt: "2099-01-01T01:00:00Z" }, 7, 7))); });
-  await screen.findByText("2099-01-01T01:00:00Z"); expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("拆解因果链");
+  await screen.findByText("2099-01-01T01:00:00Z"); expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("精读成稿");
   for (const name of ["项目资料", "当前成果"]) {
     fireEvent.click(screen.getByRole("tab", { name })); expect(screen.getByRole("tabpanel", { name })).toBeTruthy();
   }

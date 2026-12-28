@@ -7,6 +7,8 @@ import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
 import { WorkbenchSkillRunsApi as VerificationApi, normalizeVerification, verificationBudget, verificationLocations, verificationNotice, verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import type { ResearchFeed } from "./workbench-research-turns";
+import { AgentApiError } from "./workbench-agent-contracts";
+import { skillRunErrorMessage } from "./workbench-skill-runs-api";
 
 afterEach(cleanup);
 const projection: StageVerification = {
@@ -18,8 +20,28 @@ it("separates locator rate from support and translates every warning", () => {
   expect(verificationSummary({ ...projection, located: 0, atoms: 0 })).toContain("无引文");
   for (const code of ["empty_output", "provider_error", "output_length", "transport_limit", "source_revoked",
     "lease_lost", "billing_unknown", "store_failed", "citation_syntax", "unknown_alias", "page_outside_packet",
-    "ambiguous_locator", "missing_citation", "heading_missing", "thin_section", "visual_unverified"])
+    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified", "literal_sid", "packet_budget_exhausted"])
     expect(verificationMessages.get(code)).toMatch(/[一-龥]/);
+});
+it("explains minimum packet capacity and keeps billing recovery separate", () => {
+  expect(skillRunErrorMessage(new AgentApiError("", "packet_budget_exhausted", 422))).toContain("缩短问题");
+  expect(skillRunErrorMessage(new AgentApiError("", "billing_unknown", 422))).toContain("禁止自动重跑");
+});
+it.each(["packet_query_too_long", "packet_output_too_large", "packet_material_too_large"])("explains the actual packet capacity cause %s", reason => {
+  const error = new AgentApiError("", "packet_budget_exhausted", 422, { details: { reason } });
+  expect(skillRunErrorMessage(error)).toBe(verificationMessages.get(reason));
+  expect(skillRunErrorMessage(error)).not.toContain("草稿");
+});
+it("shows a translated packet error in the expanded details", async () => {
+  const run = { ...skillRunPartialFixture, state: "failed", errorCode: "packet_budget_exhausted" };
+  const api = { getSkillRun: async () => run, getVerification: async () => null, getStageContent: async () => null } as unknown as WorkbenchSkillRunsApi;
+  render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
+  await screen.findByText("失败");
+  const toggle = screen.getByRole("button", { name: /溯源与详情/ });
+  fireEvent.click(toggle);
+  const label = await screen.findByText("异常标识");
+  expect(label.parentElement?.textContent).toContain(verificationMessages.get("packet_budget_exhausted"));
+  expect(label.parentElement?.textContent).not.toContain("packet_budget_exhausted");
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };

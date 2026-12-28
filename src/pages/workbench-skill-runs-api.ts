@@ -57,6 +57,11 @@ export function isSkillRunBillingPending(code: string | null | undefined): boole
 export function skillRunErrorMessage(error: unknown): string {
   if (error instanceof AgentApiError && isSkillRunBillingPending(error.code)) return "费用待核销，已禁止自动重跑。请等待费用核销。";
   if (error instanceof AgentApiError && error.status === 422 && error.code === "no_readable_material") return noReadableMaterial;
+  if (error instanceof AgentApiError && error.code === "packet_budget_exhausted") {
+    const reason = String(error.details?.reason ?? "");
+    if (["packet_query_too_long", "packet_output_too_large", "packet_material_too_large"].includes(reason)) return verificationMessages.get(reason)!;
+    return "当前上下文无法容纳最小证据包，请缩短问题、调整输出额度或减少材料后重新确认。";
+  }
   if (isManifestRebuildError(error)) return "材料或权限已更新，请重建确认卡。";
   const messages: Record<SkillRunErrorKind, string> = {
     authorization_expired: "登录授权已过期，请重新登录。", write_forbidden: "当前为只读权限，无法恢复或取消运行。",
@@ -110,8 +115,14 @@ export const verificationMessages = new Map(Object.entries({
   condition_mismatch: "比较条件不一致", budget_exceeded: "超出实验预算", budget_unknown: "实验预算信息不足",
   interval_insufficient: "区间跨零/证据不足", single_source_scope: "仅基于当前单篇材料",
   review_requires_confirmation: "审稿结论建议人工核认", unverified_absence: "缺失判断待对照原文",
+  packet_query_too_long: "问题过长，无法容纳证据。请缩短问题后重新确认。",
+  packet_output_too_large: "输出额度过大，请降低输出额度或选择更大上下文窗口。",
+  packet_material_too_large: "材料及必要上下文无法装入，请减少材料或选择更大上下文窗口。",
+  literal_sid: "引文编号仍是占位符", packet_budget_exhausted: "上下文不足以容纳最小证据包",
   citation_syntax: "引文格式待核对", unknown_alias: "材料编号未识别", page_outside_packet: "页码不在本次摘录中",
   ambiguous_locator: "页码或图表定位不明确", missing_citation: "缺少引文", heading_missing: "章节不完整",
+  subheading_missing: "三级标题不完整", ppt_pages_invalid: "PPT 大纲页数或分组不合规",
+  ppt_points_invalid: "PPT 单页要点数量不合规",
   thin_section: "章节内容不足", visual_unverified: "视觉内容未核查", empty_output: "模型未返回正文",
   provider_error: "模型请求失败", output_length: "输出达到长度上限", transport_limit: "正文超过安全容量",
   billing_unknown: "费用待核销，禁止重试", source_revoked: "来源已撤销", lease_lost: "执行权限已过期",

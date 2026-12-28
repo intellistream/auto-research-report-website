@@ -10,6 +10,7 @@ import asyncio
 import sqlite3
 from dataclasses import dataclass, field
 from time import monotonic
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 
@@ -40,6 +41,7 @@ class StageInput:
     identity: object = field(default=None, repr=False)
     lease: object = field(default=None, repr=False)
     deadline: float | None = None
+    reportContractVersion: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,6 +401,31 @@ class WorkflowRunner:
                 )
             raise
         except HTTPException as error:
+            if error.status_code == 422 and error.detail.get("code") == "packet_budget_exhausted":
+                from .output_verification import verify
+
+                _, diagnostic = verify(
+                    SimpleNamespace(stage=spec, skillKey="", attempt=attempt or 1),
+                    "",
+                    (),
+                    finish="packet_budget_exhausted",
+                )
+                reason = error.detail.get("reason", "packet_material_too_large")
+                diagnostic["codes"].append(dict(code=reason, count=1))
+                diagnostic["flagged"] += 1
+                diagnostic["issues"].append(
+                    dict(blockId="b0", ordinal=0, code=reason, validSpanIds=[])
+                )
+                await self._stop(
+                    identity,
+                    lease,
+                    spec,
+                    attempt,
+                    state="partial",
+                    error_code="packet_budget_exhausted",
+                    verification=diagnostic,
+                )
+                return
             if error.status_code not in {401, 403, 404, 409}:
                 raise
             code = error.detail.get("code") if error.status_code == 409 else None

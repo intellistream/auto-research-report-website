@@ -43,7 +43,7 @@ from .output_verification import (
     LIMIT,
     complete_reading,
     merge_claim_diagnostics,
-    text_nodes,
+    parse_research_citations,
     verify,
 )
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -281,7 +281,11 @@ class NatureSkillExecutor:
                         limits=getattr(self.store, "nature_skill_output_tokens", None),
                     )
                     return (
-                        replace(stage, stage=spec),
+                        replace(
+                            stage,
+                            stage=spec,
+                            reportContractVersion=plan.get("reportContractVersion"),
+                        ),
                         "requestBytes" in plan,
                         _planned_read(stage, plan),
                         stage_final_draft_route(self.store, plan, spec, config=self.config),
@@ -676,6 +680,7 @@ class NatureSkillExecutor:
             warnings = []
             claim_diagnostic = {}
             recovery = None
+            citations = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
                 original_body, _, _, recovery = research_block(raw)
@@ -697,23 +702,20 @@ class NatureSkillExecutor:
                 elif recovery and not original_body.strip():
                     recovery["bodySource"] = "verified_research_appendix"
 
-                if require_reading and finish == "stop" and not complete_reading(raw, spans):
+                citations = parse_research_citations(raw, spans, materials=context.materials)
+                raw = citations.markdown
+                cited.update(citations.cited)
+                if (
+                    require_reading
+                    and finish == "stop"
+                    and not complete_reading(
+                        raw,
+                        spans,
+                        citations=citations,
+                        report_contract_version=stage.reportContractVersion,
+                    )
+                ):
                     finish = "stage_output_invalid"
-
-                def citation(match):
-                    s = spans.get(match[1])
-                    if not s:
-                        return "[待核对页码]"
-                    cited.add(s["sid"])
-                    page = f" p.{s['page']}" if s["page"] else ""
-                    return f"[材料:{s['evidenceId']}{page}]"
-
-                visible = text_nodes(raw)
-                raw = re.sub(
-                    r"\[([0-9a-f]{16})\]",
-                    lambda m: citation(m) if visible[m.start()] == "[" else m[0],
-                    raw,
-                )
             markdown, diag = verify(
                 stage,
                 raw if raw.strip() else "",
@@ -721,8 +723,18 @@ class NatureSkillExecutor:
                 finish=finish,
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
+                citations=citations,
             )
             _empty_read_failure(planned_read, markdown, diag)
+            if (
+                diag["finish"] == "stop"
+                and stage.stage.stageKey == "ppt_outline_synthesis"
+                and any(
+                    item["code"] in {"ppt_pages_invalid", "ppt_points_invalid"}
+                    for item in diag["codes"]
+                )
+            ):
+                diag.update(finish="stage_output_invalid", nextAction="retry")
             synthesized = recovery and recovery.get("bodySource") == "verified_research_appendix"
             if (
                 (require_reading or synthesized)

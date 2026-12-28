@@ -402,6 +402,19 @@ def test_projected_location_dedup_cannot_promote_filtered_labels(reverse):
     ]
 
 
+def test_fix2_ellipsis_sid_placeholder_context_and_no_false_positives():
+    stage = SimpleNamespace(
+        stage=nature.WORKFLOWS["review_diagnosis"][0], skillKey="review_diagnosis", attempt=1
+    )
+    body, diag = verify(stage, "时延 [8140...] 与 [12ab…] 引文。", ())
+    assert body == f"时延 {PENDING} 与 {PENDING} 引文。"
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "literal_sid") == 2
+    untouched = "arr[8140...] $x[8140...]$ [dead...] [1234...](https://example.org)"
+    body, diag = verify(stage, untouched, ())
+    assert body == untouched
+    assert not any(c["code"] == "literal_sid" for c in diag["codes"])
+
+
 def test_fix2_nonresearch_code_is_preserved_and_markdown_table_stays_a_table():
     raw = 'Readable.\n```research\n{"claims":[]}\n```\n```python\nx = {"claims": []}\n```\nNormal {} prose.'
     body, data, codes, _ = research_block(raw)
