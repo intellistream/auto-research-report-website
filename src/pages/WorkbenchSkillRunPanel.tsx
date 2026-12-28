@@ -227,6 +227,11 @@ function ArtifactReader({ artifact, text, display, tools, navigation, selected, 
 const receiptLabels: Record<SkillRunView["receipts"][number]["status"], string> = {
   consumed: "已消费", not_sent: "未传输、未消费", received: "已接收，尚未确认消费", excluded: "已排除，未消费", failed: "处理失败",
 };
+function receiptLabel(receipt: SkillRunView["receipts"][number]) {
+  if (receipt.reason === "legacy_receipt_unverified") return "旧稿缺少独立纳入记录";
+  if (receipt.reason === "delivery_unconfirmed") return "投递情况待核实";
+  return receiptLabels[receipt.status];
+}
 const RECHECK_TIMEOUT_MS = 5_000;
 function artifactUnavailable(artifact: SkillArtifact): boolean {
   return artifact.state === "revoked" || !artifact.markdown.trim()
@@ -687,6 +692,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       </>}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
+        const receipts = run.state === "queued" && !run.completedStages.length
+          ? run.receipts.filter(receipt => receipt.status === "not_sent") : run.receipts;
         const failedKey = run.id + "/" + run.revision;
         const blocked = billingPending(run);
         const draft = drafts[failedKey];
@@ -765,13 +772,13 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情">
             <section aria-label="来源与阅读范围"><h4>来源与阅读范围</h4>
               {!!selectedArtifact?.readLimitations.length && <><h5>阅读局限</h5><ul className="wb-research-warning" aria-label="阅读局限">{selectedArtifact.readLimitations.map((text, i) => <li key={i}>{text}</li>)}</ul></>}
-              <div className="wb-receipt-materials">{run.receipts.map((receipt, i) => {
+              <div className="wb-receipt-materials">{receipts.map((receipt, i) => {
                 const source = evidence.find(source => source.id === receipt.evidenceId);
                 return <span className="wb-chip" key={receipt.evidenceId} title={source?.displayName || source?.paperIdentity.prKey || (source?.kind === "local_file" ? undefined : source?.sourceKey)}>{source
                   ? <ResearchSource source={source.sourceKey} item={source} number={i + 1} /> : `材料 ${i + 1}`}
-                  {receipt.status !== "consumed" && receiptLabels[receipt.status]}</span>;
+                  {receipt.status !== "consumed" && receiptLabel(receipt)}</span>;
               })}</div>
-              {!run.sourceRedacted && run.receipts.map((receipt, i) => receipt.reason?.startsWith("程序扫描") && <p key={receipt.evidenceId}>材料 {i + 1} · {receiptCoverage(receipt.reason, evidence.find(source => source.id === receipt.evidenceId))}</p>)}
+              {!run.sourceRedacted && receipts.map((receipt, i) => receipt.reason?.startsWith("程序扫描") && <p key={receipt.evidenceId}>材料 {i + 1} · {receiptCoverage(receipt.reason, evidence.find(source => source.id === receipt.evidenceId))}</p>)}
             </section>
             <section aria-label="过程与费用"><h4>过程与费用</h4>
               <div className="wb-details-progress"><span>{run.completedStages.filter(step => runStages.includes(step)).length}/{runStages.length} 阶段</span>{refreshButton}</div>
@@ -784,12 +791,12 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
                 {run.errorCode && <div><dt>异常标识</dt><dd>{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</dd></div>}
               </dl>
-              <h5>过程与费用回执</h5><ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
-                <strong>{evidence.find(source => source.id === receipt.evidenceId)?.displayName || receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
-                {receipt.reason && !receipt.reason.startsWith("程序扫描") && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : receiptCoverage(receipt.reason, evidence.find(source => source.id === receipt.evidenceId))}</p>}
-                {receipt.consumedDigest && <p>消费摘要：{receipt.consumedDigest}</p>}
+              <h5>过程与费用回执</h5><ul>{receipts.map(receipt => <li key={receipt.evidenceId}>
+                <strong>{evidence.find(source => source.id === receipt.evidenceId)?.displayName || receipt.evidenceId}</strong>：{receiptLabel(receipt)}
+                {receipt.reason && !receipt.reason.startsWith("程序扫描") && !["legacy_receipt_unverified","delivery_unconfirmed"].includes(receipt.reason)
+                  && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : receiptCoverage(receipt.reason, evidence.find(source => source.id === receipt.evidenceId))}</p>}
                 {receipt.consumerStage && <p>消费阶段：{stages.get(receipt.consumerStage) ?? receipt.consumerStage}</p>}
-              </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}
+              </li>)}</ul>{!receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}
             </section>
             <section aria-label="核验与历史版本" id={drawerId + "-verification"} tabIndex={-1}><h4>核验与历史版本</h4>
               {selectedCheck && <WorkbenchVerificationPanel check={selectedCheck}/>}

@@ -1428,3 +1428,20 @@ describe("Fix1 verification versions and reader resilience", () => {
     fireEvent.keyDown(toggle, { key: "Escape" }); expect(close).toHaveBeenCalledOnce();
   });
 });
+
+it("hides inherited receipts while a new follow-up is queued", async () => {
+  const mock = server({run:{...partial,state:"queued",completedStages:[],artifacts:[],
+    receipts:[{...partial.receipts[0],evidenceId:"parent-only",consumedDigest:"a".repeat(64)}]}});
+  const view = render(standalone(mock.api));
+  await screen.findByText(/暂无消费回执/);
+  expect(view.container.textContent).not.toContain("parent-only");
+  expect(view.container.innerHTML).not.toContain("a".repeat(64));
+});
+
+it.each([["delivery_unconfirmed","投递情况待核实"],["legacy_receipt_unverified","旧稿缺少独立纳入记录"]])("labels %s without exposing receipt hashes", async (reason,label) => {
+  const mock = server({run:{...partial,receipts:[{...partial.receipts[0],status:"failed",reason,consumedDigest:"a".repeat(64)}]}});
+  const view = render(standalone(mock.api));
+  await waitFor(()=>expect(view.container.textContent).toContain(label));
+  expect(view.container.innerHTML).not.toContain("a".repeat(64));
+  expect(view.container.textContent).not.toContain(reason);
+});

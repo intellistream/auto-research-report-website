@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { judgmentFixture, judgmentEvidenceFixture } from "./workbench-project-judgments-fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentApiError } from "./workbench-agent-contracts";
@@ -441,4 +442,144 @@ it.each(["skillKey","projectId","sessionId"] as const)("never copies fields acro
   expect(foreign.intent).toBeUndefined();
   expect(foreign.ref).toBeUndefined();
   expect(foreign.spanIds).toBeUndefined();
+});
+
+const judgmentRefs = [{ judgmentId:"j1", revision:1 }];
+const scopeDigest = "a".repeat(64);
+const pinned = { ...item, judgmentRefs, scopeDigest };
+const review = { cards:[judgmentFixture], labels:new Map<string,string>() };
+const submitButton = () => screen.getByRole("button", {name:/提交.+（可能计费）/}) as HTMLButtonElement;
+const question = (value = "验证边界") => fireEvent.change(screen.getByLabelText("针对引用段落提问"), {target:{value}});
+
+it.each(["ask","challenge","revise","append_ablation"])("confirms only the displayed revision for %s through the history and submit APIs", async intent => {
+  const props = setup();
+  const bodies:unknown[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    const url = String(path);
+    if (url.includes("/judgments?")) return Response.json({items:[{...judgmentFixture,counterEvidenceIds:["counter"],
+      experiment:{...judgmentFixture.experiment,executionEvidenceIds:[]}}],nextCursor:null});
+    if (url.includes("/evidence?")) return Response.json({items:[{...judgmentEvidenceFixture,id:"counter",displayName:"反例材料"}],nextCursor:null});
+    if (init?.method === "POST") {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({...skillRunPartialFixture,id:"child",workflowVersion:"research-v2",judgmentRefs,
+        state:"queued",completedStages:[],artifacts:[],receipts:[]},{status:202});
+    }
+    return Response.json({items:[pinned],cursor:null,writable:true});
+  });
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  const page = await client.researchTurns("s1",null,{projectId:"p1"});
+  const view = render(<WorkbenchResearchTurn {...props} api={client} item={page.items[0]}/>);
+  fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
+  question();
+  const box = await screen.findByRole("checkbox") as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  expect(view.container.textContent).toContain(judgmentFixture.claim);
+  expect(view.container.textContent).toContain("v1 · 假设");
+  expect(view.container.textContent).toContain("反例材料");
+  expect(view.container.innerHTML).not.toContain(scopeDigest);
+  expect(submitButton().disabled).toBe(true);
+  expect(bodies).toEqual([]);
+  fireEvent.click(box);
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(props.feed.focus).toHaveBeenCalledWith("child"));
+  expect(bodies).toEqual([{ref,query:"验证边界",intent,expectedRevision:2,requestKey:expect.any(String),judgmentRefs,expectedDigest:scopeDigest}]);
+});
+
+it.each([{...item,scopeDigest},{...item,judgmentRefs},{...pinned,provisional:true}])("blocks incomplete or provisional judgment history", row => {
+  const load = vi.spyOn(api,"focusedJudgments");
+  render(<WorkbenchResearchTurn {...setup()} item={row}/>);
+  question();
+  expect(submitButton().disabled).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+});
+
+it("requires fresh confirmation after edits, reconnect, changed history and revocation", async () => {
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const props = setup();
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  question("修改问题");
+  expect(submitButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:"challenge"}});
+  expect(submitButton().disabled).toBe(true);
+  for (const event of ["offline","online"]) {
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent(window,new Event(event));
+    expect(submitButton().disabled).toBe(true);
+  }
+  fireEvent.click(await screen.findByRole("checkbox"));
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,scopeDigest:"b".repeat(64)}}/>);
+  expect(submitButton().disabled).toBe(true);
+  await screen.findByRole("checkbox");
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,judgmentsNeedReview:true}}/>);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+});
+
+it("reuses the key only on explicit retry and reloads history on a confirmation conflict", async () => {
+  const props = setup();
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const submit = vi.spyOn(api,"submitResearchTurn")
+    .mockRejectedValueOnce(new AgentApiError("offline","network_error",0))
+    .mockRejectedValueOnce(new AgentApiError("conflict","judgment_confirmation_required",409));
+  render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  for (let n=1;n<=2;n++) {
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(submitButton());
+    await screen.findByRole("alert");
+    if (n === 1) expect(submitButton().disabled).toBe(true);
+    else expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(n);
+  }
+  expect(submit.mock.calls[0][1]).toEqual(submit.mock.calls[1][1]);
+  expect(props.feed.reload).toHaveBeenCalledOnce();
+  expect(props.feed.record).not.toHaveBeenCalled();
+});
+
+it("rejects superseded judgment revisions before showing their content", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({items:[{...judgmentFixture,revision:2}],nextCursor:null}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  const view = render(<WorkbenchResearchTurn {...setup()} api={client} item={pinned}/>);
+  await screen.findByText(/无法核对原判断/);
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("clears a rejected selection and never replays after access loss", async () => {
+  const props = setup();
+  const invalidate = vi.fn();
+  props.feed.options.onInvalidated = invalidate;
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({detail:{code:"source_revoked"}},{status:403}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  vi.spyOn(client,"focusedJudgments").mockResolvedValue(review);
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned} api={client}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(submitButton());
+  await screen.findByText("原判断或材料已不可用。");
+  expect(invalidate).toHaveBeenCalled();
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  fireEvent(window,new Event("online"));
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it("ignores a late judgment read after the parent authorization scope ends", async () => {
+  const props = setup(), controller = new AbortController();
+  props.feed.options.signal = controller.signal;
+  let resolve!: (value:typeof review)=>void;
+  vi.spyOn(api,"focusedJudgments").mockImplementation(()=>new Promise(done=>{resolve=done;}));
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  await act(async()=>{ controller.abort(); resolve(review); });
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("preserves the wire confirmation error for a history refresh", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async()=>Response.json({detail:{code:"judgment_confirmation_required"}},{status:409}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  await expect(client.submitResearchTurn("s1",{query:"核对",intent:"ask",ref,expectedRevision:2,requestKey:"key"},{}))
+    .rejects.toMatchObject({code:"judgment_confirmation_required",status:409});
 });

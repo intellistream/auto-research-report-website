@@ -1,5 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, ClipboardCheck, FileText, FlaskConical, ScanSearch } from "lucide-react";
+import { JudgmentSummary } from "./WorkbenchSkillJudgments";
+import { sameRefs } from "./workbench-skill-judgments";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { ResearchTurnInput } from "./workbench-research-contracts";
 import type { ResearchFeed, ResearchItem } from "./workbench-research-turns";
@@ -52,7 +54,8 @@ export function Difference({ diff }: Pick<ResearchItem,"diff">) {
 export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   item: ResearchItem; feed: ResearchFeed; api: WorkbenchSkillRunsApi; open: () => void; canWrite: boolean;
 }) {
-  const stale = item.judgmentsNeedReview || item.errorCode === "judgment_changed";
+  const [blocked, block] = useState<ResearchItem>();
+  const stale = blocked === item || item.judgmentsNeedReview || item.errorCode === "judgment_changed";
   const [error, setError] = useState("");
   const [busy, pending] = useState(false);
   const [query, write] = useState("");
@@ -64,12 +67,47 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   const current = winner && feed.items.find(i => i.runId === winner.runId);
   const complete = item.state === "completed" && (!item.intent || !!item.accepted);
   const ref = complete && feed.target?.runId === item.runId ? feed.target : undefined;
+  const hasPins = !!item.judgmentRefs?.length || item.scopeDigest !== undefined;
+  const active = !!ref && !stale && canWrite && feed.writable && hasPins;
+  const [review, setReview] = useState<Awaited<ReturnType<WorkbenchSkillRunsApi["focusedJudgments"]>>>();
+  const [confirmed, confirm] = useState(false);
+  const [refresh, retry] = useState(0);
+  const [reviewError, warn] = useState("");
+  const signal = feed.options.signal;
+  const invalidate = useRef(feed.options.onInvalidated);
+  invalidate.current = feed.options.onInvalidated;
+  const digest = item.scopeDigest;
+  const ready = !!item.judgmentRefs?.length && !!digest && /^[a-f0-9]{64}$/.test(digest) && !item.provisional;
+  useLayoutEffect(() => {
+    confirm(false); setReview(undefined); warn("");
+    if (!active || !ready || signal.aborted) return;
+    const controller = new AbortController();
+    const stop = () => { controller.abort(); confirm(false); setReview(undefined); };
+    signal.addEventListener("abort", stop);
+    api.focusedJudgments(item.projectId, item.judgmentRefs!, controller.signal).then(value => {
+      if (!controller.signal.aborted) setReview(value);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof AgentApiError && [401, 403, 404, 410].includes(error.status))
+        invalidate.current?.({ reason: error.status === 401 ? "authorization_expired" : "source_revoked", runId: item.runId });
+      warn("无法核对原判断，请刷新历史或重新选择材料另开任务。");
+    });
+    return () => { controller.abort(); signal.removeEventListener("abort", stop); };
+  }, [active, ready, item, ref, signal, api, refresh]);
+  useEffect(() => {
+    if (!active) return;
+    const reset = () => { confirm(false); retry(n => n + 1); };
+    window.addEventListener("offline", reset); window.addEventListener("online", reset);
+    return () => { window.removeEventListener("offline", reset); window.removeEventListener("online", reset); };
+  }, [active]);
+  const needsConsent = hasPins && !(ready && confirmed && review);
   const billingPending = isSkillRunBillingPending(item.errorCode) || ["sent_unknown", "pending"].includes(item.errorCode ?? "") || item.verification?.nextAction === "reconcile";
   const request = useRef({ input: "", key: "" });
   async function send(accept: boolean) {
     if (stale || busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
+    if (!accept && needsConsent) return;
     pending(true); setError("");
-    const input = JSON.stringify(accept ? [item.runId,"accept"] : [ref,query,intent]);
+    const input = JSON.stringify(accept ? [item.runId,"accept"] : [item.projectId,item.sessionId,ref,query,intent,item.judgmentRefs,digest]);
     if (input !== request.current.input) request.current = { input, key: crypto.randomUUID() };
     const requestKey = request.current.key;
     try {
@@ -77,14 +115,21 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
         await api.acceptResearchTurn(item.runId, { expectedRevision: item.ref.revision, requestKey }, feed.options);
         await feed.accepted(item.runId);
       } else if (ref) {
-        const run = await api.submitResearchTurn(item.sessionId, { ref, query, intent, expectedRevision: ref.revision, requestKey }, feed.options);
+        const selection = hasPins ? { judgmentRefs: item.judgmentRefs, expectedDigest: digest } : {};
+        confirm(false);
+        const run = await api.submitResearchTurn(item.sessionId, { ref, query, intent, expectedRevision: ref.revision, requestKey, ...selection }, feed.options);
+        if (!sameRefs(run.judgmentRefs, item.judgmentRefs)) throw new AgentApiError("Invalid response", "invalid_response", 200);
         if (feed.options.signal.aborted) return;
         feed.record(run); feed.select(undefined); feed.focus(run.id); write(""); await feed.reload();
       }
     } catch (e) {
       if (feed.options.signal.aborted) return;
-      if (e instanceof AgentApiError && e.code === "judgment_changed") {
-        setError(skillRunErrorMessage(e)); await feed.reload();
+      if (e instanceof AgentApiError && ["judgment_changed", "judgment_confirmation_required"].includes(e.code)) {
+        block(item);
+        setError("判断或材料范围已变化，请刷新历史并重新确认。"); await feed.reload(true);
+      } else if (hasPins && e instanceof AgentApiError && ([401,403,404,410].includes(e.status) || e.code === "source_revoked")) {
+        block(item);
+        setError("原判断或材料已不可用。");
       } else if (e instanceof AgentApiError && e.code === "revision_conflict") {
         setError("已有新版本。提案已保留，请对照最新稿。"); await feed.reload();
       } else setError(e instanceof AgentApiError && e.code === "confirmation_required" ? "请重新选择并确认材料范围。" : skillRunErrorMessage(e));
@@ -108,11 +153,29 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
       <button disabled={busy} onClick={() => void send(true)}>采纳新版本</button>}
     {ref && !stale && canWrite && feed.writable && <div className="wb-turn-editor">
       <strong>引用 v{ref.revision} · 第 {ref.blockId.slice(1)} 行</strong>
-      <select aria-label="研究操作" value={intent} onChange={e => choose(e.target.value as typeof intent)}>
+      <select aria-label="研究操作" value={intent} disabled={busy} onChange={e => { confirm(false); choose(e.target.value as typeof intent); }}>
         {Object.entries(intents).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select>
-      <textarea autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} onChange={e => write(e.target.value)}/>
-      <button disabled={busy || !query.trim()} onClick={() => void send(false)}>提交{intents[intent]}（可能计费）</button>
-      <button onClick={() => feed.select(undefined)}>取消引用</button>
+      <textarea autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} disabled={busy} onChange={e => { confirm(false); write(e.target.value); }}/>
+      {hasPins && <section className="wb-turn-consent" aria-label="本轮判断确认">
+        {!ready || reviewError ? <><p role="alert">{reviewError || "尚未核对原稿的判断范围。"}</p>
+          <button type="button" disabled={busy} onClick={() => { retry(n => n + 1); void feed.reload(); }}>刷新历史</button></>
+          : !review ? <small role="status">正在核对原判断…</small> : <>
+            <div className="wb-judgment-list">{review.cards.map(card => {
+              const experiment = card.experiment;
+              return <div key={card.id}>
+                <JudgmentSummary card={card} full/>
+                <p>反证 · {card.counterEvidenceIds.map(id => review.labels.get(id)).join("、") || "未关联"}</p>
+                {experiment && <p>实验 · 基线 {experiment.baseline} · 干预 {experiment.intervention} · 指标 {experiment.metric} · 判据 {experiment.decisionRule}
+                  {experiment.executionEvidenceIds.map(id => <span key={id}> · {review.labels.get(id)}</span>)}</p>}
+              </div>;
+            })}</div>
+            <label><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)}/>
+              本轮{intents[intent]}确认再次发送原稿选段及以上 {review.cards.length} 条判断</label>
+            <small>若要更换或移除判断，请重新预览材料另开任务。</small>
+          </>}
+      </section>}
+      <button disabled={busy || needsConsent || !query.trim()} onClick={() => void send(false)}>提交{intents[intent]}（可能计费）</button>
+      <button disabled={busy} onClick={() => feed.select(undefined)}>取消引用</button>
     </div>}
     {error && <p role="alert">{error}</p>}
   </article>;

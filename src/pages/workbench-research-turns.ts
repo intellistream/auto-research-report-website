@@ -4,6 +4,7 @@ import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workb
 import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
 export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode" | "judgmentRefs" | "judgmentsNeedReview"> & {
+  scopeDigest?: string;
   runId: string; createdAt: number; summary: string; stage: string | null;
   intent?: ResearchTurnInput["intent"] | "follow_up"; ref?: ResearchReference; accepted?: string; provisional?: boolean;
   artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
@@ -78,7 +79,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
       setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
       historyRead.current = { complete: true, pending: false, resume: false };
       allow(active);
-      select(prev => prev && rows.some(i => i.runId === prev.runId) ? prev : undefined);
+      select(prev => prev && rows.some(i => i.runId === prev.runId && !i.judgmentsNeedReview) ? prev : undefined);
     } catch {
       if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
     } finally { if (version.current === token) historyRead.current.pending = false; }

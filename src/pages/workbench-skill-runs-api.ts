@@ -1,5 +1,6 @@
+import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
-import { judgmentChanged } from "./workbench-skill-judgments";
+import { eligible, judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
 import { abortable, abortError } from "../abort";
 import { researchValidator as validator } from "./workbench-research-validator";
 import {
@@ -75,6 +76,7 @@ export function skillRunErrorMessage(error: unknown): string {
   return messages[classifySkillRunError(error)];
 }
 
+const validJudgmentRef = validator<JudgmentRef>("JudgmentRef");
 const validRun = validator<SkillRunView>("SkillRunView"), validArtifact = validator<SkillArtifact>("SkillArtifact");
 const validEvent = validator<SkillSseEnvelope>("SkillSseEnvelope");
 const validCreate = validator<CreateSkillRun>("CreateSkillRun"), validResume = validator<ResumeSkillRun>("ResumeSkillRun");
@@ -315,11 +317,35 @@ export class WorkbenchSkillRunsApi {
       }));
     });
   }
+  focusedJudgments(project: string, refs: JudgmentRef[], signal: AbortSignal) {
+    return this.scoped({ signal }, async (active, check) => {
+      // Only current revisions can authorize a new turn. History remains readable separately.
+      const api = new WorkbenchProjectJudgmentsApi(this.auth, this.options);
+      const changed = () => new AgentApiError(judgmentChanged, "judgment_changed", 409);
+      const cards = await Promise.all(refs.map(async ({ judgmentId }) => {
+        const page = await api.list(project, { judgmentId }, active);
+        if (page.items.length !== 1 || page.nextCursor || !eligible(page.items[0])) throw changed();
+        return page.items[0];
+      }));
+      check();
+      if (!sameRefs(refsFor(cards), refs)) throw changed();
+      const ids = cards.flatMap(card => [...card.counterEvidenceIds, ...(card.experiment?.executionEvidenceIds ?? [])]);
+      const evidence = await new WorkbenchProjectEvidenceApi(this.auth, this.options).byIds(project, ids, active);
+      const labels = new Map(evidence.map(e => [e.id, [e.displayName || e.kind,
+        /^v\d+$/.test(e.pinnedRevision) && e.pinnedRevision, e.locator.section,
+        e.locator.page && "第 " + e.locator.page + " 页"].filter(Boolean).join(" · ")]));
+      if (ids.some(id => !labels.has(id))) throw changed();
+      return { cards, labels };
+    });
+  }
   researchTurns(sid: string, cursor: string | null, options: SkillRunRequestOptions) {
     const path = '/api/agent/sessions/' + agentPathId(sid) + '/research-turns' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '');
     return this.http(path, "GET", undefined, 200, options, value => {
       const page = value as import("./workbench-research-turns").HistoryPage;
-      if (!Array.isArray(page?.items) || page.items.some(item => item.projectId !== options.projectId || item.sessionId !== sid || !item.runId)
+      if (!Array.isArray(page?.items) || page.items.some(item => item.projectId !== options.projectId || item.sessionId !== sid || !item.runId
+          || item.judgmentRefs !== undefined && (!Array.isArray(item.judgmentRefs)
+            || !item.judgmentRefs.every(validJudgmentRef) || !sameRefs(item.judgmentRefs, item.judgmentRefs))
+          || item.scopeDigest !== undefined && (typeof item.scopeDigest !== "string" || !/^[a-f0-9]{64}$/.test(item.scopeDigest)))
         || !(page.cursor === null || typeof page.cursor === "string")) throw invalidResponse();
       return page;
     });
