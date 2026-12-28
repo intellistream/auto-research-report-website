@@ -395,7 +395,9 @@ def test_parallel_siblings_cancel_and_legacy_receipts(runs, selected_turn, go, e
     executor, runs.runner.executor = runs.runner.executor, None
 
     def queue(key):
-        return pins.call(runs, "POST", url, json=body | dict(requestKey=key)).json()
+        return pins.call(
+            runs, "POST", url, json=body | dict(requestKey=key, query="对照 " + key)
+        ).json()
 
     with ThreadPoolExecutor(2) as pool:
         first, second = pool.map(queue, ["first", "second"])
@@ -438,5 +440,57 @@ def test_unconfirmed_delivery_does_not_claim_consumption(runs, selected_turn, go
     assert receipt["status"] == "failed" and receipt["reason"] == "delivery_unconfirmed"
     assert not receipt["consumedDigest"] and not receipt["consumerStage"]
     assert pins.call(runs, "POST", url, json=body).json()["id"] == initial["id"]
+    recovered = pins.call(runs, "POST", url, json=body | dict(requestKey="other-tab"))
+    assert recovered.status_code == 409 and recovered.json()["detail"]["runId"] == initial["id"]
     assert wf.get(runs, parent).json()["receipts"] == parent["receipts"]
     assert len(go.payloads) == 1 and not go.model_calls
+
+
+def test_cross_tab_recovery_and_explicit_repeat(runs, selected_turn, go, judgments, env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    card, pin, _, url, body = selected_turn
+
+    def race(after=""):
+        def submit(key):
+            path = url + ("?after=" + after if after else "")
+            return pins.call(runs, "POST", path, json=body | dict(requestKey=key + after))
+
+        with ThreadPoolExecutor(2) as pool:
+            win, match = sorted(pool.map(submit, ["A", "B"]), key=lambda r: r.status_code)
+        assert win.status_code == 202 and match.status_code == 409, (win.text, match.text)
+        rid = win.json()["id"]
+        assert match.json()["detail"]["code"] == "matching_turn"
+        assert match.json()["detail"]["runId"] == rid
+        assert body["query"] not in match.text and body["expectedDigest"] not in match.text
+        return rid
+
+    first = race()
+    assert len(go.payloads) == 1
+    for owner in [pins.OTHER, pins.ADMIN]:
+        assert pins.call(runs, "POST", url, owner=owner, json=body).status_code == 404
+    project = pins.second_project(env)
+    other = env.kb.create_session(wf.OWNER, study_id=project)
+    wrong = pins.call(runs, "POST", f"/api/agent/sessions/{other}/research-turns", json=body)
+    assert wrong.status_code == 404 and first not in wrong.text
+    changed = body | dict(query="另一组对照")
+    assert pins.call(runs, "POST", url + "?after=" + first, json=changed).status_code == 409
+    assert len(go.payloads) == 1
+    second = race(first)
+    assert first != second and len(go.payloads) == 2
+    stale = pins.call(runs, "POST", url + "?after=" + first, json=body)
+    assert stale.json()["detail"]["runId"] == second
+    assert cards.revise(judgments, card, pin, claim="已改版").status_code == 200
+    denied = pins.call(runs, "POST", url, json=body)
+    assert denied.status_code == 409 and second not in denied.text
+    assert len(go.payloads) == 2
+
+
+def test_recovery_after_judgment_deletion_hides_original(runs, selected_turn, judgments, env, go):
+    card, _, _, url, body = selected_turn
+    original = pins.call(runs, "POST", url, json=body).json()["id"]
+    path = cards.endpoint(env) + "/" + card["id"]
+    assert cards.call(judgments, "DELETE", path).status_code == 204
+    retry = pins.call(runs, "POST", url, json=body | dict(requestKey="new-tab"))
+    assert retry.status_code in (404, 409) and original not in retry.text
+    assert "matching_turn" not in retry.text and len(go.payloads) == 1

@@ -350,8 +350,9 @@ export class WorkbenchSkillRunsApi {
       return page;
     });
   }
-  submitResearchTurn(sid: string, input: import("./workbench-research-contracts").ResearchTurnInput, options: SkillRunRequestOptions) {
-    return this.http('/api/agent/sessions/' + agentPathId(sid) + '/research-turns', "POST", input, 202, options,
+  submitResearchTurn(sid: string, input: import("./workbench-research-contracts").ResearchTurnInput, options: SkillRunRequestOptions, after?: string) {
+    const suffix = after ? "?after=" + agentPathId(after) : "";
+    return this.http('/api/agent/sessions/' + agentPathId(sid) + '/research-turns' + suffix, "POST", input, 202, options,
       value => runView(value, { sessionId: sid, projectId: options.projectId }));
   }
   acceptResearchTurn(id: string, input: ResumeSkillRun, options: SkillRunRequestOptions) {

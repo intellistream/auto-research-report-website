@@ -176,7 +176,8 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [reset]);
   // Keep controls stable, but hold new private results until access is confirmed.
   const confirmed = available && !options.routineRevalidating;
-  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !confirmed);
+  const recoveryOwner = authzEpoch.replace(/:\d+:\d+$/, "");
+  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !confirmed, recoveryOwner);
   const scopedRequest = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const capturedScope = currentScope.current, token = guard.capture();
     const check = () => { if (!token.isCurrent() || capturedScope !== currentScope.current || !latest.current.available
@@ -629,7 +630,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   const researchTurns = feed.items.map(item => <WorkbenchResearchTurn key={scope + item.runId} item={item}
-    owner={authzEpoch.replace(/:\d+:\d+$/, "")} feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
+    owner={recoveryOwner} feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
       setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
   const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&

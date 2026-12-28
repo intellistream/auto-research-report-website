@@ -54,7 +54,34 @@ def block(text, key):
     return lines, n, lines[n].rstrip("\r\n")
 
 
-def create(store, actor, sid, body):
+def matching_turn(db, row, sid, body):
+    # This runs inside the same owner write transaction as admission. Rebuild
+    # the original fingerprint with each historical key, including pre-upgrade
+    # records, without reading or copying a stored question.
+    payload = body.fingerprint_payload()
+    for child in db.execute(
+        """SELECT r.run_id, r.request_key, json_extract(r.checkpoint_json,'$.requestDigest')
+           FROM research_parent p JOIN agent_skill_runs r ON r.run_id=p.child_run
+           WHERE p.parent_run=? AND p.parent_artifact=? AND p.parent_revision=?
+             AND r.study_id=? AND r.session_id=? AND r.manifest_id=?
+             AND r.state!='revoked' AND json_extract(r.checkpoint_json,'$.turn.intent')=?
+           ORDER BY r.rowid DESC""",
+        (
+            body.ref.runId,
+            body.ref.artifactId,
+            body.ref.revision,
+            row["study_id"],
+            sid,
+            row["manifest_id"],
+            body.intent,
+        ),
+    ):
+        if child[2] == digest([sid, payload | {"requestKey": child[1]}]):
+            return child[0]
+    return None
+
+
+def create(store, actor, sid, body, after=None):
     ref = body.ref
     with store.access(actor, ref.runId, write=True) as (db, control, row, manifest):
         cp = guard(row, True)
@@ -82,6 +109,13 @@ def create(store, actor, sid, body):
         if store._request_key_used(db, body.requestKey):
             raise fail(409, "request_key_conflict")
         store._check_confirmation_key(db, body.requestKey)
+        # Only an explicit repeat of the latest match may start another run.
+        # Two tabs repeating the same predecessor cannot both win.
+        match = matching_turn(db, row, sid, body)
+        if match != after:
+            if not match:
+                raise fail(409, "request_key_conflict")
+            return match, None
         if body.intent in ("revise", "append_ablation") and ref.artifactId in cp.get(
             "successors", {}
         ):

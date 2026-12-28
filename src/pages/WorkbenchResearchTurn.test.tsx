@@ -688,3 +688,52 @@ it("never dispatches a write if the tab cannot save its recovery key", async () 
   await screen.findByText(/无法安全保存/);
   expect(submit).not.toHaveBeenCalled();
 });
+
+it.each([false,true])("offers the authorized server match before any independent repeat (repeat=%s)", async repeat => {
+  const props = setup();
+  props.feed.items = [{...pinned, runId:"original", intent:"ask"}];
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({detail:{code:"matching_turn",runId:"original"}},{status:409}))
+    .mockResolvedValueOnce(Response.json({...skillRunPartialFixture,id:"second",judgmentRefs},{status:202}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  vi.spyOn(client,"focusedJudgments").mockResolvedValue(review);
+  render(<WorkbenchResearchTurn {...props} api={client} item={pinned}/>);
+  question();
+  const consent = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
+  fireEvent.click(consent);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByText(/找到相同追问/);
+  expect(consent.checked).toBe(false);
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  if (!repeat) {
+    fireEvent.click(screen.getByRole("button",{name:"查看原运行"}));
+    expect(props.feed.focus).toHaveBeenCalledWith("original");
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  } else {
+    fireEvent.click(screen.getByLabelText(/放弃恢复/));
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(consent);
+    fireEvent.click(submitButton());
+    await waitFor(()=>expect(props.feed.focus).toHaveBeenCalledWith("second"));
+    expect(fetchImpl.mock.calls[1][0]).toBe("/api/agent/sessions/s1/research-turns?after=original");
+    const bodies = fetchImpl.mock.calls.map(([,init])=>JSON.parse(String(init?.body)));
+    expect(bodies[1].requestKey).not.toBe(bodies[0].requestKey);
+    expect(bodies[1]).toEqual({...bodies[0],requestKey:bodies[1].requestKey});
+  }
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("prunes only disappeared parents after complete authorized session history", async () => {
+  const missing = await turnSlot("owner","p1","s1","missing");
+  const live = await turnSlot("owner","p1","s1",item.runId);
+  const other = await turnSlot("owner","p2","s2","other");
+  for (const slot of [missing, live, other]) reserveTurn(slot,null,false);
+  vi.spyOn(api,"researchTurns").mockResolvedValueOnce({items:[],cursor:"more",writable:true})
+    .mockResolvedValueOnce({items:[item],cursor:null,writable:true});
+  const invalidate = vi.fn();
+  renderHook(()=>useResearchTurns(api,"scope","p1","s1",true,invalidate,false,"owner"));
+  await waitFor(()=>expect(readTurn(missing)).toBeNull());
+  expect(readTurn(live)).toBeTruthy();
+  expect(readTurn(other)).toBeTruthy();
+});

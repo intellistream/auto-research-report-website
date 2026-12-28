@@ -73,7 +73,7 @@ def build_skill_run_router(
         return await asyncio.to_thread(store.identity, request, member, write=write, stream=stream)
 
     async def body(request, model):
-        parameters(request, set())
+        parameters(request, {"after"} if model is ResearchTurnInput else set())
         return model.model_validate(
             await strict_body(
                 request,
@@ -165,11 +165,20 @@ def build_skill_run_router(
         if runner.executor is None and not defer_execution:
             raise fail(503, "stage_executor_unavailable")
         rid, created = await asyncio.to_thread(
-            turns.create, store, actor, sid, await body(request, ResearchTurnInput)
+            turns.create,
+            store,
+            actor,
+            sid,
+            await body(request, ResearchTurnInput),
+            request.query_params.get("after"),
         )
         result = await asyncio.to_thread(store.get_run, actor, rid)
         if result.state == "revoked":
             raise fail(409, "source_revoked")
+        if created is None:
+            error = fail(409, "matching_turn")
+            error.detail.update(runId=rid, message="An identical turn already exists.")
+            raise error
         if created and runner.executor is not None:
             background.add_task(runner.execute, actor, rid)
         return result

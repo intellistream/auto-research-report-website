@@ -41,14 +41,15 @@ def draft(runs, paper, enabled, go):
 def test_accept(runs, draft, go, env, monkeypatch):
     url, payload = draft
 
-    def post(key):
-        r = call(runs, "POST", url, json=payload | dict(requestKey=key))
+    def post(key, after=""):
+        path = url + ("?after=" + after if after else "")
+        r = call(runs, "POST", path, json=payload | dict(requestKey=key))
         assert r.status_code == 202, r.text
         return r.json()["id"]
 
     one = post("first")
     assert one == post("first")
-    two = post("second")
+    two = post("second", one)
 
     def accept(rid):
         return call(

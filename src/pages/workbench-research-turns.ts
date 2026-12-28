@@ -1,3 +1,4 @@
+import { pendingSnapshot, pruneTurns } from "./workbench-turn-recovery";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workbench-research-contracts";
@@ -47,7 +48,7 @@ export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
 }
 
 export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, projectId: string | null, sid: string | null,
-  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false) {
+  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false, owner?: string) {
   const [items, setItems] = useState<ResearchItem[]>([]);
   const [writable, allow] = useState(false);
   const [target, select] = useState<ResearchReference>();
@@ -61,6 +62,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
   const refresh = useCallback(async (signal: AbortSignal, afterConfirmation = false) => {
     if (!enabled || pausedRef.current || !sid || !projectId || signal.aborted) return;
     const token = ++version.current;
+    const snapshot = owner ? pendingSnapshot() : [];
     historyRead.current.pending = afterConfirmation || !historyRead.current.complete;
     let cursor: string | null = null;
     const rows: ResearchItem[] = [];
@@ -75,6 +77,9 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
         active = page.writable;
         cursor = page.cursor;
       } while (cursor);
+      if (owner) void pruneTurns(snapshot, owner, projectId, sid,
+        rows.filter(i => !i.judgmentsNeedReview && i.state !== "revoked").map(i => i.runId),
+        () => !signal.aborted && version.current === token && !pausedRef.current).catch(() => {});
       const revisions = new Map(rows.map(row => [row.runId, row.revision]));
       setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
       historyRead.current = { complete: true, pending: false, resume: false };
@@ -83,7 +88,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
     } catch {
       if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
     } finally { if (version.current === token) historyRead.current.pending = false; }
-  }, [api, projectId, sid, enabled, invalidate]);
+  }, [api, projectId, sid, enabled, invalidate, owner]);
   useLayoutEffect(() => {
     const request = new AbortController();
     activeController.current = request; historyRead.current = { complete: false, pending: false, resume: false };

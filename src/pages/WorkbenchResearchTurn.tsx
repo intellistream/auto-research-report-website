@@ -120,11 +120,14 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
     row.ref?.runId === item.runId && row.sessionId === item.sessionId && row.projectId === item.projectId && pendingCharge(row));
   const request = useRef({ input: "", key: "" });
   const [ticket, setTicket] = useState<{slot:string; key:string|null}>();
+  const [match, setMatch] = useState<string>();
+  const existing = match && feed.items?.find(row => row.runId === match && row.ref?.runId === item.runId
+    && row.projectId === item.projectId && row.sessionId === item.sessionId && row.state !== "revoked");
   const [fresh, startNew] = useState(false);
   const [storageError, failed] = useState(false);
   const editing = !!ref && !stale && canWrite && feed.writable;
   useLayoutEffect(() => {
-    setTicket(undefined); startNew(false); failed(false); confirm(false);
+    setMatch(undefined); setTicket(undefined); startNew(false); failed(false); confirm(false);
     if (!editing && !stale && item.state !== "revoked") return;
     let live = true;
     turnSlot(owner, item.projectId, item.sessionId, item.runId).then(slot => {
@@ -135,10 +138,10 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
       } else setTicket({slot,key});
     }).catch(() => { if (live) failed(true); });
     return () => { live = false; };
-  }, [owner, item.projectId, item.sessionId, item.runId, item.state, editing, stale, signal]);
+  }, [owner, item.projectId, item.sessionId, item.runId, item.state, editing, stale, signal, ref, digest]);
   async function send(accept: boolean) {
     if (stale || busy || !canWrite || !feed.writable || feed.options.signal.aborted || billingPending) return;
-    if (!accept && (needsConsent || !ticket || storageError || !ref)) return;
+    if (!accept && (needsConsent || !ticket || storageError || !ref || (match && !fresh))) return;
     pending(true); setError("");
     let requestKey: string;
     if (accept) {
@@ -147,7 +150,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
     } else if (ticket) {
       try {
         requestKey = reserveTurn(ticket.slot, ticket.key, fresh);
-        setTicket({slot:ticket.slot,key:requestKey}); startNew(false);
+        setTicket({slot:ticket.slot,key:requestKey}); setMatch(undefined); startNew(false);
       } catch { failed(true); pending(false); confirm(false); return; }
     } else return;
     try {
@@ -157,7 +160,10 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
       } else if (ref) {
         const selection = hasPins ? { judgmentRefs: item.judgmentRefs, expectedDigest: digest } : {};
         confirm(false);
-        const run = await api.submitResearchTurn(item.sessionId, { ref, query, intent, expectedRevision: ref.revision, requestKey, ...selection }, feed.options);
+        const body = { ref, query, intent, expectedRevision: ref.revision, requestKey, ...selection };
+        const run = match && fresh
+          ? await api.submitResearchTurn(item.sessionId, body, feed.options, match)
+          : await api.submitResearchTurn(item.sessionId, body, feed.options);
         if (!sameRefs(run.judgmentRefs, item.judgmentRefs)) throw new AgentApiError("Invalid response", "invalid_response", 200);
         if (feed.options.signal.aborted) return;
         if (ticket) { forgetTurn(ticket.slot,requestKey); setTicket(undefined); }
@@ -168,7 +174,10 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
           ([401,403,404,410].includes(e.status) || ["source_revoked","judgment_changed","judgment_confirmation_required"].includes(e.code)))
         forgetTurn(ticket.slot,requestKey);
       if (feed.options.signal.aborted) return;
-      if (!accept && e instanceof AgentApiError && e.code === "request_key_conflict") {
+      if (!accept && e instanceof AgentApiError && e.code === "matching_turn" && typeof e.details?.runId === "string") {
+        setMatch(e.details.runId);
+        await feed.reload(true);
+      } else if (!accept && e instanceof AgentApiError && e.code === "request_key_conflict") {
         setError("与未决提交不一致。请核对原操作、段落和问题，或明确选择新一轮。");
       } else if (e instanceof AgentApiError && ["judgment_changed", "judgment_confirmation_required"].includes(e.code)) {
         block(item);
@@ -199,12 +208,18 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
       <button disabled={busy || billingPending} onClick={() => void send(true)}>采纳新版本</button>}
     {ref && !stale && canWrite && feed.writable && <div className="wb-turn-editor">
       <strong>引用 v{ref.revision} · 第 {ref.blockId.slice(1)} 行</strong>
-      <select aria-label="研究操作" value={intent} disabled={busy} onChange={e => { startNew(false); confirm(false); choose(e.target.value as typeof intent); }}>
+      <select aria-label="研究操作" value={intent} disabled={busy} onChange={e => { setMatch(undefined); startNew(false); confirm(false); choose(e.target.value as typeof intent); }}>
         {Object.entries(intents).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select>
-      <textarea autoComplete="off" autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} disabled={busy} onChange={e => { startNew(false); confirm(false); write(e.target.value); }}/>
+      <textarea autoComplete="off" autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} disabled={busy} onChange={e => { setMatch(undefined); startNew(false); confirm(false); write(e.target.value); }}/>
       {storageError ? <p role="alert">无法安全保存或核对请求，请刷新并检查任务历史后再试。</p>
         : !ticket ? <small>正在核对未决提交…</small> : ticket.key && <section>
-          <p>上次提交可能已执行，请先查看任务历史及费用。恢复时请使用原段落、操作和问题。</p>
+          {match ? <>
+            <p role="status">找到相同追问，本次没有新建或计费。{existing ? "原运行" + labels[existing.state] : "请核对运行历史和费用。"}</p>
+            <button type="button" disabled={busy} onClick={() => {
+              if (ticket.key) forgetTurn(ticket.slot, ticket.key);
+              write(""); confirm(false); feed.select(undefined); feed.focus(match); open();
+            }}>查看原运行</button>
+          </> : <p>上次提交可能已执行，请先查看任务历史及费用。恢复时请使用原段落、操作和问题。</p>}
           <label><input autoComplete="off" type="checkbox" disabled={busy || billingPending} checked={fresh}
             onChange={e => { startNew(e.target.checked); confirm(false); }}/>
             放弃恢复并另开一轮（可能重复计费）</label>
@@ -227,7 +242,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
             <small>若要更换或移除判断，请重新预览材料另开任务。</small>
           </>}
       </section>}
-      <button disabled={busy || billingPending || !ticket || storageError || needsConsent || !query.trim()} onClick={() => void send(false)}>{ticket?.key && !fresh ? "恢复提交" : "提交"}{intents[intent]}（可能计费）</button>
+      <button disabled={busy || billingPending || (!!match && !fresh) || !ticket || storageError || needsConsent || !query.trim()} onClick={() => void send(false)}>{ticket?.key && !fresh ? "恢复提交" : "提交"}{intents[intent]}（可能计费）</button>
       <button disabled={busy} onClick={() => feed.select(undefined)}>取消引用</button>
     </div>}
     {error && <p role="alert">{error}</p>}

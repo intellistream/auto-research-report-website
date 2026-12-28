@@ -2,10 +2,33 @@
 // request key survive navigation. The server checks the full body on replay.
 const prefix = "wb:turn:v1:";
 
-export async function turnSlot(owner: string, project: string, session: string, parent: string) {
-  const scope = new TextEncoder().encode(JSON.stringify([owner, project, session, parent]));
+async function scopeHash(...parts: string[]) {
+  const scope = new TextEncoder().encode(JSON.stringify(parts));
   const bytes = await crypto.subtle.digest("SHA-256", scope);
-  return prefix + Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(bytes, 0, 16), n => n.toString(16).padStart(2, "0")).join("");
+}
+
+export async function turnSlot(owner: string, project: string, session: string, parent: string) {
+  return prefix + await scopeHash(owner, project, session) + await scopeHash(owner, project, session, parent);
+}
+
+// Snapshot before reading history. Never erase a key reserved during pagination,
+// or a different session's pending submission when a revoked parent disappears.
+export function pendingSnapshot() {
+  try {
+    return Object.keys(sessionStorage).filter(key => key.startsWith(prefix))
+      .map(slot => ({slot, key:sessionStorage.getItem(slot)}));
+  } catch { return []; }
+}
+
+export async function pruneTurns(snapshot: ReturnType<typeof pendingSnapshot>, owner: string,
+  project: string, session: string, parents: string[], current: () => boolean) {
+  if (!snapshot.length) return;
+  const group = prefix + await scopeHash(owner, project, session);
+  const pending = snapshot.filter(entry => entry.slot.startsWith(group));
+  if (!pending.length) return;
+  const live = new Set(await Promise.all(parents.map(async id => group + await scopeHash(owner, project, session, id))));
+  if (current()) for (const {slot,key} of pending) if (key && !live.has(slot)) forgetTurn(slot,key);
 }
 
 export function readTurn(slot: string) {
