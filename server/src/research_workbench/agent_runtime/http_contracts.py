@@ -136,3 +136,10 @@ SESSION_PARAMS = {
         for name, schema in SESSION_FILTER.json_schema()["properties"].items()
     ]
 }
+
+
+class ChargeReceipt(Wire):
+    version: Literal[1]
+    turnId: str
+    status: Literal["pending", "unavailable", "charged", "not_charged"]
+    amountNusd: Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,18})$")] | None
