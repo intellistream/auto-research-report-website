@@ -670,6 +670,11 @@
     "ManifestSelectionInput": {
       "additionalProperties": false,
       "properties": {
+        "confirmAuthor": {
+          "default": false,
+          "title": "Confirmauthor",
+          "type": "boolean"
+        },
         "evidenceId": {
           "maxLength": 200,
           "minLength": 1,
@@ -685,12 +690,33 @@
           "title": "Expecteduse",
           "type": "string"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "project_note",
+                "author_fact"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
         "pinnedRevision": {
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^\\S+$",
           "title": "Pinnedrevision",
           "type": "string"
+        },
+        "selected": {
+          "default": true,
+          "title": "Selected",
+          "type": "boolean"
         }
       },
       "required": [
@@ -913,6 +939,23 @@
           "title": "Expecteduse",
           "type": "string"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "project_note",
+                "author_fact"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
         "locator": {
           "$ref": "#/$defs/EvidenceLocator"
         },
@@ -933,6 +976,35 @@
           "pattern": "^\\S+$",
           "title": "Sourcekey",
           "type": "string"
+        },
+        "textBytes": {
+          "anyOf": [
+            {
+              "maximum": 12000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textbytes"
+        },
+        "textDigest": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textdigest"
         }
       },
       "required": [

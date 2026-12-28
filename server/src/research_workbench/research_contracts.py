@@ -176,6 +176,13 @@ class ProjectEvidenceItem(StrictContract):
 
 
 class MaterialSelection(StrictContract):
+    kind: Literal["file", "project_note", "author_fact"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    textDigest: Digest | None = Field(default=None, exclude_if=lambda v: v is None)
+    textBytes: Annotated[int, Field(ge=1, le=12000)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     evidenceId: Id
     sourceKey: Id
     pinnedRevision: Id
@@ -213,6 +220,9 @@ class ResearchRunMaterialManifest(StrictContract):
 
 
 class ManifestSelectionInput(StrictContract):
+    kind: Literal["project_note", "author_fact"] | None = None
+    selected: bool = True
+    confirmAuthor: bool = False
     evidenceId: Id
     pinnedRevision: Id
     expectedUse: Literal["public_lookup", "private_context"]
@@ -246,7 +256,7 @@ def _canonical_json(value: Any) -> str:
 
 
 def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str, Any]) -> str:
-    """SHA-256 of UTF-8 canonical JSON, including only selected pinned materials.
+    """SHA-256 of UTF-8 canonical JSON, binding selected pins and explicit deep-research exclusions.
 
     Object keys and selected materials are sorted; arrays inside each locator keep
     their meaning. No floats occur in this payload. receipts and digest are not
@@ -264,6 +274,14 @@ def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str,
         [item.model_dump(mode="json") for item in manifest.materials if item.selected],
         key=_canonical_json,
     )
+    # Explicit deep-research exclusions are confirmation choices. Keep
+    # unselected bodies out of the executable list and legacy digests unchanged.
+    if manifest.mode == "deep_research":
+        exclusions = [
+            item.model_dump(mode="json") for item in manifest.materials if not item.selected
+        ]
+        if exclusions:
+            payload["exclusions"] = sorted(exclusions, key=_canonical_json)
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 

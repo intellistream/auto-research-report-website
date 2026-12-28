@@ -49,6 +49,17 @@ def manifests(evidence, env):
     return evidence
 
 
+def parsed_file(env):
+    fid, body = pins.local_source(env)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO kb_nodes(node_id,source_id,level,kind,retention_class,body,created_at,updated_at) "
+            "VALUES('node',?,3,'local_file_segment','source_excerpt','synthetic paragraph',?,?)",
+            (body["sourceKey"], env.clock(), env.clock()),
+        )
+    return fid, body
+
+
 def selection(item, use="public_lookup"):
     return dict(evidenceId=item["id"], pinnedRevision=item["pinnedRevision"], expectedUse=use)
 
@@ -113,7 +124,7 @@ def assert_conflict(action):
 
 
 def test_phase_one_receipts_and_scope_never_copy_pdf_into_query(manifests, env):
-    file_id, body = pins.local_source(env)
+    file_id, body = parsed_file(env)
     private, public = pins.pin(manifests, **body), pins.pin(manifests)
     view = draft(manifests, [selection(private, "private_context"), selection(public)])
     assert view["state"] == "draft" and view["canConfirm"]
@@ -146,7 +157,7 @@ def test_phase_one_receipts_and_scope_never_copy_pdf_into_query(manifests, env):
 
 
 def test_local_skill_authorizes_only_fixed_locator_without_claiming_consumption(manifests, env):
-    _, body = pins.local_source(env)
+    _, body = parsed_file(env)
     item = pins.pin(manifests, **body)
     view = draft(manifests, [selection(item, "private_context")], mode="local_skill")
     assert view["unsupported"] == []
@@ -238,7 +249,7 @@ def test_drift_rejected_at_both_gates(manifests, env, consume, change):
         source = pins.report_source(manifests, env)
         file_id = None
     else:
-        file_id, source = pins.local_source(env)
+        file_id, source = parsed_file(env)
     item = pins.pin(manifests, **source)
     view = draft(manifests, [selection(item, "private_context")])
     if consume:
@@ -395,7 +406,7 @@ def test_deleted_or_disabled_context_fail_closed(manifests, env, kind):
 
 
 def test_privacy_replay_erases_snapshot_before_read(manifests, env):
-    file_id, body = pins.local_source(env)
+    file_id, body = parsed_file(env)
     private = pins.pin(manifests, **body)
     view = draft(
         manifests, [selection(private, "private_context")], query="private secret user query"
@@ -677,7 +688,7 @@ def test_expired_credentials_are_401_but_old_manifest_with_new_credentials_is_40
 def test_unlink_erases_all_manifest_content_before_any_get_and_preserves_run_cascade(
     manifests, env
 ):
-    _, private_source = pins.local_source(env)
+    _, private_source = parsed_file(env)
     private = pins.pin(manifests, **private_source)
     remaining = pins.pin(
         manifests,

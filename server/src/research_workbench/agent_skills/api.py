@@ -130,6 +130,7 @@ def build_agent_skills_router(
     model_identity=None,
     confirmation_ttl_seconds=900,
     readiness_check=None,
+    manifests=None,
 ):
     bridge = ResearchSkillBridge(
         control_store,
@@ -137,6 +138,7 @@ def build_agent_skills_router(
         research_store,
         clock=clock,
         confirmation_ttl_seconds=confirmation_ttl_seconds,
+        manifests=manifests,
     )
     router = ServiceRouter(bridge, route_class=PrivateRoute)
 
@@ -174,8 +176,15 @@ def build_agent_skills_router(
     @router.post("/api/agent/sessions/{session_id}/research-drafts", status_code=201)
     async def create_draft(session_id: str, request: Request, user=Depends(member)):
         payload = await _body(
-            request, {"projectId", "query", "days", "turnId", "callId"}, {"projectId", "query"}
+            request,
+            {"projectId", "query", "days", "turnId", "callId", "manifestId", "manifestRevision"},
+            {"projectId", "query"},
         )
+        if {"manifestId", "manifestRevision"} & payload.keys() and (
+            not isinstance(payload.get("manifestId"), str)
+            or type(payload.get("manifestRevision")) is not int
+        ):
+            raise ResearchSkillError("invalid_input", status=422)
         return await asyncio.to_thread(
             bridge.create_draft,
             user,
@@ -185,6 +194,9 @@ def build_agent_skills_router(
             payload.get("days", 30),
             turn_id=payload.get("turnId"),
             call_id=payload.get("callId"),
+            manifest_id=payload.get("manifestId"),
+            manifest_revision=payload.get("manifestRevision"),
+            session_token_hash=request.state.research_skill_session_token_hash,
         )
 
     @router.get("/api/agent/tool-calls/{call_id}")
@@ -195,7 +207,7 @@ def build_agent_skills_router(
     async def confirm_tool_call(call_id: str, request: Request, user=Depends(member)):
         payload = await _body(
             request,
-            {"confirmationHash", "argumentsDigest", "projectId", "query", "days"},
+            {"confirmationHash", "argumentsDigest", "projectId", "query", "days", "manifestDigest"},
             {"confirmationHash"},
         )
         if any(payload[key] is None for key in payload):
@@ -223,6 +235,7 @@ def build_agent_skills_router(
             call_id,
             confirmation_hash=payload["confirmationHash"],
             arguments_digest=payload.get("argumentsDigest"),
+            manifest_digest=payload.get("manifestDigest"),
             project_id=payload.get("projectId"),
             query=payload.get("query"),
             days=payload.get("days"),
