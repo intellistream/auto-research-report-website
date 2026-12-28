@@ -246,3 +246,5 @@
   .wb-agent-workspace .wb-agent-heading [aria-controls$="reader"] { display: none; }
   .wb-agent-workspace .wb-agent-mobile-tabs { border-bottom: 1px solid var(--border-default); }
 }
+.wb-agent-workspace .wb-evidence-records summary { min-height: 44px; line-height: 44px; }
+.wb-agent-workspace .wb-evidence-records code { white-space: normal; overflow-wrap: anywhere; }

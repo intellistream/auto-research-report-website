@@ -56,3 +56,72 @@ it("does not turn unsafe stored URLs into clickable links", async () => {
   render(<WorkbenchTurnEvidence turnId="t1" load={vi.fn().mockResolvedValue({ ...result, hits: [{ ...hit, url: "javascript:alert(1)", reportUrl: "//other.example/" }] })} />);
   toggle(true); await screen.findByText("本轮原始证据片段"); expect(screen.queryByRole("link")).toBeNull();
 });
+
+const sealed = {
+  resourceId: "public:" + "a".repeat(64), sourceId: "sealed-public:" + "b".repeat(64),
+  sourceType: "public_daily", sourceArchived: false, sourcePath: "", title: "专题",
+  text: "同一段公开摘录", level: 3, modelId: null, score: 0.25,
+};
+const second = { ...sealed, sourceId: "sealed-public:" + "c".repeat(64), score: 0.75, cited: true };
+
+it("groups a sealed excerpt once and keeps both retrieval records and the cited state", async () => {
+  const hits = [sealed, hit, second];
+  const load = vi.fn().mockResolvedValue({ ...result, hits });
+  render(<WorkbenchTurnEvidence turnId="t1" load={load} />);
+  toggle(true);
+  await screen.findByText(sealed.text);
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.getByText(/本次依据：2/)).toBeTruthy();
+  expect(screen.getAllByText(/回答已引用/)).toHaveLength(1);
+  const disclosure = screen.getByText(/2 条检索记录/);
+  fireEvent.click(disclosure);
+  expect(disclosure.closest("details")!.open).toBe(true);
+  expect(screen.getByText(sealed.sourceId)).toBeTruthy();
+  expect(screen.getByText(second.sourceId)).toBeTruthy();
+  expect(screen.getByText(/0\.250/)).toBeTruthy();
+  expect(screen.getByText(/0\.750/)).toBeTruthy();
+  fireEvent.click(disclosure);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(hits).toHaveLength(3);
+});
+
+it("leaves other anchors, scope, unknown identities and private hits independent", async () => {
+  const variants = [
+    { resourceId: "public:" + "d".repeat(64) }, { level: 1 }, { sourcePath: "other" },
+    { sourceId: "legacy" }, { sourceType: "note" }, { sourceArchived: true },
+    { resourceId: "public:unknown" }, { text: "different" },
+    { publicTarget: { dailyReportId: "other-version", anchor: "other-range" } },
+  ];
+  const hits = [sealed, ...variants.map(change => ({ ...second, ...change })), hit, hit];
+  const load = vi.fn().mockResolvedValue({ ...result, hits, summary: "公开资料找到 35 条", truncated: true });
+  render(<WorkbenchTurnEvidence turnId="t1" load={load} />);
+  toggle(true);
+  await screen.findByText(/找到 35 条/);
+  expect(screen.getAllByRole("listitem")).toHaveLength(hits.length);
+  expect(screen.getByText(/当前展示部分/)).toBeTruthy();
+});
+
+it("drops grouped text and provenance when access is lost on reopen", async () => {
+  const load = vi.fn().mockResolvedValueOnce({ ...result, hits: [sealed, second] })
+    .mockResolvedValueOnce({ ...result, status: "unavailable", hits: [] });
+  render(<WorkbenchTurnEvidence turnId="t1" load={load} />);
+  toggle(true);
+  await screen.findByText(sealed.text);
+  toggle(false);
+  toggle(true);
+  await screen.findByText(/本次依据已不可用/);
+  expect(screen.queryByText(sealed.text)).toBeNull();
+  expect(screen.queryByText(second.sourceId)).toBeNull();
+});
+
+it("does not reuse excerpts while a changed access context is loading", async () => {
+  const load = vi.fn().mockResolvedValue({ ...result, hits: [sealed, second] });
+  const view = render(<WorkbenchTurnEvidence turnId="t1" load={load} />);
+  toggle(true);
+  await screen.findByText(sealed.text);
+  const pending = vi.fn().mockReturnValue(new Promise(() => {}));
+  view.rerender(<WorkbenchTurnEvidence turnId="t1" load={pending} />);
+  expect(screen.queryByText(sealed.text)).toBeNull();
+  expect(screen.queryByText(sealed.sourceId)).toBeNull();
+  expect(pending).toHaveBeenCalledTimes(1);
+});
