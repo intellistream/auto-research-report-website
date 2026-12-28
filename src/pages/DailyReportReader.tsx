@@ -64,6 +64,16 @@ function Paragraph({ parts, className = "docx-paragraph", pointer }: { parts: Pa
   );
 }
 
+function isCountSummary(parts: Part[]) {
+  const text = parts.map(part => part.text).join("").trim();
+  // Only a whole count sentence, optionally followed by source counts, is metadata.
+  const sentence = /^本期收录[ \t]*\d+[ \t]*条(?:工程)?更新(?:[：:]([^。.!?！？\r\n\u2028\u2029]+))?[。.]?$/u.exec(text);
+  if (!sentence) return false;
+  return !sentence[1] || sentence[1].split(/[、，,]/u).every(count =>
+    /^(?:vLLM(?:[ -]Ascend)?[ \t]*\d+[ \t]*条|论文[ \t]*\d+[ \t]*篇)$/u.test(count.trim()),
+  );
+}
+
 function entrySourceKind(number: string, workId?: string): "vllm" | "ascend" | "paper" {
   if (number.startsWith("P") || workId?.startsWith("arxiv:")) return "paper";
   if (number.startsWith("A") || workId?.includes("vllm-ascend")) return "ascend";
@@ -480,7 +490,7 @@ export default function DailyReportReader({
                     {item.blocks.map((block, index) => {
                       if (block.kind !== "paragraph") return null;
                       const paragraph = <Paragraph key={index} parts={block.parts} pointer={`/sections/${sectionIndex}/blocks/${index}/parts`} />;
-                      return index === 0 && /^本期收录.*条更新/.test(block.parts[0]?.text ?? "")
+                      return index === 0 && isCountSummary(block.parts)
                         ? <details className="reader-count-details" key={index}><summary>工程统计</summary>{paragraph}</details>
                         : paragraph;
                     })}
