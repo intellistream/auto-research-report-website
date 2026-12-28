@@ -32,6 +32,7 @@ _ALIASES = {
     "quantization": ("量化",),
     "scheduling": ("调度",),
     "attention": ("注意力",),
+    "migration": ("迁移", "migrate", "migrating"),
 }
 _EQUIVALENTS = {alias: word for word, group in _ALIASES.items() for alias in group}
 _PER_ENTRY = 3500
@@ -164,7 +165,8 @@ class LookupIndex:
                     paragraphs.append(text[:remaining])
                     remaining -= len(paragraphs[-1])
                 title = entry.title[:155]
-                heading = _field(title)
+                original_title = entry.original_title[:300]
+                heading = _field(" ".join(part for part in (title, original_title) if part))
                 # Do not make the repository name in every work ID a text hit.
                 ident = entry.work.split("#")[-1].removeprefix("paper:")
                 tags_text = tags.get((day, entry.work), "")

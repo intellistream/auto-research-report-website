@@ -101,6 +101,10 @@ def test_real_indexes_schema_and_evidence_projection_accept_v2(tmp_path, kind):
         assert entry.searchable.count(source["structured"]["method"].casefold()) == 1
         assert entry.work == source["workId"]
         assert entry.url == source["source_links"][0]["url"]
+        assert entry.original_title == next(
+            (item["text"] for item in source["supplements"] if item["kind"] == "paper_title"),
+            "",
+        )
 
 
 MUTATIONS = [

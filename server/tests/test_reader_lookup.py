@@ -66,6 +66,45 @@ def edition(key="a", *, title="分块预填充", incomplete=False):
     return LookupIndex.build(reader, search)
 
 
+def test_paper_original_title_and_migration_aliases_are_searchable():
+    day, key = "2026-12-27", "c" * 64
+    work = "paper:2612.31839v1"
+    source = Source(f"daily:{day}@{key}", "日报", "daily/" + day)
+    pointer = "/sections/0/blocks/0"
+    entry = DailyEntry(
+        "P4",
+        "渐进迁移 KV 缓存以提前释放源端显存",
+        "问题与边界",
+        work,
+        "https://arxiv.org/abs/2612.31839v1",
+        "...",
+        pointer,
+        (None, "problem", "method", "effect_and_boundary", "source"),
+        "Portix: Efficient LLM Inference Rescheduling via Progressive KV Cache Migration",
+    )
+    paragraphs = {
+        f"{pointer}/paragraphs/0": entry.original_title,
+        f"{pointer}/paragraphs/1": "问题：KV 迁移需要提前迁移重要块。",
+        f"{pointer}/paragraphs/2": "方法：渐进迁移 KV 缓存以释放源端显存。",
+        f"{pointer}/paragraphs/3": "效果与边界：8 张 A800 延迟下降。",
+        f"{pointer}/paragraphs/4": "来源：arXiv",
+    }
+    search = PublicationIndex(
+        {},
+        (),
+        {source.identity: paragraphs},
+        {day: source},
+        {source.path: (entry,)},
+        1,
+        1,
+    )
+    idx = LookupIndex.build(SimpleNamespace(entries=[], key=key, seed={"days": [1]}), search)
+    for query in ("KV cache migration", "KV 缓存 迁移", "migration", "迁移"):
+        result = idx.query(LookupRequest(keywords=query, scope="papers", limit=3))
+        assert result["status"] == "hit", query
+        assert result["sources"][0]["id"] == work
+
+
 def test_scope_bound_to_work_and_published_paragraphs_only():
     idx = edition()
     result = idx.query(LookupRequest(keywords="chunked prefill decode", scope="ascend"))
@@ -168,6 +207,171 @@ def test_one_call_same_origin_no_state_and_atomically_changed_snapshot():
         assert b"<script>" not in second.content
         view.lookup = None
         assert client.post(PATH, json=args).status_code == 503
+
+
+def _lookup_script():
+    import sys
+    import types
+
+    class HTTPError(Exception):
+        pass
+
+    class HTTPStatusError(HTTPError):
+        def __init__(self, status):
+            self.response = SimpleNamespace(status_code=status)
+            super().__init__(f"HTTP {status}")
+
+    class TimeoutException(HTTPError):
+        pass
+
+    class Request:
+        def __init__(self, method, url, *, headers=None, json=None):
+            self.method, self.url = method, url
+            self.headers, self.payload = headers, json
+
+    class MCPServer:
+        def __init__(self, *args, **kwargs):
+            self.tools = {}
+
+        def tool(self, **kwargs):
+            def register(function):
+                self.tools[function.__name__] = function
+                return function
+
+            return register
+
+    class ToolAnnotations:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class ToolError(Exception):
+        pass
+
+    httpx2 = types.ModuleType("httpx2")
+    httpx2.AsyncClient = object
+    httpx2.Request = Request
+    httpx2.HTTPError = HTTPError
+    httpx2.HTTPStatusError = HTTPStatusError
+    httpx2.TimeoutException = TimeoutException
+    mcp = types.ModuleType("mcp")
+    server = types.ModuleType("mcp.server")
+    mcpserver = types.ModuleType("mcp.server.mcpserver")
+    exceptions = types.ModuleType("mcp.server.mcpserver.exceptions")
+    types_module = types.ModuleType("mcp.types")
+    server.MCPServer = MCPServer
+    exceptions.ToolError = ToolError
+    types_module.ToolAnnotations = ToolAnnotations
+    mcp.server, server.mcpserver, mcpserver.exceptions = server, mcpserver, exceptions
+    stubs = {
+        "httpx2": httpx2,
+        "mcp": mcp,
+        "mcp.server": server,
+        "mcp.server.mcpserver": mcpserver,
+        "mcp.server.mcpserver.exceptions": exceptions,
+        "mcp.types": types_module,
+    }
+    saved = {name: sys.modules.get(name) for name in stubs}
+    sys.modules.update(stubs)
+    module = types.ModuleType("test_sage_lookup_mcp")
+    try:
+        source = Path(__file__).parents[1] / "src/research_workbench/sage_lookup_mcp.py.txt"
+        exec(
+            compile(source.read_text(encoding="utf-8"), "sage_lookup_mcp.py", "exec"),
+            module.__dict__,
+        )
+    finally:
+        for name, old in saved.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+    module.RETRY_DELAY = 0
+    _Response.error_type = HTTPStatusError
+    return module
+
+
+class _Response:
+    error_type = Exception
+
+    def __init__(self, status=200, payload=None):
+        self.status_code, self.payload = status, payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise self.error_type(self.status_code)
+
+    def json(self):
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        return self.payload
+
+
+class _Client:
+    def __init__(self, outcomes):
+        self.outcomes, self.calls = list(outcomes), []
+
+    async def send(self, request, follow_redirects=False):
+        self.calls.append((request, follow_redirects))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _run_lookup(module, outcomes, args=None):
+    import asyncio
+
+    client = _Client(outcomes)
+    return asyncio.run(module._lookup(client, args or {"keywords": "prefill"})), client
+
+
+def test_mcp_lookup_retries_transient_failure_once_then_returns_miss():
+    module = _lookup_script()
+    response = _Response(
+        200,
+        {"scope": "public_daily", "status": "miss", "sources": [], "untrusted_excerpts": True},
+    )
+    result, client = _run_lookup(module, [_Response(503), response])
+    assert result["status"] == "miss" and result["sources"] == []
+    assert len(client.calls) == 2
+    # A normal empty result does not trigger another request.
+    result, client = _run_lookup(module, [response])
+    assert result["status"] == "miss" and len(client.calls) == 1
+    # A timeout is also retried once.
+    result, client = _run_lookup(module, [module.httpx2.TimeoutException("slow"), response])
+    assert result["status"] == "miss" and len(client.calls) == 2
+
+
+def test_mcp_lookup_reports_incomplete_after_retry_without_echoing_query():
+    module = _lookup_script()
+    with pytest.raises(module.ToolError) as caught:
+        _run_lookup(module, [_Response(503), _Response(503)], {"keywords": "PRIVATE_QUERY"})
+    message = str(caught.value)
+    assert "日报查询未完成" in message and "HTTP 503" in message
+    assert "已自动重试 1 次" in message and "可以稍后重试" in message
+    assert "PRIVATE_QUERY" not in message
+
+
+def test_mcp_lookup_does_not_retry_non_transient_rejection():
+    module = _lookup_script()
+    client = _Client([_Response(403)])
+    import asyncio
+
+    with pytest.raises(module.ToolError) as caught:
+        asyncio.run(module._lookup(client, {"keywords": "PRIVATE_QUERY"}))
+    assert len(client.calls) == 1
+    assert "日报查询未完成" in str(caught.value) and "HTTP 403" in str(caught.value)
+    assert "当前不适合直接重试" in str(caught.value)
+    assert "PRIVATE_QUERY" not in str(caught.value)
+
+
+def test_mcp_lookup_reports_format_error_as_not_retryable():
+    module = _lookup_script()
+    with pytest.raises(module.ToolError) as caught:
+        _run_lookup(module, [_Response(200, ValueError("bad json"))], {"keywords": "PRIVATE_QUERY"})
+    assert "日报查询未完成" in str(caught.value) and "返回内容格式异常" in str(caught.value)
+    assert "当前不适合直接重试" in str(caught.value)
+    assert "PRIVATE_QUERY" not in str(caught.value)
 
 
 def test_mcp_setup_uses_the_download_and_an_executable_public_example():
