@@ -75,10 +75,16 @@ def read_body(public, target):
         url=public_url((ref or {}).get("sourceUrl") or card["url"]),
         scope="editorial_card",
         readDepth=card["readDepth"],
+        evidenceLevel=projection.metadata["evidenceLevel"],
         paperIdentity=identity.model_dump(),
-        conditions=card["conditions"],
+        conditions=projection.metadata["conditions"].model_dump(),
         limitations=[NOTICE, *projection.limitations],
     )
+
+
+def citation_scope(body):
+    """Public editorial scope only, never pin identities or selected body text."""
+    return {key: body[key] for key in ("readDepth", "evidenceLevel", "conditions", "limitations")}
 
 
 def selection(service, context, chip):
@@ -158,6 +164,7 @@ def register(service, state, selections):
             title=item["title"],
             url=item["url"],
             sourceKey=key,
+            cardEvidence=citation_scope(item),
         )
         for key, item in unique.items()
     }

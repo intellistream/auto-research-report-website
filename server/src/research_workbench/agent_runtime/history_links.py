@@ -110,6 +110,7 @@ def restore_links(
                             "publicTarget",
                             "paragraphIndex",
                             "citationSourceId",
+                            "cardEvidence",
                         )
                         if key in payload
                     }

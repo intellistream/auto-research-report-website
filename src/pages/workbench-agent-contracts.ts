@@ -4,6 +4,7 @@ import type { LocalFileAnchor, LocalFileNoteTarget } from "./workbench-local-fil
 import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
 import type { ResearchQuality } from "./workbench-quality";
+import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 
 export type { MemberRole } from "./workbench-api";
 export type AgentRole = MemberRole;
@@ -218,6 +219,7 @@ export interface TurnEvidence {
   hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
+  cardEvidence?: Pick<ProjectEvidenceItem, "readDepth" | "evidenceLevel" | "conditions" | "limitations">;
   citationSourceId?: string;
   sourceDeleted?: boolean;
   publicTarget?: { dailyReportId: string; anchor: string };

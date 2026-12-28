@@ -121,7 +121,14 @@ def catalogued_evidence(service, state, data, candidates, *, provisional=False):
                         citation,
                         title=published["title"],
                         **(
-                            dict(url=published["url"])
+                            dict(
+                                url=published["url"],
+                                **(
+                                    {"cardEvidence": published["cardEvidence"]}
+                                    if "cardEvidence" in published
+                                    else {}
+                                ),
+                            )
                             if published.get("card")
                             else dict(publicTarget=published["target"])
                         ),

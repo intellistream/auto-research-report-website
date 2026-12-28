@@ -353,6 +353,11 @@ class AgentRuntimeService:
                     or current["target"] != target
                 ):
                     raise fail("not_found")
+                if "cardEvidence" in item:
+                    from .card_evidence import citation_scope
+
+                    if item["cardEvidence"] != citation_scope(current):
+                        raise fail("not_found")
                 continue
             try:
                 if self.public_source_resolver is None:
@@ -1374,6 +1379,11 @@ class AgentRuntimeService:
                     resourceId=citation["resourceId"],
                     url=public_url(published["url"]),
                     title=published["title"],
+                    **(
+                        {"cardEvidence": published["cardEvidence"]}
+                        if "cardEvidence" in published
+                        else {}
+                    ),
                 ), (published["sourceKey"],)
             return {
                 "resourceId": citation["resourceId"],

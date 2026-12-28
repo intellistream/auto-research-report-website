@@ -9,11 +9,13 @@ import asyncio
 import copy
 import hashlib
 import json
+import os
 import socket
 import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +35,12 @@ from research_workbench.agent_runtime.retrieval_round import routing_inputs
 from research_workbench.agent_runtime.session_materials import project_chip
 from research_workbench.agent_runtime.skill_contract import SkillContext, SkillOutput
 from research_workbench.agent_runtime.source_graph import SourceGraph
-from research_workbench.agent_runtime.sse import AgentRuntimeError, EventJournal, fail
+from research_workbench.agent_runtime.sse import (
+    AgentRuntimeError,
+    EventJournal,
+    encode_sse_frame,
+    fail,
+)
 from research_workbench.agent_storage.user_kb_store import UserKBStore
 from research_workbench.project_evidence.resolver import EvidenceResolver
 from research_workbench.project_evidence.store import AddEvidence, ProjectEvidenceStore
@@ -218,7 +225,13 @@ def runtime(body_source):
     def pin(project="p1", *, revision=None, selected=True):
         revision = revision or body_source.digest
         locator = EMPTY | (
-            dict(section="§3.3、§4.1", locationId="ev-1", parseVersion=revision) if selected else {}
+            dict(
+                section=body_source.card["references"][0]["section"],
+                locationId="ev-1",
+                parseVersion=revision,
+            )
+            if selected
+            else {}
         )
         return store._pin(
             databases["owner"],
@@ -523,6 +536,7 @@ def test_actual_answer_payload_and_markdown_citation_use_authorized_fixed_body(
     payload = json.loads(messages[-1]["content"])
     selected = payload["evidence"]["selectedContent"]["items"][0]
     assert selected["excerpt"] == item["excerpt"] and selected["readDepth"] == "sections"
+    assert selected["evidenceLevel"] == "A"
     assert selected["conditions"]["unknownFields"] == ["hardware"]
     identity = selected["citationSourceId"]
     assert registry[identity] == dict(resourceId=item["resourceId"])
@@ -532,6 +546,7 @@ def test_actual_answer_payload_and_markdown_citation_use_authorized_fixed_body(
         runtime.state, dict(resourceId=candidate["resourceId"])
     )
     assert result["url"] == item["url"] and "2608.16157v1" in result["title"]
+    assert result["cardEvidence"] == card_evidence.citation_scope(selected)
     assert refs == (item["resourceId"],)
     assert "SIBLING_SECRET" not in encoded.decode() and "EDITORIAL_SUMMARY" not in encoded.decode()
     # A current sourceCatalog binds the fixed URL to the resource citation.
@@ -681,3 +696,162 @@ def test_source_inspector_distinguishes_prepared_sent_and_revoked_card_body(runt
     runtime.db.execute("DELETE FROM agent_project_evidence")
     removed = turn_sources(service, "owner", "turn")
     assert removed["status"] == "unavailable" and "FreeToken" not in json.dumps(removed)
+
+
+@pytest.mark.parametrize("level", ["A", "B"])
+def test_card_grade_in_actual_request_sse_and_history(runtime, level):
+    # The optional sealed build exercises the real FreeToken A card offline;
+    # the default fixture and B remain explicitly synthetic portable units.
+    catalog = os.environ.get("CARD_TEST_CATALOG")
+    if level == "A" and catalog:
+        path = Path(catalog)
+        raw = path.read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == path.stem
+        runtime.source.card = copy.deepcopy(
+            next(
+                card
+                for card in json.loads(raw)["cards"]
+                if card["paperIdentity"]["arxivId"] == "2608.16157"
+            )
+        )
+        assert runtime.source.card["sourceKey"] == KEY
+        assert runtime.source.card["references"][0]["level"] == "A"
+    else:
+        runtime.source.card["references"][0]["level"] = level
+    runtime.source.digest = seal(runtime.source, runtime.source.card)
+    pin = runtime.pin()
+    assert pin.evidenceLevel == level
+    item = select(runtime, pin)
+    card_evidence.register(runtime.service, runtime.state, [item])
+    evidence = SkillOutput(
+        dict(selectedContent=dict(items=[item])), citations=(dict(resourceId=item["resourceId"]),)
+    )
+    messages, _, wire = answer_context.request_messages(
+        client(), runtime.context, "解释选段的证据范围", evidence
+    )
+    assert json.loads(wire)["messages"] == messages
+    payload = json.loads(messages[-1]["content"])
+    selected = payload["evidence"]["selectedContent"]["items"][0]
+    checked, _ = runtime.service.validate_citation(
+        runtime.state, dict(resourceId=item["resourceId"])
+    )
+    frame = encode_sse_frame(
+        "00000000-0000-0000-0000-000000000001", 1, "citation.attached", checked, at=1
+    )
+    citation = json.loads(
+        next(line[6:] for line in frame.decode().splitlines() if line.startswith("data: "))
+    )["payload"]
+    print(
+        json.dumps(
+            dict(
+                case="real-A" if catalog and level == "A" else "synthetic-" + level,
+                pinLevel=pin.evidenceLevel,
+                requestDepth=selected.get("readDepth"),
+                requestLevel=selected.get("evidenceLevel"),
+                citationScope=citation.get("cardEvidence"),
+            ),
+            ensure_ascii=False,
+        )
+    )
+    assert selected.get("evidenceLevel") == level
+    scope = citation["cardEvidence"]
+    assert scope["readDepth"] == pin.readDepth and scope["evidenceLevel"] == level
+    assert scope["conditions"] == pin.conditions.model_dump()
+    assert all(limit in scope["limitations"] for limit in pin.limitations)
+    assert "excerpt" not in scope and "target" not in scope and "sourceKey" not in scope
+    event = dict(
+        seq=1,
+        turn_id="turn",
+        source_refs_json=json.dumps([item["resourceId"]]),
+        payload_json=json.dumps(dict(checked, messageId="answer", citationId="c")),
+    )
+    restored = restore_links(
+        runtime.service,
+        "owner",
+        dict(session_id="session"),
+        dict(role="assistant", turn_id="turn", message_id="answer", body="answer"),
+        events=[event],
+        meta={},
+        archived=True,
+        connection=runtime.db,
+        authorized_sources={},
+    )
+    assert restored["citations"][0]["cardEvidence"] == scope
+    replay = encode_sse_frame(
+        "00000000-0000-0000-0000-000000000001",
+        1,
+        "citation.attached",
+        restored["citations"][0],
+        at=1,
+    )
+    assert (
+        json.loads(
+            next(line[6:] for line in replay.decode().splitlines() if line.startswith("data: "))
+        )["payload"]["cardEvidence"]
+        == scope
+    )
+    legacy = json.loads(event["payload_json"])
+    legacy.pop("cardEvidence")
+    event["payload_json"] = json.dumps(legacy)
+    old = restore_links(
+        runtime.service,
+        "owner",
+        dict(session_id="session"),
+        dict(role="assistant", turn_id="turn", message_id="answer", body="answer"),
+        events=[event],
+        meta={},
+        archived=True,
+        connection=runtime.db,
+        authorized_sources={},
+    )
+    assert old["citations"][0]["url"] == item["url"] and "cardEvidence" not in old["citations"][0]
+    runtime.db.execute("DELETE FROM agent_project_evidence")
+    cleared = restore_links(
+        runtime.service,
+        "owner",
+        dict(session_id="session"),
+        dict(role="assistant", turn_id="turn", message_id="answer", body="answer"),
+        events=[event],
+        meta={},
+        archived=True,
+        connection=runtime.db,
+        authorized_sources={},
+    )
+    assert cleared["citations"] == []
+
+
+@pytest.mark.parametrize(
+    "depth,level,selected",
+    [
+        ("metadata", None, True),
+        ("abstract", None, True),
+        ("sections", "unknown", True),
+        ("sections", "A", False),
+    ],
+)
+def test_card_scope_never_upgrades_unknown_or_whole_card(runtime, depth, level, selected):
+    runtime.source.card["readDepth"] = depth
+    runtime.source.card["references"][0]["level"] = level
+    runtime.source.digest = seal(runtime.source, runtime.source.card)
+    pin = runtime.pin(selected=selected)
+    item = select(runtime, pin)
+    expected = level if selected else None
+    assert item["readDepth"] == depth and item["evidenceLevel"] == expected
+    card_evidence.register(runtime.service, runtime.state, [item])
+    checked, _ = runtime.service.validate_citation(
+        runtime.state, dict(resourceId=item["resourceId"])
+    )
+    assert (
+        checked["cardEvidence"]["readDepth"] == depth
+        and checked["cardEvidence"]["evidenceLevel"] == expected
+    )
+    assert checked["cardEvidence"]["conditions"]["hardware"] is None
+    with pytest.raises(AgentRuntimeError):
+        runtime.service.validate_citation(
+            runtime.state, dict(resourceId=item["resourceId"], cardEvidence=dict(evidenceLevel="A"))
+        )
+    runtime.state.public_sources[item["resourceId"]]["cardEvidence"] = dict(
+        checked["cardEvidence"], readDepth="full_text", evidenceLevel="A"
+    )
+    with pytest.raises(AgentRuntimeError):
+        runtime.service.verify_sources(runtime.state, [item["resourceId"]])

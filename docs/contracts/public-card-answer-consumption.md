@@ -26,6 +26,8 @@
 
 运行时只在元数据记录 `selectedCardSources` 身份列表；来源面板复验后显示“站内解读与核验摘录”，并区分已准备和已有发送回执的上下文。准备正文不等于模型已发送，也不等于论文已全文读取。正文未复制到工具日志。
 
+卡片引用可选携带 `cardEvidence={readDepth,evidenceLevel,conditions,limitations}`，从同一固定文件和 locator 的权威 Projection 生成。选段只保留该 ref 的等级，整卡等级仍为 null；缺失等级不推断，摘要或元数据核读范围不升级。selectedContent 与 sourceCatalog 均保留这些字段，服务端引用和历史事件透传相同范围；引用详情可展开核查条件、限制并回到原 URL。该对象不含选段正文、pin/项目标识或权限。客户端不能提交此对象建立引用；新运行时复验其内容仍等于原来源。旧事件未提供该对象时仍显示原引用，不回填或猜测等级；旧客户端可忽略这个可选字段，SSE v1 和 Notes v1 不变。
+
 ## 合入交叉点与测试边界
 
 - `public-card-evidence.ts` 扩展封存内容；`project_evidence/public_cards.py` 提取共享的固定文件/定位读取器，原项目证据 Projection 保持不变。原构建/保留规则沿用，不新增 schema 或发布步骤。
