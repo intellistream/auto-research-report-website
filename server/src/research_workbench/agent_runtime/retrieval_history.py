@@ -2,6 +2,8 @@
 
 import json
 
+from fastapi import HTTPException
+
 from .sse import AgentRuntimeError
 
 SEARCH_TOOLS = ("kb_decision_search", "public_daily_search", "auto_retrieval")
@@ -168,6 +170,33 @@ def turn_sources(service, owner, turn_id):
         }
         attached.discard(None)
         statuses = []
+        card_evidence_ids = set()
+        for key in meta.get("selectedCardSources", []):
+            try:
+                from .card_evidence import read_body
+
+                refs, _ = service.journal.verify_sources(
+                    owner, (key,), session_id=session_id, db=db
+                )
+                source = db.execute(
+                    "SELECT * FROM kb_sources WHERE source_key=? AND source_type='project_card'",
+                    (key,),
+                ).fetchone()
+                if source is None:
+                    raise ValueError("unavailable card context")
+                target = json.loads(source["source_id"])
+                body = read_body(service.public_source_resolver, target)
+                # A prepared source is not proof that any model request was sent.
+                status = (
+                    "已送入本轮上下文"
+                    if meta.get("answerContextSent")
+                    else "已准备，未确认送入模型"
+                )
+                statuses.append((key, body["title"] + " · 站内解读与核验摘录 · " + status))
+                accepted.append(([], (key,), (), refs))
+                card_evidence_ids.add(target["evidenceId"])
+            except (HTTPException, ValueError, TypeError, KeyError, OSError):
+                unavailable += 1
         for selection in meta.get("selectedFileVersions", []):
             try:
                 from ..local_files.policy import citation_fields
@@ -274,7 +303,7 @@ def turn_sources(service, owner, turn_id):
                         readings.append(item[0] + " · 本轮未用")
                 except AgentRuntimeError:
                     unavailable += 1
-            if chip["kind"] == "project":
+            if chip["kind"] == "project" and chip.get("evidenceId") not in card_evidence_ids:
                 readings.append("项目资料仅有标识或标题，暂无正文")
         if readings:
             scope["materialReadings"] = readings

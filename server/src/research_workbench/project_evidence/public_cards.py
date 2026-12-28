@@ -6,7 +6,7 @@ from ..research_contracts import Conditions, EvidenceLocator, PaperIdentity
 from .resolver import Projection, fail
 
 
-def resolve_public_card(public, key, revision, locator):
+def load_public_card(public, key, revision, locator):
     if public is None or not re.fullmatch(r"card:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+", key):
         raise fail(404, "not_found")
     if not re.fullmatch(r"[a-f0-9]{64}", revision):
@@ -40,6 +40,11 @@ def resolve_public_card(public, key, revision, locator):
         expected = EvidenceLocator(page=None, section=None, locationId=None, parseVersion=None)
     if locator != expected:
         raise fail(422, "locator_mismatch")
+    return card, ref
+
+
+def resolve_public_card(public, key, revision, locator):
+    card, ref = load_public_card(public, key, revision, locator)
     limits = list(card["limitations"])
     for row in [ref] if ref else card["references"]:
         limits.extend(
@@ -56,7 +61,7 @@ def resolve_public_card(public, key, revision, locator):
     return Projection(
         "topic",
         PaperIdentity.model_validate(card["paperIdentity"]),
-        expected,
+        locator,
         "card",
         key,
         tuple(limits),

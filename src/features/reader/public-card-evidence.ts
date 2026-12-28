@@ -6,6 +6,7 @@ export type PublicCardEvidence = {
   sourceKey: string; title: string; url: string; to: string;
   paperIdentity: ProjectEvidenceItem["paperIdentity"]; readDepth: ProjectEvidenceItem["readDepth"];
   conditions: ProjectEvidenceItem["conditions"]; limitations: string[];
+  content?: { scope: "editorial_card"; paragraphs: string[]; excerpts: { refId: string; text: string }[] };
   references: { refId: string; section: string; sourceUrl?: string; level?: string; checkedAt?: string; sourceRevision?: string; applicability?: string }[];
 };
 export const cardSourceKey = (topic: string, problem: string, card: string) => `card:${topic}:${problem}:${card}`;
@@ -20,6 +21,11 @@ export function publicCardEvidence(card: AclGraphCard, problem: string, topic: s
       ...(card.kind === "paper" ? [card.effectsAndLimits.engineeringApplicability] : [`PR 状态：${card.state}${card.mergedAt ? `；合并于 ${card.mergedAt}` : ""}`])].filter(Boolean),
     references: card.evidenceRefs.map(({ refId, section, sourceUrl, level, checkedAt, sourceRevision, applicability }) =>
       ({ refId, section, sourceUrl, level, checkedAt, sourceRevision, applicability })),
+    content: { scope: "editorial_card", paragraphs: [card.summaryLine,
+      ...Object.values(typeof card.problem === "object" ? card.problem : { problem: card.problem }),
+      ...(card.kind === "paper" ? [card.method.keyIdea, ...card.method.designPoints.map(point => `${point.title}：${point.challengeAddressed}；${point.mechanism}`), card.effectsAndLimits.performanceSummary]
+        : [card.optimization, card.effectsAndLimits.resultSummary]),
+    ], excerpts: card.evidenceRefs.map(ref => ({ refId: ref.refId, text: ref.quoteExcerpt })) },
   };
 }
 export function publicCardCatalog(topics: Record<string, readonly AclGraphProblem[]>) {

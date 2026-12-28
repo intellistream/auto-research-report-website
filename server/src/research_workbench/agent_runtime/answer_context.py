@@ -118,7 +118,13 @@ def catalogued_evidence(service, state, data, candidates, *, provisional=False):
                 published = state.public_sources.get(citation.get("resourceId"))
                 if published:
                     verified = dict(
-                        citation, publicTarget=published["target"], title=published["title"]
+                        citation,
+                        title=published["title"],
+                        **(
+                            dict(url=published["url"])
+                            if published.get("card")
+                            else dict(publicTarget=published["target"])
+                        ),
                     )
             else:
                 result = validated.get(key)

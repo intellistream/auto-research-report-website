@@ -424,6 +424,10 @@ def routing_inputs(ctx):
             if not settings["use_public_daily"]:
                 raise SkillNotAllowedError()
             selected.append(runtime.service.references.public_selection(chip)["highlightText"])
+        elif chip["kind"] == "project":
+            card = runtime.service.references.card_selection(chip, context=ctx)
+            if card:
+                selected.append(card["excerpt"])
         elif chip["kind"] == "section" and "anchor" in chip:
             if not settings["use_reports"]:
                 raise SkillNotAllowedError()

@@ -76,6 +76,7 @@ def enabled_history_sources(db, refs, settings):
             "report": "use_reports",
             "note": "use_notes",
             "public_daily": "use_public_daily",
+            "project_card": "use_public_daily",
             "memory": "use_global_memory",
         }.get(source[0])
         if flag and not settings[flag]:

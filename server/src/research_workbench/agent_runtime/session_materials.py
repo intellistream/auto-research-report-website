@@ -50,7 +50,7 @@ def check_count(db, session_id):
         raise fail("invalid_request")
 
 
-def project_chip(service, context, chip):
+def project_pin(service, context, chip):
     """Resolve the project pin through its existing authorizer, including the exact locator."""
     from ..project_evidence.resolver import EvidenceResolver
     from ..research_contracts import ProjectEvidenceItem
@@ -83,8 +83,20 @@ def project_chip(service, context, chip):
             ).resolve(owner, project, db, control, pin.sourceKey, pin.pinnedRevision, pin.locator)
         except HTTPException as error:
             raise fail("version_conflict" if error.status_code == 409 else "not_found") from None
+    return pin, actual
+
+
+def project_chip(service, context, chip):
+    pin, actual = project_pin(service, context, chip)
+    project = pin.projectId
     base = dict(id=chip["id"], label=pin.sourceKey[:300])
     loc = pin.locator
+    if actual.source_type == "card":
+        return dict(
+            chip,
+            label=(actual.display_name or base["label"])
+            + (" · " + loc.section if loc.section else " · 站内解读"),
+        )
     if actual.kind == "local_file":
         result = dict(
             base,

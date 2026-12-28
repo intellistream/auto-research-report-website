@@ -279,6 +279,10 @@ class AgentRuntimeService:
         state.retained_source_ids.difference_update(state.excerpt_source_ids)
 
     def verify_public_source(self, source):
+        if source["source_type"] == "project_card":
+            from .card_evidence import verify_public
+
+            return verify_public(self.public_source_resolver, source)
         from .public_provenance import verify
 
         return verify(self.public_source_resolver, source)
@@ -331,6 +335,25 @@ class AgentRuntimeService:
 
         verify_selected_versions(db, control, state)
         for item in state.public_sources.values():
+            if item.get("card"):
+                target = item["target"]
+                current = self.references.card_selection(
+                    dict(
+                        id="card-check",
+                        kind="project",
+                        label="项目证据",
+                        evidenceId=target["evidenceId"],
+                        pinnedRevision=target["pinnedRevision"],
+                    ),
+                    context=SkillContext(self.skills, state),
+                )
+                if (
+                    current is None
+                    or current["excerpt"] != item["text"]
+                    or current["target"] != target
+                ):
+                    raise fail("not_found")
+                continue
             try:
                 if self.public_source_resolver is None:
                     raise SourceResolutionError("source_unavailable")
@@ -342,6 +365,8 @@ class AgentRuntimeService:
         for chip in state.references:
             if chip["kind"] == "public_selection":
                 self.references.public_selection(chip)
+            elif chip["kind"] == "project":
+                self.references.card_selection(chip, context=SkillContext(self.skills, state))
             elif chip["kind"] == "section" and "anchor" in chip:
                 self.references.private_selection(
                     state.owner_user_id, chip, context=SkillContext(self.skills, state)
@@ -1344,6 +1369,12 @@ class AgentRuntimeService:
         published = state.public_sources.get(citation["resourceId"])
         if published is not None:
             checks.append(({published["sourceKey"]}, True))
+            if published.get("card"):
+                return dict(
+                    resourceId=citation["resourceId"],
+                    url=public_url(published["url"]),
+                    title=published["title"],
+                ), (published["sourceKey"],)
             return {
                 "resourceId": citation["resourceId"],
                 "publicTarget": published["target"],
