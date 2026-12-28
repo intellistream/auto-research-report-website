@@ -138,8 +138,26 @@ SESSION_PARAMS = {
 }
 
 
-class ChargeReceipt(Wire):
+class _ReceiptBase(Wire):
     version: Literal[1]
     turnId: str
-    status: Literal["pending", "unavailable", "charged", "not_charged"]
-    amountNusd: Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,18})$")] | None
+
+
+class PendingOrUnavailableReceipt(_ReceiptBase):
+    status: Literal["pending", "unavailable"]
+    amountNusd: None
+
+
+class ChargedReceipt(_ReceiptBase):
+    status: Literal["charged"]
+    amountNusd: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
+
+
+class NotChargedReceipt(_ReceiptBase):
+    status: Literal["not_charged"]
+    amountNusd: Literal["0"]
+
+
+ChargeReceipt = Annotated[
+    PendingOrUnavailableReceipt | ChargedReceipt | NotChargedReceipt, Field(discriminator="status")
+]

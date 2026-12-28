@@ -23,6 +23,10 @@ def _verified_call(call):
     version = call["price_version"]
     if identity == (GENNOVA_PROVIDER, GENNOVA_MODEL, GENNOVA_CANONICAL_ID):
         return version == GENNOVA_PRICE_VERSION and call["cost_nusd"] == 0
+    # Legacy writers defaulted omitted costs to zero. Neither external price
+    # version nor a matching ledger total proves a zero-price receipt.
+    if call["cost_nusd"] <= 0:
+        return False
     if identity == ("opencode", FLASH_MODEL, "opencode/" + FLASH_MODEL):
         return version in {"opencode-go-list-cost-v1", "list-2026-12"}
     return (

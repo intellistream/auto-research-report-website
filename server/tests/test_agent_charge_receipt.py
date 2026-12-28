@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from test_gennova_9470_accounting import first_spec
 from test_gennova_9470_accounting import sql_env as _sql_env
 from test_ordinary_qa_resilience import unknown, write_off
@@ -84,7 +84,46 @@ def test_failed_history_all_calls_and_reconnect(sql_env):
     assert read(env, turn, settlementState="pending")["amountNusd"] is None
 
 
-@pytest.mark.parametrize("kind", ["release", "not_started", "self_hosted", "zero_list_cost"])
+@pytest.mark.parametrize("version", ["list-2026-12", "opencode-go-list-cost-v1"])
+@pytest.mark.parametrize("prefix", [0, 31])
+def test_legacy_completed_call_without_cost_hides_entire_total(sql_env, version, prefix):
+    env = sql_env
+    turn = env.reserve()
+    if prefix:
+        answer(env, turn, 1, prefix)
+    call = answer(env, turn, 2, None, version=version)
+    row = env.ledger.get_call(call)
+    # The legacy writer defaults omitted cost_nusd to zero even with real usage.
+    env.control.record_agent_call(
+        turn,
+        call_id=call,
+        provider=row["provider"],
+        model_id=row["model_id"],
+        canonical_id=row["canonical_id"],
+        usage_identity=row["usage_identity"],
+        price_version=row["price_version"],
+        state="completed",
+        input_tokens=11,
+        output_tokens=2,
+    )
+    env.ledger.settle_turn_if_reconciled(turn)
+    assert read(env, turn) == dict(version=1, turnId=turn, status="unavailable", amountNusd=None)
+
+
+@pytest.mark.parametrize("status", ["pending", "unavailable", "charged", "not_charged"])
+@pytest.mark.parametrize("amount", [None, "0", "31", "01", 0])
+def test_receipt_status_requires_matching_amount(status, amount):
+    payload = dict(version=1, turnId="turn", status=status, amountNusd=amount)
+    adapter = TypeAdapter(ChargeReceipt)
+    expected = {"pending": None, "unavailable": None, "charged": "31", "not_charged": "0"}
+    if amount == expected[status]:
+        assert adapter.validate_python(payload) == payload
+    else:
+        with pytest.raises(ValidationError):
+            adapter.validate_python(payload)
+
+
+@pytest.mark.parametrize("kind", ["release", "not_started", "self_hosted"])
 def test_verified_no_charge(sql_env, kind):
     env = sql_env
     turn = env.reserve()
@@ -94,21 +133,21 @@ def test_verified_no_charge(sql_env, kind):
         if kind == "not_started":
             call = env.ledger.prepare_call(turn, 1, site_tokens=10, site_cost_nusd=20)
             env.ledger.mark_call_not_started(call["call_id"])
-        elif kind == "self_hosted":
+        else:
             call = env.ledger.prepare_provider_attempt(
                 turn, 1, first_spec(), site_tokens=20, site_cost_nusd=0
             )["call_id"]
             env.ledger.mark_call_sent_unknown(call)
             env.ledger.complete_call(call, input_tokens=10, output_tokens=2, cost_nusd=0)
-        else:
-            answer(env, turn, 1, 0)
         env.ledger.settle_turn_if_reconciled(turn)
     assert read(env, turn, state="cancelled") == dict(
         version=1, turnId=turn, status="not_charged", amountNusd="0"
     )
 
 
-@pytest.mark.parametrize("kind", ["estimate", "writeoff", "missing", "legacy", "mismatch"])
+@pytest.mark.parametrize(
+    "kind", ["estimate", "writeoff", "missing", "legacy", "mismatch", "zero_list_cost"]
+)
 def test_settlement_without_total_proof(sql_env, kind):
     env = sql_env
     turn = env.reserve()
@@ -122,6 +161,8 @@ def test_settlement_without_total_proof(sql_env, kind):
             call = unknown(env, turn)
             env.ledger.complete_call(call, input_tokens=1, output_tokens=0, cost_nusd=42)
             answer(env, turn, 2, 50)
+        elif kind == "zero_list_cost":
+            answer(env, turn, 1, 0)
         elif kind == "missing":
             answer(env, turn, 1, 0, tokens=0)
         env.ledger.settle_turn_if_reconciled(turn)
