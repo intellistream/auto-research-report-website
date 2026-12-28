@@ -459,9 +459,9 @@ def _public_evidence(rows, queries):
             )
             return (
                 exact and not selected,
-                bool(new_phrases),
                 specificity,
                 len(new_phrases),
+                sum(len(t) > 2 for t in fresh),
                 bool(phrases) or exact,
                 document not in documents,
                 -min((expanded[a] for a in phrases), default=0),

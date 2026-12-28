@@ -377,3 +377,68 @@ def test_real_agent_topic_selection_and_search_revalidate_archived_evidence(
     history = world.request("GET", f"/api/agent/sessions/{turn['sessionId']}").json()
     answers = [m for m in history["messages"] if m["role"] == "assistant"]
     assert answers and all(m["sourceRedacted"] and not m["body"] for m in answers)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "如何优化前缀缓存 Orion Vega",
+        "Explain Orion and Vega for shared prefix caching",
+        "前缀缓存 Orion Orion Orion Vega",
+    ],
+)
+def test_selective_terms_survive_common_matches_and_keep_exact_windows(publication, query):
+    # More matching common tokens than either rare block, enough to fill the page.
+    common = "如何优化前缀缓存 Explain and for shared prefix caching"
+    doc, _, _ = add_topic_page(publication)
+    doc["blocks"] = [dict(text=f"{common} {i}", context="section") for i in range(30)] + [
+        dict(text="前缀缓存 shared " + "字" * 700 + " Ｏｒｉｏｎ", context="section"),
+        dict(text="Vega alone", context="section"),
+        dict(text="Orion and Vega in one passage", context="section"),
+    ]
+    version = hashlib.sha256(json.dumps(doc, ensure_ascii=False).encode()).hexdigest()
+    write_publication(publication, f"feedback-pages/documents/{version}.json", doc)
+    write_publication(publication, "feedback-pages/index.json", {doc["route"]: version})
+    resolver = prepare(publication)
+    page = search_publications(resolver, query)
+    rows = page["results"]
+    assert len(rows) == 20 and page["truncated"]
+    assert rows[0]["text"] == "Orion and Vega in one passage"
+    assert any("Ｏｒｉｏｎ" in row["text"] for row in rows)
+    assert any(row["text"] == "Vega alone" for row in rows)
+    for row in rows:
+        assert len(row["text"]) <= 600
+        assert resolver.resolve(row["target"])["highlightText"] == row["text"]
+    # Single-topic and missing-name controls must not require a comparison.
+    assert any(
+        "Ｏｒｉｏｎ" in h["text"]
+        for h in search_publications(resolver, common + " Orion")["results"]
+    )
+    assert not search_publications(resolver, "MissingIdentifier")["results"]
+    day = public.GOLDEN["daily"]["day"]
+    assert not search_publications(resolver, day + " Orion", expansions=["Vega"])["results"]
+
+
+@pytest.mark.parametrize("constraint", ["2026-01-01", "PR #987654"])
+def test_scoped_public_lane_cannot_reopen_unscoped_alias(
+    worlds, publication, monkeypatch, constraint
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from test_agent_auto_retrieval import auto_data
+    from test_turn_loop_unified import run_turn, terminal
+
+    add_topic_page(publication, text="OtherTopic outside selected date or PR")
+    world = configure(worlds, publication, monkeypatch)
+    answer = Mock(return_value="没有对应记录。")
+    answer.plan_query = AsyncMock(return_value='{"queries":["OtherTopic"]}')
+    world.runtime.answer_generator = answer
+    query = constraint + " MissingIdentifier"
+    _, response = run_turn(
+        world, query, tool="auto_retrieval", arguments=dict(query=query, automatic=True)
+    )
+    assert terminal(response) == "completed"
+    answer.plan_query.assert_awaited_once()
+    source = next(s for s in auto_data(response)["sources"] if s["tool"] == "public_daily_search")
+    assert source["status"] == "completed" and source["matchCount"] == 0
+    assert "outside selected date" not in response.text

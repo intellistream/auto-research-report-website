@@ -117,3 +117,13 @@ def test_short_original_precedes_expansions_and_no_evidence_is_invented():
     result = merge_search_results([page("noise", "NOISE")], public_queries=("Orion", "Vega"))
     assert result["results"] == page("noise")["results"]
     assert result["truncated"]
+
+
+def test_broad_alias_does_not_hide_shared_original_identifiers():
+    original = page("AlphaEngine with DeltaEngine", "AlphaEngine detail", "DeltaEngine detail")
+    broad = page("file store unrelated", "file store again", "file store more")
+    result = merge_search_results(
+        [original, broad], public_queries=("AlphaEngine DeltaEngine 的 file store", "file store")
+    )
+    assert result["results"][0] == original["results"][0]
+    assert any("file store" in h["text"] for h in result["results"])
