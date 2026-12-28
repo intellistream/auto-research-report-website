@@ -43,6 +43,7 @@ def generate(text):
 
 
 PAGE_CELL_WIDTH = 32
+BODY_WIDTH = 440  # Combined display width of up to four editable paragraphs.
 # Only a material locator identifies a source. Bare page numbers may describe
 # slides, a question or a reading task, including inside ordinary prose.
 REFERENCE = re.compile(r"\[材料[:：]([^\]\n]+?)\s+p\.([1-9]\d*(?:[-–][1-9]\d*)?)\]")
@@ -204,21 +205,9 @@ class SlideSpec:
 
 def paper_sections(parts, outline):
     """Keep the supplied order and split only where there is distinct content."""
-    for part, group in zip(PAPER_PARTS, parts):
+    for group in parts:
         if not outline and len(group) == 1:
             label, entries = group[0]
-            if len(entries) == 1:
-                # A compact comparison may describe two systems in one sentence.
-                # Never propagate a shared citation across an inferred boundary.
-                value, refs = entries[0]
-                if not refs and part == "现有工作的不足":
-                    for boundary in re.finditer(r"[。；，]", value):
-                        left, right = value[: boundary.end()], value[boundary.end() :].strip()
-                        if boundary[0] == "，" and "：" not in left:
-                            continue
-                        if min(len(left), len(right)) >= 12 and left != right:
-                            entries = [(left.rstrip("，"), []), (right, [])]
-                            break
             if len(entries) > 1 and all(useful(v) for v, _ in entries):
                 mid = len(entries) // 2
                 group[:] = [(label, entries[:mid]), (label + " · 续", entries[mid:])]
@@ -251,7 +240,7 @@ def paper_sections(parts, outline):
         for label, entries in group:
             if label != part and not label.startswith(part + " · "):
                 label = f"{part} · {label}"
-            yield label, entries
+            yield label, entries, len(group) == 1
 
 
 def plan(text):
@@ -276,6 +265,8 @@ def plan(text):
             alias = sources.setdefault(m[1], len(sources) + 1)
             refs.append(Citation(f"p.{m[2]}", m[1], alias))
         plain = clean(REFERENCE.sub("", line))
+        if part and plain and line.endswith(("，", "；", "、")):
+            plain += line[-1]
         plain = re.sub(r"(?:[；;]?\s*依据[：:]\s*)$", "", plain)
         plain = re.sub(r"[、](?:\s*[、])*\s*(?=[；;，,。]|$)", "", plain)
         return plain, refs
@@ -283,6 +274,7 @@ def plan(text):
     def flush():
         nonlocal current
         if current:
+            current = [(" ".join(fragments), refs) for fragments, refs in current]
             sections.append((heading, current))
             if part:
                 parts[part].append((heading, current))
@@ -336,6 +328,15 @@ def plan(text):
         if "|" in line and i + 1 < len(lines) and re.match(r"\s*\|?\s*:?-{3,}", lines[i + 1]):
             header = cells
             continue
+        # A Markdown soft wrap continues the paragraph or list item. Table
+        # rows, new list markers and blank lines delimit independent entries.
+        continuation = (
+            part
+            and current
+            and lines[i - 1].strip()
+            and not header
+            and not re.match(r"(?:[-*+]\s|\d+[.)、]\s)", line)
+        )
         if "|" in line and header:
             # Each atomic row repeats its headers, so no orphaned table heading.
             line = "；".join(f"{h}：{v}" if h else v for h, v in zip(header, cells) if v)
@@ -346,7 +347,11 @@ def plan(text):
             # The footer and speaker notes already carry this warning.
             plain = ""
         if re.search(r"[\w\u3400-\u9fff]", plain) and not re.fullmatch(r"\d+", plain):
-            current.append((plain, pending_refs + refs))
+            if continuation:
+                current[-1][0].append(plain)
+                current[-1][1].extend(refs)
+            else:
+                current.append(([plain], pending_refs + refs))
             pending_refs = []
         elif refs:
             if current:
@@ -367,7 +372,7 @@ def plan(text):
             re.search(r"结论|发现|机制|因果|限制|局限|反证|条件|SLO|baseline", value, re.I)
         ) + 2 * bool(re.search(r"\d+(?:\.\d+)?[%×]|对照|实验|数据|结果", value))
 
-    def page(label, entries):
+    def page(label, entries, sparse=False):
         # Full evidence and omitted detail remain editable in speaker notes.
         selected = sorted(
             sorted(
@@ -375,7 +380,19 @@ def plan(text):
                 key=lambda n: (not useful(entries[n][0]), -score(entries[n]), n),
             )[:4]
         )
-        points = [excerpt(entries[n][0]) for n in selected]
+        # Use spare body space for complete entries. When even that is not
+        # enough, direct the reader to the intact item rather than asserting
+        # an unqualified fragment of it. Preserve previews of opaque tokens.
+        points = [entries[n][0] for n in selected]
+        if sum(map(width, points)) > BODY_WIDTH:
+            for index in sorted(range(len(points)), key=lambda i: -width(points[i])):
+                value = points[index]
+                if re.fullmatch(r"[A-Za-z0-9_./×%+−–:-]+", value):
+                    points[index] = excerpt(value, min(176, BODY_WIDTH // len(points)))
+                else:
+                    points[index] = f"第 {selected[index] + 1} 条完整内容及条件见演讲者备注"
+                if sum(map(width, points)) <= BODY_WIDTH:
+                    break
         refs = tuple(dict.fromkeys(ref for _, citations in entries for ref in citations))
         conditions = next(
             (v for v, _ in entries if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
@@ -384,16 +401,18 @@ def plan(text):
         return SlideSpec(
             excerpt(label, 84),
             points[0],
-            excerpt(conditions, 86),
+            conditions if width(conditions) <= 86 else "完整比较条件见演讲者备注",
             points[1:],
             refs,
-            "\n".join(v for v, _ in entries) + "\n" + PENDING + f"\n章节：{label}",
+            "\n".join(v for v, _ in entries)
+            + ("\n本部分仅保留一页，未达到组会大纲每部分至少两页的要求。" if sparse else "")
+            + "\n"
+            + PENDING
+            + f"\n章节：{label}",
         )
 
     if paper:
-        return [
-            page(label, entries) for label, entries in paper_sections(list(parts.values()), outline)
-        ]
+        return [page(*section) for section in paper_sections(list(parts.values()), outline)]
 
     packed = []
     for label, entries in sections:
@@ -420,7 +439,7 @@ def plan(text):
 
     all_entries = [entry for _, entries in sections for entry in entries]
     substantial = len(sections) >= 8 or sum(width(v) for v, _ in all_entries) >= 6000
-    if not substantial:
+    if len(all_entries) == 1 or not substantial:
         return [page(label, entries) for label, entries in sections][:MAX_PAGES]
 
     # At most 12 chapter cards, plus cover, agenda, data and conclusion.

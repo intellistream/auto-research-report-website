@@ -354,9 +354,12 @@ def test_single_chapter_long_documents_skip_agenda_even_when_body_is_split(wide_
             ]
         )
     pages = slides.plan(source)
-    assert 4 <= len(pages) <= 16
+    if wide_table:
+        assert 4 <= len(pages) <= 16
+    else:
+        assert len(pages) == 1
     assert not any(p.title == "议程与核心发现" for p in pages)
-    assert pages[0].title == "试验" and pages[1].claim.startswith("中" * 20)
+    assert pages[0].title == "试验" and "完整内容" in pages[0].claim
     exported = list(exported_pages(source))
     assert len(exported) == len(pages)
     assert all(body != ["试验"] for body, _, _ in exported)
@@ -521,7 +524,7 @@ def test_reading_sections_split_real_content_only():
     for part in slides.PAPER_PARTS:
         lines.extend([f"## {part}", "仅有一项已知条件。"])
     assert [p.title for p in slides.plan("\n".join(lines))] == list(slides.PAPER_PARTS)
-    lines[3] = "已有两类不足：请求级调度没有工作流信息，容器编排无法看到推理状态。"
+    lines[3] = "- 请求级调度没有工作流信息\n- 容器编排无法看到推理状态。"
     lines[5] = "\n".join(f"### 设计{n}\n真实机制{n} [材料:论文 p.{n}]" for n in range(1, 18))
     pages = slides.plan("\n".join(lines))
     assert len(pages) == 16
@@ -550,3 +553,55 @@ def test_outline_heading_with_source_and_four_points():
     assert body == [f"负载条件{i}" for i in range(4)]
     assert cell == "材料1 p.16" and "原页 · 材料1 p.16" in notes
     assert "章节：实验对照" in notes
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "已有方案的适用前提是：只有在全部请求共享同一段上下文时，才能保证重算代价不超过给定上限。",
+        "已有方案的适用前提是：如果请求之间存在高度复用，而显存不足以驻留全部状态，就需要跟踪程序级局部性。",
+        "两类系统的共同缺口：请求级调度看不到复用，\n容器级调度不掌握状态，均缺少统一视图。",
+        "评估结果分为两个方面：吞吐提升依赖同一硬件预算；端到端延迟仍需在相同负载下复测。",
+    ],
+)
+def test_compact_paper_never_splits_a_paragraph(value):
+    source = "\n".join(
+        f"## {part}\n" + (value if i == 1 else "一条独立材料。")
+        for i, part in enumerate(slides.PAPER_PARTS)
+    )
+    pages = list(exported_pages(source))
+    assert len(pages) == 5
+    body, cell, notes = pages[1]
+    expected = value.replace("\n", " ")
+    assert body == [expected] and notes[0] == expected
+    assert cell == "页码待核对" and any("仅保留一页" in n for n in notes)
+
+
+def test_independent_paper_entries_keep_local_sources():
+    source = "\n".join(
+        f"## {part}\n"
+        + (
+            "- 第一项独立约束 [材料:甲 p.5]\n- 第二项独立约束 [材料:乙 p.8]"
+            if i == 1
+            else "一条独立材料。"
+        )
+        for i, part in enumerate(slides.PAPER_PARTS)
+    )
+    pages = list(exported_pages(source))
+    assert len(pages) == 6
+    for n, ref in enumerate(["材料1 p.5", "材料2 p.8"], 1):
+        body, cell, notes = pages[n]
+        assert body == [notes[0]] and cell == ref
+        assert [v for v in notes if v.startswith("原页 ·")] == ["原页 · " + ref]
+        assert not any("仅保留一页" in v for v in notes)
+
+
+@pytest.mark.parametrize("prefix", ["## 普通评审\n", "### 第3页｜实验条件\n- "])
+@pytest.mark.parametrize("length", [10, 100])
+def test_long_conditional_entries_are_complete_or_deferred(prefix, length):
+    text = "固定负载下，" + "对照同一模型和硬件，" * length + "仅当预算相同时才有可比性。"
+    source = prefix + text + " [材料:甲 p.18]"
+    ((body, cell, notes),) = exported_pages(source)
+    assert notes[0] == text and cell == "材料1 p.18"
+    assert body == ([text] if length == 10 else ["第 1 条完整内容及条件见演讲者备注"])
+    assert slides.plan(source)[0].conditions == "完整比较条件见演讲者备注"
