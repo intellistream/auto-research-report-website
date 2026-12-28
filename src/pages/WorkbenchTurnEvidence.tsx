@@ -62,7 +62,7 @@ export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport, onOp
     return () => controller.abort();
   }, [open, turnId, load, revision]);
   const rows = open && result?.status === "ready" ? evidenceRows(result.hits) : [];
-  return <details className="wb-agent-retrieval-card" data-evidence-turn-id={turnId}
+  return <details className="wb-agent-retrieval-card" data-evidence-turn-id=""
     onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>查看本次依据</summary>
     {open && <>
@@ -86,8 +86,7 @@ export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport, onOp
                 <details className="wb-evidence-records">
                   <summary>查看 {records.length} 条检索记录</summary>
                   {records.map((record, i) => <p key={i} className="wb-agent-meta">
-                    记录 {i + 1} · 检索相关性：{relevance(record)}<br />
-                    来源标识 <code>{record.sourceId}</code>
+                    记录 {i + 1} · 检索相关性：{relevance(record)}
                   </p>)}
                 </details>}
               <p>{hit.text}</p>

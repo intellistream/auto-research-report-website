@@ -76,10 +76,10 @@ it("groups a sealed excerpt once and keeps both retrieval records and the cited 
   const disclosure = screen.getByText(/2 条检索记录/);
   fireEvent.click(disclosure);
   expect(disclosure.closest("details")!.open).toBe(true);
-  expect(screen.getByText(sealed.sourceId)).toBeTruthy();
-  expect(screen.getByText(second.sourceId)).toBeTruthy();
-  expect(screen.getByText(/0\.250/)).toBeTruthy();
-  expect(screen.getByText(/0\.750/)).toBeTruthy();
+  expect(screen.getByText(/记录 1 .*0\.250/)).toBeTruthy();
+  expect(screen.getByText(/记录 2 .*0\.750/)).toBeTruthy();
+  expect(screen.getByText(sealed.title)).toBeTruthy();
+  expect(disclosure.closest("li")!.outerHTML).not.toMatch(/sealed-public:|[0-9a-f]{64}/i);
   fireEvent.click(disclosure);
   expect(load).toHaveBeenCalledTimes(1);
   expect(hits).toHaveLength(3);
@@ -124,4 +124,17 @@ it("does not reuse excerpts while a changed access context is loading", async ()
   expect(screen.queryByText(sealed.text)).toBeNull();
   expect(screen.queryByText(sealed.sourceId)).toBeNull();
   expect(pending).toHaveBeenCalledTimes(1);
+});
+
+it("keeps internal identifiers out of the expanded receipt and its accessible labels", async () => {
+  const turnId = "906b45ca-1ee1-403c-951b-20818bd1ea36";
+  const hits = [sealed, second].map(record => ({ ...record, score: null, modelId: "db-key-494" }));
+  const load = vi.fn().mockResolvedValue({ ...result, turnId, hits });
+  const view = render(<WorkbenchTurnEvidence turnId={turnId} load={load} />);
+  toggle(true);
+  fireEvent.click(await screen.findByText(/2 条检索记录/));
+  expect(screen.getAllByText(/检索相关性：未提供/)).toHaveLength(2);
+  for (const id of [turnId, sealed.sourceId, second.sourceId, sealed.resourceId, "db-key-494"]) {
+    expect(view.container.innerHTML).not.toContain(id);
+  }
 });
