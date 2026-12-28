@@ -100,11 +100,16 @@ class Lane:
     def tool(self):
         return self.source["tool"]
 
-    def result(self, catalog):
+    def result(self, catalog, expansions=()):
         item = dict(tool=self.tool, label=LABELS[self.tool], status=self.status)
         if self.pages:
             pages = [p.data for p in self.pages]
-            item["data"] = pages[0] if catalog else merge_search_results(pages)
+            queries = ()
+            if self.tool == PUBLIC and not catalog:
+                queries = (self.source["arguments"]["query"], *expansions)
+            item["data"] = (
+                pages[0] if catalog else merge_search_results(pages, public_queries=queries)
+            )
             item["matchCount"] = len(
                 {identity(row) or json.dumps(row, sort_keys=True) for p in pages for row in rows(p)}
             )
@@ -633,7 +638,7 @@ async def can_assist(context, policy, loop):
 def aggregate(plan, lanes, expansion, catalog, only_kb):
     from .skill_contract import SkillOutput
 
-    sources = [lane.result(catalog) for lane in lanes]
+    sources = [lane.result(catalog, expansion.terms) for lane in lanes]
     outputs = [page for lane in lanes for page in lane.pages]
     refs = set().union(*(set(o.source_refs) for o in outputs))
     excerpts = set().union(*(set(o.excerpt_source_ids) for o in outputs))

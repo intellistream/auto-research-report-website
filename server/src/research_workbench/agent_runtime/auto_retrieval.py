@@ -2,6 +2,10 @@
 
 import json
 import re
+import unicodedata
+from collections import Counter
+
+from ..retrieval.tree_builder import build_search_text
 
 LABELS = {
     "kb_decision_search": "本人知识库",
@@ -408,10 +412,87 @@ def search_variants(step, queries):
     return [dict(step, arguments=dict(step["arguments"], query=q)) for q in values[:3]]
 
 
-def merge_search_results(pages):
+def _public_evidence(rows, queries):
+    """Choose complete sealed excerpts, leaving cards and coordinates untouched."""
+
+    def normalize(text):
+        return unicodedata.normalize("NFKC", text).casefold().strip()
+
+    literal, *aliases = map(normalize, queries)
+    terms = set(build_search_text(literal).split())
+    terms = {t for t in terms if len(t) > 1} or terms
+    identifiers = {q for q in (literal, *aliases) if build_search_text(q).split() == [q]}
+    candidates = {}
+    for row in rows:
+        body = normalize(row["text"])
+        if body in candidates:
+            continue
+        tokens = set(build_search_text(body).split())
+
+        # A standalone identifier must not match a longer identifier by prefix.
+        def matches(phrase):
+            return phrase in tokens if phrase in identifiers else phrase in body
+
+        candidates[body] = (
+            row,
+            row["target"]["dailyReportId"],
+            terms & tokens,
+            {a for a in aliases if matches(a)},
+            matches(literal),
+        )
+
+    selected, documents, covered, expanded = [], set(), set(), Counter()
+    while candidates and len(selected) < 3:
+
+        def score(body):
+            _, document, hits, phrases, exact = candidates[body]
+            # Preserve a literal hit, then cover distinct technical terms and
+            # planner phrases before spending another slot on the same topic.
+            fresh = hits - covered
+            new_phrases = phrases - expanded.keys()
+            # Long identifiers are more selective than common bigrams. Give
+            # repeat matches half weight, so a specific corroborating passage
+            # can still beat an unrelated match on a short, generic term.
+            specificity = max(
+                (len(t) * (1 if t in covered else 2) for t in hits | new_phrases if len(t) >= 2),
+                default=0,
+            )
+            return (
+                exact and not selected,
+                bool(new_phrases),
+                specificity,
+                len(new_phrases),
+                bool(phrases) or exact,
+                document not in documents,
+                -min((expanded[a] for a in phrases), default=0),
+                len(fresh),
+                len(hits),
+            )
+
+        row, document, hits, phrases, _ = candidates.pop(max(candidates, key=score))
+        selected.append(row)
+        documents.add(document)
+        covered.update(hits)
+        expanded.update(phrases)
+    return selected
+
+
+def merge_search_results(pages, *, public_queries=()):
     """Union for answer evidence only; original child cards retain exact pagination."""
+
+    def compact(data):
+        if public_queries and data.get("mode") == "sealed_keyword":
+            rows = data["results"]
+            chosen = _public_evidence(rows, public_queries)
+            data = dict(
+                data,
+                results=chosen,
+                truncated=bool(data.get("truncated") or len(chosen) < len(rows)),
+            )
+        return compact_result(data)
+
     if len(pages) == 1:
-        return compact_result(pages[0])
+        return compact(pages[0])
     first = pages[0]
     key = next(
         (k for k in ("hits", "results", "notes", "items") if isinstance(first.get(k), list)), None
@@ -439,4 +520,4 @@ def merge_search_results(pages):
     for count in ("returnedItems", "returnedNotes", "returnedSections"):
         if count in first:
             result[count] = len(rows)
-    return compact_result(result)
+    return compact(result)
