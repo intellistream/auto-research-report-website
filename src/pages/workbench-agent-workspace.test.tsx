@@ -4058,6 +4058,128 @@ describe("F2 durable per-request recovery and safe retries", () => {
       sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
     return turn;
   }
+  const budgetPath = "/api/agent/turns/durable/charge-receipt";
+  const budget = { version: 1, turnId: "durable", status: "charged", amountNusd: "1" };
+  it.each([false, true])("reads the model budget once on a visible failed card, floating=%s", async floating => {
+    seed({ state: "failed", settlementState: "settled", retryable: false });
+    vi.stubGlobal("innerWidth", 320);
+    intercept = path => path === budgetPath ? json({ ...budget, amountNusd: "9223372036854775807" }) : undefined;
+    show(undefined, { floating }, true);
+    const label = await screen.findByText(/模型预算已扣 9223372036\.854775807 USD/);
+    expect(label.style.overflowWrap).toBe("anywhere");
+    fireEvent.change(composer(), { target: { value: "草稿" } });
+    await flush();
+    expect(calls(budgetPath)).toHaveLength(1);
+    expect(calls(budgetPath)[0][1]).toMatchObject({ method: "GET", cache: "no-store", body: undefined });
+    expect(turnPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
+  it("reads one budget receipt after a real SSE interruption and terminal replay", async () => {
+    const retry = deferred<void>();
+    const streamClient = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep: () => retry.promise });
+    const path = "/api/agent/turns/t1/charge-receipt";
+    intercept = url => url === path ? json({ ...budget, turnId: "t1" }) : undefined;
+    show(undefined, { streamClient });
+    const channel = await send();
+    await emit(channel, "turn.started", { sessionId: "s1" });
+    await act(async () => channel.close());
+    await screen.findByText(/连接中断，正在按已接收事件恢复当前执行/);
+    expect(calls(path)).toHaveLength(0);
+    await act(async () => retry.resolve());
+    await waitFor(() => expect(channels).toHaveLength(2));
+    await emit(channels[1], "turn.completed", { status: "failed", settlementState: "settled" }, 2);
+    await screen.findByText(/0\.000000001 USD/); await flush();
+    expect(calls(path, "GET")).toHaveLength(1);
+    expect(calls(path, "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(1);
+    // The existing stream SDK subscribes by POST on both connections.
+    const subscriptions = calls("/api/agent/turns/t1/events", "POST");
+    expect(subscriptions).toHaveLength(2);
+    expect(new Headers(subscriptions[1][1]?.headers).get("Last-Event-ID")).toBe("t1:1");
+  });
+
+  it.each(["pending", "unavailable", "mismatched"])("never shows zero for a %s budget response", async status => {
+    seed({ state: "failed", settlementState: "settled", retryable: false });
+    intercept = path => path === budgetPath ? json(status === "mismatched"
+      ? { ...budget, turnId: "another", status: "not_charged", amountNusd: "0" }
+      : { ...budget, status, amountNusd: null }) : undefined;
+    show();
+    await screen.findByText(status === "pending" ? /模型预算待核对/ : /模型预算金额未提供/);
+    expect(screen.queryByText(/未扣费|模型预算已扣/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(calls(budgetPath)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("keeps adjacent history receipts separate and skips denied and explicit skill turns", async () => {
+    const turn = seed({ state: "failed", settlementState: "settled" });
+    details.s1.turns = [turn, ...["second", "denied", "skill"].map(turnId => ({
+      ...recoveryTurn({ turnId, state: "failed", settlementState: "settled" }), userMessageId: null, referencesUnavailable: turnId === "denied",
+      requestedSkill: turnId === "skill" ? "public_daily_search" as const : null,
+    }))];
+    intercept = path => path === budgetPath ? json(budget)
+      : path.endsWith("/second/charge-receipt") ? json({ ...budget, turnId: "second", status: "not_charged", amountNusd: "0" }) : undefined;
+    show();
+    await screen.findByText(/模型预算未扣费/);
+    expect(within(statusCard()).getByText(/0\.000000001 USD/)).toBeTruthy();
+    expect(within(statusCard("second")).getByText(/模型预算未扣费/)).toBeTruthy();
+    expect(calls(/\/charge-receipt$/)).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("reads a recovered failed turn after settlement without executing it again", async () => {
+    const turn = seed({ state: "failed", settlementState: "pending", errorCode: "usage_pending" });
+    intercept = path => path === budgetPath ? json({ ...budget, status: "not_charged", amountNusd: "0" }) : undefined;
+    show(); await screen.findByText("结算确认中");
+    expect(calls(budgetPath)).toHaveLength(0);
+    turn.settlementState = "settled";
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await screen.findByText(/模型预算未扣费/);
+    expect(calls(budgetPath)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+    expect(calls(/\/events$/)).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
+  it("keeps a missing endpoint unknown and rereads only on explicit refresh", async () => {
+    seed({ state: "failed", settlementState: "settled" });
+    intercept = path => path === budgetPath ? json({}, 404) : undefined;
+    show(); await screen.findByText(/模型预算金额未提供/);
+    expect(screen.queryByText(/未扣费/)).toBeNull();
+    expect(calls(budgetPath)).toHaveLength(1);
+    intercept = path => path === budgetPath ? json(budget) : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await screen.findByText(/0\.000000001 USD/);
+    expect(calls(budgetPath, "GET")).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["session", "project", "viewer", "account", "revoked"])("drops late budget replies after %s changes", async change => {
+    const turn = seed({ state: "failed", settlementState: "settled" });
+    const late = deferred<Response>();
+    intercept = path => path === budgetPath ? late.promise : undefined;
+    const view = show();
+    await waitFor(() => expect(calls(budgetPath)).toHaveLength(1));
+    const signal = calls(budgetPath)[0][1]?.signal;
+    if (change === "viewer" || change === "account") {
+      serverSession = change === "viewer" ? login("owner-a", 3, "viewer") : login("owner-b");
+      api.adoptSession(serverSession);
+      details.s1 = { ...details.s1, turns: [], messages: [] };
+      view.rerender(<MemoryRouter><Harness /></MemoryRouter>);
+    } else if (change === "revoked") {
+      turn.referencesUnavailable = true;
+      fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: change === "session" ? "A 第二对话" : "B 对话" }));
+    }
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    late.resolve(json(budget)); await flush();
+    expect(screen.queryByText(/模型预算已扣/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
   it("restores a paused response once without submitting a second turn", async () => {
     seed();
     const tree = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ available }} /></MemoryRouter>;

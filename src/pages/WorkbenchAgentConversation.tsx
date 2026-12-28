@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useEffect, useRef, useState, type Reac
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { revealLatestMessage, useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
+import WorkbenchTurnCharge, { type ChargeReader } from "./WorkbenchTurnCharge";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
@@ -27,6 +28,7 @@ export interface WorkbenchAgentConversationProps {
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
   onNextFeedback?: (callId: string) => void;
   onNextNotes?: (callId: string) => void; onReferenceNote?: (callId: string, noteId: string) => void;
+  chargeReader?: { read: ChargeReader; scope: string };
   onLoadTurnSources?: (turnId: string, signal: AbortSignal) => Promise<TurnEvidence>;
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
@@ -114,6 +116,12 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
   const cancelled = turn.state === "cancelled";
   const completedPending = turn.state === "completed" && !settled;
   const pendingAnswer = props.floating && turn.state === "failed" && !settled && turn.errorCode === "provider_unavailable";
+  const charge = props.chargeReader;
+  const showCharge = charge && settled && turn.state === "failed" && !props.hidden && !props.disabled
+    && turn.sessionId === props.state.activeSessionId && !turn.referencesUnavailable && !question?.sourceRedacted
+    && !props.state.turnDenials.get(turn.turnId)?.receipt
+    && !turn.requestedSkill && !question?.requestedSkill && (!turn.retryInput?.tool
+      || (turn.retryInput.tool === "auto_retrieval" && turn.retryInput.arguments?.automatic === true));
   const questionKnown = !question?.sourceRedacted && !!(turn.retryInput?.message || question?.body);
   return <section aria-label="请求状态" className={active ? "wb-agent-progress" : "wb-agent-outcome"} data-turn-id={projectAgentDiagnostics({ turnId: turn.turnId }).turnId} data-state={turn.state}>
     <SourceNotices turn={turn} />
@@ -137,7 +145,9 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       {(!cancelled || turn.errorCode && turn.errorCode !== "cancelled") &&
         <span role="status">{agentTurnErrorMessage(turn.errorCode || "internal_error")}</span>}
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
-      <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
+      <small style={{ minWidth: 0, maxWidth: "100%" }}><span>{settled ? "已结算" : "结算确认中"}</span>
+        {showCharge && <WorkbenchTurnCharge key={JSON.stringify([charge.scope, turn.turnId])} turnId={turn.turnId} read={charge.read} />}
+        {!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
     </>}
     {failures?.turnId === turn.turnId && <div className="wb-agent-stream-warning" role="status" aria-label="连续问答失败">
       <strong>本对话最近 {failures.count} 次问答均失败</strong>

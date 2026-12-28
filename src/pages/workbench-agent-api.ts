@@ -214,6 +214,9 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   getTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });
   }
+  getChargeReceipt(turnId: string, signal: AbortSignal): Promise<unknown> {
+    return this.request(`/api/agent/turns/${agentPathId(turnId)}/charge-receipt`, { signal });
+  }
   getTurnSources(turnId: string, signal?: AbortSignal): Promise<TurnEvidence> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}/sources`, { signal, parse: value => {
       if (!agentObject(value) || value.turnId !== turnId || typeof value.sessionId !== "string" || !Array.isArray(value.hits)
