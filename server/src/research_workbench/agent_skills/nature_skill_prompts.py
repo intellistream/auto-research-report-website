@@ -678,6 +678,11 @@ def paper_structure_issues(
         )
         if historical:
             return []
+        # Historical adapters may return ordinary prose, with soft heading
+        # diagnostics. Harden actual outlines, including incomplete ones.
+        outline = sections or re.search(r"(?m)^ {0,3}###.*第\s*\d+\s*页", visible)
+        if not outline:
+            return []
         return [("ppt_pages_invalid", 0)] if key == "ppt_outline_synthesis" else []
     issues = []
     if key == "causal_chain_reading":

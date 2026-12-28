@@ -5,6 +5,9 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
+from markdown_it import MarkdownIt
+from markdown_it.rules_inline import html_inline, image, link
+
 from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
@@ -340,51 +343,75 @@ def mask_spans(masked, ticks):
             masked[start:stop] = ["\0"] * (stop - start)
 
 
-def _mask_math(masked):
-    """Mask inline/display math without moving offsets for citation scans."""
+def _protect_markdown_rule(rule):
+    def scan(state, silent):
+        start = state.pos
+        matched = rule(state, silent)
+        if matched and not silent:
+            state.env["citation_ranges"].append((start, state.pos))
+        return matched
 
-    def blank(match):
-        return "".join("\n" if char == "\n" else "\0" for char in match[0])
+    return scan
 
-    masked = re.sub(r"(?<!\\)\$\$(?s:.*?)\$\$", blank, masked)
-    return re.sub(r"(?<![\\$])\$(?!\$)[^\n$]+\$(?!\$)", blank, masked)
+
+_CITATION_MARKDOWN = MarkdownIt("commonmark")
+for _name, _rule in (("link", link), ("image", image), ("html_inline", html_inline)):
+    _CITATION_MARKDOWN.inline.ruler.at(_name, _protect_markdown_rule(_rule))
+
+
+def _mask_math(text):
+    # Unclosed inline math ends at the physical line; unclosed display math
+    # ends at EOF. Both fail closed so formula contents cannot become evidence.
+    masked = list(text)
+    cursor = 0
+    dollar = re.compile(r"(?<![\\$])\${1,2}(?!\$)")
+    for opener in dollar.finditer(text):
+        if opener.start() < cursor:
+            continue
+        limit = text.find("\n", opener.end()) if len(opener[0]) == 1 else -1
+        limit = len(text) if limit < 0 else limit
+        closer = re.compile(r"(?<![\\$])" + re.escape(opener[0]) + r"(?!\$)").search(
+            text, opener.end(), limit
+        )
+        cursor = closer.end() if closer else limit
+        masked[opener.start() : cursor] = [
+            "\n" if c == "\n" else "\0" for c in text[opener.start() : cursor]
+        ]
+    return "".join(masked)
 
 
 def _citation_mask(markdown):
-    text = _mask_math(text_nodes(markdown))
-    masked = list(text)
+    # Use the installed CommonMark parser for block boundaries and nested
+    # links/images rather than approximating nested Markdown with flat regexes.
+    masked = list(text_nodes(markdown))
+    offsets = [0, *[match.end() for match in re.finditer("\n", markdown)], len(markdown)]
 
     def protect(start, end):
-        masked[start:end] = ["\n" if c == "\n" else "\0" for c in text[start:end]]
+        masked[start:end] = ["\n" if c == "\n" else "\0" for c in markdown[start:end]]
 
-    lines = text.splitlines(True)
-    definitions = reference_lines(lines)
-    labels = {key for key, _, _ in definitions.values()}
-    offset = 0
-    for number, line in enumerate(lines, 1):
-        if number in definitions or REFERENCE.match(line):
-            protect(offset, offset + len(line))
-        offset += len(line)
+    env, blocks = {}, []
+    _CITATION_MARKDOWN.block.parse(markdown, _CITATION_MARKDOWN, env, blocks)
+    for token in blocks:
+        if token.type in {"code_block", "fence", "html_block"} and token.map:
+            protect(offsets[token.map[0]], offsets[token.map[1]])
+    text = "".join(masked)
+    env["citation_ranges"] = []
+    _CITATION_MARKDOWN.inline.parse(text, _CITATION_MARKDOWN, env, [])
+    for start, end in env["citation_ranges"]:
+        protect(start, end)
+    # Definitions are not part of the visible citation-bearing prose.
+    definitions = reference_lines(markdown.splitlines(True))
+    for number, line in enumerate(markdown.splitlines(True), 1):
+        if number in definitions:
+            protect(offsets[number - 1], offsets[number])
+    # Escaped brackets and identifier subscripts are literal text.
+    text = "".join(masked)
     for match in ORDINARY_REF.finditer(text):
         start, end = match.span()
-        if "\0" in text[start:end]:
-            continue
         before = text[start - 1] if start else ""
-        if before and re.match(r"[A-Za-z0-9_$)\\!]", before):
+        if before and re.match(r"[A-Za-z0-9_\\!]", before):
             protect(start, end)
-            continue
-        # Full/collapsed reference links are protected even before their
-        # definition is supplied. Shortcut links need an actual definition.
-        full_link = match[2] is not None and (
-            not re.match(r"材料\s*[:：]", match[1]) or label(match[2]) in labels
-        )
-        if full_link or label(match[1]) in labels:
-            protect(start, end)
-            continue
-        stop = link_end(text, start, end, labels, set())
-        if stop > end:
-            protect(start, stop)
-    return "".join(masked)
+    return _mask_math("".join(masked))
 
 
 def _plain_context(text, start, end):
@@ -392,7 +419,7 @@ def _plain_context(text, start, end):
         return False
     before = text[start - 1] if start else ""
     after = text[end] if end < len(text) else ""
-    if before and re.match(r"[A-Za-z0-9_$)\\\\!]", before):
+    if before and re.match(r"[A-Za-z0-9_\\\\!]", before):
         return False
     return not (after and after in "(:")
 
@@ -417,6 +444,7 @@ class CitationRecord:
     locator: str | None
     located: bool
     error: str | None = None
+    spanIds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,7 +455,12 @@ class CitationParse:
 
     @property
     def cited(self):
-        return {record.sid for record in self.records if record.located and record.sid}
+        return {
+            sid
+            for record in self.records
+            if record.located
+            for sid in (record.spanIds or ((record.sid,) if record.sid else ()))
+        }
 
 
 def _ellipsis_context(text, start, end):
@@ -471,10 +504,10 @@ def parse_research_citations(markdown, spans, *, materials=None, include_materia
         index = bisect_right(heading_offsets, start) - 1
         return bisect_right(lines, start) + 1, titles[index] if index >= 0 else ""
 
-    def record(start, end, sid, locator, error):
+    def record(start, end, sid, locator, error, span_ids=()):
         block, section = location(start)
         records.append(
-            CitationRecord(start, end, block, section, sid, locator, error is None, error)
+            CitationRecord(start, end, block, section, sid, locator, error is None, error, span_ids)
         )
         if error:
             issues.append((error, block))
@@ -486,26 +519,55 @@ def parse_research_citations(markdown, spans, *, materials=None, include_materia
             candidates = [sid for sid in candidates if lo <= (spans[sid].get("page") or 0) <= hi]
         return tuple(candidates)
 
-    if include_material:
-        offset = 0
-        for line in text.splitlines(True):
-            cursor = 0
-            for match in OPEN.finditer(line):
-                if match.start() < cursor or not _plain_context(line, match.start(), match.end()):
-                    continue
-                stop, key, atoms, error = parse(line.replace("\t", " ").replace("　", " "), match)
-                start, end = offset + match.start(), offset + stop
-                values = []
-                for atom in atoms or [None]:
-                    identity = aliases.get(key, key)
-                    code, value = (error, None) if error else locate(identity, atom, sources)
-                    values.append(value or PENDING)
-                    sids = material_sid(identity, atom) if not code else ()
-                    # Each authorized page atom is one located citation record.
-                    record(start, end, sids[0] if sids else None, value, code)
-                edits.append((start, end, "".join(values)))
-                cursor = stop
-            offset += len(line)
+    # Consume the full outer material label, including malformed nested
+    # brackets, before the SID pass. An inner SID never repairs a bad label.
+    pairs, stack = {}, []
+    for position, char in enumerate(text):
+        if char in CLOSE:
+            stack.append((position, char))
+        elif stack and char == CLOSE[stack[-1][1]]:
+            begin, _ = stack.pop()
+            pairs[begin] = position + 1
+    sid_mask = list(text)
+    consumed = 0
+    locators = text.replace("\t", " ").replace("　", " ")
+    for match in OPEN.finditer(text):
+        if match.start() < consumed or not _plain_context(text, match.start(), match.end()):
+            continue
+        start = match.start()
+        stop, key, atoms, error = parse(locators, match)
+        outer = pairs.get(start)
+        if outer is None:
+            outer = text.find("\n", match.end())
+            outer = len(text) if outer < 0 else outer
+        if outer != stop:
+            error, atoms = "citation_syntax", []
+        end = max(stop, outer)
+        sid_mask[start:end] = ["\n" if c == "\n" else "\0" for c in text[start:end]]
+        consumed = end
+        if not include_material:
+            continue
+        values = []
+        for atom in atoms or [None]:
+            identity = aliases.get(key, key)
+            code, value = (error, None) if error else locate(identity, atom, sources)
+            values.append(value or PENDING)
+            sids = material_sid(identity, atom) if not code else ()
+            if not code and atom is not None:
+                for page in range(int(atom[1]), int(atom[2] or atom[1]) + 1):
+                    page_sids = tuple(sid for sid in sids if spans[sid].get("page") == page)
+                    record(
+                        start,
+                        end,
+                        page_sids[0] if len(page_sids) == 1 else None,
+                        f"[材料:{identity} p.{page}]",
+                        None,
+                        page_sids,
+                    )
+            else:
+                record(start, end, sids[0] if len(sids) == 1 else None, value, code, sids)
+        edits.append((start, end, "".join(values)))
+    text = "".join(sid_mask)
     for match in _MARKDOWN_BRACKET.finditer(text):
         start, stop = match.span()
         if not _plain_context(text, start, stop):
@@ -535,10 +597,14 @@ def parse_research_citations(markdown, spans, *, materials=None, include_materia
                     error,
                 )
             edits.append((start, stop, "".join(values)))
-        elif not double and (
-            re.fullmatch(r"[0-9a-fA-F]{8,15}", content)
-            and content.casefold() in prefixes
-            or re.fullmatch(r"[0-9a-fA-F]{17,40}", content)
+        elif (
+            not double
+            and not (start and text[start - 1] == "]")
+            and (
+                re.fullmatch(r"[0-9a-fA-F]{8,15}", content)
+                and content.casefold() in prefixes
+                or re.fullmatch(r"[0-9a-fA-F]{17,40}", content)
+            )
         ):
             record(start, stop, None, None, "citation_syntax")
             edits.append((start, stop, PENDING))
@@ -694,13 +760,9 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
         for title, _, raw in sections:
             section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", raw)
             prose = _reading_prose(section, title)
-            if len(prose) < 8 or len(set(prose)) < 5 or prose in bodies:
-                return False
-            if title == "现有工作的不足" and not re.search(
-                r"不足|缺口|局限|然而|但是|不能|无法|未能|忽略|缺乏|缺少|限制|相比|相较|对比|相比之下|导致|看不到|不了解|\b(?:lack|limit|however|unlike|gap)\b",
-                prose,
-                re.I,
-            ):
+            minimum = 12 if title == "现有工作的不足" else 8
+            repeated = title == "现有工作的不足" and re.fullmatch(r"(.{1,64}?)\1+", prose)
+            if len(prose) < minimum or len(set(prose)) < 5 or prose in bodies or repeated:
                 return False
             bodies.add(prose)
             h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(raw)]

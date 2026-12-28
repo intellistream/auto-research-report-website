@@ -27,6 +27,22 @@ it("explains minimum packet capacity and keeps billing recovery separate", () =>
   expect(skillRunErrorMessage(new AgentApiError("", "packet_budget_exhausted", 422))).toContain("缩短问题");
   expect(skillRunErrorMessage(new AgentApiError("", "billing_unknown", 422))).toContain("禁止自动重跑");
 });
+it.each(["packet_query_too_long", "packet_output_too_large", "packet_material_too_large"])("explains the actual packet capacity cause %s", reason => {
+  const error = new AgentApiError("", "packet_budget_exhausted", 422, { details: { reason } });
+  expect(skillRunErrorMessage(error)).toBe(verificationMessages.get(reason));
+  expect(skillRunErrorMessage(error)).not.toContain("草稿");
+});
+it("shows a translated packet error in the expanded details", async () => {
+  const run = { ...skillRunPartialFixture, state: "failed", errorCode: "packet_budget_exhausted" };
+  const api = { getSkillRun: async () => run, getVerification: async () => null, getStageContent: async () => null } as unknown as WorkbenchSkillRunsApi;
+  render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
+  await screen.findByText("失败");
+  const toggle = screen.getByRole("button", { name: /溯源与详情/ });
+  fireEvent.click(toggle);
+  const label = await screen.findByText("异常标识");
+  expect(label.parentElement?.textContent).toContain(verificationMessages.get("packet_budget_exhausted"));
+  expect(label.parentElement?.textContent).not.toContain("packet_budget_exhausted");
+});
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };
   const resumeSkillRun = vi.fn(async () => run);

@@ -1,6 +1,7 @@
 """Offline regressions for the second independent PR 490 review."""
 
 import json
+from dataclasses import replace
 from time import monotonic
 from types import SimpleNamespace as NS
 
@@ -336,3 +337,411 @@ def test_external_uuids_and_hex_examples_preserved_with_bounded_long_scan():
     result = parse_research_citations((f"[12345678] [{uuid}]\n" * 8000), spans)
     assert len(result.issues) == 8000 and not result.cited
     assert monotonic() - start < 4
+
+
+def _fix2_execute(monkeypatch, current, raw, *, plan=None, cap=16384, reason="stop"):
+    """Real SSE/extraction/verification and frozen budgets; no control DB."""
+    import asyncio
+    from contextlib import nullcontext
+
+    import httpx
+
+    from research_workbench.agent_runtime.answer_llm import (
+        AnswerLLMConfig,
+        OpenAICompatibleAnswerLLMClient,
+    )
+    from research_workbench.agent_skills import nature_skill_executor as executor
+
+    plan = plan or dict(
+        extra=0,
+        requestBytes=131072,
+        reportContractVersion=2,
+        output={spec.stageKey: spec.max_output_tokens for spec in WORKFLOWS[current.skillKey]},
+    )
+    payloads = []
+
+    def handle(request):
+        payloads.append(json.loads(request.content))
+        return contract.fx.fx.nature.response(raw, single=True, reason=reason)
+
+    store = NS(
+        fenced=lambda *_: nullcontext(
+            (None, None, dict(checkpoint_json=json.dumps(dict(paper=plan))), None)
+        ),
+        ledger=NS(mark_call_sent_unknown=lambda *_: None),
+        admit_model_request=lambda *_: (),
+    )
+    adapter = executor.NatureSkillExecutor(
+        store,
+        AnswerLLMConfig(api_key="offline-fixture", max_chunk_bytes=512 * 1024),
+        client_factory=lambda config: OpenAICompatibleAnswerLLMClient(
+            config, transport=httpx.MockTransport(handle)
+        ),
+    )
+    adapter.verification = True
+    store.nature_skill_output_tokens = {spec.stageKey: cap for spec in WORKFLOWS[current.skillKey]}
+    monkeypatch.setattr(executor, "checkpoint_route", lambda *_, **__: (None, None))
+    monkeypatch.setattr(executor, "stage_final_draft_route", lambda *_, **__: None)
+    monkeypatch.setattr(adapter, "_prepare", lambda *_, **__: dict(call_id="call", turn_id="turn"))
+    monkeypatch.setattr(adapter, "_settle", lambda *_, **__: 7)
+    return asyncio.run(adapter(current)), payloads
+
+
+def _fix2_tail_cases(module, function):
+    """Read unchanged original parametrization; portable twins use exact tails."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(module.__file__).read_text())
+    node = next(
+        item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == function
+    )
+    return eval(
+        compile(ast.Expression(node.decorator_list[0].args[1]), "original-tail-cases", "eval"),
+        {"__builtins__": {}},
+    )
+
+
+@pytest.mark.parametrize(
+    "module,function",
+    [
+        (
+            "test_output_evidence_fix2",
+            "test_fix2_plain_trailing_prose_and_python_keep_verified_fact",
+        ),
+        ("test_output_evidence_fix3", "test_fix3_nonresearch_tail_controls_preserve_verified_fact"),
+        (
+            "test_output_evidence_fix4",
+            "test_fix4_multiple_ordinary_objects_keep_body_and_verified_fact",
+        ),
+    ],
+)
+def test_fix2_ci_original_tail_families_keep_fact_and_plain_ppt(monkeypatch, module, function):
+    import importlib
+
+    from research_workbench.agent_skills.claim_checks import verified_fact
+
+    for tail in _fix2_tail_cases(importlib.import_module(module), function):
+        for spec in WORKFLOWS["paper_reading"]:
+            body = reading() if spec.stageKey == "causal_chain_reading" else "Readable body."
+            proposal = dict(role="fact", statement=SPANS[SID]["text"], spanIds=[SID])
+            raw = body + "\n```research\n" + json.dumps(dict(claims=[proposal])) + "\n```\n" + tail
+            result, _ = _fix2_execute(monkeypatch, replace(stage(), stage=spec), raw)
+            assert result.verification["finish"] == "stop" and tail in result.markdown
+            assert len(result.claims) == 1 and verified_fact(result.claims[0], SPANS)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "whole_sentence",
+        "wrapped_negation",
+        "opposing",
+        "table",
+        "legacy_heading",
+        "roles",
+        "relations",
+        "latency",
+        "attainment",
+        "shared_page",
+    ],
+)
+@pytest.mark.parametrize("skill", ["paper_reading", "problem_definition", "method_design"])
+def test_fix2_ci_dossier_fact_channels_do_not_harden_ordinary_stage_prose(monkeypatch, case, skill):
+    from research_workbench.agent_skills.claim_checks import verified_fact
+
+    # The 41 CI dossier failures all hit a bare PPT body before the later
+    # fact-channel assertions. Preserve that path, plus the two child skills.
+    text = {
+        "whole_sentence": "No improvement was observed.",
+        "wrapped_negation": "We did not measure speedup.",
+        "opposing": "Latency rose in the short run.",
+        "shared_page": "Z" * 857 + ".",
+    }.get(case, "Independent finding.")
+    spans = {SID: SPANS[SID] | dict(text=text)}
+    for spec in WORKFLOWS[skill]:
+        body = reading() if spec.stageKey == "causal_chain_reading" else "核对"
+        proposal = dict(role="fact", statement=text, spanIds=[SID])
+        raw = body + "\n```research\n" + json.dumps(dict(claims=[proposal])) + "\n```"
+        current = replace(stage(), stage=spec, skillKey=skill, materials=tuple(spans.values()))
+        result, _ = _fix2_execute(monkeypatch, current, raw)
+        assert result.verification["finish"] == "stop"
+        assert verified_fact(result.claims[0], spans)
+
+
+def test_fix2_ci_paid_split_body_keeps_v1_soft_diagnostics(monkeypatch):
+    for spec in WORKFLOWS["paper_reading"]:
+        result, _ = _fix2_execute(
+            monkeypatch, replace(stage(), stage=spec, workflowVersion="v1"), "x" * 200020
+        )
+        assert result.verification["finish"] == "stop" and len(result.markdown) >= 200020
+
+
+@pytest.mark.parametrize("cap,expected", [(4096, 4096), (16384, 8192)])
+def test_fix2_ci_old_8192_plan_resume_keeps_frozen_budget(monkeypatch, cap, expected):
+    plan = dict(
+        extra=0,
+        requestBytes=131072,
+        reportContractVersion=2,
+        output={spec.stageKey: 8192 for spec in WORKFLOWS["paper_reading"]},
+    )
+    frozen = json.dumps(plan, sort_keys=True)
+    with pytest.raises(StageExecutionError) as caught:
+        _fix2_execute(
+            monkeypatch,
+            replace(stage(), stage=WORKFLOWS["paper_reading"][0]),
+            '可读残稿\n```research\n{"claims":[',
+            plan=plan,
+            cap=8192,
+            reason="length",
+        )
+    assert caught.value.code == "output_length" and caught.value.cost_units == 7
+    assert caught.value.verification["recovery"]["retryRequired"]
+    for spec in WORKFLOWS["paper_reading"]:
+        raw = (
+            reading()
+            if spec.stageKey == "causal_chain_reading"
+            else "有条件的分析仍需结合注入的原文核验。"
+        )
+        result, sent = _fix2_execute(
+            monkeypatch,
+            replace(stage(), stage=spec, attempt=2),
+            raw + '\n```research\n{"claims":[]}\n```',
+            plan=plan,
+            cap=cap,
+        )
+        assert result.verification["finish"] == "stop" and sent[0]["max_tokens"] == expected
+        assert f"输出上限 {expected} tokens" in sent[0]["messages"][0]["content"]
+    assert json.dumps(plan, sort_keys=True) == frozen
+
+
+def test_fix2_review3_range_keeps_every_sid_on_both_pages(monkeypatch):
+    spans = {SID: SPANS[SID], OTHER: SPANS[OTHER] | dict(evidenceId="M1")}
+    for sid, page in [("aaaaaaaaaaaaaaaa", 7), ("bbbbbbbbbbbbbbbb", 8)]:
+        spans[sid] = SPANS[SID] | dict(sid=sid, page=page)
+    current = replace(
+        stage("claim_evidence_audit", "review_diagnosis"), materials=tuple(spans.values())
+    )
+    result, _ = _fix2_execute(
+        monkeypatch, current, '[材料:M1 p.7-8]\n```research\n{"claims":[]}\n```'
+    )
+    assert set(result.cited) == set(spans)
+    assert result.markdown == "[材料:M1 p.7][材料:M1 p.8]"
+    assert result.verification["located"] == 2 and result.verification["groups"] == 1
+
+
+@pytest.mark.parametrize("raw", [f"[{SID}][{OTHER}]", f"[foo](url)[{SID}]", "[材料:M1 p.7-8]"])
+def test_fix2_ci_same_page_cursor_and_review3_range_keep_all_sids(monkeypatch, raw):
+    spans = {
+        SID: SPANS[SID],
+        OTHER: SPANS[OTHER] | dict(evidenceId="M1", page=7 if "7-8" not in raw else 8),
+    }
+    current = replace(
+        stage("claim_evidence_audit", "review_diagnosis"), materials=tuple(spans.values())
+    )
+    result, _ = _fix2_execute(monkeypatch, current, raw + '\n```research\n{"claims":[]}\n```')
+    expected = {SID} if "foo" in raw else {SID, OTHER}
+    assert set(result.cited) == expected
+    cursor = packets.packet("run", current.stage.stageKey, 0, "plan", list(spans.values()))
+    cursor["cited"] = sorted(set(result.cited) & set(cursor["spanIds"]))
+    assert set(cursor["cited"]) == expected
+    if "7-8" in raw:
+        separate = parse_research_citations("[材料:M1 p.7][材料:M1 p.8]", spans)
+        grouped = parse_research_citations(raw, spans)
+        assert grouped.cited == separate.cited
+        assert [r.locator for r in grouped.records] == [r.locator for r in separate.records]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        f"[see [{SID}]](https://x)",
+        f"![alt [{SID}]](url)",
+        f"<!-- [{SID}] -->",
+        f"<!--\n[{SID}]\n-->",
+        f"\n\n    [{SID}]\n\n",
+        f"\n\n\t[{SID}]\n\n",
+        f"[材料:M1 p.99 [{SID}]]",
+        f"[材料:M1 p.7 [{SID}]]",
+        f"$unclosed [{SID}]",
+        f"$$\n[{SID}]",
+    ],
+)
+@pytest.mark.parametrize("closing_reference", [False, True])
+def test_fix2_review3_nonprose_never_grounds_key_section(monkeypatch, reference, closing_reference):
+    raw = reading(reference) + (f"\n[{OTHER}]" if closing_reference else "")
+    with pytest.raises(StageExecutionError, match="stage_output_invalid") as caught:
+        execute(monkeypatch, raw)
+    assert caught.value.verification["located"] == int(
+        closing_reference and not reference.startswith("$$")
+    )
+
+
+@pytest.mark.parametrize("skill", WORKFLOWS)
+def test_fix2_review3_nested_links_unchanged_for_every_skill(monkeypatch, skill):
+    raw = f"[see [{SID}]](https://x) ![alt [{SID}]](url)"
+    result = execute(monkeypatch, raw, WORKFLOWS[skill][0].stageKey, skill=skill)
+    assert result.markdown == raw and not result.cited and result.verification["located"] == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "基线只测单卡，未覆盖多卡通信开销。",
+        "静态分块浪费显存，长请求容易排队。",
+        "|类别|系统|方法|问题|\n|---|---|---|---|\n|缓存|基线一|固定分块|长请求排队|\n|调度|基线二|先来先服务|吞吐下降|\n|分配|基线三|静态预留|显存浪费|\n|压缩|基线四|统一精度|小模型误差上升|",
+    ],
+)
+def test_fix2_review3_natural_comparisons_do_not_require_keywords(monkeypatch, body):
+    raw = reading()
+    start, end = raw.index("## 现有工作的不足"), raw.index("## 核心想法与设计")
+    assert (
+        execute(
+            monkeypatch, raw[:start] + "## 现有工作的不足\n" + body + "\n" + raw[end:]
+        ).verification["finish"]
+        == "stop"
+    )
+
+
+@pytest.mark.parametrize("body", ["", "暂无数据，待补充", "现有工作的不足", "甲乙丙丁戊己庚辛" * 8])
+def test_fix2_review3_empty_or_purely_repeated_comparison_is_not_analysis(body):
+    raw = reading()
+    start, end = raw.index("## 现有工作的不足"), raw.index("## 核心想法与设计")
+    assert not complete_reading(
+        raw[:start] + "## 现有工作的不足\n" + body + "\n" + raw[end:],
+        SPANS,
+        report_contract_version=2,
+    )
+
+
+def test_fix2_review3_common_preview_is_not_bound_to_paper_budget(monkeypatch):
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills import library_preview as library
+
+    spans, issues = budget.paper_spans(1, 1)
+    db = budget.PacketDB()
+
+    def query(sql, *args):
+        if "project_evidence" in sql:
+            return NS(fetchone=lambda: ("fixture",))
+        if "readable_until" in sql:
+            return NS(fetchone=lambda: (100,))
+        if "filename" in sql:
+            return NS(fetchone=lambda: ("paper.pdf",))
+        return NS(fetchone=lambda: None)
+
+    db.execute = query
+    manifest = NS(query="q", digest="d", materials=[budget.material()], model_dump=lambda **kw: {})
+    monkeypatch.setattr(
+        library,
+        "ProjectEvidenceItem",
+        NS(
+            model_validate_json=lambda _: NS(
+                id=budget.EVIDENCE, kind="report_excerpt", pinnedRevision="v1"
+            )
+        ),
+    )
+    monkeypatch.setattr(library, "_projection", lambda *_: ([], list(spans.values())))
+    monkeypatch.setattr(packets, "enabled", lambda: True)
+
+    def noop(*args, **kw):
+        return None
+
+    store = NS(
+        writer_transaction=lambda **kw: nullcontext(NS(db=db, control=None)),
+        _authorize=noop,
+        _session_project=noop,
+        _create=lambda *args, **kw: NS(manifest=manifest, revision=1),
+        clock=lambda: 0,
+        packet_config=NS(context_window_tokens=22000, max_request_bytes=131072),
+        final_draft_model="",
+        nature_skill_output_tokens=packets.configured_outputs({}) | {"causal_chain_reading": 16384},
+    )
+    body = library.PreviewRequest(
+        projectId=budget.EVIDENCE,
+        query="q",
+        files=[],
+        evidenceIds=[budget.EVIDENCE],
+        requestKey="p",
+    )
+    assert (
+        library.preview_library(store, ("o", 1, "a"), "s", body)["workflowVersion"] == "research-v2"
+    )
+    for extra in ({}, packets.route_record(None)):
+        projection = ([], list(spans.values()))
+        metadata = dict(
+            expiresAt=100,
+            **extra,
+            snapshot=library.digest((*projection, extra) if extra else projection),
+        )
+        library.verify_preview(store, db, manifest, metadata)
+    for skill in WORKFLOWS:
+        configured = packets.configured_stages(store, skill, "research-v2")
+        actual, packet_db, material, row, _, _ = budget.packet_setup(
+            monkeypatch, spans, issues, skill
+        )
+        actual.paper_window = 22000
+        if skill == "paper_reading":
+            with pytest.raises(HTTPException) as caught:
+                packets.freeze(
+                    actual, packet_db, material, configured, {"estimatedMaxCalls": 100}, skill=skill
+                )
+            assert caught.value.detail["reason"] == "packet_output_too_large"
+        else:
+            plan, _ = packets.freeze(
+                actual, packet_db, material, configured, {"estimatedMaxCalls": 100}, skill=skill
+            )
+            packet_db.previous = [dict(spanIds=list(spans))]
+            row["checkpoint_json"] = json.dumps(dict(paper=plan))
+            assert all(
+                packets.build(actual, packet_db, material, row, spec)[0] for spec in configured
+            )
+
+
+@pytest.mark.parametrize("reference", ["[材料:M1 p.0]", "[材料:M1 p.7-99]", "[材料:missing p.7]"])
+def test_fix2_review3_invalid_page_ranges_remain_unlocated(reference):
+    parsed = parse_research_citations(reference, SPANS)
+    assert not parsed.cited and not any(record.located for record in parsed.records)
+    assert parsed.issues
+
+
+def test_fix2_review3_budget_causes_and_empty_packet_refusal(monkeypatch):
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    query = NS(
+        stage=WORKFLOWS["paper_reading"][1],
+        query="问" * 10000,
+        skillKey="paper_reading",
+        workflowVersion="research-v2",
+        materials=(),
+        completedArtifacts=(),
+    )
+    with pytest.raises(HTTPException) as caught:
+        packets.require_packet_room(query, 22000, 131072)
+    assert caught.value.detail["reason"] == "packet_query_too_long"
+    query.query = "q"
+    query.stage = replace(query.stage, max_output_tokens=16384)
+    with pytest.raises(HTTPException) as caught:
+        packets.require_packet_room(query, 22000, 131072)
+    assert caught.value.detail["reason"] == "packet_output_too_large"
+    spans, issues = budget.paper_spans(5, 60)
+    store, db, manifest, row, specs, plan = budget.packet_setup(monkeypatch, spans, issues)
+    manifest.query = "问" * 500
+    db.prior = historical_reading(prompts.MAIN_PAPER_HEADINGS) * 10
+    db.previous = [dict(spanIds=list(spans))]
+    store.paper_window = plan["window"] = 22000
+    row["checkpoint_json"] = json.dumps(dict(paper=plan))
+    items, _, _, diagnostic = packets.build(store, db, manifest, row, specs[1])
+    assert not items and diagnostic["packetBudgetReason"] == "packet_material_too_large"
+    row["workflow_version"] = "research-v2"
+    store.fenced = lambda *_: nullcontext((db, None, row, manifest))
+    with pytest.raises(HTTPException) as caught:
+        ArtifactStore.read_materials(store, None, None, specs[1], record_consumption=False)
+    assert caught.value.detail == packets.packet_budget_error("packet_material_too_large").detail

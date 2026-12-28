@@ -773,16 +773,44 @@ def planning_cost(db, manifest, spans):
     return input_cost(named_spans(db, manifest, spans).values())
 
 
+def packet_budget_error(reason):
+    error = fail(422, "packet_budget_exhausted")
+    error.detail["reason"] = reason
+    return error
+
+
 def require_packet_room(stage, window, request_bytes):
     """Reject oversized input before admission; keep output and frame frozen."""
     messages = build_prompt(stage).messages
-    # Reserve real excerpt coordinates and, for synthesis, a small prior draft.
     reserve = 512 + (512 if stage.stage.order > 1 else 0)
     if (
         message_tokens(messages) + stage.stage.max_output_tokens + reserve > window
         or size(messages) + FRAME_BYTES + reserve > request_bytes
     ):
-        raise fail(422, "packet_budget_exhausted")
+        empty_query = SimpleNamespace(
+            **(
+                vars(stage)
+                if hasattr(stage, "__dict__")
+                else {
+                    "stage": stage.stage,
+                    "workflowVersion": stage.workflowVersion,
+                    "skillKey": stage.skillKey,
+                    "materials": stage.materials,
+                    "completedArtifacts": stage.completedArtifacts,
+                }
+            )
+        )
+        empty_query.query = ""
+        baseline = build_prompt(empty_query).messages
+        reason = (
+            "packet_output_too_large"
+            if (
+                message_tokens(baseline) + stage.stage.max_output_tokens + reserve > window
+                or size(baseline) + FRAME_BYTES + reserve > request_bytes
+            )
+            else "packet_query_too_long"
+        )
+        raise packet_budget_error(reason)
 
 
 def extra_reads(cost, query, window, request_bytes, output):
@@ -1595,7 +1623,7 @@ def build(store, db, manifest, row, spec):
         # every proposal; one oversized proposal must not erase an affordable one.
         items = select(exact=True)
     if not items:
-        return [], None, spans, issues
+        return [], None, spans, issues | {"packetBudgetReason": "packet_material_too_large"}
     if (
         "requestBytes" in plan
         and "_read_" in spec.stageKey

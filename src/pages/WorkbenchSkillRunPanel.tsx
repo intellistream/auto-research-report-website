@@ -768,7 +768,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 <div><dt>已完成阶段</dt><dd>{run.completedStages.map(stage => stages.get(stage) ?? stage).join("、") || "暂无"}</dd></div>
                 <div><dt>下一阶段</dt><dd>{run.nextStage ? stages.get(run.nextStage) ?? run.nextStage : "无"}</dd></div>
                 <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
-                {run.errorCode && <div><dt>异常标识</dt><dd>{run.errorCode}</dd></div>}
+                {run.errorCode && <div><dt>异常标识</dt><dd>{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</dd></div>}
               </dl>
               <h5>过程与费用回执</h5><ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
                 <strong>{evidence.find(source => source.id === receipt.evidenceId)?.displayName || receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
