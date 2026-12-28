@@ -1422,6 +1422,7 @@ def build(store, db, manifest, row, spec):
     stage = SimpleNamespace(
         stage=spec,
         query=question(db, row["run_id"], cp, manifest.query),
+        judgments=getattr(manifest, "_judgments", ()),
         skillKey=row["skill_key"],
         workflowVersion="research-v2",
         materials=(),
@@ -1669,6 +1670,7 @@ def freeze(store, db, manifest, stages, preview, *, skill=None):
                 SimpleNamespace(
                     stage=spec,
                     query=manifest.query,
+                    judgments=getattr(manifest, "_judgments", ()),
                     skillKey=skill,
                     workflowVersion="research-v2",
                     materials=(),

@@ -47,7 +47,9 @@ def build_material_manifest_router(
         actor = await run_in_threadpool(service.authenticate, request, member, write=True)
         parameters(request, set())
         fields = set(PreviewRequest.model_fields)
-        body = PreviewRequest.model_validate(await strict_body(request, fields, fields))
+        body = PreviewRequest.model_validate(
+            await strict_body(request, fields, fields - {"judgmentRefs"})
+        )
         return await run_in_threadpool(preview_library, service, actor, sessionId, body)
 
     @router.post(
@@ -61,7 +63,7 @@ def build_material_manifest_router(
         raw = await strict_body(
             request,
             set(CreateMaterialManifest.model_fields),
-            set(CreateMaterialManifest.model_fields),
+            set(CreateMaterialManifest.model_fields) - {"judgmentRefs"},
         )
         body = CreateMaterialManifest.model_validate(raw)
         return await run_in_threadpool(service.create, actor, sessionId, body)

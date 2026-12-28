@@ -33,6 +33,7 @@ from ..research_contracts import (
     compute_manifest_digest,
 )
 from . import evidence_packet as packet
+from . import judgment_context
 from .nature_skill_prompts import EXCERPT_BYTES, MATERIAL_BYTES, clip_utf8
 
 UNSUPPORTED = "engine_materials_unsupported"
@@ -589,8 +590,14 @@ class MaterialManifestStore(ProjectEvidenceStore):
             manifest=manifest,
             receipts=receipts,
             unsupported=[item for item in receipts if item.reason == UNSUPPORTED],
-            canConfirm=row["state"] == "draft" and manifest is not None,
-            invalidationReason=body.get("invalidationReason") if manifest is None else None,
+            canConfirm=row["state"] == "draft"
+            and manifest is not None
+            and not manifest._judgments_stale,
+            invalidationReason=body.get("invalidationReason")
+            if manifest is None
+            else "judgment_changed"
+            if manifest._judgments_stale
+            else None,
         )
 
     @staticmethod
@@ -642,6 +649,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             }
             if dependencies != expected_sources:
                 raise conflict("dependencies_changed")
+            judgment_context.resolve(self, db, control, manifest)
             fresh = self._row(db, manifest.id)
             if any(
                 fresh[key] != row[key]
@@ -707,6 +715,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             query=body.query,
             days=body.days,
             mode=body.mode,
+            judgmentRefs=body.judgmentRefs,
             digest="0" * 64,
             materials=sorted(materials, key=lambda m: m.evidenceId),
             receipts=sorted(receipts, key=lambda r: r.evidenceId),
@@ -731,6 +740,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 scope = f"覆盖 {pages} 页，" if pages else ""
                 clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
                 receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
+        judgment_context.resolve(self, db, control, manifest)
+        judgment_context.require_current(manifest)
         manifest.digest = packet.scope(compute_manifest_digest(manifest), ranges)
         db.execute(
             "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
@@ -959,6 +970,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             from .library_preview import verify_preview
 
             verify_preview(self, db, manifest, preview)
+        judgment_context.require_current(manifest)
         self._authorize(
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
         )

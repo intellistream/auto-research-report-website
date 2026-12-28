@@ -7,7 +7,7 @@ from .output_verification import CAPACITY
 
 
 def cutoff(db, manifest, now, run=None):
-    dates = [now + 30 * 86400]
+    dates = [now + 30 * 86400, *getattr(manifest, "_judgment_expiries", ())]
     for material in manifest.materials:
         dates.extend(
             row[0]

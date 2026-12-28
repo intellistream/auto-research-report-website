@@ -460,6 +460,7 @@ class NatureSkillExecutor:
                         stage.attempt,
                         call,
                         context.materials,
+                        *((stage.judgments,) if stage.judgments else ()),
                     )
 
                 await worker(admit)

@@ -97,3 +97,28 @@ SSE 每次投递只读取已经提交的事件表，不保留正文内存广播�
 
 公共材料预览尚未选择技能，保持原快照摘要口径；技能专属容量检查在冻结与组包时执行。packet_budget_exhausted 的 reason 区分 packet_query_too_long（问题过长）、packet_output_too_large（输出额度过大）和 packet_material_too_large（材料及必要上下文无法装入），运行核验保留该原因，详情展示中文。实际 PPT 大纲的缺节/跳节仍硬拒绝；旧适配器的普通阶段正文保留 heading_missing 软诊断，不因没有页面结构而中止事实继承或已付费正文保存。
 CommonMark 代码、HTML、注释和链接节点不参与正文引文绑定；未闭合行内数学保护到行末，未闭合块级数学保护到文末。材料标签整组消费，非法外层不能借内部 SID 修复；页范围按页记录，同页全部授权 SID 都保留在 cited。
+
+## 四技能引用项目判断（#278）
+
+1. 用当前账号请求 `GET /api/agent/projects/{projectId}/judgments?lifecycle=active`，
+   按 `nextCursor` 翻页。只允许用户主动勾选当前修订，跳过 `needsReview` 或
+   `dependencyIssues` 非空的卡片。切账号、项目、会话或更换修订时清空选择并重新预览。
+2. 将可选字段 `"judgmentRefs":[{"judgmentId":"<卡片 id>","revision":2}]` 放入
+   `POST /api/agent/sessions/{sessionId}/research-materials/preview` 的原请求体。
+   直接创建 `/api/agent/sessions/{sessionId}/material-manifests` 时仅 `local_skill`
+   可用。最多 8 个不同判断，服务端投影合计最多 16 KiB UTF-8。超限请缩小选择。
+   不传或传空数组沿用原摘要。判断中的证据 ID 不会增加授权摘录。
+3. 展示 `view.manifest.judgmentRefs` 对应的原修订、条件和状态。用户确认后按原接口
+   `POST /api/agent/sessions/{sessionId}/material-manifests/{manifestId}/confirm-and-start`
+   传 `expectedDigest=scopeDigest` 和原确认字段。不要在启动请求中增补判断或重用
+   已改变选择的 requestKey。失效时重新预览，禁止自动换版。
+4. `GET /api/agent/skill-runs/{runId}` 返回 `judgmentRefs`、`judgmentsNeedReview`。
+   `GET /api/agent/skill-runs/{runId}/artifacts/{artifactId}` 返回 `judgmentIds`、
+   `judgmentRefs` 和 `readLimitations`。用原判断列表加
+   `?includeHistory=true&judgmentId=<id>` 按修订号追溯。出现 `judgment_changed`
+   或需复核时仅展示历史，停止续跑。撤权或删除后清掉本地副本和预览。
+   这些字段记录本次选择，不能证明模型正确理解判断，也不触发任何判断写入。
+
+联调需验证四入口显式选择与空选择、切账号/项目、确认后改版、撤回、来源撤权、
+历史导出及断线恢复。上线前另用固定材料和版本盲评条件保真、反证与允许放弃，
+并独立核对 #274 的深研材料消费回执。离线接口测试不能代替上述验收。

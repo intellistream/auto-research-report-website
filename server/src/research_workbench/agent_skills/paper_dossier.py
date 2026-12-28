@@ -123,6 +123,9 @@ def authorized(store, db, control, identity, parent, scope):
     def sources(s):
         return {(x.sourceKey, x.pinnedRevision) for x in s.materials if x.selected}
 
+    # Inherited facts must never carry a private claim into an unselected run.
+    if m.judgmentRefs and m.judgmentRefs != scope.judgmentRefs:
+        reject()
     if not sources(m) <= sources(scope):
         reject()
     return p, m
@@ -354,6 +357,14 @@ def read(store, identity, project, aid, revision):
             stat["full"] = fully_read(stat)
         return dict(
             revision=revision,
+            **(
+                dict(
+                    judgmentRefs=manifest.judgmentRefs,
+                    judgmentsNeedReview=manifest._judgments_stale,
+                )
+                if manifest.judgmentRefs
+                else {}
+            ),
             coverage=body["coverage"],
             facts=facts,
             locations={i: body["locations"][i] for c in facts for i in c["spanIds"]},

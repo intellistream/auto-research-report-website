@@ -203,6 +203,8 @@ def build_skill_run_router(
                 if format == "pptx":
                     paper_dossier.require_final(db, rid, aid, revision)
                 prefix = "全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else ""
+                if manifest._judgments_stale:
+                    prefix += "引用的项目判断已变更或需复核，仅供追溯。\n\n"
                 return prefix + text, export_names(db, manifest, artifact)
 
         # Parse once outside both writers. Revalidate the exact source and names

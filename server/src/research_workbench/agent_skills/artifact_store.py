@@ -25,6 +25,7 @@ from ..research_contracts import (
 )
 from . import evidence_packet as packets
 from . import paper_dossier, stage_record
+from .judgment_context import require_current
 from .material_manifest import MaterialManifestStore, revoke_manifest_records
 from .output_verification import CAPACITY, LIMIT
 from .run_events import REPLAY_SECONDS, append_event, decode_event
@@ -169,6 +170,25 @@ class ArtifactStore(MaterialManifestStore):
             raise error
 
     def _verify_dependencies(self, db, row, manifest):
+        if row["study_id"] != manifest.projectId or row["session_id"] != manifest.sessionId:
+            raise fail(409, "dependencies_changed")
+        if manifest.judgmentRefs:
+            refs = [ref.model_dump() for ref in manifest.judgmentRefs]
+            ids = [ref.judgmentId for ref in manifest.judgmentRefs]
+            for artifact in db.execute(
+                """SELECT artifact_id,revision,json_extract(body_json,'$.runId'),
+                   json_extract(body_json,'$.id'),json_extract(body_json,'$.revision'),
+                   json_extract(body_json,'$.judgmentRefs'),json_extract(body_json,'$.judgmentIds')
+                   FROM agent_skill_artifacts WHERE run_id=? AND state!='revoked'""",
+                (row["run_id"],),
+            ):
+                aid, revision, run, stored, number, bindings, identities = artifact
+                if (
+                    (run, stored, number) != (row["run_id"], aid, revision)
+                    or json.loads(bindings or "null") != refs
+                    or json.loads(identities or "null") != ids
+                ):
+                    raise fail(409, "dependencies_changed")
         expected = {m.sourceKey for m in manifest.materials if m.selected}
         for kind, identity in [
             ("run", row["run_id"]),
@@ -227,6 +247,8 @@ class ArtifactStore(MaterialManifestStore):
             projectId=row["study_id"],
             sessionId=row["session_id"],
             manifestId=row["manifest_id"],
+            judgmentRefs=manifest.judgmentRefs if manifest else [],
+            judgmentsNeedReview=bool(manifest and manifest._judgments_stale),
             skillKey=row["skill_key"],
             workflowVersion=row["workflow_version"],
             revision=row["revision"],
@@ -271,7 +293,7 @@ class ArtifactStore(MaterialManifestStore):
             return stage_record.read(db, row, self.clock(), artifact, attempt, stage, content)
 
     def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
-        with self.access(identity, run_id) as (db, _, row, _):
+        with self.access(identity, run_id) as (db, _, row, manifest):
             if row["workflow_version"] == "research-v2" and row["state"] == "revoked":
                 raise fail(409, "source_revoked")
             self._expire_artifacts(db, row)
@@ -282,6 +304,10 @@ class ArtifactStore(MaterialManifestStore):
             if artifact is None:
                 raise fail(404, "not_found")
             body = SkillArtifact.model_validate_json(artifact["body_json"])
+            if manifest and manifest._judgments_stale:
+                body.readLimitations.append(
+                    "引用的项目判断已变更或需复核，仅供追溯，请重新选择有效修订。"
+                )
             if not with_length:
                 return body
             first = len(body.markdown)
@@ -617,6 +643,7 @@ class ArtifactStore(MaterialManifestStore):
             if row["state"] == "revoked":
                 raise fail(409, "source_revoked")
             checkpoint = json.loads(row["checkpoint_json"])
+            require_current(manifest)
             if row["workflow_version"] == "research-v2" and not packets.enabled():
                 raise fail(409, "research_disabled")
             expected = getattr(body, "expectedRevision", None)
@@ -781,6 +808,7 @@ class ArtifactStore(MaterialManifestStore):
                 return None
             db, _, row, manifest = values
             checkpoint = json.loads(row["checkpoint_json"])
+            require_current(manifest)
             if checkpoint.get("nextStage") != spec.stageKey:
                 raise fail(409, "stage_order_conflict")
             if self._unknown(db, lease.run_id):
@@ -895,7 +923,9 @@ class ArtifactStore(MaterialManifestStore):
                 )
                 return True
 
-    def read_materials(self, identity, lease, spec, *, record_consumption=True):
+    def read_materials(
+        self, identity, lease, spec, *, record_consumption=True, with_judgments=False
+    ):
         with self.fenced(identity, lease) as values:
             if values is None:
                 return None
@@ -906,9 +936,10 @@ class ArtifactStore(MaterialManifestStore):
                     raise packets.packet_budget_error(issues["packetBudgetReason"])
             else:
                 materials = self._excerpts(db, manifest)
+            require_current(manifest)
             if record_consumption:
                 self._record_excerpts(db, manifest, spec, materials)
-            return materials
+            return (materials, manifest._judgments) if with_judgments else materials
 
     def model_context(self, identity, lease, spec, attempt):
         """Preflight only; admission repeats all fences immediately before HTTP."""
@@ -916,6 +947,7 @@ class ArtifactStore(MaterialManifestStore):
             if values is None:
                 raise fail(409, "source_revoked")
             db, control, row, manifest = values
+            require_current(manifest)
             if row["workflow_version"] == "research-v2":
                 _, current = packets.checkpoint_route(self, db, row, manifest, spec=spec)
                 if current != packets.selected_route_identity(lease, spec, attempt):
@@ -924,7 +956,7 @@ class ArtifactStore(MaterialManifestStore):
             self._quota(control, identity.owner, db, exclude=lease.run_id)
             return row["session_id"]
 
-    def admit_model_request(self, identity, lease, spec, attempt, call, materials):
+    def admit_model_request(self, identity, lease, spec, attempt, call, materials, judgments=()):
         """Grant one HTTP dispatch, then commit truthful injected-excerpt receipts.
 
         A prepared/sent-unknown control intent already reserves member and site
@@ -935,6 +967,9 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "source_revoked")
             db, control, row, manifest = values
             self._attempt(db, row, lease, spec, attempt)
+            require_current(manifest)
+            if judgments != manifest._judgments:
+                raise fail(409, "judgment_changed")
             paid = control.execute(
                 "SELECT c.state,c.provider,c.model_id,c.canonical_id,c.price_version,"
                 "l.owner_user_id,l.session_id,l.authz_version FROM wb_agent_calls c "
@@ -1093,7 +1128,7 @@ class ArtifactStore(MaterialManifestStore):
                 "SELECT COALESCE(MAX(revision),0)+1 FROM agent_skill_artifacts WHERE run_id=? AND kind=?",
                 (lease.run_id, result.kind),
             ).fetchone()[0]
-            cutoffs = [
+            cutoffs = manifest._judgment_expiries + [
                 r[0]
                 for m in manifest.materials
                 for r in db.execute(
@@ -1161,7 +1196,8 @@ class ArtifactStore(MaterialManifestStore):
                 kind=result.kind,
                 markdown=result.markdown[:CAPACITY],
                 evidenceIds=[m.evidenceId for m in manifest.materials],
-                judgmentIds=[],
+                judgmentIds=[ref.judgmentId for ref in manifest.judgmentRefs],
+                judgmentRefs=manifest.judgmentRefs,
                 state="ready" if next_stage is None and not research else "partial",
                 readLimitations=["视觉未核查"] if row["skill_key"] == "paper_reading" else [],
                 retentionClass="source_excerpt",
@@ -1359,7 +1395,7 @@ class ArtifactStore(MaterialManifestStore):
                 )
             checkpoint = json.loads(row["checkpoint_json"])
             checkpoint["errorCode"] = error_code
-            if error_code == "draft_not_accepted":
+            if error_code in ("draft_not_accepted", "judgment_changed"):
                 checkpoint["nextStage"] = None
             self._terminal(db, lease, state, checkpoint)
             return True

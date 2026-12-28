@@ -16,6 +16,7 @@ from ..research_contracts import (
     CreateMaterialManifest,
     EvidenceLocator,
     Id,
+    JudgmentRefs,
     ManifestSelectionInput,
     ProjectEvidenceItem,
     StrictContract,
@@ -35,6 +36,7 @@ class FileRequest(StrictContract):
 
 
 class PreviewRequest(StrictContract):
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
     projectId: Id
     query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
     files: Annotated[list[FileRequest], Field(max_length=100)]
@@ -216,7 +218,9 @@ def preview_library(store, actor, session, body):
     owner, epoch, session_hash = actor
     project = body.projectId
     identity = str(uuid5(NAMESPACE_URL, canonical(["research-preview", owner, body.requestKey])))
-    request_digest = digest([session, body.model_dump()])
+    request_digest = digest(
+        [session, body.model_dump(exclude={"judgmentRefs"} if not body.judgmentRefs else set())]
+    )
     with store.writer_transaction(
         owner=owner, authz_version=epoch, auth_session_hash=session_hash
     ) as writer:
@@ -294,6 +298,7 @@ def preview_library(store, actor, session, body):
                 days=30,
                 mode="local_skill",
                 selections=selections,
+                judgmentRefs=body.judgmentRefs,
             )
             try:
                 ranges = (

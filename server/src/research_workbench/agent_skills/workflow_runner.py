@@ -42,6 +42,7 @@ class StageInput:
     lease: object = field(default=None, repr=False)
     deadline: float | None = None
     reportContractVersion: int | None = None
+    judgments: tuple[dict, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,15 +239,17 @@ class WorkflowRunner:
                 if started is None:
                     return
                 attempt, query = started
-                materials = await asyncio.to_thread(
+                inputs = await asyncio.to_thread(
                     self.store.read_materials,
                     identity,
                     lease,
                     spec,
                     record_consumption=not managed,
+                    with_judgments=True,
                 )
-                if materials is None:
+                if inputs is None:
                     return
+                materials, judgments = inputs
                 if not materials:
                     await self._stop(
                         identity,
@@ -279,6 +282,7 @@ class WorkflowRunner:
                     identity,
                     lease,
                     deadline,
+                    judgments=judgments,
                 )
                 envelope = StageEnvelope(
                     run_id,
@@ -429,7 +433,7 @@ class WorkflowRunner:
             if error.status_code not in {401, 403, 404, 409}:
                 raise
             code = error.detail.get("code") if error.status_code == 409 else None
-            if code in ("stage_attempt_limit", "draft_not_accepted"):
+            if code in ("stage_attempt_limit", "draft_not_accepted", "judgment_changed"):
                 # Parent eligibility can fail before admission or at the save fence.
                 # Preserve any already settled provider cost in the latter case.
                 await self._stop(

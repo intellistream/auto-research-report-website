@@ -11,6 +11,7 @@ from ..research_contracts import SkillArtifact
 from . import evidence_packet as packets
 from . import stage_record
 from .artifact_store import iso
+from .judgment_context import require_current
 from .output_verification import CAPACITY, LIMIT
 from .paper_dossier import require_final, require_turn_base
 from .paper_index import digest, index
@@ -57,6 +58,7 @@ def create(store, actor, sid, body):
     ref = body.ref
     with store.access(actor, ref.runId, write=True) as (db, control, row, manifest):
         cp = guard(row, True)
+        require_current(manifest)
         if row["session_id"] != sid:
             raise fail(404, "not_found")
         require_final(db, ref.runId, ref.artifactId, ref.revision)
@@ -228,6 +230,7 @@ def change(db, row, cp, now):
 def accept(store, actor, rid, body):
     with store.access(actor, rid, write=True) as (db, _, row, manifest):
         cp = guard(row, True)
+        require_current(manifest)
         if row["state"] != "completed" or cp.get("turn", {}).get("intent") not in (
             "revise",
             "append_ablation",
@@ -410,7 +413,17 @@ def history(store, actor, sid, cursor):
                     summary=manifest.query[:120],
                     verification=diag,
                     artifactRefs=refs,
-                    nextAction=action(store, db, control, actor, row, cp),
+                    **(
+                        dict(
+                            judgmentRefs=view.judgmentRefs,
+                            judgmentsNeedReview=view.judgmentsNeedReview,
+                        )
+                        if view.judgmentRefs
+                        else {}
+                    ),
+                    nextAction=None
+                    if view.judgmentsNeedReview
+                    else action(store, db, control, actor, row, cp),
                     errorCode=view.errorCode,
                     recheck=cp.get("recheck", []),
                     accepted=cp.get("accepted"),
