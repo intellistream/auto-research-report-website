@@ -9,6 +9,7 @@ import type { ReaderQuery } from "./query";
 import { publicJson, publicResource } from "./public-resource";
 import { matchCommandPR } from "./search";
 import { matchTerms, termGroups } from "./command-terms";
+import { lookupPapers, type PaperLookupRecord } from "./paper-lookup";
 
 export async function offline(reader: Publication, query: ReaderQuery, signal: AbortSignal) {
   const base = import.meta.env.BASE_URL;
@@ -27,20 +28,22 @@ export async function offline(reader: Publication, query: ReaderQuery, signal: A
       const recent = wantPR ? await read<IndexedPR[]>(folder + "recent.json") : [];
       return { matches: [], entries: recent.slice(0, limit) };
     }
-    const [terms, rows] = await Promise.all([
+    const [terms, rows, paperRows] = await Promise.all([
       Promise.all(termGroups(query.category).map(async group =>
         [group, await read<Record<string, string>>(folder + group + ".json")] as const)),
       wantPR ? read<IndexedPR[]>(folder + "observations.json") : undefined,
+      query.category === "all" || query.category === "topic" ? read<PaperLookupRecord[]>(folder + "papers.json") : undefined,
     ]);
+    const papers = paperRows ? lookupPapers(paperRows, query.query).slice(0, limit) : [];
     const matches = matchTerms(Object.fromEntries(terms), query.query, query.category);
-    if (!rows) return { matches, entries: [] };
+    if (!rows) return { matches, entries: [], papers };
     const aliases = new Map<string, IndexedPR[]>();
     for (const row of rows) {
       const group = aliases.get(row.workId);
       if (group) group.push(row);
       else aliases.set(row.workId, [row]);
     }
-    return { matches, entries: uniquePRs(rows).filter(e => matchCommandPR(e, text, aliases.get(e.workId))).slice(0, limit) };
+    return { matches, entries: uniquePRs(rows).filter(e => matchCommandPR(e, text, aliases.get(e.workId))).slice(0, limit), papers };
   }
   const rows = await read<IndexedPR[]>(folder + "observations.json");
   const { offset, limit } = query;

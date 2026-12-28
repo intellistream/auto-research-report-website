@@ -5,6 +5,8 @@ import { matchTerms, type SearchCategory } from "../features/reader/command-term
 import { computeCommandSearchResults, type SearchResultItem } from "./command-results";
 import commands from "virtual:command-catalog";
 import previewTerms from "virtual:preview-terms";
+import previewPapers from "virtual:preview-papers";
+import { parseArxivId } from "../features/reader/paper-identity";
 import directory from "virtual:topic-directory-index";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
@@ -87,7 +89,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topics?.topics, days: resolvedDays, catalog: resolvedCatalog,
     deduplicatedPRs, matched: !!reader, commands, hits,
-  }), [reader, resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topics, hits]);
+    dailyPapers: reader ? matches?.data?.papers : previewPapers,
+  }), [reader, resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topics, hits, matches?.data?.papers]);
 
   // Results may arrive while navigating the list. Keep the chosen destination
   // even when higher ranked hits move it to a new index.
@@ -203,7 +206,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
         <div className="cmd-results" ref={listRef} role="listbox" aria-label="搜索结果">
           {results.length === 0 && !incomplete.length ? (
             <div className="cmd-empty">
-              <p>未找到与 “{query}” 匹配的条目</p>
+              <p>{parseArxivId(query) ? `本站未收录 “${query}” 对应的论文或版本` : `未找到与 “${query}” 匹配的条目`}</p>
               <small>可尝试搜索 PR 编号（如 66324）、算子名称（如 FlashAttn / MoE / KV）或日期。</small>
             </div>
           ) : (
@@ -213,7 +216,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                   ? GitPullRequest
                   : item.kind === "report"
                     ? CalendarDays
-                    : item.kind === "topic"
+                    : item.kind === "topic" || item.kind === "paper"
                       ? BookOpen
                       : Compass;
               return (

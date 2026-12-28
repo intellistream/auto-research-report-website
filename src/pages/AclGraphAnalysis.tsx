@@ -26,6 +26,8 @@ import type { Entry } from "./TopicPages";
 import AclGraphCardModal, { AclGraphBadge, type AclGraphModalNavScope } from "./AclGraphCardModal";
 import SummaryCard from "./AclGraphSummaryCard";
 import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief";
+import { parseArxivId, matchesPaperIdentity } from "../features/reader/paper-identity";
+import { topicPaperRecord } from "../features/reader/paper-lookup";
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
 
@@ -42,9 +44,15 @@ function searchText(value: unknown): string {
 export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string, materialsOnly = false, generalTopic = false) {
   const prNumber = materialsOnly && /^#?\d+$/.test(keyword.trim()) ? Number(keyword.trim().replace(/^#/, "")) : undefined;
   const terms = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const paperQuery = parseArxivId(keyword.normalize("NFKC"));
   return problems.map(problem => {
     const context = materialsOnly ? "" : searchText({ id: problem.id, slug: problem.slug, title: problem.title, shortTitle: problem.shortTitle, priorityBadge: problem.priorityBadge, gap: problem.gap, definition: problem.definition, assessment: problem.assessment });
     const matches = (card: AclGraphCard) => {
+      if (paperQuery) {
+        if (card.kind !== "paper") return false;
+        const record = topicPaperRecord(card, problem.id, "", "");
+        return !!record && matchesPaperIdentity(paperQuery, record.paperIdentity);
+      }
       if (prNumber !== undefined) return card.kind === "pr" && card.number === prNumber;
       if (card.kind === "paper") {
         const metadata = `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
@@ -61,7 +69,7 @@ export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kin
     const papers = kindFilter === "pr" ? [] : problem.papers.filter(matches);
     const prs = kindFilter === "paper" ? [] : problem.prs.filter(matches);
     return { problem, papers, prs, totalVisible: papers.length + prs.length };
-  }).filter(row => row.totalVisible > 0 || (!materialsOnly && kindFilter === "all" && (
+  }).filter(row => row.totalVisible > 0 || (!paperQuery && !materialsOnly && kindFilter === "all" && (
     terms.length === 0 || terms.every(term => searchText({ title: row.problem.title, gap: row.problem.gap, definition: row.problem.definition, assessment: row.problem.assessment }).toLowerCase().includes(term))
   )));
 }

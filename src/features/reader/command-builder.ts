@@ -2,6 +2,8 @@
 // evidence. All terms and destinations come from one version of each source.
 import { formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphCardEntries, type AclGraphProblem } from "../../pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
+import { pdProblems } from "../../pages/pd-disaggregation-data";
+import { topicPaperRecords } from "./paper-lookup";
 import { rsiAnalysisPath, rsiProblems } from "../../pages/rsi-analysis";
 import { DISTRIBUTED_PARALLEL_PATH, DISTRIBUTED_PARALLEL_PROBLEMS } from "../../pages/distributed-parallel";
 import { KV_DESCRIPTION, KV_PATH, KV_PROBLEMS, kvAnalysisLink, kvReadingPath } from "../../pages/kv-reuse";
@@ -70,6 +72,10 @@ export function projectCommands(problems: readonly AclGraphProblem[], mods: ModS
     return { componentId, displayName, problemSummary, eligibilityLabel, href };
   });
   const catalog = {
+    papers: [
+      ...topicPaperRecords(problems, "/topics/aclgraph", "ACL Graph"),
+      ...topicPaperRecords(pdProblems, "/topics/pd-disaggregation", "PD 分离"),
+    ],
     acl, stats: { problems: count, papers, prs }, rsi, kv, kvDescription: KV_DESCRIPTION, kvPath: KV_PATH,
     readings: Object.fromEntries(researchOrder.flatMap(key =>
       researchCategories[key].papers.map(([name]) => [name, kvReadingPath(name)]))),

@@ -1,6 +1,8 @@
 import { readerPublication } from "./scripts/reader-publication";
 import { readerRenderer } from "./scripts/reader-renderer";
 import { compileCommands } from "./src/features/reader/command-builder";
+import { dailyPaperRecords } from "./src/features/reader/paper-lookup";
+import type { Catalog, Report } from "./src/pages/report-preview-data";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
@@ -146,12 +148,27 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const commandData: Plugin = {
     name: "command-catalog",
     resolveId(id) {
-      if (id === "virtual:command-catalog" || id === "virtual:preview-terms") return "\0" + id;
+      if (["virtual:command-catalog", "virtual:preview-terms", "virtual:preview-papers"].includes(id)) return "\0" + id;
     },
     handleHotUpdate({ file }) {
       if (file === modIndex) commands = loadCommands();
     },
     load(id) {
+      if (id === "\0virtual:preview-papers") {
+        if (command === "build") return "export default undefined;";
+        const path = resolve("public/word-reports/catalog.json");
+        this.addWatchFile(path);
+        const catalog = JSON.parse(readFileSync(path, "utf8")) as Catalog;
+        const papers = Object.keys(catalog.days).sort().reverse().flatMap(day => {
+          const record = catalog.days[day];
+          const current = record.versions.find(version => version.sha256 === record.current)!;
+          if (!current.counts.papers) return [];
+          const reportPath = resolve("public/word-reports", current.path);
+          this.addWatchFile(reportPath);
+          return dailyPaperRecords(JSON.parse(readFileSync(reportPath, "utf8")) as Report);
+        });
+        return "export default " + JSON.stringify(papers) + ";";
+      }
       if (id !== "\0virtual:command-catalog" && id !== "\0virtual:preview-terms") return;
       this.addWatchFile(modIndex);
       const projection = id === "\0virtual:command-catalog"

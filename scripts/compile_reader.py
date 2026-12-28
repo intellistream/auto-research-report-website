@@ -28,6 +28,7 @@ if __name__ == "__main__":
                 "recent": reader.command("", 40)["entries"],
                 "observations": reader.entries,
                 "chapters": reader.chapters,
+                "papers": reader.papers,
             }
         )
     )
