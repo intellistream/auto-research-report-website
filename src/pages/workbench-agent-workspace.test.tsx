@@ -7035,6 +7035,96 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
 });
 
 import * as fix1Conversation from "./WorkbenchAgentConversation";
+describe("issue 494 consecutive ordinary QA failures", () => {
+  const question = "对比 PagedAttention 与 RadixAttention 在 KV cache 管理上的机制差异、适用场景和已知局限，请给出可核查的引用来源，并区分论文事实与你的推测。";
+  function seedConsecutive() {
+    const history = ["qa-first", "qa-latest"].map((turnId, index) => recoveryTurn({ turnId, state: "failed",
+      createdAt: `2026-12-01T07:0${index}:00Z`, completedAt: stamp, errorCode: "provider_unavailable", traceId: "trace-safe" }));
+    history.forEach(turn => { turns[turn.turnId] = turn; });
+    details.s1 = { ...details.s1, turns: history.slice().reverse(), messages: history.map(turn => ({
+      messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: "s1", role: "user", body: question, sourceRefs: [], createdAt: turn.createdAt,
+    })) };
+    return history[1];
+  }
+  const latestCard = () => document.querySelector('[data-turn-id="qa-latest"]') as HTMLElement;
+
+  it.each([false, true])("keeps recovery, read-only refresh and sanitized feedback available across reload with unknown fees (floating=%s)", async floating => {
+    seedConsecutive();
+    const view = show(undefined, { floating }); await chatReady();
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    expect(within(latestCard()).queryByRole("button", { name: /^重试/ })).toBeNull();
+    fetcher.mockClear();
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "恢复问题到输入框" })); await flush();
+    expect(composer().value).toBe(question); expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" })); await flush();
+    expect(calls("/api/agent/turns/qa-latest")).toHaveLength(1);
+    // The workspace list uses a read-only POST query; no execution or data write is allowed.
+    expect(fetcher.mock.calls.filter(([path, init]) => init?.method && init.method !== "GET" && String(path) !== "/api/agent/workspace")
+      .map(([path, init]) => [String(path), init?.method])).toEqual([]);
+    expect(turnPosts()).toHaveLength(0); expect(composer().value).toBe(question);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "复制反馈信息" })); await flush();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("code=provider_unavailable\nturnId=qa-latest\ntraceId=trace-safe");
+    expect(within(latestCard()).getByRole("link", { name: /反馈此故障/ }).getAttribute("href")).not.toContain(question);
+    Reflect.deleteProperty(navigator, "clipboard");
+    view.unmount(); show(undefined, { floating }); await chatReady();
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^重试/ })).toBeNull(); expect(turnPosts()).toHaveLength(0);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    expect(calls(/\/settings$/, "PATCH")).toHaveLength(0);
+  });
+
+  it("permits exactly one explicit retry only after a refreshed settled grant and keeps the original default range", async () => {
+    const turn = seedConsecutive(); show(); await ready();
+    expect(within(latestCard()).queryByRole("button", { name: /^重试/ })).toBeNull();
+    const retryInput = { message: question, tool: "auto_retrieval" as const, arguments: { query: question, automatic: true }, references: [] };
+    Object.assign(turn, { settlementState: "settled", retryable: true, retryInput });
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" }));
+    const retry = await within(latestCard()).findByRole("button", { name: "重试上次问题" });
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(retry); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+  });
+
+  it("recognizes a second live failure with the default four sources and recovers the notice on refresh", async () => {
+    const turn = recoveryTurn({ turnId: "qa-first", state: "failed", settlementState: "settled", errorCode: "provider_unavailable",
+      createdAt: "2026-12-01T07:00:00Z" });
+    turns[turn.turnId] = turn; details.s1.turns = [turn];
+    show(); await ready(); expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+    const channel = await send(question);
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: question, tool: "auto_retrieval", arguments: { automatic: true }, references: [] });
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    await emit(channel, "error", { code: "provider_unavailable", message: "PRIVATE_PROVIDER_DIAGNOSTIC", retryable: false });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    const notice = await screen.findByRole("status", { name: "连续问答失败" });
+    expect(notice.closest("[data-turn-id]")?.getAttribute("data-turn-id")).toBe(channel.turnId);
+    expect(screen.queryByText("回答完成")).toBeNull(); expect(document.body.textContent).not.toContain("PRIVATE_PROVIDER_DIAGNOSTIC");
+    fireEvent.click(within(notice.closest("section")!).getByRole("button", { name: "刷新状态" })); await flush();
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1); expect(calls(/\/settings$/, "PATCH")).toHaveLength(0);
+  });
+
+  it("fences retained recovery callbacks after the question is redacted, even with an inconsistent retry grant", async () => {
+    const turn = seedConsecutive();
+    Object.assign(turn, { settlementState: "settled", retryable: true, retryInput: { message: question, references: [] } });
+    let callbacks: Parameters<typeof fix1Conversation.default>[0] | undefined;
+    const component = fix1Conversation.default;
+    vi.spyOn(fix1Conversation, "default").mockImplementation(props => { callbacks = props; return component(props); });
+    show(); await ready(); const retained = callbacks!;
+    details.s1.messages.forEach(message => { message.sourceRedacted = true; message.body = ""; });
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" })); await flush();
+    expect(within(latestCard()).queryByRole("button", { name: /重试|重新编辑|恢复问题/ })).toBeNull();
+    fetcher.mockClear();
+    await act(async () => { retained.onRestoreTurnQuestion?.(turn.turnId); retained.onEditTurn?.(turn.turnId); retained.onRetryTurn?.(turn.turnId); });
+    await flush(); expect(composer().value).toBe(""); expect(fetcher).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(question);
+  });
+});
+
 describe("PR499 Fix1 HTTP 409 recovery and immutable retry denial", () => {
   it.each([false, true])("preserves the POST draft and offers shared safe recovery (floating=%s)", async floating => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
