@@ -43,8 +43,15 @@ def generate(text):
 
 
 PAGE_CELL_WIDTH = 32
-REFERENCE = re.compile(
-    r"\[材料[:：]([^\]\n]+?)\s+p\.(\d+(?:[-–]\d+)?)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页"
+# Only a material locator identifies a source. Bare page numbers may describe
+# slides, a question or a reading task, including inside ordinary prose.
+REFERENCE = re.compile(r"\[材料[:：]([^\]\n]+?)\s+p\.([1-9]\d*(?:[-–][1-9]\d*)?)\]")
+# This renderer runs with -I -S, independently of nature_skill_prompts.
+PAPER_PARTS = ("问题与动机", "现有工作的不足", "核心想法与设计", "实验与结果", "总结与边界")
+SLIDE_PREFIX = re.compile(r"^第\s*\d+\s*页(?:\s*[｜|:：—-]\s*|$)")
+HEADING_NUMBER = re.compile(
+    r"^(?:[（(]\s*(?:\d+|[一二三四五六七八九十]+)\s*[)）]"
+    r"|\d+(?:\.\d+)+(?=\s)|(?:\d+|[一二三四五六七八九十]+|[A-Za-z])[、.．)）:：])\s*"
 )
 HTML_NAMES = (
     "a|abbr|b|code|del|div|em|font|h[1-6]|i|ins|kbd|li|mark|ol|p|pre|q|s|small|"
@@ -189,9 +196,62 @@ class SlideSpec:
         sources = {ref.alias: ref.source for ref in self.citations if ref.source}
         return [
             *self.notes.splitlines(),
+            *([] if self.citations else ["页码待核对"]),
             *(f"材料{alias} · {source}" for alias, source in sources.items()),
             *(f"原页 · {ref.label}" for ref in self.citations),
         ]
+
+
+def paper_sections(parts, outline):
+    """Keep the supplied order and split only where there is distinct content."""
+    for part, group in zip(PAPER_PARTS, parts):
+        if not outline and len(group) == 1:
+            label, entries = group[0]
+            if len(entries) == 1:
+                # A compact comparison may describe two systems in one sentence.
+                # Never propagate a shared citation across an inferred boundary.
+                value, refs = entries[0]
+                if not refs and part == "现有工作的不足":
+                    for boundary in re.finditer(r"[。；，]", value):
+                        left, right = value[: boundary.end()], value[boundary.end() :].strip()
+                        if boundary[0] == "，" and "：" not in left:
+                            continue
+                        if min(len(left), len(right)) >= 12 and left != right:
+                            entries = [(left.rstrip("，"), []), (right, [])]
+                            break
+            if len(entries) > 1 and all(useful(v) for v, _ in entries):
+                mid = len(entries) // 2
+                group[:] = [(label, entries[:mid]), (label + " · 续", entries[mid:])]
+
+    # Keep a valid outline intact. Divide dense reading sections before
+    # considering a merge, and never merge across a part boundary.
+    count = sum(map(len, parts))
+    while not outline and count < MAX_PAGES:
+        candidates = [
+            (len(entries), i, j)
+            for i, group in enumerate(parts)
+            for j, (_, entries) in enumerate(group)
+            if len(entries) > (1 if count < 12 else 4) and all(useful(v) for v, _ in entries)
+        ]
+        if not candidates:
+            break
+        size, i, j = max(candidates)
+        label, entries = parts[i][j]
+        mid = size // 2
+        continuation = label.removesuffix(" · 续") + " · 续"
+        parts[i][j : j + 1] = [(label, entries[:mid]), (continuation, entries[mid:])]
+        count += 1
+    while count > MAX_PAGES:
+        group = max(parts, key=len)
+        j = min(range(len(group) - 1), key=lambda n: len(group[n][1]) + len(group[n + 1][1]))
+        (a, first), (b, second) = group[j : j + 2]
+        group[j : j + 2] = [(a + " / " + b, first + second)]
+        count -= 1
+    for part, group in zip(PAPER_PARTS, parts):
+        for label, entries in group:
+            if label != part and not label.startswith(part + " · "):
+                label = f"{part} · {label}"
+            yield label, entries
 
 
 def plan(text):
@@ -201,6 +261,9 @@ def plan(text):
     text = re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", text.replace("\r\n", "\n"))
     sources = {}
     sections = []
+    parts = {}
+    outline = False
+    part = None
     current = []
     heading, title = "研究概览", "研究简报"
     pending_refs = []
@@ -210,8 +273,8 @@ def plan(text):
     def content(line):
         refs = []
         for m in REFERENCE.finditer(line):
-            alias = sources.setdefault(m[1], len(sources) + 1) if m[1] else 0
-            refs.append(Citation(f"p.{m[2]}" if m[1] else m[0], m[1] or "", alias))
+            alias = sources.setdefault(m[1], len(sources) + 1)
+            refs.append(Citation(f"p.{m[2]}", m[1], alias))
         plain = clean(REFERENCE.sub("", line))
         plain = re.sub(r"(?:[；;]?\s*依据[：:]\s*)$", "", plain)
         plain = re.sub(r"[、](?:\s*[、])*\s*(?=[；;，,。]|$)", "", plain)
@@ -221,6 +284,8 @@ def plan(text):
         nonlocal current
         if current:
             sections.append((heading, current))
+            if part:
+                parts[part].append((heading, current))
             current = []
 
     lines = text.splitlines()
@@ -238,12 +303,29 @@ def plan(text):
             continue
         if not line or re.fullmatch(r"[-*_\s]{3,}", line):
             continue
+        # The five-part validator also accepts Setext level-two headings.
+        if (
+            i + 1 < len(lines)
+            and re.fullmatch(r"-{2,}", lines[i + 1].strip())
+            and HEADING_NUMBER.sub("", line) in PAPER_PARTS
+        ):
+            line = "## " + line
+            lines[i + 1] = ""
         match = re.match(r"^(#{1,6})\s+(.+)", line)
         if match:
             flush()
             heading, refs = content(match[2])
             pending_refs.extend(refs)
-            heading = heading or "原文依据"
+            normalized = HEADING_NUMBER.sub("", heading).rstrip(" #")
+            if normalized in PAPER_PARTS or SLIDE_PREFIX.match(normalized):
+                heading = normalized
+            if len(match[1]) == 3 and SLIDE_PREFIX.match(heading):
+                outline = True
+            if len(match[1]) <= 2:
+                part = heading if len(match[1]) == 2 and heading in PAPER_PARTS else None
+                if part:
+                    parts.setdefault(part, [])
+            heading = SLIDE_PREFIX.sub("", heading).strip(" ｜|") or part or "原文依据"
             if len(match[1]) == 1 and title == "研究简报":
                 title = heading
             header = None
@@ -260,6 +342,9 @@ def plan(text):
         else:
             header = None
         plain, refs = content(line)
+        if part and plain in {"视觉未核查。", "图表视觉未核查。"}:
+            # The footer and speaker notes already carry this warning.
+            plain = ""
         if re.search(r"[\w\u3400-\u9fff]", plain) and not re.fullmatch(r"\d+", plain):
             current.append((plain, pending_refs + refs))
             pending_refs = []
@@ -274,28 +359,7 @@ def plan(text):
     if pending_refs:
         sections[-1][1][-1][1].extend(pending_refs)
 
-    packed = []
-    for label, entries in sections:
-        if packed and not any(useful(value) for value, _ in entries):
-            packed[-1][1].append((label, entries))
-        else:
-            packed.append((label, [(label, entries)]))
-    if len(packed) > 1 and not any(
-        useful(value) for _, entries in packed[0][1] for value, _ in entries
-    ):
-        _, group = packed.pop(0)
-        packed[0][1][:0] = group
-    sections = [
-        (
-            primary,
-            [
-                (f"{label}：{value}" if label != primary else value, refs)
-                for label, entries in group
-                for value, refs in entries
-            ],
-        )
-        for primary, group in packed
-    ]
+    paper = tuple(parts) == PAPER_PARTS and sum(map(len, parts.values())) == len(sections)
 
     def score(entry):
         value = entry[0]
@@ -325,6 +389,34 @@ def plan(text):
             refs,
             "\n".join(v for v, _ in entries) + "\n" + PENDING + f"\n章节：{label}",
         )
+
+    if paper:
+        return [
+            page(label, entries) for label, entries in paper_sections(list(parts.values()), outline)
+        ]
+
+    packed = []
+    for label, entries in sections:
+        if packed and not any(useful(value) for value, _ in entries):
+            packed[-1][1].append((label, entries))
+        else:
+            packed.append((label, [(label, entries)]))
+    if len(packed) > 1 and not any(
+        useful(value) for _, entries in packed[0][1] for value, _ in entries
+    ):
+        _, group = packed.pop(0)
+        packed[0][1][:0] = group
+    sections = [
+        (
+            primary,
+            [
+                (f"{label}：{value}" if label != primary else value, refs)
+                for label, entries in group
+                for value, refs in entries
+            ],
+        )
+        for primary, group in packed
+    ]
 
     all_entries = [entry for _, entries in sections for entry in entries]
     substantial = len(sections) >= 8 or sum(width(v) for v, _ in all_entries) >= 6000

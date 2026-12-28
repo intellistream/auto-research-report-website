@@ -474,3 +474,79 @@ def test_horizontal_space_placeholders_are_removed_from_body_and_notes(token):
     ((body, _, notes),) = exported_pages(f"正文 {token} [sid] **")
     assert body == ["正文"] and notes[0] == "正文"
     assert not any(re.search(r"sid|\*\*", v, re.I) for v in body + notes)
+
+
+@pytest.mark.parametrize("count", [12, 13, 16])
+def test_five_part_outline_preserves_pages_and_material_anchors(count):
+    lines, titles = [], []
+    parts = iter(enumerate(slides.PAPER_PARTS, 1))
+    for n in range(1, count + 1):
+        if n in (1, 4, 6, 8, count - 1):
+            index, part = next(parts)
+            lines.append(f"## （{index}）{part}")
+        sep = "｜|:：—-"[n % 6]
+        ref = "[材料:a.pdf p.1]" if n % 2 else ""
+        lines.extend([f"### 第 {n} 页{sep}观点{n}", f"- 对照场景{n} {ref}", "- 同硬件固定负载"])
+        titles.append(f"{part} · 观点{n}")
+    source = "\n".join(lines)
+    assert [p.title for p in slides.plan(source)] == titles
+    pages = list(exported_pages(source))
+    assert len(pages) == count
+    for n, (body, cell, notes) in enumerate(pages, 1):
+        assert body == [f"对照场景{n}", "同硬件固定负载"]
+        assert cell == ("材料1 p.1" if n % 2 else "页码待核对")
+        assert ("原页 · 材料1 p.1" in notes) == bool(n % 2)
+        assert ("页码待核对" in notes) == (n % 2 == 0)
+        assert slides.PENDING in notes
+        assert not re.search(r"第\s*\d+\s*页|[｜|]", "".join(notes + body))
+
+
+def test_generic_summary_and_questions_do_not_promote_slide_numbers():
+    source = "\n".join(
+        f"### 第{i}页｜实验结论{i}\n固定负载吞吐提高 3.7× [材料:论文 p.37–38]" for i in range(1, 17)
+    )
+    pages = slides.plan(source)
+    assert pages[-1].title == "总结与局限"
+    for page in pages:
+        assert all(ref.label == "材料1 p.37–38" for ref in page.citations)
+        assert not re.search(r"第\d+页|｜", page.title + page.notes)
+    question = "请说明第 3 页与 p.9 的实验区别。"
+    ((body, cell, notes),) = exported_pages("## 出题\n" + question)
+    assert body == [question] and question in notes
+    assert cell == "页码待核对" and not any(v.startswith("原页 · ") for v in notes)
+
+
+def test_reading_sections_split_real_content_only():
+    lines = []
+    for part in slides.PAPER_PARTS:
+        lines.extend([f"## {part}", "仅有一项已知条件。"])
+    assert [p.title for p in slides.plan("\n".join(lines))] == list(slides.PAPER_PARTS)
+    lines[3] = "已有两类不足：请求级调度没有工作流信息，容器编排无法看到推理状态。"
+    lines[5] = "\n".join(f"### 设计{n}\n真实机制{n} [材料:论文 p.{n}]" for n in range(1, 18))
+    pages = slides.plan("\n".join(lines))
+    assert len(pages) == 16
+    assert pages[1].claim.endswith("工作流信息")
+    assert pages[2].claim.startswith("容器编排")
+    assert [ref.locator for p in pages for ref in p.citations] == [f"p.{n}" for n in range(1, 18)]
+
+
+def test_setext_parts_preserve_sparse_outline_and_unpaged_material():
+    source = "\n".join(
+        f"{part}\n---\n### 第{i}页｜观察{i}\n- 模型负载不变\n- 缺失页码 [材料:a.pdf]"
+        for i, part in enumerate(slides.PAPER_PARTS, 1)
+    )
+    pages = slides.plan(source)
+    assert [p.title for p in pages] == [
+        f"{part} · 观察{i}" for i, part in enumerate(slides.PAPER_PARTS, 1)
+    ]
+    assert all(not p.citations and "页码待核对" in p.speaker_notes() for p in pages)
+
+
+def test_outline_heading_with_source_and_four_points():
+    source = "### 第16页｜实验对照 [材料:论文 p.16]\n" + "\n".join(
+        f"- 负载条件{i}" for i in range(4)
+    )
+    ((body, cell, notes),) = exported_pages(source)
+    assert body == [f"负载条件{i}" for i in range(4)]
+    assert cell == "材料1 p.16" and "原页 · 材料1 p.16" in notes
+    assert "章节：实验对照" in notes
