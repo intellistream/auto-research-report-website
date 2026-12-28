@@ -324,7 +324,7 @@ function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): Age
 }
 export function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
   return !!receipt && (!!receipt.referencesUnavailable
-    || ["unauthenticated", "authz_stale", "forbidden", "not_found", "source_revoked"].includes(receipt.errorCode || ""));
+    || ["unauthenticated", "authz_stale", "forbidden", "source_revoked"].includes(receipt.errorCode || ""));
 }
 export function savedAnswerState(detail: AgentSessionDetail, live: AgentLiveTurn) {
   const { turnId } = live;

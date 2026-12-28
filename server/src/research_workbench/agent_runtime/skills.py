@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import logging
 import math
 import sys
 import threading
@@ -64,6 +65,7 @@ class SnapshotChanged(TreeCacheCapacityError):
 
 RETRIEVAL_SECONDS = 30
 SOURCE_SECONDS = 10
+LOG = logging.getLogger(__name__)
 _public_expansions = ContextVar("public_expansions", default=())
 _source_timeout = ContextVar("source_timeout", default=None)
 
@@ -1845,6 +1847,17 @@ class SkillRuntime:
                         cancelled=threading.Event(),
                     )
             except SourceResolutionError as exc:
+                if current_read.get() is not None and exc.code in (
+                    "source_unavailable",
+                    "version_mismatch",
+                    "artifact_mismatch",
+                ):
+                    # Discard this optional lane before any hit or provenance is
+                    # published. Selected sources and later live gates still fail closed.
+                    LOG.warning(
+                        "public_search_unavailable turn_id=%s reason=%s", context.turn_id, exc.code
+                    )
+                    raise ReadFailure("unavailable") from None
                 if exc.code in ("version_mismatch", "artifact_mismatch"):
                     raise fail("not_found") from None
                 if exc.code == "source_unavailable":
@@ -1911,7 +1924,14 @@ class SkillRuntime:
                         expansions=_public_expansions.get(),
                         cancelled=threading.Event(),
                     )
-                except SourceResolutionError:
+                except SourceResolutionError as exc:
+                    if exc.code in ("source_unavailable", "version_mismatch", "artifact_mismatch"):
+                        LOG.warning(
+                            "public_search_unavailable turn_id=%s reason=%s",
+                            context.turn_id,
+                            exc.code,
+                        )
+                        raise ReadFailure("unavailable") from None
                     raise fail("not_found") from None
             else:
                 try:

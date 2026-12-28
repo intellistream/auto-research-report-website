@@ -149,7 +149,7 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, s
       (!receipt.userMessageId || receipt.userMessageId === message.messageId) ? receipt : undefined;
     if (status) attached.add(status.turnId);
     return <div key={message.messageId} data-history-message={message.messageId}>
-      <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
+      <HistoricalMessage message={unavailable && message.role !== "user" ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
       {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.turnId && onLoadTurnSources && <WorkbenchTurnEvidence
         key={`${message.turnId}:${settingsKey}`}
         turnId={message.turnId} load={onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}

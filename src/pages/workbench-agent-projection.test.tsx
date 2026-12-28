@@ -56,6 +56,37 @@ it("rechecks role, cancellation and callbacks even when the stored conversation 
   expect(first).not.toHaveBeenCalled();
 });
 
+it.each([false, true])("keeps the question visible after not_found and history refresh (explicit denial=%s)", referencesUnavailable => {
+  const turn: AgentTurn = { ...receipt, state: "failed", errorCode: "not_found", settlementState: "settled",
+    userMessageId: "question", referencesUnavailable };
+  const detail = { sessionId: "s", title: "离线测试", studyId: "p", memoryMode: "confirm_first" as const,
+    turns: [turn], messages: [
+      { messageId: "question", turnId: "t", sessionId: "s", role: "user" as const, body: "解释 KV cache", sourceRefs: [], createdAt: at },
+      { messageId: "answer", turnId: "t", sessionId: "s", role: "assistant" as const, body: "已有回答", sourceRefs: [], createdAt: at },
+    ] };
+  let state = start();
+  state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail });
+  state = agentWorkspaceReducer(state, { type: "TURN_STATUS", turn });
+  state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail });
+  expect(state.sessionDetail?.turns?.[0].referencesUnavailable).toBe(referencesUnavailable);
+  render(conversation({ ...state, activeTurn: null }));
+  expect(screen.getByText("解释 KV cache")).toBeTruthy();
+  expect(!!screen.queryByText("已有回答")).toBe(!referencesUnavailable);
+  if (!referencesUnavailable) expect(screen.queryByText(/部分引用已不可用/)).toBeNull();
+});
+
+it("keeps explicit server redaction of the question even when its receipt is readable", () => {
+  let state = start();
+  state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: {
+    sessionId: "s", title: "离线测试", studyId: "p", memoryMode: "confirm_first", turns: [receipt],
+    messages: [{ messageId: "question", turnId: "t", sessionId: "s", role: "user", body: "撤销的选文",
+      sourceRefs: [], sourceRedacted: true, createdAt: at }],
+  } });
+  render(conversation({ ...state, activeTurn: null }));
+  expect(screen.queryByText("撤销的选文")).toBeNull();
+  expect(screen.getByText(/正文已隐藏/)).toBeTruthy();
+});
+
 describe("real v1 tool event projection", () => {
   it("keeps old streams without tools compatible", () => {
     let state = apply(start(), "message.delta", 1, { messageId: "a", text: "旧版正文" });

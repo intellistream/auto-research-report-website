@@ -19,7 +19,7 @@ from research_workbench.agent_runtime import answer_policy, engine, execution, s
 from research_workbench.agent_runtime import retrieval_round as rr
 from research_workbench.agent_runtime.turn_loop import LoopPolicy
 from research_workbench.public_content_search import search_publications
-from research_workbench.public_content_source import PublicSourceResolver
+from research_workbench.public_content_source import PublicSourceResolver, SourceResolutionError
 
 
 @pytest.fixture(params=["legacy", "unified"])
@@ -595,13 +595,81 @@ def test_real_sealed_failure_refuses_bad_file(worlds, publication, mode, monkeyp
     answers = []
     world.runtime.answer_generator = lambda **kw: answers.append(kw) or "verified only"
     _, response = unified.run_turn(world, "重复", tool="auto_retrieval")
-    if damage == "digest":
-        assert unified.terminal(response) == "failed" and not answers
-    else:
+    assert unified.terminal(response) == "completed", response.text
+    kb, public, notes = auto_data(response)["sources"]
+    assert public["status"] == "unavailable" and "data" not in public
+    assert notes["data"]["notes"] and answers
+
+
+@pytest.mark.parametrize("only_public", [False, True])
+@pytest.mark.parametrize("error", ["source_unavailable", "artifact_mismatch", "version_mismatch"])
+def test_ordinary_question_survives_public_scan_failure_and_session_remains_usable(
+    worlds, publication, mode, monkeypatch, only_public, error
+):
+    world = configure(worlds, publication, monkeypatch)
+    world.request(
+        "PATCH",
+        f"/api/agent/projects/{world.study['id']}/settings",
+        json=dict(
+            use_public_daily=True,
+            use_reports=not only_public,
+            use_notes=not only_public,
+            use_global_memory=not only_public,
+        ),
+    ).raise_for_status()
+    monkeypatch.setattr(
+        answer_policy,
+        "classify",
+        AsyncMock(return_value=answer_policy.AnswerPolicy(answer_policy.HYBRID)),
+    )
+
+    def broken(*args, **kwargs):
+        raise SourceResolutionError(error)
+
+    monkeypatch.setattr(skills, "search_publications", broken)
+    world.runtime.answer_generator = lambda **kw: "KV cache 保存已计算的键和值。"
+    for query in (
+        "用一句话解释 KV cache 是什么。",
+        "对比 PagedAttention 与 RadixAttention 在 KV cache 管理上的机制差异、适用场景和已知局限，"
+        "请给出可核查的引用来源，并区分论文事实与你的推测。",
+    ):
+        turn, response = unified.run_turn(
+            world, query, tool="auto_retrieval", arguments=dict(query=query, automatic=True)
+        )
         assert unified.terminal(response) == "completed", response.text
-        kb, public, notes = auto_data(response)["sources"]
+        public = next(s for s in auto_data(response)["sources"] if s["tool"] == PUBLIC)
         assert public["status"] == "unavailable" and "data" not in public
-        assert notes["data"]["notes"] and answers
+        assert "公开资料暂不可用" in response.text
+        saved = world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()
+        assert saved["settlementState"] == "settled"
+        assert not saved["referencesUnavailable"] and saved["errorCode"] is None
+        detail = world.request("GET", f"/api/agent/sessions/{turn['sessionId']}").json()
+        question = next(m for m in detail["messages"] if m["messageId"] == saved["userMessageId"])
+        assert question["body"] == query and not question.get("sourceRedacted")
+        evidence = world.request("GET", f"/api/agent/turns/{turn['turnId']}/sources").json()
+        assert evidence["status"] == "ready" and "公开资料暂不可用" in evidence["summary"]
+    assert not world.rows("SELECT * FROM wb_agent_calls WHERE state='sent_unknown'")
+
+
+def test_legacy_daily_provider_discards_corrupt_scan_without_hiding_other_evidence(
+    worlds, publication, mode
+):
+    from research_workbench.agent_runtime.public_daily import PublishedDailySearch
+
+    world = worlds()
+    seed_note(world)
+    world.runtime.public_source_resolver = None
+    world.runtime.public_daily_provider = PublishedDailySearch(
+        SimpleNamespace(directory=publication.directory, files=publication.files, live_reports=None)
+    )
+    catalog = publication.directory / "word-reports/catalog.json"
+    body = catalog.read_bytes()
+    catalog.write_bytes(b"!" + body[1:])
+    _, response = unified.run_turn(world, "GPU", tool="auto_retrieval")
+    assert unified.terminal(response) == "completed", response.text
+    _, public, notes = auto_data(response)["sources"]
+    assert public["status"] == "unavailable" and "data" not in public
+    assert notes["data"]["notes"]
 
 
 def test_explicit_exclusion_also_filters_note_nodes(worlds, mode):
