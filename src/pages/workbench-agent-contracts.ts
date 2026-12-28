@@ -268,6 +268,7 @@ export interface ResearchDraftQuota {
 export type ResearchDraftStatus = "pending_confirmation" | "confirming" | "confirmed" | "rejected" | "expired" | "deleted";
 export type ResearchProgressPhase = "queued" | "processing" | "planning" | "analyzing" | "archiving" | "searching" | "synthesizing" | "supplementing" | "reviewing" | "revising" | "rendering" | "ready" | "archived" | "failed" | "deleted";
 export interface ResearchDraft {
+  manifestId?: string; manifestRevision?: number; manifestDigest?: string; rebuildRequired?: boolean; privateContext?: "not_sent";
   callId: string; sessionId: string; turnId: string; toolName: "research_query"; createdAt: number;
   projectId: string; query: string; days: ResearchDays; draft: { projectId: string; query: string; days: ResearchDays };
   status: ResearchDraftStatus; draftVersion: number; authzVersion: number; argumentsDigest: string;

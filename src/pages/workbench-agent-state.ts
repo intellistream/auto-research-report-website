@@ -89,7 +89,8 @@ export function replayFailure(original: AgentFailureRecord, error: unknown): Age
     message: conflict ? "原请求仍在确认中，请稍后再次核实。" : failure.message };
 }
 
-export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null; }
+export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;
+  materialChoices?: import("./workbench-deep-materials").DeepMaterialChoice[]; }
 export function normalizeResearchQuery(query: string): string { return query.normalize("NFKC").replace(/\s+/gu, " ").trim(); }
 export function validResearchQuery(query: string): boolean {
   const normalized = normalizeResearchQuery(query), length = [...normalized].length;
