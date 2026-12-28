@@ -1,4 +1,6 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import PublicProjectEvidenceEntry from "./PublicProjectEvidenceEntry";
+import { publicCardEvidence } from "../features/reader/public-card-evidence";
 import type { Entry } from "./TopicPages";
 import { useEffect, useRef } from "react";
 import { ArrowLeft, ArrowRight, ExternalLink } from "lucide-react";
@@ -78,6 +80,9 @@ export default function AclGraphCardModal({
   const bodyRef = useRef<HTMLDivElement>(null);
   const dismissFromBackdrop = useRef(false);
   const { card, problem } = entry;
+  const location = useLocation();
+  const topic = location.pathname.split("/")[2];
+  const projectEvidence = ["aclgraph", "pd-disaggregation"].includes(topic) ? publicCardEvidence(card, problem.id, topic) : null;
   const problemNumber = String(problem.index).padStart(2, "0");
   const position = navScope === "problem"
     ? `${groupLabel} ${problemNumber} · 第 ${entry.problemCardIndex + 1} / ${problemCardTotal} 张`
@@ -192,6 +197,7 @@ export default function AclGraphCardModal({
           {sourceUrl && <a className="acl-modal-source-link" href={sourceUrl} target="_blank" rel="noopener noreferrer">
             {card.kind === "paper" ? "查看 arXiv / 论文原文" : "查看 GitHub PR"} <ExternalLink size={14} aria-hidden="true" />
           </a>}
+          {projectEvidence && <PublicProjectEvidenceEntry target={{ kind: "topic", card: projectEvidence }} />}
         </div>
       </header>
 

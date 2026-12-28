@@ -36,6 +36,7 @@ import PublicContentSelection from "./PublicContentSelection";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import type { PublicSelection } from "./public-content-source";
 import { prepareDaily } from "./daily-report-projection";
+import PublicProjectEvidenceEntry from "./PublicProjectEvidenceEntry";
 
 type Part = Report["intro"][number][number];
 
@@ -556,6 +557,7 @@ export default function DailyReportReader({
                           </button>
                         </header>
 
+                        <PublicProjectEvidenceEntry target={{ kind: "daily", day, version: version.sha256, number: block.number }} />
                         {flags.length > 0 && (
                           <div className="entry-warning-chips">
                             {flags.map((flag) => (

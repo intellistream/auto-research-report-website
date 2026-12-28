@@ -7,6 +7,8 @@ import commands from "virtual:command-catalog";
 import previewTerms from "virtual:preview-terms";
 import previewPapers from "virtual:preview-papers";
 import { parseArxivId } from "../features/reader/paper-identity";
+import PublicProjectEvidenceEntry from "../pages/PublicProjectEvidenceEntry";
+import type { PublicEvidenceTarget } from "../pages/public-project-evidence";
 import directory from "virtual:topic-directory-index";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
@@ -100,6 +102,15 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   function selectResult(item: SearchResultItem) {
     onClose();
     navigate(item.to);
+  }
+  function evidenceTarget(item: SearchResultItem): PublicEvidenceTarget | undefined {
+    const [path, search] = item.to.split("?");
+    const params = new URLSearchParams(search);
+    if (/^\/reports\/\d{4}-\d{2}-\d{2}$/.test(path) && params.get("version") && params.get("section"))
+      return { kind: "daily", day: path.split("/")[2], version: params.get("version")!, number: params.get("section")! };
+    const topic = path.split("/")[2];
+    if (item.evidence && ["aclgraph", "pd-disaggregation"].includes(topic) && params.get("card") && params.get("problem"))
+      return { kind: "topic", card: { sourceKey: `card:${topic}:${params.get("problem")}:${params.get("card")}`, paperIdentity: item.evidence.paperIdentity, title: item.title } };
   }
 
   function handleKeyDown(event: ReactKeyboardEvent) {
@@ -219,7 +230,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                     : item.kind === "topic" || item.kind === "paper"
                       ? BookOpen
                       : Compass;
-              return (
+              const target = evidenceTarget(item);
+              return <div className="cmd-result-row" key={item.id}>
                 <button
                   key={item.id}
                   type="button"
@@ -244,7 +256,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                   </span>
                   <ArrowRight size={15} className="cmd-item-arrow" aria-hidden />
                 </button>
-              );
+                {target && <PublicProjectEvidenceEntry target={target} />}
+              </div>;
             })
           )}
         </div>
