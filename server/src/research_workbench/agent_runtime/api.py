@@ -647,7 +647,9 @@ def build_agent_runtime_router(
         return await turn_response(request, member, turn_id)
 
     @router.get("/turns/{turn_id}/charge-receipt", response_model=wire.ChargeReceipt)
-    async def turn_charge_receipt(turn_id: str, request: Request, member=Depends(member_dependency)):
+    async def turn_charge_receipt(
+        turn_id: str, request: Request, member=Depends(member_dependency)
+    ):
         return await turn_response(request, member, turn_id, receipt=True)
 
     @router.get("/turns/{turn_id}/sources")
