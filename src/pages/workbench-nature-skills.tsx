@@ -2,7 +2,9 @@ import { useResearchTurns } from "./workbench-research-turns";
 import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
-import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
+import { JudgmentSummary, SkillJudgmentPicker } from "./WorkbenchSkillJudgments";
+import { judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
+import { NATURE_SKILLS, natureSkillRequest, type NatureSkillKey } from "./workbench-agent-skills";
 import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
@@ -13,7 +15,7 @@ import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api"
 import { useProjectPages } from "./workbench-project-pages";
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
 import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
-import type { ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+import type { FalsifiableJudgmentCard, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
@@ -116,7 +118,11 @@ export function useWorkbenchNatureSkills(options: Options) {
   const viewAvailable = available || !!(options.routineRevalidating && unexpired && authorizedView.current === viewIdentity);
   useLayoutEffect(() => { authorizedView.current = viewAvailable ? viewIdentity : undefined; }, [viewAvailable, viewIdentity]);
   const currentScope = useRef(scope); currentScope.current = scope;
-  const draftSnapshot = composerSnapshot(options.draft, evidenceIds);
+  const activeSkill = natureSkillRequest(options.draft.text, options.draft.selectedSkill)?.skill;
+  const [selectedCards, selectCards] = useState<FalsifiableJudgmentCard[]>([]);
+  const judgmentRefs = refsFor(selectedCards);
+  const baseDraft = composerSnapshot(options.draft, evidenceIds);
+  const draftSnapshot = judgmentRefs.length ? JSON.stringify([baseDraft, judgmentRefs]) : baseDraft;
   const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
   const createdSession = useRef<{ id: string; scope: string; draft: string; identity: string; token: ReturnType<typeof guard.capture> } | undefined>(undefined);
   const previousSession = useRef(sessionId), sessionGeneration = useRef(0);
@@ -129,6 +135,13 @@ export function useWorkbenchNatureSkills(options: Options) {
   }
   // Advance for every real session switch, with one explicit, request-owned creation handoff.
   const sessionBoundary = sessionGeneration.current;
+  const pickerScope = JSON.stringify([scope, sessionBoundary, authIdentity, activeSkill, viewAvailable, options.canWrite]);
+  const [pickerVersion, resetPicker] = useState(0);
+  useLayoutEffect(() => { selectCards([]); }, [pickerScope]);
+  function clearJudgments(message = "") {
+    selectCards([]); resetPicker(n => n + 1); setPending(undefined); setRepair(undefined);
+    setError(message);
+  }
   const clients = useMemo(() => {
     const runs = new WorkbenchSkillRunsApi(auth);
     // Panels also call this client directly; keep their new reads/writes paused.
@@ -146,7 +159,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [auth]);
 
   const reset = useCallback((all = false) => {
-    confirmationGuard.advance(); confirming.current = false; setUnknownConfirmation(false);
+    selectCards([]); confirmationGuard.advance(); confirming.current = false; setUnknownConfirmation(false);
     createdSession.current = undefined; focusReport(false);
     guard.advance(); busy.current = false;
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
@@ -296,6 +309,9 @@ export function useWorkbenchNatureSkills(options: Options) {
     if (!projectId) { setError("选择项目保存本次成果"); return; }
     if (latest.current.materials && !latest.current.materials.isReady()) { latest.current.onMaterialsStale?.(); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
+    if (judgmentRefs.length && skill !== activeSkill) {
+      clearJudgments(judgmentChanged); return;
+    }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);
     if (!evidenceIds.length && !references.some(ref => ref.kind === "local_file" && ref.fileId && !excludedFileIds.includes(ref.fileId))) {
@@ -321,7 +337,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         targetSession = attempt.session = id;
         if (bindId) await clients.files.bind(bindId, { scope: "study", studyId: projectId }, signal);
         if (signal.aborted || currentScope.current !== scope || currentDraft.current !== attempt.draft || !latest.current.canWrite) throw aborted();
-        return clients.library.preview(id, { projectId, query, files, evidenceIds, requestKey: crypto.randomUUID() }, signal);
+        return clients.library.preview(id, { projectId, query, files, evidenceIds, ...(judgmentRefs.length ? { judgmentRefs } : {}), requestKey: crypto.randomUUID() }, signal);
       });
       if (scope !== currentScope.current || (latest.current.sessionId && latest.current.sessionId !== targetSession)
         || currentDraft.current !== attempt.draft || !latest.current.canWrite) return;
@@ -334,6 +350,12 @@ export function useWorkbenchNatureSkills(options: Options) {
       const reason = accessLoss(failure);
       if (reason) { invalidate({ reason }); return; }
       if (failure instanceof AgentApiError) {
+        if (failure.code === "judgment_changed" || failure.code === "invalid_judgment_selection") {
+          clearJudgments(judgmentChanged); return;
+        }
+        if (failure.code === "judgment_context_too_large") {
+          setError("所选判断合计超过 16 KiB，请减少选择。"); return;
+        }
         const id = failure.details?.fileId;
         if (failure.status === 404 && failure.code === "binding_missing" && typeof id === "string"
           && references.some(ref => ref.fileId === id && !excludedFileIds.includes(id))) {
@@ -361,7 +383,8 @@ export function useWorkbenchNatureSkills(options: Options) {
     if (!latest.current.canWrite) throw aborted();
     try {
       const result = await scopedRequest(work);
-      setPending(undefined);
+      if (selectedCards.length) clearJudgments(judgmentChanged);
+      else { setPending(undefined); resetPicker(n => n + 1); }
       const id = result && typeof result === "object" && "id" in result && typeof result.id === "string" ? result.id : undefined;
       await pages.load(undefined, "all", target && id ? { [target]: id } : {});
     } catch (failure) {
@@ -483,6 +506,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (!current()) return;
       setUnknownConfirmation(false);
       if (!run) {
+        clearJudgments();
         latest.current.onSettled(input, false);
         setError("原科研运行未启动，旧材料清单已停用。请重新发送以重建确认卡。");
         return;
@@ -494,6 +518,9 @@ export function useWorkbenchNatureSkills(options: Options) {
         invalidate({ reason: "source_revoked", runId: run.id });
         return;
       }
+      if (pending && !sameRefs(run.judgmentRefs, pending.preview.view.manifest?.judgmentRefs))
+        throw new AgentApiError("Invalid judgment binding.", "invalid_response", 200);
+      clearJudgments();
       if (run.workflowVersion === "research-v2") {
         feed.record(run); feed.focus(run.id); void feed.reload(true);
       } else {
@@ -511,6 +538,11 @@ export function useWorkbenchNatureSkills(options: Options) {
       while (current() && (!latest.current.available || latest.current.routineRevalidating)) await waitForAuthorization();
       if (!current()) return;
       if (input.resolveOnly) throw error;
+      if (error instanceof AgentApiError && error.code === "judgment_changed") {
+        if (recovering) latest.current.onSubmitting({ ...input, resolveOnly: true });
+        else latest.current.onSettled(input, false);
+        setRetry(undefined); clearJudgments(judgmentChanged); return;
+      }
       if (recovering && needsStartResolution(error)) {
         latest.current.onSubmitting({ ...input, resolveOnly: true });
         setRetry(undefined); setPending(undefined);
@@ -557,6 +589,10 @@ export function useWorkbenchNatureSkills(options: Options) {
   </section> : pending && pending.scope === scope && pending.session === sessionId && pending.draft === draftSnapshot && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
     {pending.references.filter(item => !item.evidenceId && item.kind !== "local_file").map(item =>
       <p key={item.id}>{item.label} · 当前技能暂不支持，仍保留在已选资料中。</p>)}
+    {!!selectedCards.length && <div className="wb-confirmed-judgments">
+      <strong>本次引用 {selectedCards.length} 条项目判断</strong>
+      {selectedCards.map(card => <JudgmentSummary key={card.id} card={card}/>)}
+    </div>}
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available
       || !!options.materials && !(outstanding?.manifestId === pending.preview.manifestId && outstanding.payload.requestKey === pending.requestKey)
         && ((!options.materials.ready && !options.routineRevalidating) || pending.materialsVersion !== options.materials.version)}
@@ -567,7 +603,7 @@ export function useWorkbenchNatureSkills(options: Options) {
           payload: { skillKey: pending.skill, workflowVersion: pending.preview.workflowVersion ?? "v1", expectedDigest: pending.preview.scopeDigest,
             expectedRevision: pending.preview.revision, confirmExplicit: true, requestKey: pending.requestKey } });
       }} />
-    <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); setPending(undefined); setError(""); }}>取消材料确认</button>
+    <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); clearJudgments(); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
   // Checking a receipt must never be a disguised paid start. Keep the
@@ -596,7 +632,13 @@ export function useWorkbenchNatureSkills(options: Options) {
     feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
       setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
-  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard || (previous && <ScopeComparison previous={previous} />)}{recoveryCard}</>,
+  const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&
+    <SkillJudgmentPicker key={pickerScope + pickerVersion} api={clients.judgments} project={projectId}
+      selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
+      onStale={() => clearJudgments(judgmentChanged)}
+      onDenied={failure => { invalidate({ reason: accessLoss(failure) ?? "not_found" }); setError("无法访问项目判断。"); }}
+      onChange={cards => { selectCards(cards); setPending(undefined); setRepair(undefined); setError(""); }} />;
+  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{picker}{manifestCard || (previous && <ScopeComparison previous={previous} />)}{recoveryCard}</>,
     preparing, uncertain: !!outstanding, retryMatches,
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }

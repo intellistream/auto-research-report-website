@@ -1,7 +1,8 @@
 import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-http";
 import { selectionPageCount, AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import type { ComposerFile } from "./workbench-local-files-types";
-import type { MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";
+import { sameRefs } from "./workbench-skill-judgments";
+import type { JudgmentRef, MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";
 import { researchValidator } from "./workbench-research-validator";
 
 export type PreviewFile = {
@@ -58,6 +59,7 @@ export function accessLoss(error: unknown) {
     code === "source_revoked" || code === "manifest_revoked" || code === "access_lost")) return "source_revoked";
 }
 
+const validRef = researchValidator<JudgmentRef>("JudgmentRef");
 const validate = researchValidator<MaterialManifestView>("MaterialManifestView");
 const pages = (value: unknown) => Array.isArray(value) && value.every(n => Number.isSafeInteger(n) && n > 0);
 function validFile(file: unknown): file is PreviewFile {
@@ -70,7 +72,9 @@ function validFile(file: unknown): file is PreviewFile {
 
 export class LibraryPreviewApi extends AgentHttpClient {
   preview(sessionId: string, body: { projectId: string; query: string; files: ReturnType<typeof selectedFiles>;
-    evidenceIds: string[]; requestKey: string }, signal: AbortSignal): Promise<LibraryPreview> {
+    evidenceIds: string[]; judgmentRefs?: JudgmentRef[]; requestKey: string }, signal: AbortSignal): Promise<LibraryPreview> {
+    if (body.judgmentRefs && (!body.judgmentRefs.every(validRef) || !sameRefs(body.judgmentRefs, body.judgmentRefs)))
+      throw new AgentApiError("Invalid judgments", "invalid_judgment_selection", 422, { dispatched: false });
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/research-materials/preview`, {
       method: "POST", body, signal, parse: value => {
         if (!agentObject(value) || (value.workflowVersion !== undefined && value.workflowVersion !== "research-v2") || !validate(value.view) || !Array.isArray(value.files) || !value.files.every(validFile)
@@ -78,6 +82,7 @@ export class LibraryPreviewApi extends AgentHttpClient {
         const { view } = value, manifest = view.manifest;
         if (!manifest || manifest.sessionId !== sessionId || manifest.projectId !== body.projectId || manifest.query !== body.query
           || view.sessionId !== sessionId || view.projectId !== body.projectId || manifest.mode !== "local_skill"
+          || !sameRefs(manifest.judgmentRefs, body.judgmentRefs)
           || manifest.id !== view.id || view.id !== value.manifestId || manifest.digest !== value.scopeDigest
           || view.revision !== value.revision || manifest.revision !== view.revision
           || manifest.materials.length !== body.files.length + body.evidenceIds.length

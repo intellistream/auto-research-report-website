@@ -2669,3 +2669,156 @@ it("restores readable labels without losing authorized page links on historical 
   expect(body.textContent).toContain("各来源已扫描页码");
   expect(body.textContent).not.toMatch(/local_file:|directoryTruncated|evidenceCoverage/);
 });
+
+async function selectSkillJudgment() {
+  fireEvent.click(await screen.findByRole("button", { name: /项目判断 · 已选 0/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Pinned buffers/ }));
+  expect(screen.getByRole("button", { name: /项目判断 · 已选 1/ })).toBeTruthy();
+}
+const selectedRefs = [{ judgmentId: "j1", revision: 1 }];
+function echoSkillSelection() {
+  interceptor = (path, init) => {
+    if (path.endsWith("/preview")) {
+      const body = JSON.parse(String(init.body));
+      return previewResponse(body).json().then(data => {
+        data.view.manifest.judgmentRefs = body.judgmentRefs;
+        return json(data, 201);
+      });
+    }
+    if (path.includes("/artifacts/")) return json({ ...skillRunArtifactFixture, judgmentIds: ["j1"], judgmentRefs: selectedRefs });
+  };
+  run = { ...run, judgmentRefs: selectedRefs };
+}
+
+it.each(Object.values(NATURE_SKILLS))("skill judgments: explicit selection for $label binds only refs to the preview", async ({ label }) => {
+  await mount(false, {}, false);
+  expect(screen.queryByRole("region", { name: "本次项目判断" })).toBeNull();
+  fireEvent.change(input(), { target: { value: `@${label} 分析机制` } });
+  expect(collectionReads()).toHaveLength(0);
+  echoSkillSelection(); await selectSkillJudgment();
+  expect(String(collectionReads()[0][0])).toContain("lifecycle=active");
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  const preview = JSON.parse(String(posts("/preview")[0][1]?.body));
+  expect(preview.judgmentRefs).toEqual(selectedRefs);
+  expect(preview.evidenceIds).toEqual([]);
+  expect(JSON.stringify(preview)).not.toContain("Pinned buffers");
+  const summary = document.querySelector(".wb-confirmed-judgments")!.textContent;
+  expect(summary).toContain("Pinned buffers"); expect(summary).toContain("v1"); expect(summary).toContain("A100");
+  await confirm();
+  const payload = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body));
+  expect(payload.judgmentRefs).toBeUndefined();
+  expect(payload.expectedDigest).toBe(readableManifestFixture.manifest!.digest);
+  expect(posts("/judgments")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: /项目判断 · 已选 1/ })).toBeNull();
+});
+it("skill judgments: invalidates preview on removal and leaves the next preview unchanged", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  fireEvent.click(screen.getByRole("button", { name: "清空选择" }));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[1][1]?.body))).not.toHaveProperty("judgmentRefs");
+});
+it.each(["project", "session", "owner", "skill", "denied"])("skill judgments: clears private choices across %s changes", async change => {
+  const hook = materialHook(); await selectSkillJudgment();
+  const next = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+  if (change === "project") next.projectId = "p2";
+  if (change === "session") next.sessionId = "s2";
+  if (change === "owner") next.authzEpoch = "other";
+  if (change === "skill") next.draft.selectedSkill = "method_design";
+  if (change === "denied") next.available = false;
+  hook.rerender(next); hook.rerender(hook.initial);
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body))).not.toHaveProperty("judgmentRefs");
+});
+it("skill judgments: rejects a missing preview binding without silently starting", async () => {
+  const hook = materialHook(); await selectSkillJudgment(); await hook.prepare();
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: change after preview settles a rejected start and drops the old card", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? json({ detail: { code: "judgment_changed" } }, 409) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "确认并开始分析" }));
+  await waitFor(() => expect(hook.initial.onSettled).toHaveBeenCalledWith(expect.anything(), false));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(hook.nature.notice).toContain("重新选择");
+});
+it("skill judgments: loads the original revision on demand and handles stale status without a run revision bump", async () => {
+  await mount(false, {}, false); echoSkillSelection();
+  fireEvent.change(input(), { target: { value: "@精读论文 分析机制" } });
+  await selectSkillJudgment(); fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" }); await confirm();
+  const old = judgments[0];
+  judgments = [{ ...old, lifecycle: "superseded" }, { ...old, revision: 2, claim: "changed claim" }];
+  run = { ...run, judgmentsNeedReview: true };
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
+  const history = within(await screen.findByRole("region", { name: "产物引用判断" }));
+  fireEvent.click(history.getByRole("button", { name: /引用判断/ }));
+  expect(await history.findByText(/Pinned buffers/)).toBeTruthy();
+  expect(history.queryByText("changed claim")).toBeNull();
+  expect(history.getByRole("status").textContent).toContain("追溯");
+  expect(collectionReads().some(([url]) => String(url).includes("includeHistory=true"))).toBe(true);
+  run = { ...run, state: "revoked", sourceRedacted: true };
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByText(/Pinned buffers/)).toBeNull());
+});
+it("skill judgments: refresh clears the entire selection and pending preview instead of upgrading", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  judgments = [{ ...judgments[0], revision: 2, claim: "replacement" }];
+  await act(async () => { fireEvent.focus(window); });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull());
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(screen.getByRole("button", { name: /项目判断 · 已选 0/ })).toBeTruthy();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: filters invalid cards and pages eligible revisions", async () => {
+  const hook = materialHook();
+  const card = judgments[0]; let reads = 0;
+  interceptor = path => path.endsWith("/judgments") ? ++reads <= 2 ? json({ items: [
+    { ...card, needsReview: true }, { ...card, id: "old", lifecycle: "superseded" },
+    { ...card, id: "gone", lifecycle: "retracted" }, { ...card, id: "missing", dependencyIssues: ["evidence_unlinked"] },
+  ], nextCursor: "page2" }) : json({ items: [card], nextCursor: null }) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  const more = await screen.findByRole("button", { name: "加载更多判断" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(more); fireEvent.click(await screen.findByRole("checkbox", { name: /Pinned buffers/ }));
+  expect(collectionReads().some(([url]) => String(url).includes("cursor=page2"))).toBe(true);
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body)).judgmentRefs).toEqual(selectedRefs);
+});
+it("skill judgments: enforces eight distinct revisions and the UTF-8 projection bound", async () => {
+  materialHook();
+  judgments = Array.from({length: 10}, (_, i) => ({ ...judgments[0], id: "j" + i, claim: i === 9 ? "论".repeat(5500) : "观点" + i }));
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  const boxes = await screen.findAllByRole("checkbox");
+  fireEvent.click(boxes[9]);
+  expect(screen.getByRole("alert").textContent).toContain("16 KiB");
+  for (const box of boxes.slice(0, 9)) fireEvent.click(box);
+  expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(8);
+  expect(screen.getByRole("alert").textContent).toContain("最多");
+});
+it("skill judgments: removes a selected preview after permission loss", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  interceptor = path => path.endsWith("/judgments") ? json({ detail: { code: "forbidden" } }, 403) : undefined;
+  fireEvent.focus(window);
+  await waitFor(() => expect(hook.initial.onInvalidated).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: ignores a late list after switching sessions", async () => {
+  const hook = materialHook(); let release!: (response: Response) => void;
+  interceptor = path => path.endsWith("/judgments") ? new Promise(resolve => { release = resolve; }) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  hook.rerender({ ...hook.initial, sessionId: "s2" });
+  await act(async () => { release(json({ items: judgments, nextCursor: null })); });
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+});

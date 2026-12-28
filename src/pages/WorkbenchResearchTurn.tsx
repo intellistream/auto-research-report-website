@@ -52,6 +52,7 @@ export function Difference({ diff }: Pick<ResearchItem,"diff">) {
 export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   item: ResearchItem; feed: ResearchFeed; api: WorkbenchSkillRunsApi; open: () => void; canWrite: boolean;
 }) {
+  const stale = item.judgmentsNeedReview || item.errorCode === "judgment_changed";
   const [error, setError] = useState("");
   const [busy, pending] = useState(false);
   const [query, write] = useState("");
@@ -66,7 +67,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   const billingPending = isSkillRunBillingPending(item.errorCode) || ["sent_unknown", "pending"].includes(item.errorCode ?? "") || item.verification?.nextAction === "reconcile";
   const request = useRef({ input: "", key: "" });
   async function send(accept: boolean) {
-    if (busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
+    if (stale || busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
     pending(true); setError("");
     const input = JSON.stringify(accept ? [item.runId,"accept"] : [ref,query,intent]);
     if (input !== request.current.input) request.current = { input, key: crypto.randomUUID() };
@@ -82,7 +83,9 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
       }
     } catch (e) {
       if (feed.options.signal.aborted) return;
-      if (e instanceof AgentApiError && e.code === "revision_conflict") {
+      if (e instanceof AgentApiError && e.code === "judgment_changed") {
+        setError(skillRunErrorMessage(e)); await feed.reload();
+      } else if (e instanceof AgentApiError && e.code === "revision_conflict") {
         setError("已有新版本。提案已保留，请对照最新稿。"); await feed.reload();
       } else setError(e instanceof AgentApiError && e.code === "confirmation_required" ? "请重新选择并确认材料范围。" : skillRunErrorMessage(e));
     } finally { pending(false); }
@@ -90,6 +93,7 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   if (item.state === "revoked") return null;
   return <article className="wb-research-turn" data-state={item.state}>
     {displayIntent ? <><strong>{intents[displayIntent]} · {labels[item.state]}</strong><p>{intentQuestion?.missing ? "问题未提供" : intentQuestion?.excerpt}</p></> : <SkillHeading item={item} />}
+    {stale && <p role="status">引用判断已变更，仅供追溯。</p>}
     {item.answer && <p>{item.answer}</p>}
     {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
       ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
@@ -100,9 +104,9 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
     <Difference diff={item.diff}/>
     {winner && !item.accepted && current?.diff && <details open><summary>已采纳的 v{winner.revision}</summary>
       <Difference diff={current.diff}/></details>}
-    {item.accepted ? <strong>已采纳新版本</strong> : item.diff && !winner && canWrite && feed.writable &&
+    {item.accepted ? <strong>已采纳新版本</strong> : item.diff && !winner && !stale && canWrite && feed.writable &&
       <button disabled={busy} onClick={() => void send(true)}>采纳新版本</button>}
-    {ref && canWrite && feed.writable && <div className="wb-turn-editor">
+    {ref && !stale && canWrite && feed.writable && <div className="wb-turn-editor">
       <strong>引用 v{ref.revision} · 第 {ref.blockId.slice(1)} 行</strong>
       <select aria-label="研究操作" value={intent} onChange={e => choose(e.target.value as typeof intent)}>
         {Object.entries(intents).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select>

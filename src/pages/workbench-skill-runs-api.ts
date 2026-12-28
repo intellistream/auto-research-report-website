@@ -1,3 +1,5 @@
+import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
+import { judgmentChanged } from "./workbench-skill-judgments";
 import { abortable, abortError } from "../abort";
 import { researchValidator as validator } from "./workbench-research-validator";
 import {
@@ -9,7 +11,7 @@ import { noReadableMaterial, isManifestRebuildError } from "./workbench-material
 import type { NatureSkillKey } from "./workbench-agent-skills";
 import type { WorkbenchApi } from "./workbench-api";
 import type {
-  CancelSkillRun, CreateSkillRun, ResumeSkillRun, SkillArtifact, SkillRunView, SkillSseEnvelope,
+  JudgmentRef, CancelSkillRun, CreateSkillRun, ResumeSkillRun, SkillArtifact, SkillRunView, SkillSseEnvelope,
 } from "./workbench-research-contracts";
 
 export type ProjectEpochToken = { readonly epoch: number; readonly signal: AbortSignal; isCurrent: () => boolean };
@@ -55,6 +57,7 @@ export function isSkillRunBillingPending(code: string | null | undefined): boole
   return code === "billing_unknown" || code === "unknown_pending" || code === "billing_reconciliation_required";
 }
 export function skillRunErrorMessage(error: unknown): string {
+  if (error instanceof AgentApiError && error.code === "judgment_changed") return judgmentChanged;
   if (error instanceof AgentApiError && isSkillRunBillingPending(error.code)) return "费用待核销，已禁止自动重跑。请等待费用核销。";
   if (error instanceof AgentApiError && error.status === 422 && error.code === "no_readable_material") return noReadableMaterial;
   if (error instanceof AgentApiError && error.code === "packet_budget_exhausted") {
@@ -111,6 +114,7 @@ export interface StageVerification {
 }
 
 export const verificationMessages = new Map(Object.entries({
+  judgment_changed: judgmentChanged,
   numbers_pending: "全稿数字待重检", citations_pending: "全部引文待重检", ppt_pending: "已有幻灯片已失效",
   condition_mismatch: "比较条件不一致", budget_exceeded: "超出实验预算", budget_unknown: "实验预算信息不足",
   interval_insufficient: "区间跨零/证据不足", single_source_scope: "仅基于当前单篇材料",
@@ -290,6 +294,25 @@ export class WorkbenchSkillRunsApi {
         throw error;
       }
       finally { network.abort(); signal.removeEventListener("abort", abortNetwork); }
+    });
+  }
+  judgmentHistory(project: string, refs: JudgmentRef[], signal: AbortSignal) {
+    return this.scoped({ signal }, async (active, check) => {
+      const api = new WorkbenchProjectJudgmentsApi(this.auth, this.options);
+      return Promise.all(refs.map(async ({ judgmentId, revision }) => {
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const page = await api.list(project, { judgmentId, includeHistory: true, cursor }, active);
+          check();
+          const match = page.items.find(card => card.revision === revision);
+          if (match) return match;
+          cursor = page.nextCursor ?? undefined;
+          if (cursor && seen.has(cursor)) throw invalidResponse();
+          if (cursor) seen.add(cursor);
+        } while (cursor);
+        throw new AgentApiError("Judgment unavailable", "not_found", 404);
+      }));
     });
   }
   researchTurns(sid: string, cursor: string | null, options: SkillRunRequestOptions) {

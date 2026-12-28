@@ -147,6 +147,7 @@ const SAFE_DIAGNOSTIC_CODES = new Set([...Object.keys(SAFE_ERROR_MESSAGES),
   "stage_executor_unavailable", "access_lost", "manifest_revoked", "lease_lost", "packet_budget_exhausted",
   "confirmation_required", "manifest_changed", "source_revision_changed", "dependencies_changed", "source_unavailable",
   "confirmation_changed", "authorization_expired", "revision_conflict", "manifest_rebuild_required", "request_key_conflict",
+  "judgment_changed", "invalid_judgment_selection", "judgment_context_too_large",
   // Generic rejection codes retained by the frozen typed client contracts.
   "viewer_read_only", "rejected", "test_error",
 ]);

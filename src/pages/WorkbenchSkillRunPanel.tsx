@@ -1,3 +1,5 @@
+import { SkillJudgmentHistory } from "./WorkbenchSkillJudgments";
+import { sameRefs } from "./workbench-skill-judgments";
 import { abortable } from "../abort";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -354,7 +356,10 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       erase({ reason: "source_revoked", runId: view.id }); return false;
     }
     const previous = currentRuns.current[view.id];
-    if (onlyChanges && previous?.revision === view.revision && previous.state === view.state
+    if (previous && !sameRefs(previous.judgmentRefs, view.judgmentRefs)) {
+      erase({ reason: "source_revoked", runId: view.id }); return false;
+    }
+    if (onlyChanges && !!previous?.judgmentsNeedReview === !!view.judgmentsNeedReview && previous?.revision === view.revision && previous.state === view.state
       && JSON.stringify(previous.artifacts) === JSON.stringify(view.artifacts)) return false;
     if ((previous?.revision ?? 0) > view.revision) return false;
     // A delayed GET must not revive an execution whose terminal event arrived first.
@@ -418,6 +423,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       try {
         let artifact = await api.getSkillArtifact(runId, id, options); check();
         if (!current()) return;
+        if (!sameRefs(run.judgmentRefs, artifact.judgmentRefs)
+          || (artifact.judgmentRefs?.length && (artifact.judgmentIds.length !== artifact.judgmentRefs.length
+            || artifact.judgmentRefs.some((ref, index) => ref.judgmentId !== artifact.judgmentIds[index])))) {
+          erase({ reason: "source_revoked", runId }); return;
+        }
         if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
         if (artifact.runId !== runId || artifact.id !== id || artifact.revision !== revision || artifact.state !== state) throw new Error("Artifact version mismatch");
         const raw = await api.getVerification(runId, id, options); check();
@@ -631,7 +641,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       || item?.verification?.nextAction === "reconcile";
   }
   async function act(run: SkillRunView, action: "resume" | "cancel") {
-    if (!canWrite || busy.current.has(run.id) || (action === "resume" && billingPending(run))) return;
+    if (!canWrite || busy.current.has(run.id) || (action === "resume" && (billingPending(run) || run.judgmentsNeedReview))) return;
     const token = guard.capture();
     busy.current.add(run.id); setPending(previous => ({ ...previous, [run.id]: true }));
     setErrors(previous => ({ ...previous, [run.id]: "" }));
@@ -683,8 +693,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";
         const retry = v2 ? item?.nextAction !== "continue" : run.state === "failed" || !run.completedStages.length;
-        const resumable = ["partial", "failed"].includes(run.state) && run.skillKey !== "deep_research" && run.errorCode !== "store_failed"
-          && (!v2 || (item?.revision === run.revision && ["retry","confirm_cost","continue"].includes(item.nextAction)));
+        const stale = !!(run.judgmentsNeedReview || item?.judgmentsNeedReview || run.errorCode === "judgment_changed");
+        const resumable = !stale && ["partial", "failed"].includes(run.state) && run.skillKey !== "deep_research" && run.errorCode !== "store_failed"
+          && (!v2 || (item?.revision === run.revision && ["retry","confirm_cost","continue"].includes(item.nextAction ?? "")));
         const outputs = run.artifacts.filter(index => artifacts[index.id]?.revision === index.revision
           && artifacts[index.id].runId === run.id && artifacts[index.id].state === index.state
           && !readErrors[index.id]).map(index => artifacts[index.id]);
@@ -737,6 +748,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             {(v2 ? ["running", "queued"].includes(run.state) : !["completed", "revoked", "cancelled"].includes(run.state)) && <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>}
           </div>
           </div>
+          {focused === run.id && !!run.judgmentRefs?.length && <SkillJudgmentHistory key={run.id + String(stale)}
+            api={api} project={projectId} refs={run.judgmentRefs} stale={stale}
+            onDenied={() => erase({ reason: "source_revoked", runId: run.id })} />}
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           {blocked && <p role="alert" className="wb-stage-failure" title="系统不会自动重发。"><span>费用待核销，已禁止自动重跑</span> · 实际费用暂未知</p>}
           {!!item?.recheck?.length && <strong className="wb-stage-failure">全稿数字、引文和幻灯片待重检</strong>}
@@ -830,7 +844,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {!unavailable && artifact.state === "partial" && <p className="wb-draft-boundary" role="status" data-state={artifact.state}>阶段草稿 · 部分产出，尚非完整成稿</p>}
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
-                <ArtifactReader text={text} display={display} navigation={outputSwitch} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                <ArtifactReader text={text} display={display} navigation={outputSwitch} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite && !stale}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
                   citations={{ anchors, materials, onOriginal }}
                   onCitationEvidenceNeeded={authorized && (!!item.anchors?.[artifact.id]?.length || /local_file:|\[材料[:：]/.test(artifact.markdown)) ? onCitationEvidenceNeeded : undefined}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}

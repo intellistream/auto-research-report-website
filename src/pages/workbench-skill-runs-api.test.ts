@@ -300,3 +300,18 @@ it("distinguishes legacy null from a failed verification and preserves artifact 
   expect(onInvalidated).not.toHaveBeenCalled();
   await expect(api.getSkillRun(partial.id, options)).rejects.toMatchObject({ code: "invalid_response" });
 });
+
+it("loads only the requested judgment revision across history pages", async () => {
+  const { judgmentFixture: first } = await import("./workbench-project-judgments-fixtures");
+  const second = { ...first, revision: 2, claim: "revised" };
+  const { api, fetchImpl } = setup(json({ items: [first], nextCursor: "next" }), json({ items: [second], nextCursor: null }));
+  const result = await api.judgmentHistory(first.projectId, [{ judgmentId: first.id, revision: 2 }], new AbortController().signal);
+  expect(result).toEqual([second]);
+  expect(String(fetchImpl.mock.calls[1][0])).toContain("cursor=next");
+});
+it.each(["foreign", "missing", "wrong id"])("fails closed for %s judgment history", async reason => {
+  const { judgmentFixture: card } = await import("./workbench-project-judgments-fixtures");
+  const other = { ...card, ...(reason === "foreign" ? { projectId: "p2" } : reason === "missing" ? { revision: 2 } : { id: "j2" }) };
+  const { api } = setup(json({ items: [other], nextCursor: null }));
+  await expect(api.judgmentHistory(card.projectId, [{ judgmentId: card.id, revision: card.revision }], new AbortController().signal)).rejects.toThrow();
+});

@@ -3,11 +3,11 @@ import type { LocalFileAnchor } from "./workbench-local-files-types";
 import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workbench-research-contracts";
 import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
-export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode"> & {
+export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode" | "judgmentRefs" | "judgmentsNeedReview"> & {
   runId: string; createdAt: number; summary: string; stage: string | null;
   intent?: ResearchTurnInput["intent"] | "follow_up"; ref?: ResearchReference; accepted?: string; provisional?: boolean;
   artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
-  nextAction: "read" | "cancel" | "retry" | "confirm_cost" | "continue";
+  nextAction: null | "read" | "cancel" | "retry" | "confirm_cost" | "continue";
   recheck?: string[]; diff?: { op: "replace" | "insert"; before: string; after: string; blockId: string };
   answer?: string;
   successors?: Record<string,{runId:string; revision:number}>;
@@ -107,11 +107,12 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
     setItems(old => {
       const prior = old.find(i => i.runId === view.id);
       if (prior && !sameTurnScope(prior, { runId: view.id, projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey })) return old;
-      if (prior && prior.revision >= view.revision && prior.state === view.state) return old;
+      if (prior && (prior.revision > view.revision || prior.revision === view.revision && prior.state === view.state && !!prior.judgmentsNeedReview === !!view.judgmentsNeedReview)) return old;
       return mergeTurns(old, [{ createdAt: 0, summary: "", provisional: !prior, ...prior,
         projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey, runId: view.id, errorCode: view.errorCode,
         revision: view.revision, stage: view.phase, state: view.state, artifactRefs: view.artifacts,
-        nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
+        judgmentRefs: view.judgmentRefs, judgmentsNeedReview: view.judgmentsNeedReview,
+        nextAction: view.judgmentsNeedReview ? null : view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
     });
   };
   return { items, writable: writable && enabled && !paused, target, select, record, focused, focus, epoch,
