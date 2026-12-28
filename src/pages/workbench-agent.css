@@ -298,6 +298,11 @@
 .wb-agent-workspace .wb-agent-reference-number { flex: 0 0 auto; }
 .wb-agent-workspace .wb-agent-stream-warning { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; flex: 0 0 auto; margin: .65rem 1rem 0; padding: .65rem .8rem; border: 1px solid var(--status-warn-border, #e4c7bd); border-radius: .5rem; background: var(--status-warn-bg, #fff5ef); color: var(--status-warn-ink, #843d2d); font-size: .8125rem; }
 .wb-agent-workspace .wb-agent-stream-warning[data-code="resume_unavailable"] { border-left: 3px solid var(--status-warn-ink, #843d2d); }
+.wb-agent-workspace .wb-agent-qa-failures {
+  display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 100%;
+  min-width: 0; max-width: 100%; margin-inline: 0; overflow-wrap: anywhere;
+}
+.wb-agent-workspace .wb-agent-qa-failures p { margin: 0; }
 
 /* Report tabs and fullscreen controls live outside the report's scrolling body. */
 .wb-agent-workspace .wb-agent-reader-tabs { display: flex; flex-wrap: wrap; gap: .25rem; flex: 0 0 auto; padding: .5rem 1rem; border-bottom: 1px solid var(--border-default, #d0ded5); }

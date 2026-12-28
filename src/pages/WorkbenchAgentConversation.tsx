@@ -149,7 +149,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
         {showCharge && <WorkbenchTurnCharge key={JSON.stringify([charge.scope, turn.turnId])} turnId={turn.turnId} read={charge.read} />}
         {!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
     </>}
-    {failures?.turnId === turn.turnId && <div className="wb-agent-stream-warning" role="status" aria-label="连续问答失败">
+    {failures?.turnId === turn.turnId && <div className="wb-agent-stream-warning wb-agent-qa-failures" role="status" aria-label="连续问答失败">
       <strong>本对话最近 {failures.count} 次问答均失败</strong>
       <p>服务恢复情况尚未确认，暂时无法预计恢复时间。刷新状态不会重新发送问题。</p>
       <a href="https://github.com/intellistream/auto-research-report-website/issues/494" target="_blank" rel="noreferrer">反馈此故障（GitHub）</a>
