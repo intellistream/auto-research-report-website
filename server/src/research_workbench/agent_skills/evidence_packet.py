@@ -38,7 +38,8 @@ def metadata(store, db, manifest):
     return json.loads(store._row(db, manifest.id)["body_json"]).get("_preview", {})
 
 
-def order(spans, query):
+def order(spans, query, skill=None):
+    paper = skill == "paper_reading"
     terms = set(re.findall(r"[\w.-]+|[%×]", query.lower()))
     for group in (
         "latency delay 延迟",
@@ -52,19 +53,37 @@ def order(spans, query):
     for sid, s in spans.items():
         if s["text"] and s["kind"] != "axis":
             groups.setdefault(s["sourceKey"], []).append(sid)
+    core_pattern = (
+        r"abstract|introduction|background|motivation|problem|method|design|implementation|"
+        r"algorithm|experiment|evaluation|result|limitation|conclusion|摘要|背景|问题|动机|"
+        r"方法|设计|实现|算法|实验|评估|结果|局限|结论"
+        if paper
+        else r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录"
+    )
+    deep_pattern = (
+        r"method|design|implementation|algorithm|experiment|evaluation|result|"
+        r"方法|设计|实现|算法|实验|评估|结果"
+    )
+    motivation_pattern = r"intro|background|motivation|problem|abstract|摘要|背景|问题|动机|挑战"
 
     def rank(ids):
-        core, anchors, targets, other = {}, [], [], []
+        core, deep, anchors, targets, motivation, other = {}, [], [], [], [], []
         refs = set()
         for i in ids:
             s = spans[i]
             path = " ".join(s["sectionPath"]).lower()
             text = s["text"].lower()
-            if s["kind"] != "heading" and re.search(
-                r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录",
-                path,
-            ):
+            if s["kind"] != "heading" and re.search(core_pattern, path):
                 core.setdefault(path, i)
+                if (
+                    paper
+                    and s["kind"] == "body"
+                    and len(s["sectionPath"]) >= 2
+                    and re.search(deep_pattern, path)
+                ):
+                    deep.append(i)
+            if paper and s["kind"] == "body" and re.search(motivation_pattern, path):
+                motivation.append(i)
             if s["kind"] in ("caption", "table", "table_header"):
                 anchors.append(i)
                 refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
@@ -87,7 +106,23 @@ def order(spans, query):
                 )
             )
         )
-        return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
+        if not paper:
+            return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
+        # Keep query hits, tables/counterexamples and motivation ahead of
+        # unlimited deep method paragraphs; cap the latter's first-packet share.
+        return list(
+            dict.fromkeys(
+                [
+                    *core.values(),
+                    *anchors,
+                    *targets,
+                    *motivation[:4],
+                    *deep[:6],
+                    *links,
+                    *other,
+                ]
+            )
+        )
 
     return [i for row in zip_longest(*(rank(ids) for ids in groups.values())) for i in row if i]
 
@@ -1393,7 +1428,7 @@ def build(store, db, manifest, row, spec):
                 history.setdefault(claim["spanIds"][0], {})[
                     digest([claim["statement"], claim["conditions"], claim["status"]])
                 ] = claim
-    ids = order(spans, manifest.query)
+    ids = order(spans, manifest.query, skill=row["skill_key"])
     units, directory = evidence_groups(spans)
     by_id = {sid: unit for unit in units for sid in unit}
     fresh = [i for i in ids if i not in sent]
@@ -1541,7 +1576,7 @@ def build(store, db, manifest, row, spec):
     )
 
 
-def freeze(store, db, manifest, stages, preview):
+def freeze(store, db, manifest, stages, preview, *, skill=None):
     if "snapshot" in preview:
         from .library_preview import verify_preview
 
@@ -1552,7 +1587,7 @@ def freeze(store, db, manifest, stages, preview):
         stages = [replace(s, max_output_tokens=dict(limits)[s.stageKey]) for s in stages]
     ranges = preview.get("ranges", {})
     spans, issues = index(store, db, manifest, ranges)
-    if not order(spans, manifest.query):
+    if not order(spans, manifest.query, skill=skill):
         raise fail(422, "no_readable_material")
     window = store.paper_window
     output = {s.stageKey: s.max_output_tokens for s in stages}

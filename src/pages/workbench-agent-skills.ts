@@ -1,7 +1,7 @@
 import type { AgentSkillName } from "./workbench-agent-contracts";
 
 export const NATURE_SKILLS = {
-  paper_reading: { label: "精读论文", description: "拆解因果链，整理组会提纲" },
+  paper_reading: { label: "精读论文", description: "按问题、设计、实验与结论梳理，整理组会提纲" },
   problem_definition: { label: "定义问题", description: "找出研究缺口，形成探新卡" },
   method_design: { label: "设计方法", description: "对齐基线，设计验证实验" },
   review_diagnosis: { label: "审稿诊断", description: "核对证据，指出论证漏洞" },

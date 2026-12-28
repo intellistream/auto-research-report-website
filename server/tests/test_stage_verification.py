@@ -331,6 +331,17 @@ def test_issue_retention_handles_arrival_order_and_prefers_located_representativ
     assert any(i.get("recheckLocations") for i in issues if i["code"] == "unverified_absence")
 
 
+def test_all_skills_absence_claims_are_diagnosed_without_inline_notice():
+    for skill in ("paper_reading", "review_diagnosis"):
+        stage = SimpleNamespace(stage=n.WORKFLOWS[skill][0], attempt=1, skillKey=skill)
+        statement = "作者未开展消融实验。"
+        body, diag = verify(stage, statement, ())
+        assert body == statement
+        assert "未核实/需回查原文" not in body
+        assert "unverified_absence" in {c["code"] for c in diag["codes"]}
+        assert diag["nextAction"] == "review"
+
+
 def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
     from research_workbench.agent_skills.evidence_packet import schedule
     from research_workbench.agent_skills.nature_skill_prompts import build_prompt
@@ -786,6 +797,9 @@ def test_v2_fold_pages_after_verification():
     assert result == a + b + c + "分开" + a + PENDING + "\n" + code
     assert diag["located"] == 6 and diag["charsStored"] == len(result)
     assert diag["foldedPageLabels"] == 2
+    assert compact_pages(a + " " + a) == a
+    assert compact_pages(a + "\t" + a + a) == a
+    assert compact_pages(a + "\n" + a) == a + "\n" + a
     assert compact_pages(result) == result
     appendix = '\n```research\n{"claims":[],"example":"' + a * 2 + '"}\n```'
     assert compact_pages(body + appendix) == result + appendix

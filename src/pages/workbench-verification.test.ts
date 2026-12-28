@@ -18,7 +18,7 @@ it("separates locator rate from support and translates every warning", () => {
   expect(verificationSummary({ ...projection, located: 0, atoms: 0 })).toContain("无引文");
   for (const code of ["empty_output", "provider_error", "output_length", "transport_limit", "source_revoked",
     "lease_lost", "billing_unknown", "store_failed", "citation_syntax", "unknown_alias", "page_outside_packet",
-    "ambiguous_locator", "missing_citation", "heading_missing", "thin_section", "visual_unverified"])
+    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified"])
     expect(verificationMessages.get(code)).toMatch(/[一-龥]/);
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {

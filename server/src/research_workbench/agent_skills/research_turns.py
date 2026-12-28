@@ -127,7 +127,9 @@ def create(store, actor, sid, body):
             # A heading or uncited line is not itself a sourced claim. Rank only
             # original sent evidence, preserving existing counterexamples below.
             sent = set(data["sent"])
-            ids = [i for i in packets.order(spans, target) if i in sent][:12]
+            ids = [i for i in packets.order(spans, target, skill=row["skill_key"]) if i in sent][
+                :12
+            ]
         counter = [i for c in data["claims"] for i in c["counterSpanIds"]]
         if body.intent == "challenge":
             counter.extend(
@@ -141,7 +143,7 @@ def create(store, actor, sid, body):
                 )
             )
             counter = list(dict.fromkeys(counter))
-        ordered = packets.order(spans, body.query)
+        ordered = packets.order(spans, body.query, skill=row["skill_key"])
         if any(i not in spans for i in ids + counter) or not ids:
             raise fail(409, "source_unavailable")
         # Keep the original support and recorded counterexamples before optional rereading.

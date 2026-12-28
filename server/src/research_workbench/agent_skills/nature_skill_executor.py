@@ -43,7 +43,7 @@ from .output_verification import (
     LIMIT,
     complete_reading,
     merge_claim_diagnostics,
-    text_nodes,
+    normalize_research_citations,
     verify,
 )
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -697,23 +697,12 @@ class NatureSkillExecutor:
                 elif recovery and not original_body.strip():
                     recovery["bodySource"] = "verified_research_appendix"
 
+                raw, resolved, citation_issues = normalize_research_citations(raw, spans)
+                cited.update(resolved)
                 if require_reading and finish == "stop" and not complete_reading(raw, spans):
                     finish = "stage_output_invalid"
-
-                def citation(match):
-                    s = spans.get(match[1])
-                    if not s:
-                        return "[待核对页码]"
-                    cited.add(s["sid"])
-                    page = f" p.{s['page']}" if s["page"] else ""
-                    return f"[材料:{s['evidenceId']}{page}]"
-
-                visible = text_nodes(raw)
-                raw = re.sub(
-                    r"\[([0-9a-f]{16})\]",
-                    lambda m: citation(m) if visible[m.start()] == "[" else m[0],
-                    raw,
-                )
+            else:
+                citation_issues = ()
             markdown, diag = verify(
                 stage,
                 raw if raw.strip() else "",
@@ -721,8 +710,14 @@ class NatureSkillExecutor:
                 finish=finish,
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
+                citation_issues=citation_issues,
             )
             _empty_read_failure(planned_read, markdown, diag)
+            if stage.stage.stageKey == "ppt_outline_synthesis" and any(
+                item["code"] in {"ppt_pages_invalid", "ppt_points_invalid"}
+                for item in diag["codes"]
+            ):
+                diag.update(finish="stage_output_invalid", nextAction="retry")
             synthesized = recovery and recovery.get("bodySource") == "verified_research_appendix"
             if (
                 (require_reading or synthesized)

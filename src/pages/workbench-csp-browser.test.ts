@@ -192,7 +192,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
       await page.getByRole("button", { name: "溯源与详情", exact: true }).click();
       await page.getByText("2099-01-01T01:00:00Z", { exact: true }).waitFor();
-      await page.getByText("拆解因果链", { exact: true }).first().waitFor();
+      await page.getByText("精读成稿", { exact: true }).first().waitFor();
       await page.getByRole("button", { name: "取消运行", exact: true }).waitFor({ state: "hidden" });
       expect(await page.locator(".wb-state:visible").innerText()).toBe("阶段草稿");
       expect(calls.find(call => call.path.endsWith("/confirm-and-start"))!.body.skillKey).toBe(key);

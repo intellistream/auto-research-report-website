@@ -6,10 +6,15 @@ from collections import Counter, defaultdict
 from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
+    _H3,
+    PAPER_PARTS,
+    PAPER_SUBHEADINGS,
     _material_ids,
     _outside_code_fences,
     _substantive_body,
     heading_contracts,
+    normalize_heading,
+    paper_structure_issues,
 )
 
 CAPACITY = 200_000
@@ -59,6 +64,7 @@ PLACEHOLDER = re.compile(
     r"\[[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*sid[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*\]",
     re.I,
 )
+ELLIPSIS = re.compile(r"\[[ \t]*([0-9a-fA-F]{4,16}(?:\.{2,}|…))[ \t]*\]")
 
 
 def absence_locations(text, materials):
@@ -301,14 +307,14 @@ def text_nodes(markdown):
     return "".join(masked)
 
 
-PAGE_RUN = re.compile(r"(\[材料:[\w.-]{1,128} p\.[0-9]+\])(?:\1)+")
+PAGE_RUN = re.compile(r"(\[材料:[\w.-]{1,128} p\.[0-9]+\])(?:[ \t]*\1)+")
 
 
 def compact_pages(markdown, diagnostic=None):
     """Fold only consecutive identical page labels outside Markdown code."""
     parts, cursor, folded = [], 0, 0
     for match in PAGE_RUN.finditer(text_nodes(markdown)):
-        folded += len(match[0]) // len(match[1]) - 1
+        folded += match[0].count(match[1]) - 1
         parts.extend((markdown[cursor : match.start()], match[1]))
         cursor = match.end()
     parts.append(markdown[cursor:])
@@ -330,6 +336,118 @@ def mask_spans(masked, ticks):
         if start >= stop and start in pairs:
             stop = pairs[start]
             masked[start:stop] = ["\0"] * (stop - start)
+
+
+def _mask_math(masked):
+    """Mask inline/display math without moving offsets for citation scans."""
+
+    def blank(match):
+        return "".join("\n" if char == "\n" else "\0" for char in match[0])
+
+    return re.sub(r"(?<!\\)\$\$[^\n$]+\$\$|(?<!\\)\$[^\n$]+\$", blank, masked)
+
+
+def _citation_mask(markdown):
+    return _mask_math(text_nodes(markdown))
+
+
+def _plain_context(text, start, end):
+    if "\0" in text[start:end]:
+        return False
+    before = text[start - 1] if start else ""
+    after = text[end] if end < len(text) else ""
+    if before and re.match(r"[A-Za-z0-9_$)\\\\!]", before):
+        return False
+    return not (after and after in "(:")
+
+
+_MARKDOWN_BRACKET = re.compile(r"\[\[([^\[\]\r\n]{1,256})\]\]|\[([^\[\]\r\n]{1,256})\]")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+
+def _citation_text(span, sid):
+    evidence = span.get("evidenceId") or sid
+    page = span.get("page")
+    return f"[材料:{evidence}{f' p.{page}' if page else ''}]"
+
+
+def normalize_research_citations(markdown, spans):
+    """Resolve only plain-text citation nodes once for verification and display.
+
+    Code, links, math, array subscripts and existing material labels are left
+    untouched. Only exact 16-hex authorized sids become citations; malformed or
+    unknown bracketed sids are diagnosed without truncating or guessing.
+    """
+    text = _citation_mask(markdown)
+    known_uuids = set()
+    for span in spans.values():
+        for value in span.values():
+            if isinstance(value, str):
+                known_uuids.update(match[0].casefold() for match in _UUID.finditer(value))
+    pieces, cursor, cited, issues = [], 0, set(), []
+
+    def replace(start, end, value, *, code=None):
+        nonlocal cursor
+        pieces.extend((markdown[cursor:start], value))
+        cursor = end
+        if code:
+            issues.append((code, markdown.count("\n", 0, start) + 1))
+
+    def material(token):
+        sid = token.casefold()
+        if sid in spans:
+            cited.add(sid)
+            return _citation_text(spans[sid], sid), None
+        return PENDING, "unknown_alias"
+
+    for match in _MARKDOWN_BRACKET.finditer(text):
+        start, stop = match.span()
+        if start < cursor or not _plain_context(text, start, stop):
+            continue
+        double = match[1] is not None
+        content = match[1] if double else match[2]
+        if re.match(r"\s*材料\s*[:：]", content):
+            continue
+        if double:
+            if re.fullmatch(r"[0-9a-fA-F]{16}", content):
+                value, code = material(content)
+                replace(start, stop, value, code=code)
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{16}", content):
+            value, code = material(content)
+            replace(start, stop, value, code=code)
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{8,15}", content):
+            if any(sid.startswith(content.casefold()) for sid in spans):
+                replace(start, stop, PENDING, code="citation_syntax")
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{17,40}", content):
+            replace(start, stop, PENDING, code="citation_syntax")
+            continue
+        if re.search(r"[,，、;；]", content):
+            parts = [part.strip() for part in re.split(r"\s*[,，、;；]\s*", content)]
+            if len(parts) >= 2 and all(re.fullmatch(r"[0-9a-fA-F]{16}", part) for part in parts):
+                values, codes = [], []
+                for part in parts:
+                    value, code = material(part)
+                    values.append(value)
+                    if code:
+                        codes.append(code)
+                if len(codes) == 0:
+                    replace(start, stop, "".join(values))
+                else:
+                    # Keep every resolved page, but retain one diagnostic per
+                    # unknown item instead of silently dropping or binding it.
+                    line = markdown.count("\n", 0, start) + 1
+                    replace(start, stop, "".join(values))
+                    issues.extend((code, line) for code in codes)
+                continue
+        if _UUID.fullmatch(content) and content.casefold() in known_uuids:
+            # Remove only a known internal identifier, never arbitrary prose
+            # or Markdown link labels, and do not swallow adjacent spaces.
+            replace(start, stop, "")
+    pieces.append(markdown[cursor:])
+    return "".join(pieces), cited, issues
 
 
 def parse(text, match):
@@ -431,22 +549,73 @@ def _reading_prose(section, title):
     return _substantive_body(_PLACEHOLDER.sub("", section))
 
 
+def _has_grounded_reference(section, spans):
+    aliases = set()
+    for sid, span in spans.items():
+        if not span.get("text", "").strip():
+            continue
+        aliases.add(sid.casefold())
+        if span.get("evidenceId"):
+            aliases.add(str(span["evidenceId"]).casefold())
+    for match in re.finditer(r"\[材料[:：]\s*([^\s\]]+)", section):
+        if match[1].casefold() in aliases:
+            return True
+    for match in re.finditer(r"\[([0-9a-fA-F]{16})\]", section):
+        sid = match[1].casefold()
+        if sid in spans and spans[sid].get("text", "").strip():
+            return True
+    return False
+
+
 def complete_reading(markdown, spans):
     """Check visible prose, not the research appendix, metadata or code examples."""
     visible = text_nodes(markdown)
     headings = list(_H2.finditer(visible))
+    sections = [
+        (
+            normalize_heading(heading[1] or heading[2] or ""),
+            heading,
+            visible[
+                heading.end() : headings[n + 1].start() if n + 1 < len(headings) else len(visible)
+            ],
+        )
+        for n, heading in enumerate(headings)
+    ]
+    if tuple(title for title, _, _ in sections) == PAPER_PARTS:
+        bodies = set()
+        grounded = False
+        for title, _, raw in sections:
+            section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", raw)
+            prose = _reading_prose(section, title)
+            if len(prose) < 8 or len(set(prose)) < 5 or prose in bodies:
+                return False
+            bodies.add(prose)
+            h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(raw)]
+            for expected in PAPER_SUBHEADINGS.get(title, ()):
+                found = next(((name, match) for name, match in h3s if name == expected), None)
+                if found is None:
+                    return False
+                _, match = found
+                next_start = next(
+                    (other.start() for _, other in h3s if other.start() > match.start()),
+                    len(raw),
+                )
+                sub = re.sub(r"(?m)^ {0,3}#{4,6} .*?$", "", raw[match.end() : next_start])
+                sub_prose = _reading_prose(sub, expected)
+                if len(sub_prose) < 6 or len(set(sub_prose)) < 4:
+                    return False
+            if title in {"核心想法与设计", "实验与结果"} and _has_grounded_reference(raw, spans):
+                grounded = True
+        return grounded
     contracts = heading_contracts("causal_chain_reading")
     required = set().union(*contracts)
     intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
     bodies, titles = set(), []
     grounded = False
-    for n, heading in enumerate(headings):
-        title = (heading[1] or heading[2] or "").strip()
+    for title, _, raw in sections:
         if title not in (*intros, *required):
             continue
-        end = headings[n + 1].start() if n + 1 < len(headings) else len(visible)
-        section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", visible[heading.end() : end])
-        refs = re.findall(r"\[([0-9a-f]{16})\]", section)
+        section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", raw)
         prose = _reading_prose(section, title)
         if (
             len(prose) < (12 if title in intros[2:] else 8)
@@ -456,13 +625,15 @@ def complete_reading(markdown, spans):
             return False
         titles.append(title)
         bodies.add(prose)
-        if title in {"机制因果链", "实验与证据对照"} and any(
-            sid in spans and spans[sid]["text"].strip() for sid in refs
-        ):
+        if title in {"机制因果链", "实验与证据对照"} and _has_grounded_reference(raw, spans):
             grounded = True
-    accepted = [contracts[0]]
-    for contract in contracts:
-        accepted.extend(((*intros[:2], *contract), (intros[2], *contract), (intros[3], *contract)))
+    legacy = (
+        contracts[1]
+        if len(contracts) > 1
+        else ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制")
+    )
+    accepted = [legacy]
+    accepted.extend(((*intros[:2], *legacy), (intros[2], *legacy), (intros[3], *legacy)))
     return grounded and tuple(titles) in accepted
 
 
@@ -539,7 +710,7 @@ def merge_claim_diagnostics(diagnostic, warnings, details):
     diagnostic.update(details)
 
 
-def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
+def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None, citation_issues=()):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []
     if research:
@@ -576,12 +747,29 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
 
     for code in appendix_codes:
         issue(code)
+    for code, block in citation_issues:
+        issue(code, block)
     masked = text_nodes(markdown)
     # Replace visible placeholders explicitly; a legal-looking page elsewhere
     # cannot turn these unresolved citations into grounded evidence.
+    citation_mask = _citation_mask(markdown)
+    placeholders = [
+        match
+        for match in PLACEHOLDER.finditer(citation_mask)
+        if _plain_context(citation_mask, match.start(), match.end())
+    ]
+    placeholders.extend(
+        match
+        for match in ELLIPSIS.finditer(citation_mask)
+        if any(char.isdigit() for char in match[1])
+        and _plain_context(citation_mask, match.start(), match.end())
+    )
+    placeholders.sort(key=lambda match: match.start())
     pieces_before, cursor = [], 0
-    for match in PLACEHOLDER.finditer(masked):
-        issue("literal_sid", masked.count("\n", 0, match.start()) + 1)
+    for match in placeholders:
+        if match.start() < cursor:
+            continue
+        issue("literal_sid", citation_mask.count("\n", 0, match.start()) + 1)
         pieces_before.extend((markdown[cursor : match.start()], PENDING))
         cursor = match.end()
     pieces_before.append(markdown[cursor:])
@@ -698,28 +886,52 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     sections = list(_H2.finditer(masked))
     contracts = heading_contracts(stage.stage.stageKey)
     required = set().union(*contracts)
+    titles = [normalize_heading(heading[1] or heading[2] or "") for heading in sections]
+    turn = getattr(stage.stage, "turn", "")
+    supplement = "_read_" in stage.stage.stageKey
+    strict_paper = (
+        stage.skillKey == "paper_reading"
+        and stage.stage.stageKey in {"causal_chain_reading", "ppt_outline_synthesis"}
+        and not turn
+        and not supplement
+    )
+    if strict_paper:
+        legacy_contracts = [contract for contract in contracts if contract != PAPER_PARTS]
+        heading_ok = tuple(titles) == PAPER_PARTS or any(
+            tuple(title for title in titles if title in contract) == contract
+            for contract in legacy_contracts
+        )
+    else:
+        heading_ok = any(
+            tuple(title for title in titles if title in contract) == contract
+            for contract in contracts
+        )
     seen = []
     bodies = set()
     for i, heading in enumerate(sections):
-        title = (heading[1] or heading[2] or "").strip()
+        title = titles[i]
         if title in required:
             seen.append(title)
         end = sections[i + 1].start() if i + 1 < len(sections) else len(masked)
         body = _substantive_body(masked[heading.end() : end])
         if (
-            len(body) < (8 if title in {"核心问题", "可证伪问题"} else 16)
+            len(body) < (8 if title in {"核心问题", "可证伪问题", "问题是什么"} else 16)
             or len(set(body)) < 6
             or body in bodies
         ):
             issue("thin_section", i + 1)
         bodies.add(body)
-    if (
-        not any(tuple(h for h in seen if h in contract) == contract for contract in contracts)
-        and markdown
-        and not getattr(stage.stage, "turn", "")
-        and "_read_" not in stage.stage.stageKey
-    ):
+    if not heading_ok and markdown and not turn and not supplement:
         issue("heading_missing")
+    if strict_paper and markdown:
+        for code, block in paper_structure_issues(
+            masked,
+            stage.stage.stageKey,
+            skill_key=stage.skillKey,
+            turn=turn,
+            supplement=supplement,
+        ):
+            issue(code, block)
     if stage.skillKey == "paper_reading" and markdown:
         issue("visual_unverified")
     if finish != "stop":

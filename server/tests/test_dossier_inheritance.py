@@ -49,10 +49,7 @@ def reading_body(go, stage, other="核对"):
     if stage != "causal_chain_reading":
         return other
     sid = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]["sid"]
-    return (
-        "## 背景与核心问题\n固定内存下如何区分缓存碎片与调度等待造成的性能损失？\n"
-        + nature.body(stage).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
-    )
+    return nature.body(stage).replace("### 核心想法\n", f"### 核心想法\n[{sid}] ", 1)
 
 
 def mock(go):

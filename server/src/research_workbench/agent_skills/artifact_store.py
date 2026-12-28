@@ -439,7 +439,7 @@ class ArtifactStore(MaterialManifestStore):
             )
             if research:
                 checkpoint["paper"], spans = packets.freeze(
-                    self, db, view.manifest, stages, preview
+                    self, db, view.manifest, stages, preview, skill=body.skillKey
                 )
                 checkpoint["parents"] = paper_dossier.parents(
                     self, db, control, identity, view.manifest, spans

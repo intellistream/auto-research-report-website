@@ -112,6 +112,8 @@ export const verificationMessages = new Map(Object.entries({
   review_requires_confirmation: "审稿结论建议人工核认", unverified_absence: "缺失判断待对照原文",
   citation_syntax: "引文格式待核对", unknown_alias: "材料编号未识别", page_outside_packet: "页码不在本次摘录中",
   ambiguous_locator: "页码或图表定位不明确", missing_citation: "缺少引文", heading_missing: "章节不完整",
+  subheading_missing: "三级标题不完整", ppt_pages_invalid: "PPT 大纲页数或分组不合规",
+  ppt_points_invalid: "PPT 单页要点数量不合规",
   thin_section: "章节内容不足", visual_unverified: "视觉内容未核查", empty_output: "模型未返回正文",
   provider_error: "模型请求失败", output_length: "输出达到长度上限", transport_limit: "正文超过安全容量",
   billing_unknown: "费用待核销，禁止重试", source_revoked: "来源已撤销", lease_lost: "执行权限已过期",

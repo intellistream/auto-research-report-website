@@ -27,7 +27,7 @@ const workflows = {
   deep_research: [],
 };
 const stages = new Map(Object.entries({
-  ingest_evidence: "提取证据", causal_chain_reading: "拆解因果链", ppt_outline_synthesis: "组会提纲",
+  ingest_evidence: "提取证据", causal_chain_reading: "精读成稿", ppt_outline_synthesis: "组会提纲",
   boundary_extraction: "界定问题", limitation_wall_analysis: "梳理限制", route_card_drafting: "形成探新卡",
   falsification_hypothesis: "提出可证伪假设", minimal_experiment_plan: "设计最小实验",
   claim_evidence_audit: "核对主张与证据", weakness_and_rebuttal_diagnosis: "诊断漏洞与回应",

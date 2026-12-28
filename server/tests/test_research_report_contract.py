@@ -59,8 +59,20 @@ def test_final_reports_answer_first_with_reader_contract(skill, key):
     stage = stage_for(skill, key)
     prompt = build_prompt(stage).messages[0]["content"]
     headings = STAGE_PROMPTS[key].headings
-    assert headings[0] == "核心结论" and headings[-1] == "适用范围与待核实"
-    assert prompt.index("## 核心结论") < prompt.index("## 适用范围与待核实")
+    if skill == "paper_reading":
+        assert headings == (
+            "问题与动机",
+            "现有工作的不足",
+            "核心想法与设计",
+            "实验与结果",
+            "总结与边界",
+        )
+        assert prompt.index("## 问题与动机") < prompt.index("## 总结与边界")
+        assert "在 ## 问题与动机 标题下先用 3–5 句直接给出核心结论" in prompt
+        assert "### 启发与局限 承接适用范围与待核实" in prompt
+    else:
+        assert headings[0] == "核心结论" and headings[-1] == "适用范围与待核实"
+        assert prompt.index("## 核心结论") < prompt.index("## 适用范围与待核实")
     for instruction in (
         "3–5 句",
         "2–3 条",
@@ -202,19 +214,30 @@ def test_new_and_legacy_reports_keep_structure_and_canonical_citations(skill, ke
     )
     body = fx.fx.nature.body(key)
     if legacy:
-        # Exercise the actual old contract rather than deriving it from the new headings.
-        current = STAGE_PROMPTS[key].headings
-        sections = body.split("\n\n")
-        contents = {h: sections[n].split("\n", 1)[1] for n, h in enumerate(current)}
-        contents.update(
-            {
-                "阅读限制": "图形尚未核查，且缺少峰值负载下的显存记录，不能据此估算最大容量。",
-                "证据边界与未知": "当前材料缺少跨设备测试，因而无法把已有性能结果推广到其他平台。",
-            }
-        )
-        body = (
-            "\n\n".join(f"## {h}\n{contents[h]}" for h in LEGACY_HEADINGS[key]) + "\n视觉未核查。"
-        )
+        if skill == "paper_reading":
+            body = (
+                "## 背景与核心问题\n固定内存下如何区分缓存碎片与调度等待造成的性能损失？\n\n"
+                "## 机制因果链\n缓存块释放到复用之间的等待可能限制可用容量，需用分配轨迹区分碎片与排队因素。\n\n"
+                "## 实验与证据对照\n同硬件基线应固定请求分布和调参次数，同时记录峰值显存与吞吐。\n\n"
+                "## 反证与未知\n若缓存已充分复用仍出现容量下降，则碎片解释不足，应检查预留空间和调度开销。\n\n"
+                "## 阅读限制\n摘录未给出完整误差范围和全部工况，因此不能将单个观测推广到所有输入长度。"
+                "\n视觉未核查。"
+            )
+        else:
+            # Exercise the actual old contract rather than deriving it from the new headings.
+            current = STAGE_PROMPTS[key].headings
+            sections = body.split("\n\n")
+            contents = {h: sections[n].split("\n", 1)[1] for n, h in enumerate(current)}
+            contents.update(
+                {
+                    "阅读限制": "图形尚未核查，且缺少峰值负载下的显存记录，不能据此估算最大容量。",
+                    "证据边界与未知": "当前材料缺少跨设备测试，因而无法把已有性能结果推广到其他平台。",
+                }
+            )
+            body = (
+                "\n\n".join(f"## {h}\n{contents[h]}" for h in LEGACY_HEADINGS[key])
+                + "\n视觉未核查。"
+            )
     body += "\n[材料:M1 p.3]"
     canonical = normalize_output(stage, body)
     assert canonical and "[材料:stable-evidence p.3]" in canonical
@@ -222,13 +245,17 @@ def test_new_and_legacy_reports_keep_structure_and_canonical_citations(skill, ke
     assert "heading_missing" not in {c["code"] for c in diagnostic["codes"]}
 
 
-def test_conclusion_first_reading_requires_grounded_mechanism_or_experiment():
+def test_conclusion_first_reading_requires_grounded_design_or_experiment():
     body = fx.fx.nature.body("causal_chain_reading")
-    body = body.replace("## 实验与证据对照", f"[{SID}]\n## 实验与证据对照")
-    assert body.startswith("## 核心结论")
+    body = body.replace("### 主要结果\n", f"### 主要结果\n[{SID}] ", 1)
+    assert body.startswith("## 问题与动机")
     assert complete_reading(body, {SID: {"text": "Fixed load."}})
     assert not complete_reading(body, {})
     assert not complete_reading(body.replace(f"[{SID}]", ""), {SID: {"text": "Fixed load."}})
+    opening_only = body.replace(f"[{SID}]", "").replace(
+        "### 为什么重要\n", f"### 为什么重要\n[{SID}] "
+    )
+    assert not complete_reading(opening_only, {SID: {"text": "Fixed load."}})
 
 
 def test_reader_names_do_not_change_physical_sid_or_frozen_index():
@@ -270,7 +297,7 @@ def conclusion_first_answer(go, key):
         return fx.answer(go, key)
     excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
     sid = excerpts[0]["sid"]
-    body = fx.fx.nature.body(key).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
+    body = fx.fx.nature.body(key).replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
     return fx.fx.nature.response(body + '\n```research\n{"claims":[]}\n```')
 
 
@@ -286,7 +313,7 @@ def test_final_mock_really_returns_conclusion_first_and_current_sid():
         for line in response.text.splitlines()
         if line.startswith("data: {") and json.loads(line[6:]).get("choices")
     )
-    assert body.startswith("## 核心结论") and f"[{SID}]" in body
+    assert body.startswith("## 问题与动机") and f"[{SID}]" in body
     assert complete_reading(body, {SID: {"text": "Fixed load."}})
 
 
@@ -300,7 +327,7 @@ def test_new_reading_contract_real_executor_keeps_authorized_sid_binding(runs, p
     artifact = fx.call(
         runs, "GET", f"/api/agent/skill-runs/{run['id']}/artifacts/{note['id']}"
     ).json()
-    assert artifact["markdown"].startswith("## 核心结论")
+    assert artifact["markdown"].startswith("## 问题与动机")
     excerpts = json.loads(go.payloads[-2]["messages"][1]["content"])["authorizedExcerpts"]
     for excerpt in excerpts:
         assert excerpt["displayName"] and "sourceKey" not in excerpt
@@ -327,7 +354,7 @@ def test_final_executor_preserves_literal_quotes_and_drawer_diagnostics(
         expected_sids.append(sid)
         body = fx.fx.nature.body(key)
         if skill == "paper_reading":
-            body = body.replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
+            body = body.replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
         body += "\n" + "\n".join(quotes) + f"\n[{sid}]"
         data = dict(
             claims=[],
@@ -350,7 +377,9 @@ def test_final_executor_preserves_literal_quotes_and_drawer_diagnostics(
             (run["id"], key),
         ).fetchone()
     diag, body = json.loads(record), json.loads(artifact)["markdown"]
-    assert body.startswith("## 核心结论") and all(quote in body for quote in quotes)
+    assert body.startswith("## 问题与动机" if skill == "paper_reading" else "## 核心结论") and all(
+        quote in body for quote in quotes
+    )
     assert "[材料:" in body and all(f"[{sid}]" not in body for sid in expected_sids)
     assert all(
         token not in body
@@ -466,7 +495,7 @@ def test_final_executor_output_pipeline_offline_without_platform_database(monkey
     )
     original = fx.fx.nature.body(key)
     if skill == "paper_reading":
-        original = original.replace("## 实验与证据对照", f"[{SID}]\n## 实验与证据对照")
+        original = original.replace("### 主要结果\n", f"### 主要结果\n[{SID}] ", 1)
     original += "\n" + "\n".join(quotes) + f"\n没有消融实验。 [{SID}]"
     raw = (
         original
@@ -486,7 +515,9 @@ def test_final_executor_output_pipeline_offline_without_platform_database(monkey
     result, sent = _offline_executor(monkeypatch, stage, raw)
     assert len(sent) == 1 and sent[0]["model"] == "deepseek-v4.1-flash"
     assert result.markdown == original.replace(f"[{SID}]", "[材料:evidence p.3]")
-    assert result.markdown.startswith("## 核心结论") and all(q in result.markdown for q in quotes)
+    assert result.markdown.startswith(
+        "## 问题与动机" if skill == "paper_reading" else "## 核心结论"
+    ) and all(q in result.markdown for q in quotes)
     assert result.cost_units == fx.fx.nature.COST and result.cited == (SID,)
     diag = result.verification
     locations = next(
@@ -580,6 +611,98 @@ def test_read_quote_exact_match_and_numeric_fact_gate_without_inotify(
     assert (
         "budget_exceeded" if skill == "method_design" else "review_requires_confirmation"
     ) in codes
+
+
+def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    materials = [dict(evidenceId="evidence", text="Fixed load.", page=3)]
+    body = fx.fx.nature.body("causal_chain_reading").replace(
+        "### 主要结果\n", "### 主要结果\n[材料:evidence p.3] ", 1
+    )
+    spans = {SID: {"text": "Fixed load.", "evidenceId": "evidence"}}
+    assert complete_reading(body, spans)
+    numbered = (
+        body.replace("## 问题与动机", "## 1. 问题与动机")
+        .replace("### 问题是什么", "### （1）问题是什么")
+        .replace("## 实验与结果", "## 四、实验与结果")
+    )
+    assert complete_reading(numbered, spans)
+    for candidate in (body, numbered):
+        _, diag = verify(stage, candidate, materials)
+        codes = {c["code"] for c in diag["codes"]}
+        assert not {"heading_missing", "subheading_missing"} & codes
+
+    missing_h3 = body.replace("### 详细设计\n", "")
+    assert not complete_reading(missing_h3, spans)
+    _, diag = verify(stage, missing_h3, materials)
+    assert "subheading_missing" in {c["code"] for c in diag["codes"]}
+
+    extra_h2 = body + "\n\n## 审稿意见\n额外内容不能放行。"
+    assert not complete_reading(extra_h2, spans)
+    _, diag = verify(stage, extra_h2, materials)
+    assert "heading_missing" in {c["code"] for c in diag["codes"]}
+
+    outline_stage = stage_for("paper_reading", "ppt_outline_synthesis")
+    outline = fx.fx.nature.outline_body() + "\n[材料:evidence p.3]"
+    assert normalize_output(outline_stage, outline, materials=materials) is not None
+    _, diag = verify(outline_stage, outline, materials)
+    codes = {c["code"] for c in diag["codes"]}
+    assert (
+        not {"heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid"}
+        & codes
+    )
+
+    bad_points = outline.replace("- 关键数字需与同一基线、硬件和负载绑定。\n", "", 1)
+    assert normalize_output(outline_stage, bad_points, materials=materials) is None
+    _, diag = verify(outline_stage, bad_points, materials)
+    assert "ppt_points_invalid" in {c["code"] for c in diag["codes"]}
+
+    bad_pages = outline[: outline.index("### 第13页")] + "\n视觉未核查。\n[材料:evidence p.3]"
+    assert normalize_output(outline_stage, bad_pages, materials=materials) is None
+    _, diag = verify(outline_stage, bad_pages, materials)
+    assert "ppt_pages_invalid" in {c["code"] for c in diag["codes"]}
+
+
+def test_paper_reading_evidence_order_caps_deep_design_after_priorities():
+    spans = {
+        "m1": dict(
+            text="background motivation text",
+            kind="body",
+            sectionPath=["1 Introduction"],
+            sourceKey="S",
+        ),
+        "m2": dict(
+            text="second motivation paragraph",
+            kind="body",
+            sectionPath=["1 Introduction"],
+            sourceKey="S",
+        ),
+        "table": dict(
+            text="Table 1 results",
+            kind="table",
+            sectionPath=["5 Experiments"],
+            sourceKey="S",
+        ),
+        "counter": dict(
+            text="However ablation shows a counterexample",
+            kind="body",
+            sectionPath=["5 Experiments"],
+            sourceKey="S",
+        ),
+        "hit": dict(
+            text="queryword result", kind="body", sectionPath=["5 Experiments"], sourceKey="S"
+        ),
+    }
+    for index in range(8):
+        spans[f"d{index}"] = dict(
+            text=f"deep design detail {index}",
+            kind="body",
+            sectionPath=["3 Method", "3.2 Design"],
+            sourceKey="S",
+        )
+    ordered = packets.order(spans, "queryword", skill="paper_reading")
+    priority = max(ordered.index(key) for key in ("table", "counter", "hit", "m2"))
+    assert ordered.index("d7") > priority
 
 
 @pytest.mark.parametrize("skill,key", FINAL_STAGES.items())
