@@ -108,10 +108,10 @@ class ProjectEvidenceStore(ProjectStore):
                 kind=projection.kind,
                 paperIdentity=projection.identity,
                 locator=projection.locator,
-                readDepth=body.readDepth,
-                evidenceLevel=body.evidenceLevel,
-                conditions=body.conditions,
-                limitations=list(dict.fromkeys([*projection.limitations, *body.limitations])),
+                readDepth=(projection.metadata or {}).get("readDepth", body.readDepth),
+                evidenceLevel=(projection.metadata or {}).get("evidenceLevel", body.evidenceLevel),
+                conditions=(projection.metadata or {}).get("conditions", body.conditions),
+                limitations=list(dict.fromkeys([*projection.limitations, *(body.limitations if projection.metadata is None else [])])),
                 revision=1,
             )
             db.execute(

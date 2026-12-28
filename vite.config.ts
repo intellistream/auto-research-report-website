@@ -1,4 +1,5 @@
 import { readerPublication } from "./scripts/reader-publication";
+import { publicCardEvidenceAssets } from "./scripts/public-card-evidence";
 import { readerRenderer } from "./scripts/reader-renderer";
 import { compileCommands } from "./src/features/reader/command-builder";
 import { dailyPaperRecords } from "./src/features/reader/paper-lookup";
@@ -187,7 +188,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
+    plugins: [react(), publicCardEvidenceAssets(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
       ? () => readerRenderer([react(), commandData, modModules, aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules()])
       : undefined), modModules, workloadModules(), readerImports, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {
