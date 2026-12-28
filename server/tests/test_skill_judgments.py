@@ -387,6 +387,14 @@ def test_turn_drift_preserves_actual_charge_without_replay(
     assert go.model_calls == 0
 
 
+def test_single_v2_parent_keeps_consumption_off_shared_manifest(runs, selected_turn):
+    _, _, parent, _, _ = selected_turn
+    assert parent["receipts"][0]["status"] == "consumed"
+    view = mm.read(runs, {"id": parent["manifestId"]}).json()
+    assert view["receipts"] == view["manifest"]["receipts"]
+    assert all(r["status"] == "not_sent" and not r["consumedDigest"] for r in view["receipts"])
+
+
 def test_parallel_siblings_cancel_and_legacy_receipts(runs, selected_turn, go, env):
     import asyncio
     from concurrent.futures import ThreadPoolExecutor

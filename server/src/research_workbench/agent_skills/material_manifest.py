@@ -786,7 +786,10 @@ class MaterialManifestStore(ProjectEvidenceStore):
             if row["state"] == "revoked":
                 manifest = None
             self._authorize(control, owner, epoch, session_hash, row["study_id"])
-            return self._view(row, manifest)
+            return self._read_view(db, row, manifest)
+
+    def _read_view(self, db, row, manifest):
+        return self._view(row, manifest)
 
     @staticmethod
     def _segments(db, material, project):

@@ -15,6 +15,7 @@ from ..research_contracts import (
     ResumeSkillRun,
 )
 from ..service_router import ServiceRouter
+from .artifact_store import ArtifactStore
 from .library_preview import PreviewRequest, preview_library
 from .material_manifest import MaterialManifestStore
 
@@ -38,7 +39,7 @@ def build_material_manifest_router(
     member_dependency,
     packet_config=None,
 ) -> ServiceRouter[MaterialManifestStore]:
-    service = MaterialManifestStore(access, resolver)
+    service: MaterialManifestStore = ArtifactStore(access, resolver)
     service.packet_config = packet_config
     router = ServiceRouter(service, prefix="/api/agent", route_class=EvidenceRoute)
 

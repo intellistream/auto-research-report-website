@@ -321,6 +321,22 @@ def test_unknown_pending_cost_blocks_all_automatic_resends(runs, env, crash):
     assert fake.calls == []
 
 
+def test_manifest_receipt_only_projects_a_single_completed_v1_run(runs):
+    view = manifest(runs)
+    initial = mm.read(runs, view).json()
+    first, _ = create(runs, view=view)
+    assert mm.read(runs, view).json() == initial
+    final, _ = execute(runs, first)
+    assert final["receipts"][0]["status"] == "consumed"
+    assert mm.read(runs, view).json() == initial | {"receipts": final["receipts"]}
+
+    runs.runner.executor = None
+    second, _ = create(runs, view=view)
+    assert second["receipts"][0]["status"] == "not_sent"
+    assert mm.read(runs, view).json() == initial
+    assert get(runs, first).json()["receipts"] == final["receipts"]
+
+
 def test_receipts_actual_authorized_location_consumed_public_metadata_excluded(runs, env):
     file_id, payload = pins.local_source(env)
     location = payload["locator"]["locationId"]

@@ -269,6 +269,24 @@ class ArtifactStore(MaterialManifestStore):
                     receipt.status, receipt.reason = "excluded", "not_in_stage_context"
         return list(receipts.values())
 
+    def _read_view(self, db, row, manifest):
+        view = self._view(row, manifest)
+        if not manifest or manifest.mode != "local_skill" or view.state != "confirmed":
+            return view
+        # Legacy manifest GET exposed the completed v1 receipt. Never write it
+        # into the selection or attribute one sibling's consumption to another.
+        runs = db.execute(
+            "SELECT * FROM agent_skill_runs WHERE manifest_id=? LIMIT 2", (manifest.id,)
+        ).fetchall()
+        if len(runs) == 1 and not manifest._judgments_stale:
+            run = runs[0]
+            if run["workflow_version"] == "v1" and run["state"] == "completed":
+                self._verify_dependencies(db, run, manifest)
+                view.receipts = self._run_receipts(
+                    db, run, json.loads(run["checkpoint_json"]), manifest
+                )
+        return view
+
     def _run_view(self, db, row, manifest):
         checkpoint = json.loads(row["checkpoint_json"])
         receipts = ArtifactStore._run_receipts(db, row, checkpoint, manifest)
