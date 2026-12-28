@@ -8,7 +8,7 @@ import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, projectAgentDiagnostics, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { isTurnStreaming, liveTurnContentUnavailable, turnSourcesUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
+import { isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import { deferredPanel, DeferredSection } from "./WorkbenchDeferredPanel";
@@ -144,12 +144,12 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, s
   const byTurn = new Map(turns.map(turn => [turn.turnId, turn]));
   return <div className="wb-agent-messages" ref={revealLatestMessage}>{messages.map(message => {
     const receipt = byTurn.get(message.turnId);
-    const unavailable = turnSourcesUnavailable(receipt);
+    const unavailable = turnAnswerUnavailable(receipt);
     const status = message.role === "user" && receipt && !attached.has(receipt.turnId) &&
       (!receipt.userMessageId || receipt.userMessageId === message.messageId) ? receipt : undefined;
     if (status) attached.add(status.turnId);
     return <div key={message.messageId} data-history-message={message.messageId}>
-      <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
+      <HistoricalMessage message={unavailable && message.role !== "user" ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />
       {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.turnId && onLoadTurnSources && <WorkbenchTurnEvidence
         key={`${message.turnId}:${settingsKey}`}
         turnId={message.turnId} load={onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
@@ -176,7 +176,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
     } : undefined;
   const paragraphAnswer = turn?.paragraphs !== undefined || state.sessionDetail?.messages.some(message => message.turnId === turn?.turnId && message.role === "assistant" && message.paragraphs !== undefined);
   const contentUnavailable = !!turn?.bodyIncomplete || !!turn?.replayIncomplete || liveTurnContentUnavailable(savedTurn);
-  const awaitingAnswer = turn?.bodyIncomplete || !merged || merged.sourceRedacted || turnSourcesUnavailable(savedTurn);
+  const awaitingAnswer = turn?.bodyIncomplete || !merged || merged.sourceRedacted || turnAnswerUnavailable(savedTurn);
   const retrievalOnly = merged ? !merged.sourceRedacted && merged.answerKind === "retrieval_only"
     : !contentUnavailable && turn?.answerKind === "retrieval_only";
   return <>

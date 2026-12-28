@@ -58,8 +58,8 @@ class PublishedDailySearch:
         except TimeoutError:
             raise
         except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:
-            # Missing public data is a lane outage. Never downgrade a failed
-            # integrity check into a harmless miss in a retrieval round.
+            # Missing data is an outage. Preserve integrity errors so the caller
+            # discards the lane rather than publishing a successful empty scan.
             if (
                 cancelled is not None
                 and isinstance(exc, SourceResolutionError)

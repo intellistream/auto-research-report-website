@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import logging
 import math
 import sys
 import threading
@@ -64,8 +65,24 @@ class SnapshotChanged(TreeCacheCapacityError):
 
 RETRIEVAL_SECONDS = 30
 SOURCE_SECONDS = 10
+LOG = logging.getLogger(__name__)
 _public_expansions = ContextVar("public_expansions", default=())
 _source_timeout = ContextVar("source_timeout", default=None)
+_PUBLIC_INTEGRITY_ERRORS = ("version_mismatch", "artifact_mismatch")
+
+
+def _degrade_public_scan(context, error):
+    if current_read.get() is None:
+        return
+    if error.code in _PUBLIC_INTEGRITY_ERRORS:
+        timeout = _source_timeout.get()
+        # A conflict reported while joining an expired reader is still fatal.
+        if timeout is not None and timeout.expired():
+            return
+    elif error.code != "source_unavailable":
+        return
+    LOG.warning("public_search_unavailable turn_id=%s reason=%s", context.turn_id, error.code)
+    raise ReadFailure("unavailable") from None
 
 
 async def _joined_read(function, *args, **kwargs):
@@ -1845,11 +1862,10 @@ class SkillRuntime:
                         cancelled=threading.Event(),
                     )
             except SourceResolutionError as exc:
-                if exc.code in ("version_mismatch", "artifact_mismatch"):
+                _degrade_public_scan(context, exc)
+                if exc.code in _PUBLIC_INTEGRITY_ERRORS:
                     raise fail("not_found") from None
                 if exc.code == "source_unavailable":
-                    if current_read.get() is not None:
-                        raise ReadFailure("unavailable") from None
                     raise PublicSearchUnavailable() from None
                 raise fail("provider_unavailable") from None
             await context.checkpoint()
@@ -1911,7 +1927,8 @@ class SkillRuntime:
                         expansions=_public_expansions.get(),
                         cancelled=threading.Event(),
                     )
-                except SourceResolutionError:
+                except SourceResolutionError as exc:
+                    _degrade_public_scan(context, exc)
                     raise fail("not_found") from None
             else:
                 try:
