@@ -1,0 +1,168 @@
+{
+  "revision_baseline": "dd77519f054f01cd7ee08296838b497e398b81e1",
+  "checked_at_utc": "2026-12-28T16:49:08.213238+00:00",
+  "status": "Codex 修订初标；待李昶吾独立复核；仅本地交付",
+  "human_finalized": false,
+  "preflight": {
+    "pr_url": "https://github.com/intellistream/auto-research-report-website/pull/464",
+    "latest_head_sha": "dd77519f054f01cd7ee08296838b497e398b81e1",
+    "head_changed_from_requested_baseline": false,
+    "latest_pr_updated_at": "2026-12-24T06:36:16Z",
+    "comment_url": "https://github.com/intellistream/auto-research-report-website/pull/464#issuecomment-8023699758",
+    "comment_id": 8023699758,
+    "comment_created_at": "2026-12-24T06:36:16Z",
+    "comment_updated_at": "2026-12-24T06:36:16Z",
+    "comment_body_sha256": "34f4799491a84cd1821388e1007af9e196bb44c6d07724a8954841c7345c908c",
+    "same_topic_search": {
+      "queries": [
+        "repo:intellistream/auto-research-report-website is:pr is:open citation_174",
+        "repo:intellistream/auto-research-report-website is:pr is:open 174"
+      ],
+      "matched_pr_numbers": [
+        464
+      ],
+      "decision": "No separate same-topic PR found; revise locally from the exact PR head without pushing or creating a PR."
+    },
+    "increment_assessment": "Requested PR head unchanged; specified review comment has no edit after creation; reviewed source body hash matches the frozen version."
+  },
+  "source_review": {
+    "url": "https://github.com/vllm-project/vllm/pull/60643",
+    "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/60643",
+    "pr_updated_at": "2026-10-22T14:52:26Z",
+    "head_sha": "a84bc66b3a7ab9d1275ed4113ac6b5a1839e0ba9",
+    "merge_commit_sha": "fdc5fde9d786832ab638bc0c2eb2328b637ecd0a",
+    "body_sha256": "7e0106d3298774ac41020b76b81f004cf5ba94641a5a1b757c785814e41150f8",
+    "body_hash_matches_frozen": true,
+    "a100_body_lines": [
+      64,
+      66
+    ],
+    "suite_1_heading_line": 91,
+    "suite_1_target_row_line": 107,
+    "section_2_a100_is_direct_suite_1_evidence": false,
+    "direct_suite_1_a100_evidence_found": false,
+    "reading_note": "A100 只明示于第 2 节（64、66 行）；第 3 节 Suite 1 的模型和读数不构成硬件声明，附带脚本仅使用通用 CUDA 设备，未声明测量 GPU 型号。当前评论与评审没有补充直接硬件证据。",
+    "discussion_coverage": [
+      {
+        "kind": "issue_comments",
+        "api_url": "https://api.github.com/repos/vllm-project/vllm/issues/60643/comments?per_page=100",
+        "items": [
+          {
+            "id": 6148507860,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#issuecomment-6148507860",
+            "body_sha256": "c751a59fd52ca10c2533577388bb389264a2a701698527fe2cc7b13e5abbcd0e",
+            "updated_at": "2026-10-13T15:00:14Z",
+            "submitted_at": null
+          },
+          {
+            "id": 6341828856,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#issuecomment-6341828856",
+            "body_sha256": "9ebae2483afc6f40ad12a28402d06eb943a39df89985566dc653656a68e0c341",
+            "updated_at": "2026-10-22T13:22:35Z",
+            "submitted_at": null
+          },
+          {
+            "id": 6341838718,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#issuecomment-6341838718",
+            "body_sha256": "d36ab90e44ad9cea80ed5d4b3131688943a64872d6c99a674b963cad8c172d61",
+            "updated_at": "2026-10-22T13:23:03Z",
+            "submitted_at": null
+          }
+        ],
+        "count": 3,
+        "direct_suite_1_a100_evidence_found": false
+      },
+      {
+        "kind": "inline_comments",
+        "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/60643/comments?per_page=100",
+        "items": [
+          {
+            "id": 4242694552,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#discussion_r4242694552",
+            "body_sha256": "56fca523cbb5295430c2dbe731136d87ac14ce42a7df1f83a004c75c21a6d08b",
+            "updated_at": "2026-10-11T18:27:40Z",
+            "submitted_at": null
+          },
+          {
+            "id": 4242694797,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#discussion_r4242694797",
+            "body_sha256": "7c461c6c8b08d0a6037a54f4c6c067f603fb60711b8d2cfd00346cdd8568d6c3",
+            "updated_at": "2026-10-11T18:27:40Z",
+            "submitted_at": null
+          },
+          {
+            "id": 4242695152,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#discussion_r4242695152",
+            "body_sha256": "52325b728c3c703996fe7a9b75e8ae563b865c618c5f69c0f2408227e2be0b49",
+            "updated_at": "2026-10-11T18:27:40Z",
+            "submitted_at": null
+          }
+        ],
+        "count": 3,
+        "direct_suite_1_a100_evidence_found": false
+      },
+      {
+        "kind": "reviews",
+        "api_url": "https://api.github.com/repos/vllm-project/vllm/pulls/60643/reviews?per_page=100",
+        "items": [
+          {
+            "id": 5457918333,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#pullrequestreview-5457918333",
+            "body_sha256": "1189a4db0a2ead5d886a9bc852670a01c587943523f56c05fb28f35abccd64ac",
+            "updated_at": null,
+            "submitted_at": "2026-10-08T14:11:20Z"
+          },
+          {
+            "id": 5484417072,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#pullrequestreview-5484417072",
+            "body_sha256": "7d6859b64f1001ce63ea98d32392726c83f7ab8f6efde7d057cad89298c3b4f1",
+            "updated_at": null,
+            "submitted_at": "2026-10-11T18:27:40Z"
+          },
+          {
+            "id": 5614891821,
+            "url": "https://github.com/vllm-project/vllm/pull/60643#pullrequestreview-5614891821",
+            "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "updated_at": null,
+            "submitted_at": "2026-10-22T13:22:23Z"
+          }
+        ],
+        "count": 3,
+        "direct_suite_1_a100_evidence_found": false
+      }
+    ],
+    "boundaries": "Read current public body, issue comments, inline review comments and review submissions via read-only GitHub APIs; each collection returned fewer than the requested 100 items, so no second page. No historical body/comment edits, deleted/private comments, unpublished logs or experiments were recovered; no models or benchmark scripts were run."
+  },
+  "decision": {
+    "sample": "S03",
+    "original_labels": {
+      "doc_label": "正确引用",
+      "para_label": "正确引用"
+    },
+    "revised_labels": {
+      "doc_label": "无法核定",
+      "para_label": "无法核定"
+    },
+    "rule": "methods.md: no confirmed error plus missing support for a key hardware claim means unable to determine; do not infer correctness or mismatch.",
+    "facts_retained": "73.23→10.56 ms and 8 videos × 8 frames = 64; fixed output and original source snapshot unchanged.",
+    "counts": {
+      "each_column": {
+        "数字错引": 1,
+        "条件错配": 0,
+        "正确引用": 7,
+        "无法核定": 4
+      },
+      "known": 8,
+      "errors": 1,
+      "rate": "1/8（12.50%）"
+    },
+    "unknown_ids": [
+      "S03",
+      "S08",
+      "S10",
+      "S12"
+    ],
+    "human_review_required": true,
+    "paper_changed": false
+  }
+}

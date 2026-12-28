@@ -1,0 +1,327 @@
+{
+  "revision_baseline": "dd77519f054f01cd7ee08296838b497e398b81e1",
+  "report_baseline": "617c4042c761599d6c7a297a069a949ae17f909f",
+  "started_at_utc": "2026-12-28T16:54:20.948208+00:00",
+  "finished_at_utc": "2026-12-28T16:54:22.879948+00:00",
+  "status": "passed local offline checks; Codex revised initial labels pending independent human review",
+  "human_finalized": false,
+  "paper_changed": false,
+  "environment": {
+    "python": "3.12.16",
+    "git": "git version 2.54.0 (Apple Git-157)",
+    "system": "Darwin",
+    "machine": "arm64",
+    "dependencies_installed": false
+  },
+  "unit_tests": {
+    "passed": 45,
+    "original": 31,
+    "new": 14,
+    "log": "unit_tests.log",
+    "log_sha256": "9fe01607434fb7e1ab6eed00c8dd63b9890896716c4e33bb12c188e6fecc698b"
+  },
+  "commands": [
+    {
+      "command": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "benchmarks/citation_174",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:20.952133+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.130838+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "9fe01607434fb7e1ab6eed00c8dd63b9890896716c4e33bb12c188e6fecc698b"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/recompute.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.131075+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.199962+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "fc48804dcedca21adf58c9f91190ec766532c4dfdb7577ff2950a04f8b52d2cd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/recompute.py",
+        "benchmarks/citation_174/revisions/s03-a100/samples.json"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.199985+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.261930+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "6935ee1f447890ba4808dbcb09c0d5fd21de0f4c4a821a80c86b5f3a34ef8d28",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/recompute.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.261954+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.324514+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "fc48804dcedca21adf58c9f91190ec766532c4dfdb7577ff2950a04f8b52d2cd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/recompute.py",
+        "benchmarks/citation_174/revisions/s03-a100/samples.json"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.324542+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.385898+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "6935ee1f447890ba4808dbcb09c0d5fd21de0f4c4a821a80c86b5f3a34ef8d28",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/revise_s03.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.392343+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.445494+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "4340bb719fca638bcc04ce74b4b20bb83a256af6b76830e00f0a2d366ba81cbd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/revise_s03.py",
+        "--write"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.445535+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.499066+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "4340bb719fca638bcc04ce74b4b20bb83a256af6b76830e00f0a2d366ba81cbd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/validate_bundle.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.499102+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.797098+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "09476b0ecc4b8f8250cf6637a3a7c57b583885a8db74c8b0b30b8ef2c0aa9312",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/revise_s03.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.797164+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.849037+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "4340bb719fca638bcc04ce74b4b20bb83a256af6b76830e00f0a2d366ba81cbd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/revise_s03.py",
+        "--write"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.849077+00:00",
+      "finished_at_utc": "2026-12-28T16:54:21.900188+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "4340bb719fca638bcc04ce74b4b20bb83a256af6b76830e00f0a2d366ba81cbd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/validate_bundle.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:21.900232+00:00",
+      "finished_at_utc": "2026-12-28T16:54:22.201051+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "5800176df8cb8e6f64979158b0adf7a22c2a26773764ed22e4efb5a0f1d79e7a",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "-O",
+        "benchmarks/citation_174/validate_bundle.py"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:22.201116+00:00",
+      "finished_at_utc": "2026-12-28T16:54:22.578272+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "b4e7b79a29fc86b6a7af70e7dee55e216dca1a95ca9938f15e721a0467793e79",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "benchmarks/citation_174/validate_bundle.py",
+        "--write-receipts",
+        "<new external temporary directory>"
+      ],
+      "cwd": "repository root",
+      "started_at_utc": "2026-12-28T16:54:22.579812+00:00",
+      "finished_at_utc": "2026-12-28T16:54:22.877694+00:00",
+      "exit_code": 0,
+      "stdout_sha256": "6be4bafe92dffa34422a2acd47305d4518e9015e787ad7958b1a194c8348cfc1",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "recomputation": {
+    "frozen_initial_stdout_sha256": "fc48804dcedca21adf58c9f91190ec766532c4dfdb7577ff2950a04f8b52d2cd",
+    "revision_stdout_sha256": "6935ee1f447890ba4808dbcb09c0d5fd21de0f4c4a821a80c86b5f3a34ef8d28",
+    "repeat_outputs_identical": true,
+    "revision_rate_each_column": "1/8（12.50%）"
+  },
+  "preservation": {
+    "initial_files_checked": 26,
+    "initial_bytes_and_mtime_unchanged": true,
+    "entire_bundle_bytes_and_mtime_unchanged_across_two_runs": true,
+    "revision_write_second_run": "existing identical artifacts left untouched",
+    "explicit_receipts": "new external directory; bundle unchanged",
+    "default_validation": "read-only; original VALIDATION.md and validation.json preserved"
+  },
+  "validation_runs": [
+    {
+      "checked_at_utc": "2026-12-28T16:54:21.522787+00:00",
+      "revision": {
+        "status": "Codex revised initial labels; pending independent human review",
+        "preserved_initial_files": 26,
+        "doc_unknown": [
+          "S03",
+          "S08",
+          "S10",
+          "S12"
+        ],
+        "para_unknown": [
+          "S03",
+          "S08",
+          "S10",
+          "S12"
+        ],
+        "manifest_files_checked": 39
+      },
+      "samples": 12,
+      "git_reports": 3,
+      "source_body_versions": 12,
+      "paired_output_and_context": "12/12 byte-for-byte text equality in both exhibits",
+      "local_links_checked": 100,
+      "html_pages": [
+        "annotations.html",
+        "document.html",
+        "evidence.html",
+        "index.html",
+        "paragraph.html"
+      ],
+      "semantic_validation": "no automated semantic classification; Codex initial labels pending independent human review",
+      "status": "passed"
+    },
+    {
+      "checked_at_utc": "2026-12-28T16:54:21.923710+00:00",
+      "revision": {
+        "status": "Codex revised initial labels; pending independent human review",
+        "preserved_initial_files": 26,
+        "doc_unknown": [
+          "S03",
+          "S08",
+          "S10",
+          "S12"
+        ],
+        "para_unknown": [
+          "S03",
+          "S08",
+          "S10",
+          "S12"
+        ],
+        "manifest_files_checked": 39
+      },
+      "samples": 12,
+      "git_reports": 3,
+      "source_body_versions": 12,
+      "paired_output_and_context": "12/12 byte-for-byte text equality in both exhibits",
+      "local_links_checked": 100,
+      "html_pages": [
+        "annotations.html",
+        "document.html",
+        "evidence.html",
+        "index.html",
+        "paragraph.html"
+      ],
+      "semantic_validation": "no automated semantic classification; Codex initial labels pending independent human review",
+      "status": "passed"
+    }
+  ],
+  "optimized_validation": {
+    "checked_at_utc": "2026-12-28T16:54:22.297635+00:00",
+    "revision": {
+      "status": "Codex revised initial labels; pending independent human review",
+      "preserved_initial_files": 26,
+      "doc_unknown": [
+        "S03",
+        "S08",
+        "S10",
+        "S12"
+      ],
+      "para_unknown": [
+        "S03",
+        "S08",
+        "S10",
+        "S12"
+      ],
+      "manifest_files_checked": 39
+    },
+    "samples": 12,
+    "git_reports": 3,
+    "source_body_versions": 12,
+    "paired_output_and_context": "12/12 byte-for-byte text equality in both exhibits",
+    "local_links_checked": 100,
+    "html_pages": [
+      "annotations.html",
+      "document.html",
+      "evidence.html",
+      "index.html",
+      "paragraph.html"
+    ],
+    "semantic_validation": "no automated semantic classification; Codex initial labels pending independent human review",
+    "status": "passed"
+  },
+  "finalization": "Delivery hashes refreshed after recording this receipt; final read-only check recorded outside the bundle."
+}
