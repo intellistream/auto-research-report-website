@@ -4,6 +4,7 @@ import {
   WorkbenchSkillRunsApi, classifySkillRunError, createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
 } from "./workbench-skill-runs-api";
 import { AgentApiError } from "./workbench-agent-contracts";
+import { parseAgentApiError } from "./workbench-agent-http";
 import {
   encodeSkillRunEvent as encode, skillRunEventFixture as event,
   skillRunPartialFixture as partial, skillRunArtifactFixture as artifact,
@@ -19,6 +20,26 @@ function setup(...responses: Response[]) {
   const identity = auth();
   return { fetchImpl, identity, api: new WorkbenchSkillRunsApi(identity, { fetchImpl, errorBodyTimeoutMs: 5 }) };
 }
+
+it.each([
+  ["packet_query_too_long", "问题过长"],
+  ["packet_output_too_large", "输出额度过大"],
+  ["packet_material_too_large", "材料及必要上下文无法装入"],
+])("preserves packet budget cause %s through a real HTTP 422 decode", async (reason, message) => {
+  const response = json({ detail: { code: "packet_budget_exhausted", reason } }, 422);
+  const error = parseAgentApiError(response, await response.json());
+  expect(error.code).toBe("packet_budget_exhausted");
+  expect(error.status).toBe(422);
+  expect(skillRunErrorMessage(error)).toContain(message);
+});
+it("keeps the unknown HTTP budget cause and unknown-code fallback safe", async () => {
+  const reason = "untrusted provider text";
+  const response = json({ detail: { code: "packet_budget_exhausted", reason } }, 422);
+  const error = parseAgentApiError(response, await response.json());
+  expect(skillRunErrorMessage(error)).not.toContain(reason);
+  const unknown = json({ detail: { code: "not_a_public_code", reason } }, 422);
+  expect(parseAgentApiError(unknown, await unknown.json()).code).toBe("request_failed");
+});
 
 describe("PR-5 SkillRun HTTP contract", () => {
   const confirmation = { skillKey: "paper_reading", workflowVersion: "v1", expectedDigest: "a".repeat(64),

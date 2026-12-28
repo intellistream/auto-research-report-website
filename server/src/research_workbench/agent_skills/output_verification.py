@@ -1,12 +1,12 @@
 """Bounded locator checks. A page hit never proves a claim."""
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import html_inline, image, link
+from markdown_it.rules_inline import autolink, html_inline, image, link
 
 from .claim_checks import research_block
 from .nature_skill_prompts import (
@@ -346,8 +346,15 @@ def mask_spans(masked, ticks):
 def _protect_markdown_rule(rule):
     def scan(state, silent):
         start = state.pos
-        matched = rule(state, silent)
-        if matched and not silent:
+        # Image alt parsing creates a new inline state with local coordinates.
+        # Only the outer rule has coordinates in the source being scanned.
+        depth = state.env.get("citation_depth", 0)
+        state.env["citation_depth"] = depth + 1
+        try:
+            matched = rule(state, silent)
+        finally:
+            state.env["citation_depth"] = depth
+        if matched and not silent and not depth:
             state.env["citation_ranges"].append((start, state.pos))
         return matched
 
@@ -355,8 +362,39 @@ def _protect_markdown_rule(rule):
 
 
 _CITATION_MARKDOWN = MarkdownIt("commonmark")
-for _name, _rule in (("link", link), ("image", image), ("html_inline", html_inline)):
+for _name, _rule in (
+    ("link", link),
+    ("image", image),
+    ("html_inline", html_inline),
+    ("autolink", autolink),
+):
     _CITATION_MARKDOWN.inline.ruler.at(_name, _protect_markdown_rule(_rule))
+
+
+_DOLLAR = re.compile(r"(?<![\\$])\${1,2}(?!\$)")
+_MONEY = re.compile(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[KMBkmb]?(?!\w|\.\d)", re.ASCII)
+_MATH_OPERATOR = re.compile(r"[ \t]*[+\-*/=^_\\<>≤≥×÷]")
+_MATH_CLOSE = {
+    delimiter: re.compile(r"(?<![\\$])" + re.escape(delimiter) + r"(?!\$)")
+    for delimiter in ("$", "$$")
+}
+
+
+def _normalize_citation_input(markdown):
+    """CommonMark newline normalization with exact original boundary offsets."""
+    if "\r" not in markdown:
+        return markdown, range(len(markdown) + 1)
+    text, boundaries, pos = [], [0], 0
+    while pos < len(markdown):
+        char = markdown[pos]
+        pos += 1
+        if char == "\r":
+            if pos < len(markdown) and markdown[pos] == "\n":
+                pos += 1
+            char = "\n"
+        text.append(char)
+        boundaries.append(pos)
+    return "".join(text), boundaries
 
 
 def _mask_math(text):
@@ -364,15 +402,23 @@ def _mask_math(text):
     # ends at EOF. Both fail closed so formula contents cannot become evidence.
     masked = list(text)
     cursor = 0
-    dollar = re.compile(r"(?<![\\$])\${1,2}(?!\$)")
-    for opener in dollar.finditer(text):
+    newlines = [match.start() for match in re.finditer("\n", text)]
+    for opener in _DOLLAR.finditer(text):
         if opener.start() < cursor:
             continue
-        limit = text.find("\n", opener.end()) if len(opener[0]) == 1 else -1
-        limit = len(text) if limit < 0 else limit
-        closer = re.compile(r"(?<![\\$])" + re.escape(opener[0]) + r"(?!\$)").search(
-            text, opener.end(), limit
-        )
+        line = bisect_left(newlines, opener.end())
+        limit = newlines[line] if opener[0] == "$" and line < len(newlines) else len(text)
+        amount = _MONEY.match(text, opener.start(), limit) if opener[0] == "$" else None
+        closer = _MATH_CLOSE[opener[0]].search(text, opener.end(), limit)
+        if amount and (
+            not closer
+            or _MONEY.match(text, closer.start(), limit)
+            or (
+                not text.startswith("$", amount.end())
+                and not _MATH_OPERATOR.match(text, amount.end(), limit)
+            )
+        ):
+            continue
         cursor = closer.end() if closer else limit
         masked[opener.start() : cursor] = [
             "\n" if c == "\n" else "\0" for c in text[opener.start() : cursor]
@@ -383,6 +429,8 @@ def _mask_math(text):
 def _citation_mask(markdown):
     # Use the installed CommonMark parser for block boundaries and nested
     # links/images rather than approximating nested Markdown with flat regexes.
+    original = markdown
+    markdown, boundaries = _normalize_citation_input(markdown)
     masked = list(text_nodes(markdown))
     offsets = [0, *[match.end() for match in re.finditer("\n", markdown)], len(markdown)]
 
@@ -399,6 +447,16 @@ def _citation_mask(markdown):
     _CITATION_MARKDOWN.inline.parse(text, _CITATION_MARKDOWN, env, [])
     for start, end in env["citation_ranges"]:
         protect(start, end)
+    # CommonMark leaves an unclosed inline comment as text. It is still
+    # non-evidence; consume through its closer or EOF, preserving other prose.
+    comments = "".join(masked)
+    cursor = 0
+    for opener in re.finditer(r"<!--", comments):
+        if opener.start() < cursor:
+            continue
+        closer = markdown.find("-->", opener.end())
+        cursor = closer + 3 if closer >= 0 else len(comments)
+        protect(opener.start(), cursor)
     # Definitions are not part of the visible citation-bearing prose.
     definitions = reference_lines(markdown.splitlines(True))
     for number, line in enumerate(markdown.splitlines(True), 1):
@@ -411,7 +469,16 @@ def _citation_mask(markdown):
         before = text[start - 1] if start else ""
         if before and re.match(r"[A-Za-z0-9_\\!]", before):
             protect(start, end)
-    return _mask_math("".join(masked))
+    normalized_mask = _mask_math("".join(masked))
+    if "\r" not in original:
+        return normalized_mask
+    # All public parser spans address the unchanged original Markdown.
+    return "".join(
+        "\0" * (boundaries[i + 1] - boundaries[i])
+        if char == "\0"
+        else original[boundaries[i] : boundaries[i + 1]]
+        for i, char in enumerate(normalized_mask)
+    )
 
 
 def _plain_context(text, start, end):
@@ -474,9 +541,10 @@ def _ellipsis_context(text, start, end):
 def parse_research_citations(markdown, spans, *, materials=None, include_material=True):
     """One offset-preserving parse supplies grounding, accounting and rendering."""
     text = _citation_mask(markdown)
-    lines = [m.start() for m in re.finditer("\n", markdown)]
-    headings = list(_H2.finditer(text_nodes(markdown)))
-    heading_offsets = [heading.start() for heading in headings]
+    lines = [m.start() for m in re.finditer(r"\r\n?|\n", markdown)]
+    normalized, boundaries = _normalize_citation_input(markdown)
+    headings = list(_H2.finditer(text_nodes(normalized)))
+    heading_offsets = [boundaries[heading.start()] for heading in headings]
     titles = [normalize_heading(heading[1] or heading[2] or "") for heading in headings]
     prefixes = {sid[:n].casefold() for sid in spans for n in range(8, 16)}
     known_uuids = {
@@ -742,7 +810,7 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
     """Check visible prose, not the research appendix, metadata or code examples."""
     citations = citations or parse_research_citations(markdown, spans)
     grounded_sections = {record.section for record in citations.records if record.located}
-    visible = text_nodes(markdown)
+    visible = text_nodes(_normalize_citation_input(markdown)[0])
     headings = list(_H2.finditer(visible))
     sections = [
         (
@@ -1080,6 +1148,7 @@ def verify(
 
     for index in material_parts:
         pieces[index] = SUFFIX.sub(unbind, pieces[index])
+    masked = _normalize_citation_input(masked)[0]
     sections = list(_H2.finditer(masked))
     contracts = heading_contracts(
         stage.stage.stageKey, getattr(stage, "reportContractVersion", None)

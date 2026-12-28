@@ -745,3 +745,194 @@ def test_fix2_review3_budget_causes_and_empty_packet_refusal(monkeypatch):
     with pytest.raises(HTTPException) as caught:
         ArtifactStore.read_materials(store, None, None, specs[1], record_consumption=False)
     assert caught.value.detail == packets.packet_budget_error("packet_material_too_large").detail
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("style", ["plain", "mixed_list", "folded", "shortcut"])
+def test_fix3_reference_links_use_original_offsets_for_every_newline(monkeypatch, newline, style):
+    labels = {
+        "plain": f"[text][{SID}]\n\n[{SID}]: https://x\n\n",
+        "mixed_list": f"- 中英🚀 [text][ {SID.upper()} ]\n\n[  {SID} ]: https://x\n\n",
+        "folded": f"中英 [{SID}][]\n\n[{SID}]: https://x\n\n",
+        "shortcut": f"[{SID}]\n\n[{SID.upper()}]: https://x\n\n",
+    }
+    raw = labels[style].replace("\n", newline)
+    parsed = parse_research_citations(raw, SPANS)
+    assert parsed.markdown == raw and not parsed.cited and not parsed.records
+    for skill, specs in WORKFLOWS.items():
+        result = execute(monkeypatch, raw.rstrip(), specs[0].stageKey, skill=skill)
+        assert (
+            result.markdown == raw.rstrip()
+            and not result.cited
+            and not result.verification["located"]
+        )
+    with pytest.raises(StageExecutionError, match="stage_output_invalid"):
+        execute(monkeypatch, reading(labels[style]).replace("\n", newline))
+    # A genuine citation outside that link retains exact original coordinates.
+    augmented = raw + "正文🚀 " + f"[{OTHER}]"
+    located = parse_research_citations(augmented, SPANS)
+    assert located.cited == {OTHER}
+    record = next(record for record in located.records if record.located)
+    assert augmented[record.start : record.end] == f"[{OTHER}]"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"<https://x/[{SID}]>",
+        f"<mailto:person+[{SID}]@example.org>",
+        f"前文 <!-- [{SID}]",
+        f"前文 <!--\n[{SID}]\n尾文",
+    ],
+)
+def test_fix3_autolinks_and_unclosed_comments_never_bind(monkeypatch, raw):
+    parsed = parse_research_citations(raw, SPANS)
+    assert parsed.markdown == raw and not parsed.cited
+    for skill, specs in WORKFLOWS.items():
+        result = execute(monkeypatch, raw, specs[0].stageKey, skill=skill)
+        assert result.markdown == raw and not result.cited and result.verification["located"] == 0
+    with pytest.raises(StageExecutionError, match="stage_output_invalid"):
+        execute(monkeypatch, reading(raw))
+
+
+def test_fix3_comment_boundaries_preserve_ordinary_prose_and_real_cites():
+    raw = f"普通正文 [{SID}] 前文 <!-- [{OTHER}] --> 后文。"
+    parsed = parse_research_citations(raw, SPANS)
+    assert parsed.cited == {SID}
+    assert parsed.markdown == f"普通正文 [材料:M1 p.7] 前文 <!-- [{OTHER}] --> 后文。"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_fix3_complete_report_newlines_preserve_locators_and_structure(monkeypatch, newline):
+    raw = reading(f"成本 $10 [{SID}] ![alt [foo](url)](url)").replace("\n", newline)
+    parsed = parse_research_citations(raw, SPANS)
+    record = next(record for record in parsed.records if record.located)
+    assert raw[record.start : record.end] == f"[{SID}]"
+    result = execute(monkeypatch, raw)
+    assert set(result.cited) == {SID} and result.verification["located"] == 1
+    assert not {"heading_missing", "subheading_missing"}.intersection(
+        code["code"] for code in result.verification["codes"]
+    )
+    assert result.markdown == raw.replace(f"[{SID}]", "[材料:M1 p.7]")
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        "$10",
+        "$10.5",
+        "$1,200",
+        "$10M",
+        "$10B",
+        "$10K",
+        "US$0.05",
+        "USD$12",
+        "HK$5",
+        "-$5",
+        r"\$10",
+        "$10.",
+        "$0.05.",
+    ],
+)
+def test_fix3_dollar_prices_keep_real_evidence_in_all_skills(monkeypatch, price):
+    raw = f"成本为 {price}，显著降低延迟 [{SID}]"
+    for skill, specs in WORKFLOWS.items():
+        result = execute(monkeypatch, raw, specs[0].stageKey, skill=skill)
+        assert set(result.cited) == {SID} and result.verification["located"] == 1
+        assert price in result.markdown and "[材料:M1 p.7]" in result.markdown
+    assert execute(monkeypatch, reading(raw)).verification["finish"] == "stop"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "单次费用 US$0.05 [材料:M1 p.7]",
+        f"费用 $10 [{SID}] 至 $20 [{OTHER}]",
+        f"费用 $10 [{SID}] + $20 [{OTHER}]",
+    ],
+)
+def test_fix3_prices_with_material_labels_and_multiple_amounts(monkeypatch, raw):
+    result = execute(monkeypatch, reading(raw))
+    expected = {SID, OTHER} if OTHER in raw else {SID}
+    assert set(result.cited) == expected and result.verification["located"] == len(expected)
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        f"$x_i = a[{SID}]$",
+        f"$2 + a[{SID}]$",
+        f"$10$ [{SID}]",
+        f"$$\na[{SID}]\n$$",
+        rf"$\alpha + a[{SID}]",
+    ],
+)
+def test_fix3_real_math_still_protects_its_contents(formula):
+    parsed = parse_research_citations(formula, SPANS)
+    if formula.startswith("$10$"):
+        assert parsed.cited == {SID}
+    else:
+        assert parsed.markdown == formula and not parsed.cited
+
+
+@pytest.mark.parametrize("prefix", ["", "中文 ", "前文🚀 " * 4, "x " * 40, "不同长度的前文 " * 100])
+@pytest.mark.parametrize("image_first", [False, True])
+def test_fix3_recursive_image_offsets_do_not_cover_external_evidence(
+    monkeypatch, prefix, image_first
+):
+    image = f"![alt [foo](url) [{OTHER}]](url)"
+    cite = prefix + f"中文 [{SID}]"
+    raw = image + " " + cite if image_first else cite + " " + image
+    for skill, specs in WORKFLOWS.items():
+        result = execute(monkeypatch, raw, specs[0].stageKey, skill=skill)
+        assert set(result.cited) == {SID} and result.verification["located"] == 1
+        assert image in result.markdown
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "第1页｜背景",
+        "第 2 页：结论",
+        "### 第三页｜背景",
+        "**第1页｜背景**",
+        "第十一页｜结论",
+        "第十九页：结论",
+        "第二十页｜总结",
+    ],
+)
+def test_fix3_obvious_page_outline_without_h2_is_rejected(monkeypatch, heading):
+    with pytest.raises(StageExecutionError, match="stage_output_invalid") as caught:
+        execute(monkeypatch, heading + "\n- 要点一\n- 要点二", "ppt_outline_synthesis")
+    assert "ppt_pages_invalid" in {code["code"] for code in caught.value.verification["codes"]}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "核对",
+        "正文提到见第1页，但这是一个普通句子。",
+        "第1页的结果仍需要复核。",
+        "普通正文\n### 说明\n详见第十二页的定义。",
+    ],
+)
+def test_fix3_page_mentions_keep_soft_diagnostics(monkeypatch, raw):
+    result = execute(monkeypatch, raw, "ppt_outline_synthesis")
+    assert result.verification["finish"] == "stop"
+    assert not {"ppt_pages_invalid", "ppt_points_invalid"}.intersection(
+        code["code"] for code in result.verification["codes"]
+    )
+
+
+def test_fix3_repeated_short_formula_scan_has_bounded_linear_growth():
+    from research_workbench.agent_skills.output_verification import _mask_math
+
+    durations = []
+    for size in (20000, 80000):
+        raw = "$x$ " * (size // 4)
+        start = monotonic()
+        for _ in range(3):
+            masked = _mask_math(raw)
+        durations.append((monotonic() - start) / 3)
+        assert len(masked) == len(raw)
+    assert durations[1] < 1 and durations[1] <= durations[0] * 8 + 0.02

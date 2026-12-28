@@ -680,7 +680,12 @@ def paper_structure_issues(
             return []
         # Historical adapters may return ordinary prose, with soft heading
         # diagnostics. Harden actual outlines, including incomplete ones.
-        outline = sections or re.search(r"(?m)^ {0,3}###.*第\s*\d+\s*页", visible)
+        outline = sections or re.search(
+            r"(?m)^ {0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?第[ \t]*"
+            r"(?:\d+|十[一二三四五六七八九]?|二十|[一二三四五六七八九])[ \t]*页"
+            r"(?:[ \t]*[｜|:：—-][^\r\n]+)?(?:\*\*|__)?[ \t]*\r?$",
+            visible,
+        )
         if not outline:
             return []
         return [("ppt_pages_invalid", 0)] if key == "ppt_outline_synthesis" else []
