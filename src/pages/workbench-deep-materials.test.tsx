@@ -298,6 +298,163 @@ describe("deep research confirmation", () => {
   });
 });
 
+describe("unsaved deep material choices", () => {
+  it("keeps a local exclusion on reread and requires a new confirmation card", async () => {
+    const api = client(), prepare = vi.fn(), confirm = vi.fn();
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api}
+      onPrepare={prepare} onConfirm={confirm} onCancel={vi.fn()} />);
+    const selected = () => screen.getAllByRole("checkbox")[1] as HTMLInputElement;
+    const start = () => screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement;
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(selected()); expect(start().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+    await screen.findByRole("checkbox", { name: /private-pdf/ });
+    expect(selected().checked).toBe(false); expect(start().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    expect(prepare.mock.calls[0][0].materialChoices[1]).toMatchObject({ recordExclusion: true, selection: { selected: false } });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("keeps an unpinned file unchecked on reread without creating project evidence", async () => {
+    const choices = await loadDeepMaterialChoices(loader({ references: [
+      { id: "file", kind: "local_file", fileId: "file", parseVersion: "v1", label: "未固定文件" },
+    ] }));
+    const api = client(), prepare = vi.fn(), add = vi.fn(), create = vi.fn().mockResolvedValue(view());
+    api.load = vi.fn().mockImplementation(async () => structuredClone(choices));
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
+      materialsClient={api} onPrepare={prepare} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" }));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+    const file = await screen.findByRole("checkbox") as HTMLInputElement;
+    expect(file.checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), prepare.mock.calls[0][0].materialChoices, new AbortController().signal);
+    expect(add).not.toHaveBeenCalled(); expect(create.mock.calls[0][1].selections).toEqual([]);
+  });
+  it("restores bound choices only after an explicit discard and its completed read", async () => {
+    const api = client(), confirm = vi.fn();
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api} onConfirm={confirm} onCancel={vi.fn()} />);
+    await screen.findAllByRole("checkbox"); fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    let resolve!: (items: ReturnType<typeof manifestChoices>) => void;
+    api.load = vi.fn().mockImplementation(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(screen.getByRole("button", { name: "放弃本地修改并恢复已绑定选择" }));
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(1));
+    await act(async () => resolve(manifestChoices(view())));
+    await waitFor(() => expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getAllByRole("checkbox")[1] as HTMLInputElement).checked).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("retains edits across a failed read and explicit recovery without keeping old text visible", async () => {
+    const api = client(), confirm = vi.fn();
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api} onConfirm={confirm} onCancel={vi.fn()} />);
+    await screen.findAllByRole("checkbox"); fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    vi.mocked(api.get).mockRejectedValueOnce(new AgentApiError("private diagnostics", "forbidden", 403));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findByRole("alert"); expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText("private diagnostics")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findAllByRole("checkbox");
+    expect((screen.getAllByRole("checkbox")[1] as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("keeps exclusions during reconnect and rejects a late pre-reconnect response", async () => {
+    const api = client(), confirm = vi.fn();
+    const ui = (transport: DeepMaterialsClient) => <ResearchConfirmCard card={card()} projects={projects} standalone={false}
+      materialsClient={transport} onConfirm={confirm} onCancel={vi.fn()} />;
+    const rendered = render(ui(api));
+    await screen.findAllByRole("checkbox"); fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    let oldRead!: (items: ReturnType<typeof manifestChoices>) => void;
+    api.load = vi.fn().mockImplementation(() => new Promise(done => { oldRead = done; }));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(1));
+    const reconnect = client();
+    rendered.rerender(ui(reconnect)); await screen.findAllByRole("checkbox");
+    await act(async () => oldRead(manifestChoices(view()).map(item => ({ ...item, label: "晚到的旧内容" }))));
+    expect(screen.queryByText("晚到的旧内容")).toBeNull();
+    expect((screen.getAllByRole("checkbox")[1] as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("does not revive positive consent after revocation or transfer it to a new version", async () => {
+    const initial = view(); initial.manifest!.materials[1].selected = false;
+    const api = client(initial), confirm = vi.fn();
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api} onConfirm={confirm} onCancel={vi.fn()} />);
+    await screen.findAllByRole("checkbox"); fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    vi.mocked(api.get).mockResolvedValue({ ...initial, manifest: null, state: "revoked", revision: 2, canConfirm: false });
+    const changed = view(); changed.manifest!.materials[1].pinnedRevision = "parse-v2";
+    api.load = vi.fn().mockResolvedValue(manifestChoices(changed));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findByText(/材料已失效/);
+    expect(screen.queryByText(/parse-v1/)).toBeNull();
+    expect(screen.getAllByRole("checkbox").every(box => !(box as HTMLInputElement).checked)).toBe(true);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("keeps an author excluded when the full text disappears and returns on a later read", async () => {
+    const author = (await loadDeepMaterialChoices(loader({ messages: [message("author")] })))[0];
+    const bound = view(); bound.manifest!.materials[1] = { ...bound.manifest!.materials[1], kind: "author_fact", evidenceId: "author:user", pinnedRevision: author.selection.pinnedRevision };
+    const api = client(bound); api.load = vi.fn().mockResolvedValue([author]);
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /确认整条原消息/ }));
+    vi.mocked(api.load).mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findByText(/原消息全文暂不可核对/);
+    expect(screen.queryByText(message("author").body)).toBeNull();
+    expect((screen.getByRole("checkbox", { name: /确认整条原消息/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findByText(/核对完整原消息/);
+    expect((screen.getByRole("checkbox", { name: /确认整条原消息/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("recognizes the same excluded file if another client has pinned it during the read", async () => {
+    const ref: StructuredReferenceChip = { id: "file", kind: "local_file", fileId: "file", parseVersion: "v1", page: 3, label: "未固定文件" };
+    const unpinned = await loadDeepMaterialChoices(loader({ references: [ref] }));
+    const api = client(), prepare = vi.fn(), add = vi.fn(), create = vi.fn().mockResolvedValue(view());
+    api.load = vi.fn().mockResolvedValueOnce(unpinned).mockImplementation(() => loadDeepMaterialChoices(loader({ references: [ref],
+      evidence: { list: vi.fn().mockResolvedValue({ items: [{ ...evidence("new-pin", "v1"), sourceKey: "local_file:file" }], nextCursor: null }) },
+    })));
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
+      materialsClient={api} onPrepare={prepare} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" })); fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    const fixed = await screen.findByRole("checkbox", { name: /同名.pdf/ }) as HTMLInputElement;
+    expect(fixed.checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), prepare.mock.calls[0][0].materialChoices, new AbortController().signal);
+    expect(add).not.toHaveBeenCalled(); expect(create.mock.calls[0][1].selections[0]).toMatchObject({ evidenceId: "new-pin", selected: false });
+  });
+  it("clears the edit overlay at a project/session/card boundary", async () => {
+    const api = client(), onChange = vi.fn();
+    const rendered = render(<WorkbenchDeepResearchMaterials projectId="p1" sessionId="s1" card={card()} references={[]} client={api} onChange={onChange} />);
+    await screen.findAllByRole("checkbox"); fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    const next = view(); next.id = next.manifest!.id = "m2"; next.projectId = next.manifest!.projectId = "p2"; next.sessionId = next.manifest!.sessionId = "s2";
+    const transport = client(next);
+    rendered.rerender(<WorkbenchDeepResearchMaterials projectId="p2" sessionId="s2" card={card({ projectId: "p2", sessionId: "s2", callId: "c2", manifestId: "m2" })} references={[]} client={transport} onChange={onChange} />);
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "p2", sessionId: "s2", dirty: false, ready: true })));
+    expect((screen.getAllByRole("checkbox")[1] as HTMLInputElement).checked).toBe(true);
+  });
+  it.each([false, true])("requires an explicit choice for a new parse version after local selected=%s", async selected => {
+    const ref: StructuredReferenceChip = { id: "file", kind: "local_file", fileId: "file", parseVersion: "v1", label: "文件" };
+    const initial = await loadDeepMaterialChoices(loader({ references: [ref] })); initial[0].selection.selected = !selected;
+    const next = await loadDeepMaterialChoices(loader({ references: [{ ...ref, parseVersion: "v2" }] }));
+    const api = client(); api.load = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(next);
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
+      materialsClient={api} onPrepare={vi.fn()} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" })); fireEvent.click(await screen.findByRole("checkbox"));
+    for (let read = 2; read <= 3; read++) {
+      fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+      await waitFor(() => expect(api.load).toHaveBeenCalledTimes(read));
+      const checkbox = await screen.findByRole("checkbox", { name: /v2/ }) as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+      expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+});
+
 it("reports consumption only for a matching text digest, including after confirmation", async () => {
   const bound = view(), item = bound.manifest!.materials[1]; item.textDigest = "f".repeat(64);
   expect(deepReceiptLabel(item)).toMatch(/尚无/);

@@ -12,6 +12,7 @@ export interface DeepMaterialChoice {
   unavailable?: boolean;
   fullText?: string;
   recordExclusion?: boolean;
+  editKey?: string;
 }
 export interface DeepMaterialsClient {
   load(projectId: string, sessionId: string | undefined, references: StructuredReferenceChip[], signal: AbortSignal): Promise<DeepMaterialChoice[]>;
@@ -22,6 +23,8 @@ export type DeepMaterialsState = { choices: DeepMaterialChoice[]; ready: boolean
 export const deepMaterialKey = (item: Pick<MaterialSelection, "kind" | "evidenceId" | "pinnedRevision">) =>
   JSON.stringify([item.kind === "file" ? "evidence" : item.kind ?? "evidence", item.evidenceId, item.pinnedRevision]);
 export const isDeepMaterialReference = (ref: StructuredReferenceChip) => ref.kind === "local_file" || ref.kind === "note" || !!ref.evidenceId;
+const fileEditKey = (source: string, revision: string, locator: MaterialSelection["locator"]) =>
+  JSON.stringify(["file", source, revision, locator.locationId, locator.page, locator.section]);
 export function materialRange(locator: MaterialSelection["locator"]): string {
   if (locator.section === "note_markdown") return "笔记正文";
   if (locator.section === "message") return "作者原消息";
@@ -32,6 +35,7 @@ export function manifestChoices(view: MaterialManifestView): DeepMaterialChoice[
     label: item.kind === "author_fact" ? "作者陈述" : item.kind === "project_note" ? "项目笔记" : item.sourceKey,
     range: materialRange(item.locator),
     recordExclusion: !item.selected,
+    ...(item.sourceKey.startsWith("local_file:") ? { editKey: fileEditKey(item.sourceKey, item.pinnedRevision, item.locator) } : {}),
     selection: { evidenceId: item.evidenceId, pinnedRevision: item.pinnedRevision, expectedUse: item.expectedUse,
       ...(item.kind === "author_fact" || item.kind === "project_note" ? { kind: item.kind } : {}),
       selected: item.selected, ...(item.kind === "author_fact" && item.selected ? { confirmAuthor: true } : {}) },
@@ -64,6 +68,7 @@ export async function loadDeepMaterialChoices(input: {
       const refs = references.filter(ref => matches(ref, item));
       refs.forEach(ref => matched.add(ref));
       choices.push({ label: item.displayName || refs[0]?.label || item.sourceKey, range: materialRange(item.locator),
+        ...(item.kind === "local_file" ? { editKey: fileEditKey(item.sourceKey, item.pinnedRevision, item.locator) } : {}),
         selection: { evidenceId: item.id, pinnedRevision: item.pinnedRevision, selected: refs.length > 0,
           expectedUse: item.kind === "local_file" || item.kind === "report_excerpt" ? "private_context" : "public_lookup" } });
     }
@@ -92,6 +97,9 @@ export async function loadDeepMaterialChoices(input: {
     // A selected local file may not yet have a project evidence pin. Create it only
     // when the user explicitly prepares a manifest, never during this read.
     choices.push({ label: ref.label, range: ref.page ? `第 ${ref.page} 页` : ref.locationId ? "固定选段" : "全文",
+      ...(ref.kind === "local_file" ? { editKey: fileEditKey(`local_file:${ref.fileId}`, ref.parseVersion!, {
+        page: ref.page ?? null, locationId: ref.locationId ?? null, section: null, parseVersion: ref.parseVersion ?? null,
+      }) } : {}),
       file: ref.kind === "local_file" && ref.fileId && ref.parseVersion ? ref : undefined,
       unavailable: !!ref.unavailable || !(ref.kind === "local_file" && ref.fileId && ref.parseVersion)
         || !!ref.pinnedRevision && ref.pinnedRevision !== ref.parseVersion

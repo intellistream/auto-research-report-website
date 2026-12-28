@@ -53,12 +53,16 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
   const [dirty, setDirty] = useState(false), [revision, setRevision] = useState(0);
   const latest = useRef(onChange); latest.current = onChange;
   const referencesKey = JSON.stringify(references);
-  const identity = JSON.stringify([projectId, sessionId, card?.manifestId, card?.manifestRevision, card?.manifestDigest, !!card?.rebuildRequired, referencesKey]);
+  const identity = JSON.stringify([projectId, sessionId, card?.callId, card?.manifestId, card?.manifestRevision, card?.manifestDigest, !!card?.rebuildRequired, referencesKey]);
+  const editScope = JSON.stringify([projectId, sessionId, card?.callId ?? null]);
+  const edits = useRef({ scope: editScope, values: new Map<string, boolean>(), known: new Set<string>() });
+  if (edits.current.scope !== editScope) edits.current = { scope: editScope, values: new Map(), known: new Set() };
   const loaded = useRef("");
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError(""); setView(undefined); setChoices([]); setDirty(false); loaded.current = "";
-    latest.current({ choices: [], ready: false, dirty: false });
+    const localEdits = edits.current;
+    setLoading(true); setError(""); setView(undefined); setChoices([]); setDirty(localEdits.values.size > 0); loaded.current = "";
+    latest.current({ choices: [], ready: false, dirty: localEdits.values.size > 0 });
     void (async () => {
       try {
         const bound = card?.manifestId ? await client.get(card.manifestId, controller.signal) : undefined;
@@ -67,7 +71,7 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
         const stale = !!bound && (!bound.manifest || bound.revision !== card?.manifestRevision
           || bound.manifest.digest !== card?.manifestDigest || bound.manifest.query !== card?.query || bound.manifest.days !== card?.days || !!card?.rebuildRequired);
         const candidates = await client.load(projectId, sessionId, JSON.parse(referencesKey), controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || edits.current !== localEdits) return;
         const fixed = bound ? manifestChoices(bound) : [];
         const current = new Map(candidates.map(item => [deepMaterialKey(item.selection), item]));
         const restored = fixed.map(item => {
@@ -76,9 +80,20 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
             unavailable: item.selection.kind === "author_fact" && !candidate?.fullText };
         });
         const keys = new Set(fixed.map(item => deepMaterialKey(item.selection)));
-        setChoices([...restored, ...candidates.filter(item => !keys.has(deepMaterialKey(item.selection))).map(item =>
-          bound ? { ...item, selection: { ...item.selection, selected: false } } : item)]);
-        setView(bound); setDirty(stale); loaded.current = identity; setLoading(false);
+        // A changed source invalidates positive consent. Local exclusions remain
+        // in force, and no old source text is kept in this edit overlay.
+        if (stale) for (const key of localEdits.values.keys()) localEdits.values.set(key, false);
+        const fresh = [...restored, ...candidates.filter(item => !keys.has(deepMaterialKey(item.selection))).map(item =>
+          bound ? { ...item, selection: { ...item.selection, selected: false } } : item)];
+        const hasLocalEdits = localEdits.values.size > 0;
+        if (!hasLocalEdits) localEdits.known = new Set(fresh.map(item => item.editKey ?? deepMaterialKey(item.selection)));
+        setChoices(fresh.map(item => {
+          const key = item.editKey ?? deepMaterialKey(item.selection);
+          const selected = localEdits.values.get(key) ?? (hasLocalEdits && !localEdits.known.has(key) ? false : undefined);
+          return selected === undefined ? item : { ...item, recordExclusion: !selected && localEdits.values.has(key), selection: { ...item.selection, selected,
+            ...(item.selection.kind === "author_fact" ? { confirmAuthor: selected } : {}) } };
+        }));
+        setView(bound); setDirty(stale || localEdits.values.size > 0); loaded.current = identity; setLoading(false);
       } catch (failure) {
         if (!controller.signal.aborted) { setLoading(false); setError(deepMaterialError(failure)); }
       }
@@ -90,6 +105,9 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
     manifestRevision: card?.manifestRevision, manifestDigest: card?.manifestDigest }); },
   [choices, valid, dirty, projectId, sessionId, card?.manifestId, card?.manifestRevision, card?.manifestDigest]);
   function toggle(index: number, selected: boolean) {
+    if (edits.current.scope !== editScope || loaded.current !== identity) return;
+    const item = choices[index];
+    edits.current.values.set(item.editKey ?? deepMaterialKey(item.selection), selected);
     setChoices(items => items.map((item, i) => i !== index ? item : { ...item, recordExclusion: !selected, selection: {
       ...item.selection, selected, ...(item.selection.kind === "author_fact" ? { confirmAuthor: selected } : {}),
     } }));
@@ -101,6 +119,11 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
     {card?.rebuildRequired && <p role="alert">材料版本或权限已变化，请重建清单和确认卡。</p>}
     {!loading && !error && loaded.current === identity && <>
       <button type="button" disabled={disabled} onClick={() => setRevision(value => value + 1)}>重新读取材料</button>
+      {edits.current.values.size > 0 && <>
+        <p role="status">本地选择尚未保存，请生成新的确认卡；重新读取会保留这些修改。</p>
+        <button type="button" disabled={disabled} onClick={() => { edits.current.values.clear(); setRevision(value => value + 1); }}>
+          {card?.manifestId ? "放弃本地修改并恢复已绑定选择" : "放弃本地修改并重新读取"}</button>
+      </>}
       <p>选中仅代表本次授权。私有材料是否发送、是否消费，以逐项回执为准。</p>
       {(["文件与项目证据", "项目笔记", "作者陈述"] as const).map((label, group) => {
         const entries = choices.map((item, index) => ({ item, index })).filter(({ item }) =>
