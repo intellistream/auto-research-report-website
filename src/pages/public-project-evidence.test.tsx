@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PublicProjectEvidenceEntry from "./PublicProjectEvidenceEntry";
@@ -14,13 +14,28 @@ const input = { sourceKey: "card:aclgraph:p1:paper", pinnedRevision: "a".repeat(
 const projects = [{ id: "p1", name: "Project 1" }, { id: "p2", name: "Project 2" }];
 let clear: () => void;
 function mount() { return render(<MemoryRouter><PublicProjectEvidenceEntry target={target} /></MemoryRouter>); }
+function mountCards() {
+  return render(<MemoryRouter>{["P1", "P2"].map(number => <section key={number} aria-label={number}>
+    <PublicProjectEvidenceEntry target={{ ...target, number }} />
+  </section>)}</MemoryRouter>);
+}
+async function openCard(number: string) {
+  const card = within(screen.getByRole("region", { name: number }));
+  fireEvent.click(card.getByRole("button", { name: "加入研究项目" }));
+  await waitFor(() => expect((card.getByLabelText("研究项目") as HTMLSelectElement).disabled).toBe(false));
+  return card;
+}
 beforeEach(() => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled"); mocks.add.mockReset(); mocks.prepare.mockReset();
   mocks.prepare.mockResolvedValue({ input, references: [{ refId: "r1", section: "§3.3 / §4.1" }] });
   mocks.state = { api: { studies: vi.fn().mockResolvedValue({ items: projects, offset: 0, total: 2 }), study: vi.fn() },
     session: { member: { user_id: "owner", authz_version: 1, role: "researcher" }, expires_at: "2099-01-01T00:00:00Z" },
     sessionValidation: { loginGeneration: 1 }, research: { path: "/research?project=p2" },
-    onClearMemory: (listener: () => void) => { clear = listener; return () => {}; },
+    onClearMemory: (() => {
+      const listeners = new Set<() => void>();
+      clear = () => { for (const listener of listeners) listener(); };
+      return (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+    })(),
   } as unknown as WorkbenchSessionState;
 });
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
@@ -28,6 +43,171 @@ async function open() { fireEvent.click(screen.getByRole("button", { name: "加�
 function confirm() { fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "确认加入" })); }
 
 describe("public card to project authorization", () => {
+  it("uses the latest project when another already mounted card is first opened, without sharing consent or writing", async () => {
+    mocks.state!.research.path = "/research";
+    mocks.add.mockResolvedValue({ projectId: "p1" });
+    mountCards(); const first = await openCard("P1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(first.getByRole("checkbox"));
+    fireEvent.click(first.getByRole("button", { name: "确认加入" }));
+    await first.findByRole("status");
+    const second = await openCard("P2");
+    expect((second.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    expect((second.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((second.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.add).toHaveBeenCalledTimes(1);
+  });
+  it("preserves this card's explicit project when another card changes the preference, but clears consent on collapse", async () => {
+    mountCards(); const first = await openCard("P1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(first.getByRole("checkbox"));
+    fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+    const second = await openCard("P2");
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p2" } });
+    await openCard("P1");
+    expect((first.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    expect((first.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((first.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("follows the latest preference on reopening an unchosen card and honors an explicit empty choice", async () => {
+    mountCards(); const first = await openCard("P1");
+    fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+    const second = await openCard("P2");
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p1" } });
+    await openCard("P1");
+    expect((first.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "" } });
+    fireEvent.click(first.getByRole("button", { name: "加入研究项目" }));
+    fireEvent.change(second.getByLabelText("研究项目"), { target: { value: "p2" } });
+    await openCard("P1");
+    expect((first.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it.each(["account", "authorization", "login"])("does not reuse a project preference or consent after %s changes on the same API", async change => {
+    const view = mount(); await open();
+    fireEvent.change(screen.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    if (change === "account") mocks.state!.session!.member.user_id = "other";
+    else if (change === "authorization") mocks.state!.session!.member.authz_version = 2;
+    else mocks.state!.sessionValidation.loginGeneration = 2;
+    view.rerender(<MemoryRouter><PublicProjectEvidenceEntry target={target} /></MemoryRouter>);
+    await open();
+    expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it.each([403, 404])("drops an unavailable inherited project (%s) without reviving it from the research URL", async status => {
+    const view = mount(); await open();
+    fireEvent.change(screen.getByLabelText("研究项目"), { target: { value: "p2" } });
+    view.unmount();
+    vi.mocked(mocks.state!.api.studies).mockResolvedValue({ items: [projects[0]], offset: 0, total: 1 } as never);
+    vi.mocked(mocks.state!.api.study).mockRejectedValue(Object.assign(new Error("unavailable"), { status }));
+    const next = mount(); fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    await screen.findByRole("alert");
+    expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    next.unmount(); mount();
+    fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    await screen.findByRole("option", { name: "Project 1" });
+    expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    expect(mocks.state!.api.study).toHaveBeenCalledTimes(1);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("clears consent on project and reference changes, and requires a new confirmation after blocked access", async () => {
+    const view = mount(); await open();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("研究项目"), { target: { value: "p1" } });
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("页段定位"), { target: { value: "r1" } });
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    mocks.state!.checkError = "Access check failed";
+    view.rerender(<MemoryRouter><PublicProjectEvidenceEntry target={target} /></MemoryRouter>);
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    mocks.state!.checkError = "";
+    view.rerender(<MemoryRouter><PublicProjectEvidenceEntry target={target} /></MemoryRouter>);
+    expect((screen.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it.each([403, 404])("revalidates an explicit project on reopening after its access is revoked (%s)", async status => {
+    mount(); await open();
+    fireEvent.change(screen.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    vi.mocked(mocks.state!.api.studies).mockResolvedValue({ items: [projects[1]], offset: 0, total: 1 } as never);
+    vi.mocked(mocks.state!.api.study).mockRejectedValue(Object.assign(new Error("revoked"), { status }));
+    fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    await screen.findByRole("alert");
+    expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.change(screen.getByLabelText("研究项目"), { target: { value: "p2" } });
+    expect((screen.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it.each(["account", "source"])("aborts a pending write and ignores its late success after the %s changes", async change => {
+    let finish!: (value: unknown) => void;
+    mocks.add.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const view = mount(); await open(); confirm();
+    const signal = mocks.add.mock.calls[0][2] as AbortSignal;
+    if (change === "account") mocks.state!.session!.member.user_id = "other";
+    view.rerender(<MemoryRouter><PublicProjectEvidenceEntry target={change === "source" ? { ...target, number: "P2" } : target} /></MemoryRouter>);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ projectId: "p2" }));
+    expect(screen.queryByRole("status")).toBeNull();
+    await open();
+    expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe(change === "account" ? "" : "p2");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(mocks.add).toHaveBeenCalledTimes(1);
+  });
+  it("clears every mounted card on access invalidation, aborting pending reads and discarding their late results", async () => {
+    mountCards(); const first = await openCard("P1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p1" } });
+    fireEvent.click(first.getByRole("checkbox"));
+    let finish!: () => void;
+    vi.mocked(mocks.state!.api.studies).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: projects, offset: 0, total: 2 } as never); }));
+    const second = within(screen.getByRole("region", { name: "P2" }));
+    fireEvent.click(second.getByRole("button", { name: "加入研究项目" }));
+    const signal = vi.mocked(mocks.state!.api.studies).mock.calls[1][2] as AbortSignal;
+    act(() => clear()); expect(signal.aborted).toBe(true);
+    await act(async () => finish());
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await openCard("P1"); await openCard("P2");
+    for (const card of [first, second]) {
+      expect((card.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+      expect((card.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    }
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("keeps a newer valid preference when another card's older project lookup fails", async () => {
+    mountCards(); const first = await openCard("P1");
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p2" } });
+    vi.mocked(mocks.state!.api.studies).mockResolvedValueOnce({ items: [projects[0]], offset: 0, total: 1 } as never);
+    let fail!: (reason: unknown) => void;
+    vi.mocked(mocks.state!.api.study).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const second = within(screen.getByRole("region", { name: "P2" }));
+    fireEvent.click(second.getByRole("button", { name: "加入研究项目" }));
+    await waitFor(() => expect(mocks.state!.api.study).toHaveBeenCalledTimes(1));
+    fireEvent.change(first.getByLabelText("研究项目"), { target: { value: "p1" } });
+    await act(async () => fail(Object.assign(new Error("removed"), { status: 404 })));
+    expect((second.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("");
+    fireEvent.click(second.getByRole("button", { name: "加入研究项目" }));
+    await openCard("P2");
+    expect((second.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p1");
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("does not authorize a stale project list after reopening fails", async () => {
+    mount(); await open();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    vi.mocked(mocks.state!.api.studies).mockRejectedValueOnce(new Error("unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "加入研究项目" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect((screen.getByRole("button", { name: "确认加入" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
   it("retains the current project, requires explicit consent and pins the chosen reference once", async () => {
     let finish!: (value: unknown) => void;
     mocks.add.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -50,6 +230,7 @@ describe("public card to project authorization", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("加入未确认");
     expect(screen.queryByRole("status")).toBeNull(); expect(mocks.add).toHaveBeenCalledTimes(1);
     expect((screen.getByLabelText("研究项目") as HTMLSelectElement).value).toBe("p2");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   });
   it("aborts and discards a late success after source/account access is cleared", async () => {
     let finish!: (value: unknown) => void;
