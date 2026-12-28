@@ -6,7 +6,7 @@ import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
 import { parseStudy } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  retrievalStates, isAnswerKind, projectAgentDiagnostics, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
+  retrievalStates, isAnswerKind, projectAgentDiagnostics, agentRequestCategory, agentTurnRequestCategory, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
   type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
   type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
@@ -67,6 +67,7 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
   const errorCode = value.errorCode == null ? null : diagnostics.code;
   const retryable = errorCode !== "usage_pending" && boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
   return { turnId, sessionId, state: state as AgentTurn["state"], errorCode, retryable,
+    [agentRequestCategory]: agentTurnRequestCategory({ requestedSkill: value.requestedSkill, referencesUnavailable, errorCode }),
     ...(diagnostics.traceId ? { traceId: diagnostics.traceId } : {}),
     settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
     userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),

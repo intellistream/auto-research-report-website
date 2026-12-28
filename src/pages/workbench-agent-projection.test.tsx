@@ -13,7 +13,7 @@ afterEach(cleanup);
 const at = "2026-12-19T00:00:00Z";
 const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,
   settlementState: "pending", lastEventId: null, eventsUrl: "/api/agent/turns/t/events", createdAt: at, completedAt: null,
-  userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null };
+  userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, requestedSkill: null };
 function start() {
   let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", projectId: "p", sessionId: "s" });
   state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: {
@@ -153,8 +153,8 @@ describe("ordinary QA consecutive failure recovery", () => {
     const state = history([failed("a"), failed("b", { settlementState, referencesUnavailable, errorCode, retryable: true, retryInput: input })]);
     const retry = vi.fn(), restore = vi.fn();
     render(conversation(state, { onRetryTurn: retry, onRestoreTurnQuestion: restore }));
-    expect(notice()).toBeTruthy(); expect(retry).not.toHaveBeenCalled();
-    const card = notice()!.closest("section")!;
+    expect(!!notice()).toBe(!referencesUnavailable); expect(retry).not.toHaveBeenCalled();
+    const card = document.querySelector('[data-turn-id="b"]') as HTMLElement;
     const button = within(card).queryByRole("button", { name: /^重试$/ });
     expect(!!button).toBe(allowed);
     if (button) { fireEvent.click(button); expect(retry).toHaveBeenCalledExactlyOnceWith("b"); }

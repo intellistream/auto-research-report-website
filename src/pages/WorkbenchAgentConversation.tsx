@@ -7,7 +7,7 @@ import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
-import { agentTurnErrorMessage, projectAgentDiagnostics, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
+import { agentTurnErrorMessage, projectAgentDiagnostics, agentTurnRequestCategory, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { compareHistoryTime, isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
@@ -87,10 +87,7 @@ function ordinaryQaFailures(state: AgentWorkspaceState, liveReceipt?: AgentTurn)
   if (state.activeTurn && !turns.some(turn => turn.turnId === state.activeTurn!.turnId)) return null;
   let count = 0;
   for (const turn of turns) {
-    const message = detail.messages.find(message => message.role === "user" && message.turnId === turn.turnId);
-    const skill = turn.requestedSkill ?? message?.requestedSkill
-      ?? (turn.retryInput?.tool === "auto_retrieval" && turn.retryInput.arguments?.automatic === true ? null : turn.retryInput?.tool);
-    if (turn.state !== "failed" || skill) break;
+    if (turn.state !== "failed" || agentTurnRequestCategory(turn) !== "ordinary") break;
     count++;
   }
   return count >= 2 ? { turnId: turns[0].turnId, count } : null;

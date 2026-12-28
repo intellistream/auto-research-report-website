@@ -5,7 +5,7 @@ import { normalizeRequestedSkill, type ComposerSkill } from "./workbench-agent-s
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
-  retrievalStates, projectAgentDiagnostics, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
+  retrievalStates, projectAgentDiagnostics, agentRequestCategory, agentTurnRequestCategory, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType, type CreateAgentTurnInput,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
@@ -306,9 +306,18 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
     sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, answerFormat: turn.answerFormat, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
+function mergeRequestCategory(known: AgentTurn | undefined, incoming: AgentTurn) {
+  const category = agentTurnRequestCategory(incoming);
+  if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return category;
+  const previous = agentTurnRequestCategory(known);
+  // A later null may already be redacted. It cannot establish ordinary QA;
+  // definite skill evidence can only make the failure boundary stricter.
+  return category === "skill" || previous === "skill" ? "skill" : previous;
+}
 // A turn cannot restart or become unsettled. Keep newer visibility and
 // reference metadata even if the execution snapshot itself is lagging.
 function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): AgentTurn {
+  incoming = { ...incoming, [agentRequestCategory]: mergeRequestCategory(known, incoming) };
   if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return incoming;
   if (!incoming.traceId && known.traceId) incoming = { ...incoming, traceId: known.traceId };
   const settlementState = known.settlementState === "settled" ? "settled" : incoming.settlementState;
@@ -352,7 +361,7 @@ export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null):
 // The workspace remounts on identity/authz changes. Within this session a
 // missing row or a default false flag is never a grant to restore a source.
 function deniedReceipt(turn: AgentTurn, denial: TurnDenial): AgentTurn {
-  return { ...turn, referencesUnavailable: !!denial.receipt, references: [], retryable: false, retryInput: null, requestedSkill: null };
+  return { ...turn, [agentRequestCategory]: agentTurnRequestCategory(turn), referencesUnavailable: !!denial.receipt, references: [], retryable: false, retryInput: null, requestedSkill: null };
 }
 function deniedMessage(message: AgentMessage): AgentMessage {
   const { messageId, sessionId, turnId, role, createdAt } = message;
@@ -445,6 +454,7 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
   if (receipt.sessionId !== state.activeSessionId) return state;
+  receipt = { ...receipt, [agentRequestCategory]: mergeRequestCategory(state.sessionDetail?.turns?.find(turn => turn.turnId === receipt.turnId), receipt) };
   const key = receiptDenialKey(receipt);
   const previous = state.turnDenials.get(receipt.turnId);
   if (key && !previous?.[key])

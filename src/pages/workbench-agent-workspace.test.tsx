@@ -22,7 +22,7 @@ import { AgentFailureCard, ResearchConfirmCard, ThinkingPhaseCard } from "./Work
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
 import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
-  AgentApiError, SAFE_ERROR_MESSAGES, type AgentMemoryItem, type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
+  AgentApiError, SAFE_ERROR_MESSAGES, agentTurnRequestCategory, type AgentMemoryItem, type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
   type AgentSSEEventType, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
   type ResearchCard, type StructuredReferenceChip, type WorkbenchMemoryPanelProps,
 } from "./workbench-agent-contracts";
@@ -75,7 +75,7 @@ function recoveryTurn(patch: Partial<AgentTurn> = {}): AgentTurn {
   const turnId = patch.turnId || "t1";
   return { turnId, sessionId: "s1", state: "running", errorCode: null, retryable: false, settlementState: "pending",
     lastEventId: null, eventsUrl: `/api/agent/turns/${turnId}/events`, createdAt: stamp, completedAt: null,
-    userMessageId: `${turnId}:user`, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, ...patch };
+    userMessageId: `${turnId}:user`, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, requestedSkill: null, ...patch };
 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; }
@@ -7047,6 +7047,72 @@ describe("issue 494 consecutive ordinary QA failures", () => {
     return history[1];
   }
   const latestCard = () => document.querySelector('[data-turn-id="qa-latest"]') as HTMLElement;
+
+  it.each(["public_daily_search", "research_query"].flatMap(skill => ["not_found", "source_revoked"].map(code => [skill, code] as const)))
+    ("keeps explicit %s outside ordinary failure counts through denied details, pages and refresh (%s)", async (skill, code) => {
+    const latest = seedConsecutive(), first = turns["qa-first"];
+    Object.assign(first, { requestedSkill: skill, errorCode: code, referencesUnavailable: code === "source_revoked",
+      references: [{ ...sectionRef, label: "REVOKED_LABEL" }] });
+    Object.assign(details.s1.messages[0], { requestedSkill: skill, sourceRedacted: true, body: "REVOKED_BODY" });
+    const snapshots: AgentWorkspaceState[] = [], reducer = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = reducer(state, action); snapshots.push(next); return next;
+    });
+    const assertBoundary = () => {
+      expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+      const stored = snapshots.at(-1)?.sessionDetail?.turns?.find(turn => turn.turnId === first.turnId);
+      expect(stored).toMatchObject({ requestedSkill: null, retryInput: null, references: [], retryable: false });
+      expect(agentTurnRequestCategory(stored!)).toBe("skill");
+      expect(JSON.stringify(snapshots.at(-1)?.sessionDetail)).not.toMatch(/REVOKED_LABEL|REVOKED_BODY|public_daily_search|research_query/);
+    };
+    const view = show(); await ready(); assertBoundary();
+    // A later server view may already have erased the skill name. It cannot turn it into ordinary QA.
+    first.requestedSkill = null;
+    fireEvent.click(within(document.querySelector('[data-turn-id="qa-first"]') as HTMLElement).getByRole("button", { name: "刷新状态" }));
+    await flush(); assertBoundary(); expect(turnPosts()).toHaveLength(0);
+    view.unmount();
+
+    first.requestedSkill = skill as AgentTurn["requestedSkill"];
+    let paged = false;
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test");
+      if (url.pathname !== "/api/agent/sessions/s1" || (init.method || "GET") !== "GET") return;
+      if (url.searchParams.get("turns_cursor") === "older-skill") {
+        paged = true;
+        return json({ ...details.s1, turns: [first], messages: details.s1.messages.slice(0, 1), turnsNextCursor: null });
+      }
+      return json(paged ? details.s1 : { ...details.s1, turns: [latest], messages: details.s1.messages.slice(1), turnsNextCursor: "older-skill" });
+    };
+    show(); await ready();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" })); await flush(); assertBoundary();
+    first.requestedSkill = null;
+    fireEvent.click(within(document.querySelector('[data-turn-id="qa-first"]') as HTMLElement).getByRole("button", { name: "刷新状态" }));
+    await flush(); assertBoundary(); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["missing", "redacted"])("breaks the failure sequence when the original request category is %s", async kind => {
+    seedConsecutive();
+    Object.assign(turns["qa-first"], { requestedSkill: kind === "missing" ? undefined : null,
+      errorCode: kind === "missing" ? "not_found" : "source_revoked", referencesUnavailable: kind === "redacted" });
+    details.s1.messages[0] = { ...details.s1.messages[0], sourceRedacted: true, requestedSkill: null, body: "REVOKED_BODY" };
+    show(); await ready();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+    expect(document.body.textContent).not.toContain("REVOKED_BODY"); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("keeps ordinary not_found question recovery and session isolation through a real detail refresh", async () => {
+    const latest = seedConsecutive(); latest.errorCode = "not_found";
+    show(); await ready();
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" })); await flush();
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "恢复问题到输入框" })); await flush();
+    expect(composer().value).toBe(question); expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
 
   it.each([false, true])("keeps recovery, read-only refresh and sanitized feedback available across reload with unknown fees (floating=%s)", async floating => {
     seedConsecutive();
