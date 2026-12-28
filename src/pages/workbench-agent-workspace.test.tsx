@@ -290,7 +290,7 @@ describe("deep material manifest binding in the workspace", () => {
   function materialServer(conflict = false) {
     let bound = structuredClone(materialManifestFixture);
     const privateNote = { noteId: "n1", externalNoteId: "n1", sourceApp: "workbench", operation: "upsert", version: 3,
-      visibility: "private", projectId: "p1", indexState: "indexed", target: { reportId: "j1", sectionId: "intro", anchor: "intro", title: "项目材料笔记" },
+      visibility: "private", projectId: "p1", indexState: "pending", target: { reportId: "j1", sectionId: "intro", anchor: "intro", title: "项目材料笔记" },
       highlightText: "secret-highlight", noteMarkdown: "secret-private-note-body", tags: [], color: "none", createdAt: stamp, updatedAt: stamp };
     intercept = (path, init) => {
       const url = new URL(path, "https://fixture.test"), body = init.body ? JSON.parse(String(init.body)) : {};
@@ -359,6 +359,15 @@ describe("deep material manifest binding in the workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
     await waitFor(() => expect(calls("/api/agent/sessions/s1/research-drafts", "POST")).toHaveLength(2));
     await flush(); expect(confirmations()).toHaveLength(1);
+  });
+  it("cancels only the prepared research card and never deletes project evidence", async () => {
+    materialServer(); await prepareMaterialDraft();
+    fireEvent.click(within(screen.getByRole("region", { name: "深度研究确认" })).getByRole("button", { name: "取消" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(calls(/\/tool-calls\/[^/]+\/reject$/, "POST")).toHaveLength(1);
+    expect(cards[0].status).toBe("rejected"); expect(confirmations()).toHaveLength(0);
+    expect(calls(/\/projects\/[^/]+\/evidence\/[^/]+$/, "DELETE")).toHaveLength(0);
+    expect(calls(/\/material-manifests\/[^/]+$/, "DELETE")).toHaveLength(0);
   });
 });
 

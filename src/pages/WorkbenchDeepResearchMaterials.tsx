@@ -70,7 +70,11 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
         if (controller.signal.aborted) return;
         const fixed = bound ? manifestChoices(bound) : [];
         const current = new Map(candidates.map(item => [deepMaterialKey(item.selection), item]));
-        const restored = fixed.map(item => ({ ...item, label: current.get(deepMaterialKey(item.selection))?.label || item.label }));
+        const restored = fixed.map(item => {
+          const candidate = current.get(deepMaterialKey(item.selection));
+          return { ...item, label: candidate?.label || item.label, fullText: candidate?.fullText,
+            unavailable: item.selection.kind === "author_fact" && !candidate?.fullText };
+        });
         const keys = new Set(fixed.map(item => deepMaterialKey(item.selection)));
         setChoices([...restored, ...candidates.filter(item => !keys.has(deepMaterialKey(item.selection))).map(item =>
           bound ? { ...item, selection: { ...item.selection, selected: false } } : item)]);
@@ -86,7 +90,7 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
     manifestRevision: card?.manifestRevision, manifestDigest: card?.manifestDigest }); },
   [choices, valid, dirty, projectId, sessionId, card?.manifestId, card?.manifestRevision, card?.manifestDigest]);
   function toggle(index: number, selected: boolean) {
-    setChoices(items => items.map((item, i) => i !== index ? item : { ...item, selection: {
+    setChoices(items => items.map((item, i) => i !== index ? item : { ...item, recordExclusion: !selected, selection: {
       ...item.selection, selected, ...(item.selection.kind === "author_fact" ? { confirmAuthor: selected } : {}),
     } }));
     setDirty(true);
@@ -102,16 +106,21 @@ export default function WorkbenchDeepResearchMaterials({ client, projectId, sess
         const entries = choices.map((item, index) => ({ item, index })).filter(({ item }) =>
           (item.selection.kind === "project_note" ? 1 : item.selection.kind === "author_fact" ? 2 : 0) === group);
         return entries.length > 0 && <fieldset key={label} disabled={disabled}><legend>{label}</legend>{entries.map(({ item, index }) =>
-          <label className="wb-deep-material-choice" key={deepMaterialKey(item.selection)}>
+          <div key={deepMaterialKey(item.selection)}><label className="wb-deep-material-choice">
             <input type="checkbox" checked={item.selection.selected !== false} onChange={event => toggle(index, event.target.checked)} />
-            <span><strong>{group === 2 ? "确认这是我的原始事实：" : ""}{item.label}</strong>
+            <span><strong>{group === 2 ? "确认整条原消息为我的陈述：" : ""}{item.label}</strong>
               <small>{item.selection.evidenceId} · 版本 {item.selection.pinnedRevision} · {item.range}</small>
-              {item.unavailable && <small role="status">未入清单：尚未入库或固定版本不可用，请重新选择后核对。</small>}
-              <small>{item.selection.selected !== false ? "本次选择" : "本次不使用"}</small></span>
-          </label>)}</fieldset>;
+              {item.unavailable && <small role="status">{group === 2
+                ? "原消息全文暂不可核对；请先在对话中加载该原消息，再重新读取材料。"
+                : "未入清单：尚未入库或固定版本不可用，请重新选择后核对。"}</small>}
+              <small>{item.selection.selected !== false ? "本次选择" : item.file ? "本次不使用，不写入项目证据" : "本次不使用"}</small></span>
+          </label>{group === 2 && item.fullText && <details className="wb-deep-author-text"><summary>核对完整原消息（授权范围为整条消息）</summary>
+            <pre tabIndex={0} aria-label="作者原消息全文">{item.fullText}</pre></details>}</div>)}</fieldset>;
       })}
       {!choices.length && <p>未选择材料，仅按研究问题检索公开资料。</p>}
       <p>助手回答与未完成草稿不作为作者事实。最多 16 项私有材料，每项 12,000 字节，合计 24,000 字节。</p>
+      {(choices.some(item => item.file && item.selection.selected !== false) || view?.manifest?.materials.some(item => item.sourceKey.startsWith("local_file:")))
+        && <p>生成确认卡会将所选未固定文件加入项目证据。取消只取消研究卡，固定证据仍保留，可在项目资料中单独管理。</p>}
       {view && <ReceiptList view={view} />}
     </>}
   </section>;

@@ -5,3 +5,7 @@
 .wb-deep-material-choice span { min-width: 0; overflow-wrap: anywhere; }
 .wb-deep-material-choice small { display: block; font-weight: normal; }
 .wb-deep-materials li { overflow-wrap: anywhere; margin-block: 6px; }
+.wb-deep-author-text { margin: 0 0 12px 26px; }
+.wb-deep-author-text summary { min-height: 44px; padding-block: 8px; cursor: pointer; }
+.wb-deep-author-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 24rem; overflow: auto; }
+.wb-deep-scope { padding: .65rem; border-left: 3px solid var(--brand-primary); background: var(--bg-subtle); }

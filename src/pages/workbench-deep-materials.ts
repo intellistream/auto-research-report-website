@@ -10,6 +10,8 @@ export interface DeepMaterialChoice {
   range: string;
   file?: StructuredReferenceChip;
   unavailable?: boolean;
+  fullText?: string;
+  recordExclusion?: boolean;
 }
 export interface DeepMaterialsClient {
   load(projectId: string, sessionId: string | undefined, references: StructuredReferenceChip[], signal: AbortSignal): Promise<DeepMaterialChoice[]>;
@@ -29,6 +31,7 @@ export function manifestChoices(view: MaterialManifestView): DeepMaterialChoice[
   return view.manifest?.materials.map(item => ({
     label: item.kind === "author_fact" ? "作者陈述" : item.kind === "project_note" ? "项目笔记" : item.sourceKey,
     range: materialRange(item.locator),
+    recordExclusion: !item.selected,
     selection: { evidenceId: item.evidenceId, pinnedRevision: item.pinnedRevision, expectedUse: item.expectedUse,
       ...(item.kind === "author_fact" || item.kind === "project_note" ? { kind: item.kind } : {}),
       selected: item.selected, ...(item.kind === "author_fact" && item.selected ? { confirmAuthor: true } : {}) },
@@ -73,7 +76,8 @@ export async function loadDeepMaterialChoices(input: {
     const page = await notes.listItems({ projectId, cursor, limit: 100 }, signal);
     for (const note of page.items) {
       if (note.operation !== "upsert" || note.projectId !== projectId || note.visibility !== "private"
-        || note.indexState !== "indexed" || note.sourceDeleted || note.sourceUnavailable
+        || !["pending", "indexed"].includes(note.indexState) || !note.noteMarkdown?.trim()
+        || !Number.isSafeInteger(note.version) || note.version < 1 || note.deletedAt || note.sourceDeleted || note.sourceUnavailable
         || note.sourceState && note.sourceState !== "available") continue;
       const refs = references.filter(ref => ref.kind === "note" && ref.noteId === note.noteId && ref.noteVersion === String(note.version));
       refs.forEach(ref => matched.add(ref));
@@ -101,7 +105,8 @@ export async function loadDeepMaterialChoices(input: {
     const bytes = new TextEncoder().encode(message.body);
     const hash = await crypto.subtle.digest("SHA-256", bytes);
     const revision = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
-    choices.push({ label: message.body.slice(0, 120), range: `作者原消息 · ${message.createdAt}`,
+    const chars = Array.from(message.body);
+    choices.push({ label: chars.slice(0, 120).join("") + (chars.length > 120 ? "…" : ""), fullText: message.body, range: `作者原消息 · ${message.createdAt}`,
       selection: { kind: "author_fact", evidenceId: message.messageId, pinnedRevision: revision, expectedUse: "private_context", selected: false } });
   }
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -116,6 +121,9 @@ export async function createDeepMaterialManifest(deps: {
   const selections: ManifestSelectionInput[] = [];
   for (const choice of choices) {
     const item = choice.selection;
+    // Unchecked candidates are not valid exclusions until the user explicitly
+    // excludes a fixed source. An unpinned file has only a local exclusion.
+    if (item.selected === false && (!choice.recordExclusion || choice.file)) continue;
     if (choice.unavailable) {
       // No valid source exists to bind. Keep the unavailable exclusion visible in
       // the picker and require a valid source before it can enter the manifest.

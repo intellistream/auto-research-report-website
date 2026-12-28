@@ -10,6 +10,8 @@ import WorkbenchDeepResearchMaterials, { deepReceiptLabel, DeepResearchMaterialR
 import { createDeepMaterialManifest, deepMaterialError, loadDeepMaterialChoices, manifestChoices, type DeepMaterialsClient } from "./workbench-deep-materials";
 import { materialManifestFixture } from "./workbench-material-manifest-fixtures";
 import type { MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";
+import { WorkbenchNotesApi } from "./workbench-notes-api";
+import realNotes from "./workbench-deep-material-notes-fixture.json";
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -36,7 +38,7 @@ function message(id: string, patch: Partial<AgentMessage> = {}): AgentMessage {
 function note(id: string, projectId = "p1"): PrivateNoteItem {
   return { noteId: id, externalNoteId: id, sourceApp: "notes", version: 3, operation: "upsert", visibility: "private", projectId,
     target: { reportId: "report", sectionId: "intro", anchor: "a", title: "固定笔记" }, highlightText: "私人划线", noteMarkdown: "私人笔记正文",
-    tags: [], color: "none", createdAt: stamp, updatedAt: stamp, indexState: "indexed" };
+    tags: [], color: "none", createdAt: stamp, updatedAt: stamp, indexState: "pending" };
 }
 function loader(patch: Partial<Parameters<typeof loadDeepMaterialChoices>[0]> = {}) {
   return { projectId: "p1", sessionId: "s1", references: [], messages: [], signal: new AbortController().signal,
@@ -83,6 +85,7 @@ describe("deep material selection transport", () => {
     const items = await loadDeepMaterialChoices(loader({ messages: [message("t1"), message("t2")],
       notes: { listItems: vi.fn().mockResolvedValue({ items: [note("n1")], hasMore: false, nextCursor: null }) } }));
     items[1].selection.selected = true;
+    items[0].recordExclusion = true; items[2].recordExclusion = true;
     const create = vi.fn().mockResolvedValue(view()), add = vi.fn();
     await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), items, new AbortController().signal);
     const body = create.mock.calls[0][1];
@@ -103,6 +106,43 @@ describe("deep material selection transport", () => {
     expect(add.mock.calls[0][1]).toEqual({ kind: "local_file", sourceKey: "local_file:file", pinnedRevision: "parse-2",
       locator: { page: 5, locationId: null, section: null, parseVersion: "parse-2" } });
     expect(create.mock.calls[0][1].selections[0]).toEqual({ evidenceId: "pinned", pinnedRevision: "parse-2", expectedUse: "private_context", selected: true });
+  });
+  it("accepts the actual Notes PUT/list pending response and excludes a highlight without independent note prose", async () => {
+    const original = realNotes.items[0];
+    const notes = new WorkbenchNotesApi({ getCsrfToken: () => "csrf", onAuthLost: vi.fn() }, {
+      fetchImpl: vi.fn().mockResolvedValue(new Response(JSON.stringify(realNotes), { headers: { "Content-Type": "application/json" } })),
+    });
+    const choices = await loadDeepMaterialChoices(loader({ projectId: original.projectId, notes, references: [
+      { id: "note", kind: "note", noteId: original.noteId, noteVersion: "1", label: "合法项目笔记" },
+    ] }));
+    expect(choices).toHaveLength(1);
+    expect(choices[0]).toMatchObject({ selection: { kind: "project_note", evidenceId: original.noteId, pinnedRevision: "1", selected: true } });
+    expect(choices[0].unavailable).not.toBe(true);
+    const create = vi.fn().mockResolvedValue(view()), add = vi.fn();
+    await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), choices, new AbortController().signal);
+    expect(create.mock.calls[0][1].selections).toHaveLength(1);
+    expect(JSON.stringify(create.mock.calls[0][1])).not.toMatch(/my note|Private highlighted/);
+  });
+  it.each([
+    { projectId: "p2" }, { sourceUnavailable: true }, { sourceDeleted: true }, { sourceState: "scope_unavailable" },
+    { indexState: "deleted" }, { noteMarkdown: " \n " }, { version: 0 }, { deletedAt: stamp },
+  ])("keeps unavailable or non-readable pending notes out of the candidates: %j", async patch => {
+    const choices = await loadDeepMaterialChoices(loader({ notes: { listItems: vi.fn().mockResolvedValue({
+      items: [{ ...note("n1"), ...patch }], hasMore: false, nextCursor: null,
+    }) } }));
+    expect(choices).toEqual([]);
+  });
+  it("does not submit untouched author candidates that the server may be unable to validate", async () => {
+    const choices = await loadDeepMaterialChoices(loader({ messages: [message("legacy")] }));
+    const create = vi.fn().mockResolvedValue(view()), add = vi.fn();
+    await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), choices, new AbortController().signal);
+    expect(create.mock.calls[0][1].selections).toEqual([]);
+    expect(add).not.toHaveBeenCalled();
+    choices[0].selection.selected = true;
+    create.mockRejectedValueOnce(new AgentApiError("", "original_message_unavailable", 409));
+    await expect(createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), choices, new AbortController().signal))
+      .rejects.toMatchObject({ code: "original_message_unavailable" });
+    expect(create.mock.calls[1][1].selections[0]).toMatchObject({ evidenceId: "legacy:user", selected: true, confirmAuthor: true });
   });
   it.each(["material_too_large", "material_budget_exceeded", "missing_page", "missing_segment"])("shows a bounded recovery for %s without echoing private diagnostics", code => {
     const text = deepMaterialError(new AgentApiError("secret private body", code, 422));
@@ -130,7 +170,7 @@ describe("deep research confirmation", () => {
   });
   it("requires a separate prepare action and explicit author selection before any paid confirmation", async () => {
     const api = client(), prepare = vi.fn(), start = vi.fn(), confirm = vi.fn();
-    api.load = vi.fn().mockResolvedValue([{ label: "作者原事实", range: "作者原消息", selection: {
+    api.load = vi.fn().mockResolvedValue([{ label: "作者原事实", fullText: "作者原事实", range: "作者原消息", selection: {
       kind: "author_fact", evidenceId: "t:user", pinnedRevision: "b".repeat(64), expectedUse: "private_context", selected: false,
     } }]);
     render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
@@ -151,6 +191,58 @@ describe("deep research confirmation", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
     expect(confirm).toHaveBeenCalledExactlyOnceWith({ projectId: "p1", query: "研究公开资料", days: 7 });
+  });
+  it("keeps an unchecked unpinned file local and does not create or remove evidence on cancel", async () => {
+    const choices = await loadDeepMaterialChoices(loader({ references: [
+      { id: "f", kind: "local_file", fileId: "unbound", parseVersion: "v1", label: "未固定文件" },
+    ] }));
+    const api = client(), prepare = vi.fn(), cancel = vi.fn(), add = vi.fn(), remove = vi.fn(), create = vi.fn().mockResolvedValue(view());
+    api.load = vi.fn().mockResolvedValue(choices);
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
+      materialsClient={api} onPrepare={prepare} onConfirm={vi.fn()} onCancel={cancel} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" }));
+    const checkbox = await screen.findByRole("checkbox", { name: /未固定文件/ }); fireEvent.click(checkbox);
+    expect(screen.getByText(/本次不使用，不写入项目证据/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    const evidenceClient = { add, remove };
+    await createDeepMaterialManifest({ evidence: evidenceClient, manifests: { create } }, "s1", card(), prepare.mock.calls[0][0].materialChoices, new AbortController().signal);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(add).not.toHaveBeenCalled(); expect(remove).not.toHaveBeenCalled(); expect(cancel).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][1].selections).toEqual([]);
+  });
+  it("shows the entire long author statement before authorizing its complete pinned bytes", async () => {
+    const body = "A".repeat(120) + " 禁止使用后文";
+    const choices = await loadDeepMaterialChoices(loader({ messages: [message("long", { body })] }));
+    const api = client(), prepare = vi.fn(), create = vi.fn().mockResolvedValue(view()), add = vi.fn();
+    api.load = vi.fn().mockResolvedValue(choices);
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "研究公开资料", days: 7 }} projects={projects} standalone={false}
+      materialsClient={api} onPrepare={prepare} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" }));
+    const expand = await screen.findByText(/核对完整原消息/); fireEvent.click(expand);
+    expect(screen.getByText(body).closest("details")?.open).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /确认整条原消息/ }));
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), prepare.mock.calls[0][0].materialChoices, new AbortController().signal);
+    expect(create.mock.calls[0][1].selections[0]).toMatchObject({ pinnedRevision: choices[0].selection.pinnedRevision, confirmAuthor: true });
+    expect(JSON.stringify(create.mock.calls[0][1])).not.toContain(body);
+    expect(screen.getByRole("note").textContent).toMatch(/只检索公开资料.*未传输、未消费/);
+  });
+  it("requires the original full text for a restored author item and retains explicit fixed exclusions", async () => {
+    const bound = view(); bound.manifest!.materials[0].selected = false;
+    const author = (await loadDeepMaterialChoices(loader({ messages: [message("old")] })))[0];
+    bound.manifest!.materials[1] = { ...bound.manifest!.materials[1], kind: "author_fact", evidenceId: "old:user", pinnedRevision: author.selection.pinnedRevision };
+    const api = client(bound), confirm = vi.fn(), prepare = vi.fn(), cancel = vi.fn(); api.load = vi.fn().mockResolvedValue([]);
+    render(<ResearchConfirmCard card={card()} projects={projects} standalone={false} materialsClient={api}
+      onConfirm={confirm} onPrepare={prepare} onCancel={cancel} />);
+    await screen.findByText(/原消息全文暂不可核对/);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/取消只取消研究卡，固定证据仍保留/)).toBeTruthy();
+    expect(manifestChoices(bound)[0].recordExclusion).toBe(true);
+    api.load = vi.fn().mockResolvedValue([author]); fireEvent.click(screen.getByRole("button", { name: "重新读取材料" }));
+    await screen.findByText(/核对完整原消息/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "取消" })); expect(cancel).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
   });
   it("locks confirmation after a choice edit and retains both versions for rebuilding", async () => {
     const api = client(), prepare = vi.fn(), confirm = vi.fn();

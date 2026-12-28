@@ -130,7 +130,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     || !!serverCard.rebuildRequired || withMaterials && (!serverCard.manifestId || materialState.dirty));
   const materialsBlocked = withMaterials && (!materialScopeMatches || !materialsClient || !materialState.ready || materialState.projectId !== projectId || materialState.manifestId !== serverCard?.manifestId
     || materialState.sessionId !== (serverCard?.sessionId ?? sessionId) || materialState.manifestRevision !== serverCard?.manifestRevision || materialState.manifestDigest !== serverCard?.manifestDigest
-    || materialState.choices.some(item => item.selection.selected !== false && item.unavailable));
+    || materialState.choices.some(item => item.selection.selected !== false && (item.unavailable || item.selection.kind === "author_fact" && !item.fullText)));
   return <section className="wb-agent-research-confirmation" aria-label="深度研究确认" data-call-id={serverCard?.callId}><h3>深度研究</h3>
     {needsExplicitProject && <p>请选择报告归属的目标项目。</p>}
     <label>目标项目<select aria-label="目标项目" value={projectId} disabled={busy || readonly} onChange={event => { setProjectId(event.target.value); setChosen(true); }}>
@@ -151,6 +151,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     {expired && <p role="status">确认已过期，开始研究时将重新核对。</p>}
     {serverCard?.lastErrorCode && <p role="status">上次请求未能执行，请核对后重试。</p>}
     {changed && <p role="status">将按修改后的问题与范围开始研究。</p>}
+    {withMaterials && <p className="wb-deep-scope" role="note">本次只检索公开资料，私有材料不会传给当前研究引擎，未传输、未消费。请按此范围确认费用或取消。</p>}
     <div className="wb-agent-confirm-actions">
       {withMaterials ? <>
         {(!serverCard?.manifestId || changed || expired) && <button disabled={blocked || materialsBlocked} onClick={() => onPrepare?.(input)}>核对材料并生成确认卡</button>}
