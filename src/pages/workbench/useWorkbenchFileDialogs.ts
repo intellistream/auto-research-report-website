@@ -20,6 +20,7 @@ type FileContext = {
   canWrite: () => boolean;
   contextCurrent: () => boolean;
   focusComposer: () => void;
+  onVerifiedUpload?: (reference: StructuredReferenceChip) => void;
 };
 
 export function useWorkbenchFileDialogs(options: FileContext) {
@@ -117,7 +118,9 @@ export function useWorkbenchFileDialogs(options: FileContext) {
       throw new AgentApiError("文件尚未入库或已不可用，请核对当前状态。", "file_not_ready", 409);
     }
     setFileUpload(undefined);
-    selectLocalFileReference(fileReference(latest));
+    const reference = fileReference(latest);
+    selectLocalFileReference(reference);
+    options.onVerifiedUpload?.(reference);
   }
   const openLocalFile = useCallback((anchor: LocalFileAnchor) => {
     const id = current.current.activeSessionId;

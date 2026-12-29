@@ -275,7 +275,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (contextCurrent() && canPrefill()) dispatch(action);
   }
   const dialogs = useWorkbenchFileDialogs({ current, cleared, writeLock, available: props.available, localFilesApi,
-    localFiles, dispatch: dispatchFileDraft, perform, ensureSession, refreshSessionMessages, canWrite, contextCurrent, focusComposer });
+    localFiles, dispatch: dispatchFileDraft, onVerifiedUpload: ref => materials.verifiedUpload(ref),
+    perform, ensureSession, refreshSessionMessages, canWrite, contextCurrent, focusComposer });
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
   const quarantined = !!state.activeSessionId && state.quarantinedSessions.has(state.activeSessionId);
   const sessionReady = sessionConfirmed(state);
@@ -1738,17 +1739,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
-    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
+    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || !(retryInput?.message ?? draft).trim()) return;
     if (blockDisabledSources(retryInput ? retryInput.references ?? [] : composerInput(selected.composer, draft).references ?? [])) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
       queueNaturePreparation(); return;
     }
-    if (!retryInput && materials.loading) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
-    if (!retryInput && selected.composer.references.some(item=>item.unavailable)) {
+    if (materials.error) return;
+    if (materials.loading || materials.pending) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
+    if ((retryInput ? retryInput.references ?? [] : selected.composer.references).some(item => item.unavailable)) {
       setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
     }
-    if (!retryInput && materials.conflict) return;
+    if (materials.conflict) return;
     if (natureRequest) {
       if (!selected.activeProjectId) { focusComposer(); return; }
       natureComposer.current = selected.composer;
@@ -1804,7 +1806,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
     if (!sessionConfirmed(selected) || !operation || operation.projectId !== selected.activeProjectId
       || selected.activeSessionId !== sessionId || isTurnStreaming(selected.activeTurn)) return;
-    if (blockDisabledSources(operation.input.references ?? [])) return;
+    if (blockDisabledSources(operation.input.references ?? []) || materials.conflict || materials.loading || materials.pending || materials.error) return;
     await perform(async signal => {
       readVersions.current.detail++;
       const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
@@ -2425,7 +2427,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       // A return for an unresolved request must restore the original project's
       // snapshot, not move the current project's separate draft over it.
       if (canReturn) dispatch({ type: "SELECT_SESSION", sessionId: item.sessionId, projectId: destination });
-      else dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
+      else {
+        const move = current.current.pendingSessionMoves[item.sessionId];
+        if (move && move.attemptId === moveAttemptId) materials.recordMove(item.sessionId, move.snapshot.references);
+        dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
+      }
       if (active) {
         navigateContext(destination, item.sessionId);
         // Normally the new URL reloads the session. If it already names the
@@ -2636,7 +2642,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {materials.loading && <p className="wb-agent-composer-notice" role="status">{materials.restoringSelection ? "正在恢复已选资料…" : "正在加载资料清单…"}</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
           {materials.conflict && <div role="status" className="wb-agent-composer-notice">
-            检测到会话资料已在其他位置更新，请确认本次选择后再发送。
+            <span>检测到会话资料已在其他位置更新</span>
+            <span>请确认本次选择后再发送。</span>
             <span>当前会话资料：{materials.serverReferences.map(ref => ref.label).join("、") || "未选择资料"}</span>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("merge")}>合并双方资料</button>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("server")}>使用服务端当前资料</button>

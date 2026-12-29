@@ -872,6 +872,44 @@ describe("issue 185 existing session project management", () => {
     expect(JSON.parse(String(calls("/api/agent/projects/p2/settings", "PATCH")[0][1]?.body))).toEqual({ use_reports: true });
     expect(calls("/api/agent/projects/p1/settings", "PATCH")).toHaveLength(0);
   });
+  it.each(["local", "added", "removed", "pending"])("protects moved section drafts against external changes (%s)", async scenario => {
+    show("/research?project=p1&session=s1&job=j1", { renderReportPanel: props => { reportSlot = props; return null; } }); await ready(); await flush();
+    act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "核对原章节" }));
+    if (scenario === "removed") {
+      await waitFor(() => expect(savedMaterials.s1).toEqual([sectionRef]));
+      await flush();
+    }
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("对话操作：A 第一对话"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：A 第一对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
+    intercept = path => {
+      if (details.s1.studyId !== "p2" || !path.endsWith("/s1/materials")) return;
+      return json({ studyId: "p2", pending: scenario === "pending", references: scenario === "added"
+        ? [{ ...sectionRef, reportVersion: "other-version" }] : [] });
+    };
+    fireEvent.click(button("确认移入"));
+    await screen.findByText("已移入项目「Project B」"); await flush();
+    expect(composer().value).toBe("核对原章节");
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    if (scenario !== "local") {
+      fireEvent.keyDown(composer(), { key: "Enter", code: "Enter" }); await flush();
+      expect(turnPosts()).toHaveLength(0);
+      fireEvent.click(button("发送")); await flush();
+      expect(turnPosts()).toHaveLength(0);
+      if (scenario !== "pending") expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+      return;
+    }
+    expect(savedMaterials.s1).toEqual([]);
+    fireEvent.change(composer(), { target: { value: "   " } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); fireEvent.click(button("发送")); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "核对原章节" } });
+    fireEvent.click(button("发送"));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).references).toEqual([sectionRef]);
+  });
   it.each([true, false])("keeps the original draft and reference across move, retry and return (active=%s)", async active => {
     show("/research?project=p1&session=s1&job=j1"); await ready();
     const button = (name: string) => screen.getByRole("button", { name });
@@ -3070,7 +3108,9 @@ describe("independent adversarial audit regressions", () => {
   it("revokes hidden running chat on a generic legacy archive 403", async () => {
     showResearch("/research?project=p1&session=s1"); const channel = await send("ARCHIVE_PRIVATE");
     vi.mocked(WorkbenchApi.prototype.archives).mockRejectedValueOnce(new WorkbenchError("denied", "forbidden", 403));
-    fireEvent.click(screen.getByRole("button", { name: "测试归档" })); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
+    await waitFor(() => expect(WorkbenchApi.prototype.archives).toHaveBeenCalled());
+    await waitFor(() => expect(sessionState!.session).toBeUndefined());
     expect(sessionState!.session).toBeUndefined(); expect(channel.cancel).toHaveBeenCalled();
     expect(calls(/\/events$/)[0][1]?.signal?.aborted).toBe(true); expect(document.body.textContent).not.toContain("ARCHIVE_PRIVATE");
   });
@@ -4492,6 +4532,22 @@ describe("F2 durable per-request recovery and safe retries", () => {
     }
   });
 
+  it("blocks a settled retry while a material conflict is unresolved", async () => {
+    seed({ state: "failed", settlementState: "settled", errorCode: "provider_unavailable", retryable: true,
+      retryInput: { message: "恢复原问题", tool: "decompose_report", references: [sectionRef] } }, true);
+    savedMaterials.s1 = [sectionRef];
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "当前草稿" } });
+    savedMaterials.s1 = [];
+    fireEvent.focus(window);
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    expect(screen.getByText("请确认本次选择后再发送。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(composer().value).toBe("当前草稿");
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+  });
+
   it("uses the revalidated automatic question only after an explicit settled retry", async () => {
     const query = "给出容量算式";
     const retryInput = { message: query, references: [], tool: "auto_retrieval" as const, arguments: { query, automatic: true } };
@@ -4925,7 +4981,11 @@ describe("separate upload and management routes", () => {
       upload: vi.fn<WorkbenchLocalFilesApi["upload"]>().mockImplementation(async (file, target, _key, _progress, _signal, referenceSession) => {
         const record: LocalFileRecord = { ...sample, filename: file.name, fileId: file.name, state: "processing", phase: "queued", parseVersion: null,
           bindings: target.studyId ? [{ bindingId: file.name, scope: "study", studyId: target.studyId }] : [{ bindingId: file.name, scope: "session", sessionId: target.sessionId }] };
-        if (referenceSession) (savedMaterials[referenceSession] ??= []).push({ id:"local:"+file.name, kind:"local_file", fileId:file.name, label:file.name, parseVersion:"v1" });
+        if (referenceSession) {
+          const saved = savedMaterials[referenceSession] ??= [];
+          if (!saved.some(ref => ref.fileId === record.fileId)) saved.push({
+            id: "local:" + record.fileId, kind: "local_file", fileId: record.fileId, label: file.name, parseVersion: "v1" });
+        }
         records.set(record.fileId, record); return { file: record, reused: false };
       }),
       detail: vi.fn().mockImplementation(async (id: string) => ({ ...records.get(id)!, state: "ready", phase: "complete", parseVersion: "v1" })),
@@ -5068,6 +5128,26 @@ describe("separate upload and management routes", () => {
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
     return dialog;
   }
+
+  it("keeps verified upload separate from a conflicting external chapter version", async () => {
+    const files = localApi();
+    savedMaterials.s1 = [sectionRef];
+    show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
+    fireEvent.change(composer(), { target: { value: "保留原章节" } });
+    const dialog = await readyUpload("new.txt");
+    savedMaterials.s1 = savedMaterials.s1.map(ref => ref.id === sectionRef.id ? { ...ref, reportVersion: "external" } : ref);
+    const before = calls(/s1\/materials$/, "PATCH").length;
+    files.detail.mockResolvedValueOnce({ ...sample, fileId: "new.txt", filename: "new.txt", parseVersion: "real-v8" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "加入已选资料" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(calls(/s1\/materials$/, "PATCH")).toHaveLength(before);
+    expect(composer().value).toBe("保留原章节");
+    expect(document.querySelectorAll('[data-ref-id="local:new.txt"]')).toHaveLength(1);
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+  });
 
   it("adds the freshly verified upload version, preserves draft and other references, deduplicates, and waits for Send", async () => {
     const files = localApi(); show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi,
