@@ -5035,6 +5035,79 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 
+  const syncing = "正在同步本对话的资料，完成后可手动重试。";
+  it.each(["failed", "cancelled"] as const)("waits for retry materials before offering a settled %s turn", async state => {
+    for (const automatic of [false, true]) for (const referenced of [false, true]) {
+      const message = " 原问题保持原样 ", references = referenced ? [sectionRef] : [];
+      const retryInput = automatic
+        ? { message, references, tool: "auto_retrieval" as const, arguments: { query: message, automatic: true } }
+        : { message, references, tool: "decompose_report" as const, arguments: { reportId: "j1", includeContext: false } };
+      const name = automatic ? "重试上次问题" : "重试";
+      seed({ state, settlementState: "settled", errorCode: "provider_unavailable", retryable: true, retryInput }, referenced);
+      const hold = deferred<Response>();
+      intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+      const view = show();
+      await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "GET").length).toBeGreaterThan(0));
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(within(statusCard()).getByText(syncing)).toBeTruthy();
+      await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+      const retry = await screen.findByRole("button", { name });
+      expect(screen.queryByText(syncing)).toBeNull();
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+      fireEvent.click(retry);
+      await waitFor(() => expect(turnPosts()).toHaveLength(1));
+      expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+      expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+      await waitFor(() => expect(channels).toHaveLength(1));
+      expect(channels[0].turnId).not.toBe("durable");
+      expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
+      view.unmount(); channels = []; fetcher.mockClear();
+    }
+  });
+
+  it("waits for retry materials to finish saving without sending the draft", async () => {
+    const retryInput = { message: "恢复原问题", tool: "decompose_report" as const, arguments: { reportId: "j1" }, references: [sectionRef] };
+    seed({ state: "failed", settlementState: "settled", retryable: true, retryInput }, true);
+    savedMaterials.s1 = [sectionRef];
+    const hold = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/s1/materials") && init.method === "PATCH" ? hold.promise : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "当前草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: /^移除引用：/ }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "PATCH")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(within(statusCard()).getByText(syncing)).toBeTruthy();
+    savedMaterials.s1 = [];
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(composer().value).toBe("当前草稿");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry);
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+  });
+
+  it.each(["project", "account"])("discards late retry materials after changing %s", async target => {
+    seed({ state: "failed", settlementState: "settled", retryable: true,
+      retryInput: { message: "恢复原问题", tool: "decompose_report", references: [sectionRef] } }, true);
+    const hold = deferred<Response>();
+    intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+    const view = show();
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "GET").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    if (target === "project") fireEvent.click(await screen.findByRole("button", { name: "B 对话" }));
+    else {
+      details.s1 = { ...details.s1, turns: [], messages: [] };
+      intercept = undefined; serverSession = login("owner-b"); api.adoptSession(serverSession);
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
+    }
+    await flush();
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [sectionRef], pending: false })));
+    await flush();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+  });
+
   it.each(["failed", "cancelled"] as const)("retries a settled %s only on a click with the revalidated question, tool, arguments and references", async state => {
     for (const referenced of [false, true]) {
       const retryInput = { message: " 原问题保持原样 ", tool: "decompose_report" as const, arguments: { reportId: "j1", includeContext: false }, references: referenced ? [sectionRef] : [] };

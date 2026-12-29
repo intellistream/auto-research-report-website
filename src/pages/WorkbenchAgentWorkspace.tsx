@@ -1886,6 +1886,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!turn || turn.sessionId !== selected.activeSessionId || !["failed", "cancelled"].includes(turn.state)
       || turn.errorCode === "usage_pending" || !turn.retryable || turn.settlementState !== "settled" || turn.referencesUnavailable || !turn.retryInput || selected.sessionDetail?.archivedAt) return;
     if (selected.sessionDetail?.messages.some(message => message.role === "user" && message.turnId === turnId && message.sourceRedacted)) return;
+    if (!materials.isReady()) return;
     await sendTurn(turn.retryInput);
   }
   function editTerminalTurn(turnId: string) {
@@ -2719,6 +2720,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => { if (sessionConfirmed(current.current)) void refreshStatus(failure.key); }}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
+          retryMaterials={materials.error || materials.conflict ? "blocked"
+            : materials.loading || materials.pending || !materials.ready ? "syncing" : "ready"}
           composerTurnId={composerTurnId} onRetryTurn={turnId => void retryTerminalTurn(turnId)} onEditTurn={editTerminalTurn} onStopTurn={turnId => void cancelTurn(turnId)}
           onDismissFailure={failure => { if (sessionConfirmed(current.current) && failure.inspected && !reconciling && !writeLock.current && (failure.operationKind !== "turn" || !isTurnStreaming(current.current.activeTurn))) resolveFailure(failure); }}
           onRetrySupersede={failure => void retrySupersede(failure)} recoveryBusy={!props.available || !sessionReady || busy || reconciling}
