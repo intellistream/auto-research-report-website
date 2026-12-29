@@ -339,7 +339,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
         dispatch({ type: "CLEAR_FAILURE", key: failure.key });
     }
   }, [materials.ready, materials.syncEpoch, state.composer.references, state.projectSettingsById, state.pendingFailures, contextCurrent, dispatch]);
+  const [draftGeneration, advanceDraft] = useReducer((value: number) => value + 1, 0);
+  // Permission rechecks can rebuild the composer without replacing the user's draft.
+  const draftOwner = useMemo(() => Symbol(), [session.member.user_id, props.sessionValidation?.loginGeneration,
+    state.activeProjectId, state.activeSessionId, draftGeneration]);
   const nature = useWorkbenchNatureSkills({
+    draftOwner,
     publicSourcesEnabled: !state.activeProjectId || (state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS).use_public_daily,
     projectReader: dialogs.fileReader?.fromAnswer && dialogs.fileReader.anchor ? {
       anchor: dialogs.fileReader.anchor,
@@ -1137,7 +1142,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       }
       dispatch({ type: "PATCH", patch: { drawerOpen: false } }); focusComposer(); return;
     }
-    contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId, undefined, true);
+    advanceDraft(); contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId, undefined, true);
     focusComposer();
   }
   async function updateSettings(patch: Partial<ProjectKnowledgeSettings>) {
@@ -1698,6 +1703,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           ? { ...item, composer: { ...item.composer, text } } : item) } });
       return;
     }
+    if (!text.trim() && selected.composer.text.trim()) advanceDraft();
     cancelEditedPreview(); dispatch({ type: "COMPOSER", patch: { text } });
   }
   function prepareFeedback(callId: string) {
@@ -2841,7 +2847,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
             && !!state.retainedSessionDrafts[state.activeSessionId]?.drafts.length && sessionReady && <p role="status" className="wb-agent-composer-notice">
             此对话还有一份保留草稿。<button type="button" disabled={!canEditComposer()} onClick={() => {
               if (!canEditComposer() || !current.current.activeSessionId) return;
-              resetNature(); setProjectContinuation(null);
+              advanceDraft(); resetNature(); setProjectContinuation(null);
               materials.switchDraft(() => dispatch({ type: "RECOVER_SESSION_MOVE_DRAFT", sessionId: current.current.activeSessionId! })); focusComposer();
             }}>切换保留草稿</button></p>}
           {inlineGuideVisible &&

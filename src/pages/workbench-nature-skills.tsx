@@ -31,6 +31,7 @@ const ScopeComparison = deferredPanel(
 );
 
 type Options = {
+  draftOwner?: symbol;
   catalog: ComposerFile[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean; recoveryReady: boolean;
@@ -129,6 +130,11 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [selectedCards, selectCards] = useState<FalsifiableJudgmentCard[]>([]);
   const judgmentRefs = refsFor(selectedCards);
   const [reselectJudgment, setReselectJudgment] = useState(false);
+  // Only the workspace identifies a retained draft. Keep no card, label or
+  // question in this marker when a permission check clears the picker.
+  const { draftOwner } = options;
+  const [judgmentRequiredFor, requireJudgment] = useState<symbol>();
+  const needsReselection = !!draftOwner && judgmentRequiredFor === draftOwner && !selectedCards.length;
   // Selecting the same revision again is still a new user choice.
   const judgmentSelection = useMemo(() => selectedCards.length ? Symbol() : undefined, [selectedCards]);
   const baseDraft = composerSnapshot(options.draft, evidenceIds);
@@ -147,8 +153,9 @@ export function useWorkbenchNatureSkills(options: Options) {
   const sessionBoundary = sessionGeneration.current;
   const pickerScope = JSON.stringify([scope, sessionBoundary, authIdentity, activeSkill, viewAvailable, options.canWrite]);
   const [pickerVersion, resetPicker] = useState(0);
-  useLayoutEffect(() => { selectCards([]); setReselectJudgment(false); }, [pickerScope]);
+  useLayoutEffect(() => { selectCards([]); setReselectJudgment(false); }, [pickerScope, draftOwner]);
   function clearJudgments(reason?: "stale") {
+    if (!reason) requireJudgment(undefined);
     setReselectJudgment(reason === "stale"); selectCards([]); resetPicker(n => n + 1); setPending(undefined); setRepair(undefined);
     setError(reason === "stale" ? judgmentChanged : "");
   }
@@ -176,7 +183,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     for (const client of Object.values(clients)) client.clear();
     setComparison(undefined); setRetry(undefined); setRepair(undefined); setPending(undefined); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
-    if (all) { citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
+    if (all) { requireJudgment(undefined); citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
   }, [clients, guard, citationGuard, confirmationGuard]);
   const invalidate = useCallback((notice: SkillRunInvalidation) => {
     const id = latest.current.projectId;
@@ -390,7 +397,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }
   const unverifiedPins = new Set(options.draft.references.filter(unverifiedPin).map(ref => ref.id));
   const selectionUnverified = unverifiedPins.size > 0;
-  const previewInvalid = unverified || selectionUnverified || reselectJudgment
+  const previewInvalid = unverified || selectionUnverified || reselectJudgment || needsReselection
     || options.draft.references.some(ref => ref.unavailable);
   const previewBlocked = previewInvalid || (loading && !!(judgmentRefs.length || evidenceIds.length));
   const previewLease = useMemo(() => Symbol(), [previewBlocked, judgmentSelection]);
@@ -752,12 +759,15 @@ export function useWorkbenchNatureSkills(options: Options) {
       collection={data} selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
       onStale={() => clearJudgments("stale")}
       onDenied={failure => { invalidate({ reason: accessLoss(failure) ?? "not_found" }); setError("无法访问项目判断。"); }}
-      onChange={cards => { setReselectJudgment(false); selectCards(cards); setPending(undefined); setRepair(undefined); setError(""); }} />;
+      onChange={cards => {
+        requireJudgment(cards.length ? draftOwner : undefined);
+        setReselectJudgment(false); selectCards(cards); setPending(undefined); setRepair(undefined); setError("");
+      }} />;
   // A failed read is not evidence of deletion. Redact the view until retry
   // without persisting a removal to the conversation's saved selection.
   return { previewBlocked, judgmentSelection, unverifiedPin, unverifiedPins, onMemoryRemoved, onReaderDenied, selectionUnverified, researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{!unverified && !selectionUnverified && <>{picker}{manifestCard || (previous && <ScopeComparison previous={previous} />)}</>}{recoveryCard}</>,
     preparing, uncertain: !!outstanding, retryMatches,
-    notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
+    notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error || (needsReselection && activeSkill && confirmed ? "请重新选择项目判断后再发送，或清空问题开始新稿。" : ""), showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
 function ResearchEvidenceForm({ disabled, onAdd }: { disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void> }) {

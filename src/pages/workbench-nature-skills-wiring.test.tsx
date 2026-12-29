@@ -3345,6 +3345,72 @@ function echoSkillSelection() {
   run = { ...run, judgmentRefs: selectedRefs };
 }
 
+it("discards the private judgment and its requirement on logout", async () => {
+  await checkedWorkspace();
+  fireEvent.change(input(), { target: { value: "@精读论文 退出前问题" } });
+  await selectSkillJudgment();
+  fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+  await screen.findByText("未登录");
+  expect(document.body.textContent).not.toMatch(/Pinned buffers|退出前问题|请重新选择项目判断/);
+  expect(posts("/preview")).toHaveLength(0); expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(["pause", "revision", "denied", "clear", "account", "new login"] as const)(
+  "keeps a judgment requirement only for the retained workspace draft: %s", async mode => {
+    const view = await mount();
+    const renderSession = (available: boolean, session = login, loginGeneration?: number) => {
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+        <Harness available={available} overrides={{ session, initialSelection: selected,
+          sessionValidation: loginGeneration ? { loginGeneration, checkGeneration: 1, confirmedGeneration: 1 } : undefined }} />
+      </MemoryRouter>);
+    };
+    const question = "@精读论文 保留原问题";
+    fireEvent.change(input(), { target: { value: question } });
+    await selectSkillJudgment(); echoSkillSelection();
+    const echo = interceptor;
+    if (mode === "revision" || mode === "denied") {
+      fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+      interceptor = (path, init) => path.endsWith("/mechanism-matrix")
+        ? json({ detail: { code: "forbidden" } }, mode === "denied" ? 403 : 503) : echo?.(path, init);
+      fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+      if (mode === "revision") {
+        const retry = await within(screen.getByRole("region", { name: "项目证据篮子" })).findByRole("button", { name: "重新读取" });
+        judgments = [{ ...judgments[0], revision: 2 }];
+        interceptor = echo; fireEvent.click(retry);
+        await screen.findByText(/项目判断已变更/);
+      } else {
+        await screen.findByText(/暂时无法核对材料权限/);
+        interceptor = echo;
+      }
+    }
+    if (mode !== "denied") {
+      renderSession(false);
+      expect(input().disabled).toBe(true);
+      renderSession(true);
+    }
+    await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+    expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+    expect(input().value).toBe(question);
+    await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+    expect(posts("/preview")).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    const fresh = mode === "account" || mode === "new login" || mode === "clear";
+    if (fresh) {
+      if (mode === "account") renderSession(true, { ...login, member: { ...login.member, user_id: "owner-B" } });
+      if (mode === "new login") renderSession(true, login, 2);
+      await waitFor(() => expect(input().disabled).toBe(false));
+      if (mode === "clear") fireEvent.change(input(), { target: { value: "" } });
+      fireEvent.change(input(), { target: { value: "@精读论文 新问题" } });
+    } else await selectSkillJudgment();
+    fireEvent.click(await readyRecoveryButton("发送"));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(posts("/preview")).toHaveLength(1);
+    const body = JSON.parse(String(posts("/preview")[0][1]?.body));
+    expect(body.judgmentRefs).toEqual(fresh ? undefined : [{ judgmentId: "j1", revision: mode === "revision" ? 2 : 1 }]);
+    expect(posts("/confirm-and-start")).toHaveLength(0); expect(posts("/turns")).toHaveLength(0);
+  },
+);
+
 it.each(["project first", "session first", "already queued", "revision", "same text", "denied", "switch", "judgment only", "no judgment"] as const)(
   "guards overlapping project and session material reads: %s", async mode => {
     const mixed = mode === "revision" || mode === "already queued" || mode === "session first";
