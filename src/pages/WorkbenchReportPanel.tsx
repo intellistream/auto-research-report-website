@@ -45,13 +45,15 @@ export async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Pr
     });
   } finally { signal.removeEventListener("abort", abort); }
 }
-export default function WorkbenchReportPanel({ api, available, job, jobId, jobs = [], error, context, onClose, onSelect, onSource, onRetry, onCopy, onBack, onFullscreen, readerFullscreen, deleted, returnLabel = "返回对话", agent, sourcePending, sourceNotice, onNewQuestion }: {
+export default function WorkbenchReportPanel({ api, available, job: detail, jobId, jobs = [], error, context, onClose, onSelect, onSource, onRetry, onCopy, onBack, onFullscreen, readerFullscreen, deleted, returnLabel = "返回对话", agent, sourcePending, sourceNotice, onNewQuestion }: {
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs?: Job[]; error?: string | ContentFailure; context: string; onClose: () => void;
   onSelect?: (id: string) => void; onSource?: () => void; onRetry?: () => void; onCopy?: () => void; deleted?: boolean; returnLabel?: string; agent?: WorkbenchReportPanelAgentProps;
   sourcePending?: boolean; sourceNotice?: string; onNewQuestion?: () => void;
   onBack?: () => void;
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }) {
+  // A route switch can render once before the previous detail is cleared.
+  const job = jobId && detail?.id !== jobId ? undefined : detail;
   const displayTitle = job ? reportJobTitle(job) : "报告";
   const options = [...jobs.filter(item => item.status === "complete"), ...(job && job.status === "complete" && !jobs.some(item => item.id === job.id) ? [job] : [])].sort((a,b) => b.number - a.number);
   return <aside className="wb-report-panel" aria-label="报告阅读">
@@ -60,7 +62,7 @@ export default function WorkbenchReportPanel({ api, available, job, jobId, jobs 
     <div className={`wb-report-panel-body${agent?.enabled && job && !error ? " wb-report-panel-body-agent" : ""}`}>
       {onSource && <button className="wb-source-conversation" disabled={!available || sourcePending} onClick={onSource}>{agent?.enabled ? (sourcePending ? "正在查找生成对话…" : "打开生成对话") : "来源对话"}</button>}
       {sourceNotice && <p role="status">{sourceNotice}{onNewQuestion && <button onClick={onNewQuestion}>在项目中新追问</button>}</p>}
-      {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
+      {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.reportVersion, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
         api={api} available={available} job={job} deleted={deleted} agent={agent}
         actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} /> : deleted ? <Notice>报告删除已确认，内容不可再读。</Notice> : error ? <WorkbenchContentState failure={typeof error === "string" ? contentFailure(undefined) : error} onRetry={onRetry} /> : job ? <WorkbenchReport key={job.id} api={api} job={job} available={available} actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} />
         : jobId ? <LoadingSkeleton layout="section" label="正在读取这份生成记录…" /> : <div className="wb-conversation-empty"><h3>尚未生成报告</h3><p>当前对话生成的报告会保留在这里。</p></div>}
