@@ -13,6 +13,8 @@ from datetime import datetime
 from time import time
 from uuid import uuid4
 
+from fastapi import HTTPException
+
 from ..agent_storage.user_kb_store import (
     _regular_file,
     private_user_directory,
@@ -29,6 +31,7 @@ MESSAGES = {
     "forbidden": "当前账号无权执行此操作。",
     "authz_stale": "授权已变更，请重新登录。",
     "unauthenticated": "请先登录。",
+    "manifest_rebuild_required": "材料或授权已变化，请重建确认卡。",
     "confirmation_mismatch": "确认内容已变更，请重新核对草稿。",
     "confirmation_expired": "确认已过期，请重新创建草稿。",
     "confirmation_rejected": "草稿已被拒绝。",
@@ -119,7 +122,14 @@ def _identifier(value):
 
 class ResearchSkillBridge:
     def __init__(
-        self, control_store, kb_store, research_store, *, clock=time, confirmation_ttl_seconds=900
+        self,
+        control_store,
+        kb_store,
+        research_store,
+        *,
+        clock=time,
+        confirmation_ttl_seconds=900,
+        manifests=None,
     ):
         if type(confirmation_ttl_seconds) is not int or confirmation_ttl_seconds < 1:
             raise ValueError("positive confirmation lifetime required")
@@ -128,6 +138,7 @@ class ResearchSkillBridge:
             kb_store,
             research_store,
         )
+        self.manifests = manifests
         self.clock, self.confirmation_ttl_seconds = clock, confirmation_ttl_seconds
 
     def _authz(self, user, *, require_write=False, connection=None):
@@ -260,8 +271,57 @@ class ResearchSkillBridge:
             "timezone": "Asia/Shanghai",
         }
 
+    def _material_scope(self, db, control, owner, session, args, epoch, *, key=None, token=None):
+        store = self.manifests
+        if store is None:
+            raise ResearchSkillError("manifest_rebuild_required")
+        try:
+            row = store._row(db, args["manifestId"])
+            store._session_project(db, session, args["projectId"])
+            store._authorize(
+                control, owner, epoch, token, args["projectId"], write=token is not None
+            )
+            manifest = store._valid(row, db, control, owner, epoch)
+        except (HTTPException, ResearchError):
+            raise ResearchSkillError("manifest_rebuild_required") from None
+        if (
+            manifest.mode != "deep_research"
+            or manifest.sessionId != session
+            or manifest.projectId != args["projectId"]
+            or manifest.query != args["query"]
+            or manifest.days != args["days"]
+            or manifest.revision != args["manifestRevision"]
+            or manifest.digest != args.get("manifestDigest", manifest.digest)
+            or any(
+                m.selected and m.sourceKey.startswith("local_file:") and not m.textDigest
+                for m in manifest.materials
+            )
+        ):
+            raise ResearchSkillError("manifest_rebuild_required")
+        if row["state"] == "confirmed":
+            binding = json.loads(row["body_json"]).get("_confirmation", {})
+            if not key or binding != dict(
+                requestKey=key,
+                digest=manifest.digest,
+                revision=manifest.revision,
+                authzVersion=epoch,
+            ):
+                raise ResearchSkillError("manifest_rebuild_required")
+        return manifest
+
     def create_draft(
-        self, user, session_id, project_id, query, days=30, *, turn_id=None, call_id=None
+        self,
+        user,
+        session_id,
+        project_id,
+        query,
+        days=30,
+        *,
+        turn_id=None,
+        call_id=None,
+        manifest_id=None,
+        manifest_revision=None,
+        session_token_hash=None,
     ):
         owner, _ = self._authz(user)
         with self.kb_store.connection(owner) as db:
@@ -278,11 +338,53 @@ class ResearchSkillBridge:
             raise ResearchSkillError("invalid_input", status=422)
         now = self.clock()
         row = {"call_id": call_id, "session_id": session_id, "created_at": now}
-        state = self._pending(owner, row, args, authz["authz_version"], 1)
         with self.kb_store.transaction(owner) as db:
             self._session(db, session_id)
+            if manifest_id is not None or manifest_revision is not None:
+                if (
+                    type(manifest_revision) is not int
+                    or self.manifests is None
+                    or not session_token_hash
+                ):
+                    raise ResearchSkillError("invalid_input", status=422)
+                args.update(manifestId=_identifier(manifest_id), manifestRevision=manifest_revision)
+                if db.execute(
+                    "SELECT 1 FROM agent_tool_calls WHERE call_id=?", (call_id,)
+                ).fetchone():
+                    existing, saved, saved_state = self._load(db, call_id)
+                    if (
+                        existing["session_id"] != session_id
+                        or (turn_id is not None and turn_id != existing["turn_id"])
+                        or saved != (args | {"manifestDigest": saved.get("manifestDigest")})
+                    ):
+                        raise ResearchSkillError("confirmation_mismatch")
+                    return self._card(user, owner, existing, saved, saved_state)
+                with self.control_store.connection() as control:
+                    manifest = self._material_scope(
+                        db,
+                        control,
+                        owner,
+                        session_id,
+                        args,
+                        authz["authz_version"],
+                        token=session_token_hash,
+                    )
+                    args["manifestDigest"] = manifest.digest
+            state = self._pending(owner, row, args, authz["authz_version"], 1)
             if db.execute("SELECT 1 FROM agent_tool_calls WHERE call_id=?", (call_id,)).fetchone():
                 raise ResearchSkillError("confirmation_mismatch", status=409)
+            if "manifestId" in args:
+                # A new selection for the same pending question supersedes only
+                # unsubmitted material cards, never an in-flight reservation.
+                db.execute(
+                    "UPDATE agent_tool_calls SET output_json=json_set(output_json,'$.status','rejected','$.rejectedAt',?) "
+                    "WHERE tool_name='research_query' AND turn_id IN (SELECT turn_id FROM agent_turns WHERE session_id=?) "
+                    "AND json_extract(output_json,'$.status')='pending_confirmation' "
+                    "AND json_extract(input_json,'$.manifestId') IS NOT NULL "
+                    "AND json_extract(input_json,'$.projectId')=? AND json_extract(input_json,'$.query')=? "
+                    "AND json_extract(input_json,'$.days')=?",
+                    (now, session_id, project_id, args["query"], days),
+                )
             if turn_id is None:
                 turn_id = str(uuid4())
                 db.execute(
@@ -309,6 +411,8 @@ class ResearchSkillBridge:
         owner, _ = self._authz(user)
         with self.kb_store.connection(owner) as db:
             row, old_args, old_state = self._load(db, call_id)
+        if "manifestId" in old_args:
+            raise ResearchSkillError("manifest_rebuild_required")
         _, authz = self._authz(user, require_write=True)
         args = self._arguments(
             user,
@@ -353,6 +457,7 @@ class ResearchSkillBridge:
         *,
         confirmation_hash,
         arguments_digest=None,
+        manifest_digest=None,
         project_id=None,
         query=None,
         days=None,
@@ -372,6 +477,7 @@ class ResearchSkillBridge:
                 call_id,
                 confirmation_hash=confirmation_hash,
                 arguments_digest=arguments_digest,
+                manifest_digest=manifest_digest,
                 project_id=project_id,
                 query=query,
                 days=days,
@@ -401,7 +507,9 @@ class ResearchSkillBridge:
                 is not None
             )
 
-    def _enqueue(self, user, args, state, *, model, ready, session_token_hash=None):
+    def _enqueue(
+        self, user, args, state, *, model, ready, session_token_hash=None, material_session=None
+    ):
         # A request-local view preserves Track 1's submission contract while
         # checking the draft epoch under the very writer that reserves quota.
         # Never replace a resolver/connection on the shared research store.
@@ -432,6 +540,27 @@ class ResearchSkillBridge:
                             or session["authz_version"] != current["authz_version"]
                         ):
                             raise ResearchSkillError("authz_stale", status=401)
+                    if "manifestId" in args:
+                        # Control writer first. Hold the owner snapshot through
+                        # Track 1 deduplication and quota reservation.
+                        with self.kb_store.transaction(owner) as private:
+                            self._material_scope(
+                                private,
+                                db,
+                                owner,
+                                material_session,
+                                args,
+                                state["authzVersion"],
+                                key=state["researchIdempotencyKey"],
+                                token=session_token_hash,
+                            )
+                            if (
+                                self.manifests._row(private, args["manifestId"])["state"]
+                                != "confirmed"
+                            ):
+                                raise ResearchSkillError("manifest_rebuild_required")
+                            yield db
+                        return
                 yield db
 
         submission._connection = connection
@@ -443,6 +572,7 @@ class ResearchSkillBridge:
             idempotency_key=state["researchIdempotencyKey"],
             model=model,
             ready=ready,
+            **({"manifest_digest": args["manifestDigest"]} if "manifestId" in args else {}),
         )
 
     def _confirm_tool_call(
@@ -452,6 +582,7 @@ class ResearchSkillBridge:
         *,
         confirmation_hash,
         arguments_digest,
+        manifest_digest,
         project_id,
         query,
         days,
@@ -474,6 +605,8 @@ class ResearchSkillBridge:
                 raise ResearchSkillError("confirmation_mismatch")
             digest = hashlib.sha256(canonical_json(args).encode()).hexdigest()
             if not _same(digest, state["argumentsDigest"]):
+                raise ResearchSkillError("confirmation_mismatch")
+            if manifest_digest != args.get("manifestDigest"):
                 raise ResearchSkillError("confirmation_mismatch")
             if query is not None:
                 try:
@@ -509,11 +642,37 @@ class ResearchSkillBridge:
             key = state["researchIdempotencyKey"]
         if expired:
             raise ResearchSkillError("confirmation_expired")
-        # Never hold a private writer while Track 1 reserves quota in the control DB.
+        # Release the private writer before acquiring the Track 1 control writer.
         try:
             _, current = self._authz(user, require_write=True)
             if current["authz_version"] != state["authzVersion"]:
                 raise ResearchSkillError("authz_stale", status=401)
+            if "manifestId" in args:
+                if self.manifests is None or not session_token_hash:
+                    raise ResearchSkillError("manifest_rebuild_required")
+                gate = (args["manifestId"], args["manifestDigest"], args["manifestRevision"])
+                try:
+                    with self.manifests.writer_transaction(
+                        owner=owner,
+                        authz_version=state["authzVersion"],
+                        auth_session_hash=session_token_hash,
+                    ) as writer:
+                        self.manifests._check_confirmation_key(writer.db, key, args["manifestId"])
+                        if self.manifests._request_key_used(writer.db, key):
+                            raise ResearchSkillError("idempotency_conflict")
+                        self.manifests.confirm_manifest(*gate, key, writer=writer, owner=owner)
+                        verified = self.manifests.verify_manifest_before_consume(
+                            *gate, writer=writer, owner=owner
+                        )
+                        if (
+                            verified.sessionId != row["session_id"]
+                            or verified.projectId != args["projectId"]
+                        ):
+                            raise ResearchSkillError("manifest_rebuild_required")
+                except HTTPException as exc:
+                    if exc.status_code in {401, 403}:
+                        raise ResearchSkillError("forbidden", status=exc.status_code) from None
+                    raise ResearchSkillError("manifest_rebuild_required") from None
             job, reused = self._enqueue(
                 user,
                 args,
@@ -521,6 +680,7 @@ class ResearchSkillBridge:
                 model=model,
                 ready=ready,
                 session_token_hash=session_token_hash,
+                **({"material_session": row["session_id"]} if "manifestId" in args else {}),
             )
         except (ResearchError, ResearchSkillError) as exc:
             accepted = self._accepted(owner, key)
@@ -617,6 +777,29 @@ class ResearchSkillBridge:
             draft=dict(args),
             **args,
         )
+        if "manifestId" in args:
+            try:
+                with (
+                    self.control_store.connection() as control,
+                    self.kb_store.transaction(owner) as db,
+                ):
+                    _, member = self._authz(user, connection=control)
+                    self._material_scope(
+                        db,
+                        control,
+                        owner,
+                        row["session_id"],
+                        args,
+                        member["authz_version"],
+                        key=state["researchIdempotencyKey"],
+                    )
+                card["privateContext"] = "not_sent"
+            except ResearchSkillError as error:
+                if error.code != "manifest_rebuild_required":
+                    raise
+                card.pop("confirmationHash", None)
+                card["rebuildRequired"] = True
+                card["lastErrorCode"] = error.code
         card["quota"] = self._quota(user) if quota is None else quota
         if (
             card["status"] == "pending_confirmation"

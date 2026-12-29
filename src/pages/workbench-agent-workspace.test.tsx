@@ -32,6 +32,7 @@ import {
 } from "./workbench-agent-state";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
 import { readableManifestFixture } from "./workbench-skill-runs-fixtures";
+import { materialManifestFixture } from "./workbench-material-manifest-fixtures";
 import * as workspaceState from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
@@ -285,6 +286,91 @@ function calls(path: string | RegExp, method?: string) {
     return (typeof path === "string" ? pathname === path : path.test(pathname)) && (!method || (init?.method || "GET") === method);
   });
 }
+describe("deep material manifest binding in the workspace", () => {
+  function materialServer(conflict = false) {
+    let bound = structuredClone(materialManifestFixture);
+    const privateNote = { noteId: "n1", externalNoteId: "n1", sourceApp: "workbench", operation: "upsert", version: 3,
+      visibility: "private", projectId: "p1", indexState: "pending", target: { reportId: "j1", sectionId: "intro", anchor: "intro", title: "项目材料笔记" },
+      highlightText: "secret-highlight", noteMarkdown: "secret-private-note-body", tags: [], color: "none", createdAt: stamp, updatedAt: stamp };
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test"), body = init.body ? JSON.parse(String(init.body)) : {};
+      if (url.pathname === "/api/notes/v1/items") return json({ items: [privateNote], hasMore: false, nextCursor: null });
+      if (url.pathname === "/api/agent/material-manifests/m1") return json(bound);
+      if (url.pathname === "/api/agent/sessions/s1/material-manifests") {
+        bound = structuredClone(materialManifestFixture);
+        bound.manifest!.query = body.query; bound.manifest!.days = body.days;
+        bound.manifest!.materials = body.selections.map((item: { evidenceId: string; selected: boolean; pinnedRevision: string }) => ({
+          ...item, kind: "project_note", sourceKey: `note:${item.evidenceId}`, expectedUse: "private_context", contentDigest: "b".repeat(64),
+          textDigest: "c".repeat(64), textBytes: 24, locator: { page: null, locationId: item.evidenceId, section: "note_markdown", parseVersion: null },
+          exclusionReason: item.selected ? "engine_materials_unsupported" : "user_excluded",
+        }));
+        bound.receipts = bound.manifest!.materials.map(item => ({ evidenceId: item.evidenceId, status: "not_sent", reason: item.selected ? "engine_materials_unsupported" : "user_excluded", consumedDigest: null, consumerStage: null }));
+        bound.manifest!.receipts = bound.receipts; bound.unsupported = bound.receipts.filter(item => item.reason === "engine_materials_unsupported");
+        return json(bound, 201);
+      }
+      if (url.pathname === "/api/agent/sessions/s1/research-drafts") {
+        const result = researchCard({ ...body, manifestDigest: bound.manifest!.digest, privateContext: "not_sent" });
+        cards.push(result); return json(result);
+      }
+      if (conflict && /\/tool-calls\/[^/]+\/confirm$/.test(url.pathname)) {
+        bound = { ...bound, state: "revoked", revision: 2, canConfirm: false, manifest: null, invalidationReason: "source_revision_changed" };
+        return json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409);
+      }
+    };
+  }
+  async function prepareMaterialDraft() {
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "材料对照研究" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择研究材料" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /项目材料笔记/ }));
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    await screen.findByText(/清单版本 1 · 发送与消费回执/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false));
+  }
+  it("binds the exact manifest and digest to draft and paid confirmation without sending private note prose", async () => {
+    materialServer(); await prepareMaterialDraft();
+    expect(confirmations()).toHaveLength(0);
+    const manifestInput = JSON.parse(String(calls("/api/agent/sessions/s1/material-manifests", "POST")[0][1]?.body));
+    expect(manifestInput.selections).toEqual([{ evidenceId: "n1", pinnedRevision: "3", expectedUse: "private_context", kind: "project_note", selected: true }]);
+    const draftInput = JSON.parse(String(calls("/api/agent/sessions/s1/research-drafts", "POST")[0][1]?.body));
+    expect(draftInput).toMatchObject({ projectId: "p1", query: "材料对照研究", days: 30, manifestId: "m1", manifestRevision: 1 });
+    expect(draftInput).not.toHaveProperty("materialChoices");
+    const start = screen.getByRole("button", { name: "开始研究" }); fireEvent.click(start); fireEvent.click(start);
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(confirmations()).toHaveLength(1);
+    expect(JSON.parse(String(confirmations()[0][1]?.body))).toMatchObject({ manifestDigest: "a".repeat(64), confirmationHash: expect.any(String), argumentsDigest: expect.any(String) });
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => init?.body).join(" ")).not.toMatch(/secret-private-note-body|secret-highlight|materialChoices/);
+    await screen.findByRole("region", { name: "深研材料回执" });
+    expect(screen.getByText(/未发送.*当前研究引擎不支持私有材料/)).toBeTruthy();
+  });
+  it("rebuilds after a source conflict and never automatically confirms the replacement", async () => {
+    materialServer(true); await prepareMaterialDraft();
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByText(/材料版本或权限已变化/);
+    await screen.findByText(/材料已失效，无法显示当前回执/);
+    const replacement = await screen.findByRole("checkbox", { name: /项目材料笔记/ }) as HTMLInputElement;
+    expect(replacement.checked).toBe(false); fireEvent.click(replacement);
+    await waitFor(() => expect((screen.getByRole("button", { name: "核对材料并生成确认卡" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(confirmations()).toHaveLength(1);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/research-drafts", "POST")).toHaveLength(2));
+    await flush(); expect(confirmations()).toHaveLength(1);
+  });
+  it("cancels only the prepared research card and never deletes project evidence", async () => {
+    materialServer(); await prepareMaterialDraft();
+    fireEvent.click(within(screen.getByRole("region", { name: "深度研究确认" })).getByRole("button", { name: "取消" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(calls(/\/tool-calls\/[^/]+\/reject$/, "POST")).toHaveLength(1);
+    expect(cards[0].status).toBe("rejected"); expect(confirmations()).toHaveLength(0);
+    expect(calls(/\/projects\/[^/]+\/evidence\/[^/]+$/, "DELETE")).toHaveLength(0);
+    expect(calls(/\/material-manifests\/[^/]+$/, "DELETE")).toHaveLength(0);
+  });
+});
+
 const turnPosts = () => calls(/\/agent(?:\/sessions\/[^/]+)?\/turns$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
 const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;

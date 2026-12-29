@@ -13,8 +13,11 @@ import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import { deferredPanel, DeferredSection } from "./WorkbenchDeferredPanel";
 import { AgentRecoveryActions, AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard, ToolStepCard } from "./WorkbenchAgentToolCard";
+import type { DeepMaterialsClient } from "./workbench-deep-materials";
+import { DeepResearchMaterialReceipts } from "./WorkbenchDeepResearchMaterials";
 
 export interface WorkbenchAgentConversationProps {
+  deepMaterials?: DeepMaterialsClient;
   researchTurns?: ReactNode[];
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
@@ -242,10 +245,13 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
       {state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
-      {state.researchCards.map(card => card.status === "pending_confirmation" ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
+      {state.researchCards.map(card => card.status === "pending_confirmation" || card.status === "expired" && card.manifestId ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
+        materialsClient={props.deepMaterials} materialReferences={state.researchComposerSources[card.callId]?.snapshot.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
         disabled={props.disabled || Object.values(state.pendingFailures).some(failure => failure.operationKind === "research_supersede" || (failure.callId === card.callId && failure.category === "status_unknown"))} busy={props.busy} usage={state.usage} onStart={input => props.onStartResearch(input, card)} onPrepare={input => props.onPrepareResearch(input, card)} onConfirm={input => props.onConfirmResearch(card, input)} onCancel={() => props.onRejectResearch(card)} />
-        : <ResearchProgressCard key={card.callId} card={card} onOpenReport={props.onOpenReport} onRefresh={() => props.onRefreshResearch(card.callId)} />)}
+        : <div key={card.callId}><ResearchProgressCard card={card} onOpenReport={props.onOpenReport} onRefresh={() => props.onRefreshResearch(card.callId)} />
+          {card.manifestId && props.deepMaterials && <DeepResearchMaterialReceipts client={props.deepMaterials} card={card} />}</div>)}
       {state.localDraftResearchCard && <ResearchConfirmCard key={`${state.localDraftResearchCard.projectId}:${state.localDraftResearchCard.query}:${state.localDraftResearchCard.days}`} card={state.localDraftResearchCard} projects={state.projects} standalone={standalone} memberRole={props.memberRole} disabled={props.disabled} busy={props.busy}
+        materialsClient={props.deepMaterials} materialReferences={state.localDraftComposer?.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
         usage={state.usage} onStart={draft => props.onStartResearch(draft)} onPrepare={props.onPrepareResearch} onConfirm={() => undefined} onCancel={() => props.onRejectResearch()} />}
     </div>
   </>;

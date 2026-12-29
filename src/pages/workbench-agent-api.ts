@@ -240,13 +240,13 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   updateProjectSettings(studyId: string, patch: Partial<ProjectKnowledgeSettings>, signal?: AbortSignal): Promise<ProjectKnowledgeSettings> {
     return this.updateProjectSettingsRequest(studyId, patch, { signal });
   }
-  createResearchDraft(sessionId: string, input: { projectId: string; query: string; days?: ResearchDays; turnId?: string; callId?: string }, signal?: AbortSignal): Promise<ResearchCard> {
+  createResearchDraft(sessionId: string, input: { projectId: string; query: string; days?: ResearchDays; turnId?: string; callId?: string; manifestId?: string; manifestRevision?: number }, signal?: AbortSignal): Promise<ResearchCard> {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/research-drafts`, { method: "POST", body: input, signal });
   }
   getToolCall(callId: string, signal?: AbortSignal): Promise<ResearchCard> {
     return this.request(`/api/agent/tool-calls/${agentPathId(callId)}`, { signal });
   }
-  confirmResearchToolCall(callId: string, input: { confirmationHash: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays }, signal?: AbortSignal): Promise<ResearchCard> {
+  confirmResearchToolCall(callId: string, input: { confirmationHash: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; manifestDigest?: string }, signal?: AbortSignal): Promise<ResearchCard> {
     return this.request(`/api/agent/tool-calls/${agentPathId(callId)}/confirm`, { method: "POST", body: input, signal });
   }
   rejectResearchToolCall(callId: string, reason?: string, signal?: AbortSignal): Promise<ResearchCard> {
