@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from editor_http import sse_response
 from fastapi.testclient import TestClient
 from frozen_research_http import PAPER_ID, PR_ID, FrozenResearchHTTP
 from pypdf import PdfReader
@@ -21,6 +22,7 @@ from research_execution import app as application
 from research_execution import producer
 from research_execution.budget_recovery import PREFIX
 from research_execution.protocol import GENERATION_CONFIG, request_digest
+from research_execution.research_policy import ResearchExecutionConfig
 from research_execution.storage import STAGES, EngineStore
 from sage_vllm_daily.topics import query as upstream_query
 from sage_vllm_daily.topics.github_search_policy import GitHubScheduler
@@ -89,7 +91,7 @@ def replay(tmp_path, monkeypatch):
     )
 
     @contextmanager
-    def run(fixture, *, after_external=None, on_budget=None):
+    def run(fixture, *, after_external=None, on_budget=None, staged=True):
         callbacks, stages = [], []
         real_progress = EngineStore.progress
 
@@ -119,6 +121,8 @@ def replay(tmp_path, monkeypatch):
                     )
                 assert intent["phase"] == "sent_unknown"
             response = fixture.external(request)
+            if request.url.host == "opencode.ai" and json.loads(request.content)["stream"]:
+                response = sse_response(response)
             if after_external:
                 after_external(fixture.events[-1])
             return response
@@ -126,7 +130,10 @@ def replay(tmp_path, monkeypatch):
         monkeypatch.setattr(EngineStore, "progress", progress)
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", http)
         app = application.create_app(
-            data_dir=tmp_path / "engine", token=TOKEN, minimum_free_bytes=0
+            data_dir=tmp_path / "engine",
+            token=TOKEN,
+            minimum_free_bytes=0,
+            execution_config=ResearchExecutionConfig(stage_policy=staged, max_attempts=32),
         )
         with TestClient(app) as client:
             yield SimpleNamespace(client=client, app=app, callbacks=callbacks, stages=stages)
@@ -136,7 +143,13 @@ def replay(tmp_path, monkeypatch):
 
 def assert_metered(env, report, fixture):
     count = len(fixture.model_calls)
-    assert 0 < count == report["researchProcess"]["model_attempts"] <= 10
+    assert (
+        0
+        < count
+        == report["researchProcess"]["model_attempts"]
+        <= report["researchProcess"]["maxModelAttempts"]
+    )
+    assert report["researchProcess"]["maxModelAttempts"] in {10, 32}
     assert [action for action, _ in env.callbacks] == ["reserve", "sent", "settle"] * count
     ids = [value["identity"] for action, value in env.callbacks if action == "reserve"]
     assert len(set(ids)) == count
@@ -159,7 +172,7 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+    assert producer.verify_producer()["commit"] == "fd30bc22f31946df75d38c62592621f5ff802310"
     lock = json.loads(
         Path(producer.__file__).with_name("producer-lock.json").read_text(encoding="utf-8")
     )
@@ -216,7 +229,9 @@ def test_zero_papers_and_indirect_pr_keeps_limited_body_after_full_engine(replay
         assert report["quality"]["status"] == "limited"
         assert report["synthesisStatus"] == "generated"
         assert report["quality"]["bodyProduced"] is True
-        assert report["needsReview"]
+        assert report["needsReview"] == []
+        assert report["editorReview"]["status"] == "needs_revision"
+        assert report["editorReview"]["approved"] is False
         assert report["review"]["status"] != "approved"
         assert all(PAPER_ID not in row["sourceIds"] for row in report["sections"])
         assert report["prCoverage"]["related"] == 1 and report["prCoverage"]["direct"] == 0
@@ -238,7 +253,7 @@ def test_multiple_papers_direct_pr_and_three_artifacts_agree(replay):
         report = artifacts["json"].json()
         assert report["quality"]["status"] == "sufficient", report["quality"]
         assert report["synthesisStatus"] == "generated" and len(report["title"]) <= 32
-        assert report["titleGeneration"] == {"status": "generated", "reason": "body_excerpt"}
+        assert report["titleGeneration"] == {"status": "generated", "reason": "research_draft"}
         assert {p["track"] for p in report["papers"]} == {"recent", "background"}
         assert report["quality"]["evidence"]["papersRead"] == 2
         assert report["prCoverage"]["direct"] == 1
@@ -263,19 +278,21 @@ def test_multiple_papers_direct_pr_and_three_artifacts_agree(replay):
             "reviewing_research": "reviewing",
         }
         assert fixture.model_calls == [
+            "triage",
+            "read",
+            "read",
+            "read",
             "pr_write",
             "pr_review",
-            "read",
             "synthesis",
             "research_review",
-            "title",
         ]
         assert_metered(env, report, fixture)
 
 
-def test_planning_batches_and_revision_cannot_escape_ten_attempts(replay):
+def test_planning_batches_and_editor_retry_cannot_escape_ten_attempts(replay):
     fixture = FrozenResearchHTTP(many_prs=True, revise=True)
-    with replay(fixture) as env:
+    with replay(fixture, staged=False) as env:
         identity = str(uuid4())
         env.client.put(
             BASE + identity,
@@ -284,10 +301,21 @@ def test_planning_batches_and_revision_cannot_escape_ten_attempts(replay):
         )
         assert finished(env.client, identity)["status"] == "complete"
         report = env.client.get(BASE + identity + "/artifacts/json", headers=HEADERS).json()
-        assert len(fixture.model_calls) == 10
-        assert report["researchSynthesis"]["revisionUsed"] is True
-        assert report["titleGeneration"]["status"] == "fallback"
-        assert ("revising_research", "revising") in env.stages
+        assert fixture.model_calls == [
+            "plan",
+            "triage",
+            "triage",
+            "read",
+            "read",
+            "synthesis",
+            "research_review",
+            "research_review",
+        ]
+        assert report["researchProcess"]["maxModelAttempts"] == 10
+        assert report["researchSynthesis"]["revisionUsed"] is False
+        assert report["editorReview"]["status"] == "approved"
+        assert report["titleGeneration"] == {"status": "generated", "reason": "research_draft"}
+        assert ("reviewing_research", "reviewing") in env.stages
         assert_metered(env, report, fixture)
 
 

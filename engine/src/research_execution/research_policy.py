@@ -15,8 +15,8 @@ ENV_KEYS = frozenset(
         "RESEARCH_STAGE_ROUTES",
     }
 )
-STAGES = ("planning", "reading", "synthesis", "review")
-EFFORTS = {"deepseek-v4.1-flash": {"none", "high"}, "kimi-k3.1-pro": {"high", "max"}}
+STAGES = ("planning", "reading", "synthesis", "review", "editor")
+EFFORTS = {"deepseek-v4.1-flash": {"none", "high"}, "kimi-k3.1-pro": {"low", "high", "max"}}
 
 
 def integer(value, low, high):
@@ -55,8 +55,9 @@ class ResearchExecutionConfig:
     stage_policy: bool = False
     planning: ResearchRoute = ResearchRoute("deepseek-v4.1-flash", "none", 4096, 90, 32000)
     reading: ResearchRoute = ResearchRoute("kimi-k3.1-pro", "high", 8192, 180, 64000)
-    synthesis: ResearchRoute = ResearchRoute("kimi-k3.1-pro", "high", 16384, 240, 96000)
+    synthesis: ResearchRoute = ResearchRoute("kimi-k3.1-pro", "low", 16384, 240, 96000)
     review: ResearchRoute = ResearchRoute("kimi-k3.1-pro", "high", 8192, 180, 64000)
+    editor: ResearchRoute = ResearchRoute("kimi-k3.1-pro", "low", 16384, 240, 128000)
 
     def __post_init__(self):
         integer(self.max_tokens, 1, 16384)

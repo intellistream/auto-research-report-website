@@ -697,7 +697,7 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     row = wait_job(a, study, identity)
     assert set(row["report"]) == {"html", "json", "pdf"}
     report = a.get(row["report"]["json"]).json()
-    assert report["generation"]["evidenceVersion"] == "topic-query-research-rendering-v8"
+    assert report["generation"]["evidenceVersion"] == "topic-query-lean-editor-v1"
     assert report["quality"]["status"] == "sufficient"
     assert report["synthesisStatus"] == "generated"
     assert report["prCoverage"]["direct"] == 1
@@ -727,7 +727,7 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     assert all(event["testOnly"] for event in events)
     assert len([event for event in events if event["provider"] == "arxiv"]) >= 2
     paid_calls = len([event for event in events if event["provider"] == "model"])
-    assert paid_calls == report["researchProcess"]["model_attempts"] == 6
+    assert paid_calls == report["researchProcess"]["model_attempts"] == 8
     budget = m.get("/api/admin/site-budget").json()
     assert budget["used"] == {"tokens": paid_calls * 30, "cost_nusd": paid_calls * 10000}
     assert budget["reserved"] == {"tokens": 0, "cost_nusd": 0}
@@ -773,9 +773,10 @@ def test_producer_tables_and_withdrawals_keep_private_artifacts_and_exact_billin
     title = report["comparisonTables"][0]["title"]
     assert title == "机制与工程边界对比"
     assert report["comparisonTables"][0]["rows"][0]["sourceIds"] == ["arxiv-2611.00001"]
-    assert report["withdrawnClaims"] and "999" not in report["abstract"]
-    assert all(w["relocationStatus"] == "withdrawn" for w in report["withdrawnClaims"])
-    assert row["qualityStatus"] == report["quality"]["status"] == "limited"
+    assert report["withdrawnClaims"] == [] and "999" not in report["abstract"]
+    assert report["editorReview"]["status"] == "approved"
+    assert any("999" in item["description"] for item in report["editorReview"]["corrections"])
+    assert row["qualityStatus"] == report["quality"]["status"] == "sufficient"
     assert "<table" in artifacts["html"].text and title in artifacts["html"].text
     text = "".join(
         "".join(

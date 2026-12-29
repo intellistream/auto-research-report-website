@@ -6,9 +6,9 @@ daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
 ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
-program at 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8 (reviewed through PR #182). No daily PR87 service package,
+program at fd30bc22f31946df75d38c62592621f5ff802310 (reviewed through PR #206). No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 312 packaged producer code/resource files before opening an
+producer-lock.json checks all 325 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +28,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8; status must be empty.
+# HEAD must be fd30bc22f31946df75d38c62592621f5ff802310; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -204,8 +204,8 @@ The only unshipped package-tree file is workflow/README.md (documentation).
 
 ~~~sh
 git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
-git -C /tmp/reviewed-producer checkout --detach 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
-test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
+git -C /tmp/reviewed-producer checkout --detach fd30bc22f31946df75d38c62592621f5ff802310
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = fd30bc22f31946df75d38c62592621f5ff802310
 ENGINE_PY=/absolute/engine-venv/bin/python
 $ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
 $ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl

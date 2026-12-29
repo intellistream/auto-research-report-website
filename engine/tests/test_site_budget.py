@@ -78,6 +78,7 @@ def test_definitive_usage_settled_and_unused_reservation_released(budget_context
                 "usage": {
                     "prompt_tokens": 10,
                     "completion_tokens": 20,
+                    "total_tokens": 30,
                     "opencode": {"billing_source": "go", "list_cost": "0.00001"},
                 }
             },

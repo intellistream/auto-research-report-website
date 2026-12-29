@@ -8,6 +8,7 @@ import json
 import math
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal
+from time import monotonic
 
 import httpx
 
@@ -117,12 +118,19 @@ class BudgetTransport(httpx.BaseTransport):
         payload = json.loads(encoded)
         output = payload.get("max_tokens")
         model = payload.get("model")
+        streaming = (
+            model == "kimi-k3.1-pro"
+            and payload.get("stream") is True
+            and payload.get("stream_options") == {"include_usage": True}
+            and request.extensions.get("research_synthesis_stream") is True
+            and not payload.get("tools")
+        )
         if (
             request.method != "POST"
             or str(request.url) != self.config.base_url.rstrip("/") + "/chat/completions"
             or not isinstance(model, str)
             or model not in self.allowed_models
-            or payload.get("stream") is not False
+            or (payload.get("stream") is not False and not streaming)
             or len(encoded) > MAX_MODEL_REQUEST_BYTES
             or type(output) is not int
             or not 1 <= output <= 16384
@@ -158,12 +166,26 @@ class BudgetTransport(httpx.BaseTransport):
                 if len(data) > 2 * 1024 * 1024:
                     raise ValueError("model response too large")
             if response.status_code == 200:
-                usage = json.loads(data).get("usage", {})
+                if streaming:
+                    # Use the pinned producer's exact EOF/terminal/DONE and usage
+                    # checks; preserve the original SSE bytes for its own reader.
+                    from sage_vllm_daily.agents.harness import _chat_sse
+
+                    usage = (
+                        _chat_sse([bytes(data)], {}, monotonic(), parse_float=Decimal).get("usage")
+                        or {}
+                    )
+                else:
+                    usage = json.loads(data).get("usage", {})
+                from sage_vllm_daily.agents.harness import _valid_usage
+
                 inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
                 billing = usage.get("opencode", {})
-                if any(type(n) is not int or n < 0 for n in (inp, out)) or billing.get(
-                    "billing_source"
-                ) not in {"go", "go-plus", "go-teams"}:
+                if not _valid_usage(usage) or billing.get("billing_source") not in {
+                    "go",
+                    "go-plus",
+                    "go-teams",
+                }:
                     raise ValueError("definitive model usage required")
                 cost = Decimal(str(billing.get("list_cost"))) * 1_000_000_000
                 if not cost.is_finite() or cost < 0 or cost != cost.to_integral_value():

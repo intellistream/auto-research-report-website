@@ -4,7 +4,7 @@ The website owns study/job/report ownership, the one personal research usage
 ledger, all browser access checks, the private file catalog, retention and
 deletion. This repository also owns the separate execution service at
 `engine/src/research_execution`, using the fixed unchanged daily research program
-`intellistream/auto-research-report@466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8`.
+`intellistream/auto-research-report@fd30bc22f31946df75d38c62592621f5ff802310`.
 This producer pin includes upstream PR #178–#182: optional hypothesis exports,
 source-local withdrawal and PR failure isolation, and bounded PR status snapshots.
 Machine-channel exports remain separate; a merged snapshot is not evidence of
