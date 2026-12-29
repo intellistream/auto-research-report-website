@@ -36,6 +36,8 @@ def private_material_platform(request):
         "test_research_schema_v2.py",
         "test_site_engine_integration.py",
         "test_route_gate.py",
+        "test_site_budget_recovery.py",
+        "test_research_engine_budget_wiring.py",
     }
     if sys.platform == "linux" or not selected:
         yield

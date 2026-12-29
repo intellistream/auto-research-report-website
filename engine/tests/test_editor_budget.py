@@ -84,3 +84,42 @@ def test_stream_without_trusted_producer_marker_is_rejected_before_reservation(b
             },
         )
     assert callbacks == []
+
+
+def test_json_counter_gate_matches_pinned_producer():
+    from copy import deepcopy
+
+    from research_execution.site_budget import _valid_json_usage
+    from sage_vllm_daily.agents.harness import _valid_usage
+
+    base = dict(prompt_tokens=10, completion_tokens=20, total_tokens=30)
+    patches = [
+        {},
+        {"reasoning_tokens": 21},
+        {"reasoning_tokens": True},
+        {"prompt_tokens_details": None},
+        {"prompt_tokens_details": []},
+        {"prompt_tokens_details": {"cached_tokens": 11}},
+        {"completion_tokens_details": {"reasoning_tokens": 21}},
+        {"completion_tokens_details": {"reasoning_tokens": 20}},
+        {"opencode": {"tokens": {"input": 11}}},
+        {"opencode": {"tokens": {"reasoning": 20, "output": 20}}},
+        {"opencode": {"tokens": {"output": 21}}},
+        {"opencode": {"tokens": []}},
+    ]
+    for prompt in (None, True, -1, 0, 10, 10.0):
+        for completion in (None, True, -1, 0, 20, 20.0):
+            for total in (None, True, -1, 0, 29, 30, 30.0):
+                patches.append(
+                    dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+                )
+    for usage in [
+        None,
+        [],
+        {},
+        {k: v for k, v in base.items() if k != "total_tokens"},
+        *(base | patch for patch in patches),
+    ]:
+        before = deepcopy(usage)
+        assert _valid_json_usage(usage) is _valid_usage(usage)
+        assert usage == before

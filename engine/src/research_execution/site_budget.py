@@ -138,6 +138,51 @@ def _measured(data):
     return _source(data)[:2]
 
 
+def _valid_json_usage(usage):
+    """Keep fd30bc22's counter contract without importing the producer for JSON."""
+    if not isinstance(usage, dict):
+        return False
+
+    def count(value, maximum=None):
+        return type(value) is int and value >= 0 and (maximum is None or value <= maximum)
+
+    if not all(
+        count(usage.get(key)) for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    ):
+        return False
+    prompt, completion, total = (
+        usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+    if total <= 0 or prompt + completion != total:
+        return False
+    if "reasoning_tokens" in usage and not count(usage["reasoning_tokens"], completion):
+        return False
+    for key, maximum in (
+        ("prompt_tokens_details", prompt),
+        ("completion_tokens_details", completion),
+    ):
+        details = usage.get(key)
+        if details is not None and (
+            not isinstance(details, dict)
+            or any(
+                not count(value, completion if name == "reasoning_tokens" else maximum)
+                for name, value in details.items()
+                if name.endswith("_tokens")
+            )
+        ):
+            return False
+    opencode = usage.get("opencode")
+    if isinstance(opencode, dict) and opencode.get("tokens") is not None:
+        details = opencode["tokens"]
+        if not isinstance(details, dict):
+            return False
+        for key, value in details.items():
+            maximum = completion if key in {"reasoning", "reasoning_tokens", "output"} else prompt
+            if not count(value, maximum):
+                return False
+    return True
+
+
 class ModelRequestRejected(httpx.LocalProtocolError):
     """Admission failed before reserving or entering any provider transport."""
 
@@ -252,6 +297,15 @@ class BudgetTransport(httpx.BaseTransport):
         # UTF-8 bytes plus framing bounds text tokens; no image/audio tools accepted.
         if any(not isinstance(m.get("content"), str) for m in payload.get("messages", [])):
             raise ModelRequestRejected("text-only model budget required", request=request)
+        if streaming:
+            try:
+                from sage_vllm_daily.agents.harness import _chat_sse, _valid_usage
+            except ImportError:
+                # A valid producer-marked SSE request still cannot reserve or
+                # send without the pinned parser. Never fall back to JSON.
+                raise ModelRequestRejected(
+                    "verified stream parser required", request=request
+                ) from None
         tokens = len(encoded) + 1024 + output
         cost_nusd = tokens * RESERVATION_NUSD_PER_TOKEN[model]
         identity = self.journal.create(self.execution_id, tokens=tokens, cost_nusd=cost_nusd)
@@ -282,17 +336,15 @@ class BudgetTransport(httpx.BaseTransport):
                 if streaming:
                     # Use the pinned producer's exact EOF/terminal/DONE and usage
                     # checks; preserve the original SSE bytes for its own reader.
-                    from sage_vllm_daily.agents.harness import _chat_sse
-
                     usage = (
                         _chat_sse([bytes(data)], {}, monotonic(), parse_float=_Number).get("usage")
                         or {}
                     )
+                    valid = _valid_usage(usage)
                 else:
                     usage = json.loads(data).get("usage", {})
-                from sage_vllm_daily.agents.harness import _valid_usage
-
-                if not _valid_usage(usage):
+                    valid = _valid_json_usage(usage)
+                if not valid:
                     raise UnverifiedUsage("definitive model usage required")
                 tokens, cost, source = _usage_source(usage) if streaming else _source(bytes(data))
                 self._receipt(
