@@ -149,7 +149,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     </select></label>
     <label>研究问题<textarea aria-label="研究问题" value={query} disabled={busy || readonly} onChange={event => { setQuery(event.target.value); setPublicTitleChecked(false); }} /></label>
     {!serverCard && <fieldset disabled={disabled || busy || readonly}><legend>研究材料用途</legend>
-      <label><input type="radio" name={`material-mode-${actionId}`} checked={materialMode === "public"} onChange={() => setMaterialMode("public")} />仅公开检索（私有材料未送）</label>
+      <label><input type="radio" name={`material-mode-${actionId}`} checked={materialMode === "public"} onChange={() => { setMaterialMode("public"); setMaterialsOpen(true); }} />仅公开检索（私有材料未送）</label>
       <label><input type="radio" name={`material-mode-${actionId}`} checked={materialMode === "private"} onChange={() => setMaterialMode("private")} />显式使用私有材料比较</label>
     </fieldset>}
     {!queryValid && <p role="status">请输入 2–120 个字符，且包含文字或数字。</p>}

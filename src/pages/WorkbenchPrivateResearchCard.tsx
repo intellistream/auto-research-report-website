@@ -101,7 +101,7 @@ export function PrivateResearchCardView({ card, client, disabled, onChange }: {
   const terminal = attempt && ["sealed", "failed", "cancelled", "revoked"].includes(attempt.status);
   const visible = !unavailable && attempt?.status !== "revoked";
   return <section className="wb-agent-research-confirmation wb-private-research" aria-label="私有深研卡" aria-busy={busy}>
-    <h3>{card.query}</h3>
+    <h3>{visible ? card.query : "私有研究暂不可读取"}</h3>
     <p>公开检索 {card.days} 天内的资料，再以选定摘录做一次私有比较。题目将走公开检索；私有原话只用于最后比较。</p>
     <p role="status">{attempt ? statusLabels[attempt.status] : card.runId ? "已批准，执行与费用待核" : "尚未批准，材料未送"}</p>
     <p>{attempt?.feeStatus === "settled" ? `费用已核对：${((attempt.costNusd ?? 0) / 1e9).toFixed(6)} USD（不代表材料已采纳）`
@@ -140,9 +140,9 @@ export function PrivateResearchCardView({ card, client, disabled, onChange }: {
       }).catch(failure => { if (!controller.signal.aborted) { setUnavailable(true); setError(privateResearchError(failure)); } })
         .finally(() => { lock.current = false; if (!controller.signal.aborted) setBusy(false); });
     }}>刷新私有回执</button>
-    <details><summary>确认摘要与有序输入</summary><p>清单版本 {card.revision} · manifestDigest {card.digest}</p>
+    {visible && <details><summary>确认摘要与有序输入</summary><p>清单版本 {card.revision} · manifestDigest {card.digest}</p>
       <p>有序摘录摘要 {orderedDigest || "核对中"}（此摘要仅标识上列有序输入，不是执行协议的 input_digest）</p>
-      {card.materials.some(m => m.kind === "author_fact") && <p>作者陈述仅限本人逐条确认的原消息，不含助手推论、聊天历史、项目判断或问题卡全文。</p>}</details>
+      {card.materials.some(m => m.kind === "author_fact") && <p>作者陈述仅限本人逐条确认的原消息，不含助手推论、聊天历史、项目判断或问题卡全文。</p>}</details>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

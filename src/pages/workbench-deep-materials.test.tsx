@@ -151,6 +151,22 @@ describe("deep material selection transport", () => {
 });
 
 describe("deep research confirmation", () => {
+  it("keeps selections visible when explicitly switching a disabled private draft back to public, requiring a new manifest", async () => {
+    const api = client(), prepare = vi.fn();
+    api.load = vi.fn().mockResolvedValue([{ label: "已固定私有文件", range: "第 3 页", selection: {
+      evidenceId: "private", pinnedRevision: "parse-v1", expectedUse: "private_context", selected: true,
+    } }]);
+    render(<ResearchConfirmCard card={{ projectId: "p1", query: "公开题目", days: 7, materialMode: "private",
+      privateError: "私有研究尚未启用，材料未送。" }} projects={projects} standalone={false} materialsProjectId="p1" sessionId="s1"
+      materialsClient={api} onPrepare={prepare} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    await screen.findByRole("checkbox", { name: /已固定私有文件/ });
+    fireEvent.click(screen.getByRole("radio", { name: /仅公开检索/ }));
+    expect((screen.getByRole("checkbox", { name: /已固定私有文件/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    expect(prepare).toHaveBeenCalledTimes(1); expect(prepare.mock.calls[0][0].materialChoices).toHaveLength(1);
+    expect(prepare.mock.calls[0][0].materialMode).toBeUndefined();
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+  });
   it("keeps an unassigned empty draft clean and preserves the legacy no-material start", () => {
     const api = client(), start = vi.fn();
     render(<ResearchConfirmCard card={{ projectId: "", query: "研究公开资料", days: 7 }} projects={projects} standalone materialsClient={api}

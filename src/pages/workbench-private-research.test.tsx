@@ -98,6 +98,7 @@ describe("private UI lifecycle", () => {
     await screen.findByRole("article"); vi.mocked(api.privateResearchAttempt).mockRejectedValue(new AgentApiError("hidden", "private_research_unavailable", 404));
     fireEvent.click(screen.getByRole("button", { name: "刷新私有回执" })); await screen.findByText(/当前无法读取/);
     expect(screen.queryByRole("article")).toBeNull(); expect(screen.queryByText("parseVersion:")).toBeNull();
+    expect(screen.queryByText(/manifestDigest/)).toBeNull(); expect(screen.queryByText(card().query, { exact: true })).toBeNull();
     expect(screen.queryByText(/已退款/)).toBeNull();
   });
   it("cancels without claiming a refund for unknown delivery", async () => {

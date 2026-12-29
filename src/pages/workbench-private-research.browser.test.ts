@@ -116,7 +116,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("private research / s
           expect(await privateCard.getByRole("article").count()).toBe(mode === "reverse" ? 0 : 1);
           await page.reload(); await page.getByRole("region", { name: "私有深研卡" }).getByText("私有研究已封存（只读）").waitFor();
           expect(confirms).toBe(1);
-          if (mode === "revoked") { revoked = true; await page.getByRole("button", { name: "刷新私有回执" }).click(); await page.getByText(/当前无法读取/).waitFor(); expect(await page.getByRole("article").count()).toBe(0); }
+          if (mode === "revoked") { revoked = true; await page.getByRole("button", { name: "刷新私有回执" }).click(); await page.getByText(/当前无法读取/).waitFor(); expect(await page.getByRole("region", { name: "私有深研卡" }).getByRole("article").count()).toBe(0); }
         }
         expect(publicDrafts).toBe(0);
       }
