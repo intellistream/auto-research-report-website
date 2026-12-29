@@ -1,5 +1,7 @@
 """Module-owned tables. Never modifies the database-wide user_version."""
 
+from .report_scope import SCOPE_COLUMNS, SCOPE_JOINS
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wb_research_meta (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS wb_research_studies (
@@ -151,10 +153,13 @@ JOB_COLUMNS = ",".join("j." + name for name in JOB_FIELDS)
 JOB_SELECT = (
     "SELECT "
     + JOB_COLUMNS
+    + ","
+    + SCOPE_COLUMNS
     + """,r.content_state AS report_content_state,
  r.user_readable_until,r.archive_state,r.delete_requested_at,r.quality_summary_json,r.coverage_json,
  (SELECT group_concat(format) FROM wb_research_artifacts a WHERE a.report_id=r.report_id AND a.state='ready') AS report_formats
  FROM wb_research_jobs j LEFT JOIN wb_research_reports r ON r.report_id=j.report_id """
+    + SCOPE_JOINS
 )
 
 
