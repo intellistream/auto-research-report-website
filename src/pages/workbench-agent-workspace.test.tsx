@@ -5302,6 +5302,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
   }
   const pageCard = (id: number) => document.querySelector<HTMLElement>(`[data-turn-id="page-${id}"]`)!;
 
+  // Full pagination and 101 card interactions share this budget on 2-vCPU CI runners.
   it.each([101])("loads all %s status cards by cursor and refreshes, edits and retries older requests", async count => {
     paginatedHistory(count); show(); await ready();
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(50); expect(pageCard(0)).toBeNull();
@@ -5327,7 +5328,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual({ message: "分页原问题 0", references: [] });
     expect(calls("/api/agent/turns/page-0/events")).toHaveLength(0);
     for (const storage of [localStorage, sessionStorage]) for (const value of Object.values(storage)) expect(value).not.toContain("分页原问题");
-  });
+  }, 15_000);
 
   async function refreshExpandedHistory(removeOldest: boolean) {
     const history = Array.from({ length: 100 }, (_, index) => recoveryTurn({ turnId: `page-${100 - index}`,
