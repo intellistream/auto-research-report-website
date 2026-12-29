@@ -14,11 +14,70 @@ async function login(page, name) {
   await composer(page).waitFor();
 }
 
+async function checkExistingReceipt(page, fixture, question, verify, original, creation, counts) {
+  const { sessionId, turnId, key } = original;
+  const receipt = "/api/agent/sessions/" + sessionId + "/turn-receipt";
+  const turn = "/api/agent/turns/" + turnId;
+  const draft = page.locator(".wb-agent-composer-scroll textarea").first();
+  const auth = await page.request.get("/api/session");
+  assert.equal(auth.status(), 200);
+  const { csrf_token: csrf } = await auth.json();
+  assert(csrf && csrf === creation.headers()["x-csrf-token"]);
+  async function check(status) {
+    assert(await draft.isDisabled());
+    assert.equal(await draft.inputValue(), question);
+    const pending = page.waitForResponse(response =>
+      new URL(response.url()).pathname === receipt && response.request().method() === "POST");
+    await verify.click();
+    const response = await pending;
+    const request = response.request();
+    assert.equal(request.headers()["idempotency-key"], key);
+    assert.equal(request.postData(), creation.postData());
+    assert(request.headers()["x-csrf-token"] === csrf);
+    assert.equal(response.status(), status);
+    return response.json();
+  }
+
+  const conflict = await check(409);
+  assert.equal(conflict.detail.code, "state_conflict");
+  await page.getByRole("button", { name: "核实原请求", disabled: false }).waitFor();
+  assert(await draft.isDisabled());
+  assert.equal(await draft.inputValue(), question);
+  assert.deepEqual(counts, { creates: 1, checks: 1, streams: 0 });
+
+  const prepared = await page.request.get(turn);
+  assert.equal(prepared.status(), 200);
+  assert.equal((await prepared.json()).state, "prepared");
+
+  // Cancel explicitly through the authenticated API client, independently of the page.
+  const cancel = await page.request.post(turn + "/cancel", {
+    headers: { Origin: fixture.origin, "X-CSRF-Token": csrf },
+  });
+  assert.equal(cancel.status(), 202);
+  const detail = await page.request.get(turn);
+  assert.equal(detail.status(), 200);
+  assert.equal((await detail.json()).state, "cancelled");
+  const result = await check(200);
+  assert.equal(result.turnId, turnId);
+  assert.equal(result.sessionId, sessionId);
+  assert.equal(result.state, "cancelled");
+}
+
 async function recoverTurn(page, question, fixture) {
   const sessions = "/api/agent/sessions";
   const path = fixture ? sessions + "/" + fixture.sessionId + "/turns" : "/api/agent/turns";
   const receipts = [];
   const separate = [];
+  const counts = { creates: 0, checks: 0, streams: 0 };
+  let creation;
+  const count = request => {
+    if (request.method() !== "POST") return;
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/turns")) counts.creates++;
+    if (pathname.endsWith("/turn-receipt")) counts.checks++;
+    if (pathname.endsWith("/events")) counts.streams++;
+  };
+  if (fixture) page.on("request", count);
   page.on("request", request => {
     if (request.method() === "POST" && new URL(request.url()).pathname === sessions) separate.push(request);
   });
@@ -28,6 +87,11 @@ async function recoverTurn(page, question, fixture) {
     if (request.method() !== "POST") return route.continue();
     const response = await route.fetch();
     const result = await response.json();
+    if (fixture) {
+      assert.equal(response.status(), 201);
+      assert.equal(result.state, "prepared");
+      creation ??= request;
+    }
     const { turnId, sessionId } = fixture ? result : result.turn;
     receipts.push({ turnId, sessionId, key: request.headers()["idempotency-key"] });
     if (receipts.length === 1) await route.abort("connectionreset");
@@ -50,10 +114,11 @@ async function recoverTurn(page, question, fixture) {
   await verify.waitFor();
   assert.equal(receipts.length, 1);
   assert(receipts[0].key && receipts[0].turnId && receipts[0].sessionId);
-  await verify.click();
+  if (fixture) await checkExistingReceipt(page, fixture, question, verify, receipts[0], creation, counts);
+  else await verify.click();
   await verify.waitFor({ state: "hidden" });
   await input.waitFor();
-  assert.deepEqual(receipts, [receipts[0], receipts[0]]);
+  if (!fixture) assert.deepEqual(receipts, [receipts[0], receipts[0]]);
   assert.equal(separate.length, 0);
   const { sessionId } = receipts[0];
   if (fixture) assert.equal(sessionId, fixture.sessionId);
@@ -63,6 +128,15 @@ async function recoverTurn(page, question, fixture) {
   const { turns, messages } = await detail.json();
   assert.deepEqual(turns.map(turn => turn.turnId), [receipts[0].turnId]);
   assert.deepEqual(messages.filter(message => message.role === "user").map(message => message.body), [question]);
+  if (fixture) {
+    assert.equal(messages.find(message => message.role === "user").turnId, receipts[0].turnId);
+    const usage = await page.request.get("/api/agent/usage");
+    assert.equal(usage.status(), 200);
+    const { turns, tokens, costNusd, activeExecutions, activeStreams } = (await usage.json()).track2.used;
+    assert.deepEqual([turns, tokens, costNusd, activeExecutions, activeStreams], [0, 0, 0, 0, 0]);
+    page.off("request", count);
+    assert.deepEqual(counts, { creates: 1, checks: 2, streams: 0 });
+  }
   return sessionId;
 }
 
