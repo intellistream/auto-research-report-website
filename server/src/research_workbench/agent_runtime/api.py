@@ -596,9 +596,10 @@ def build_agent_runtime_router(
             if receipt_only:
                 row = worker.ledger.turn_receipt(owner, session_id, normalized, key, epoch)
                 status = worker.turn_payload(owner, row["turn_id"])
-                # Subscribing to a prepared turn can start a model execution.
-                if status["state"] == "prepared":
-                    raise fail("state_conflict")
+                authenticate(detached, member, write=True)
+                worker.revalidate_receipt(owner, status, normalized, epoch)
+                if authenticate(detached, member, write=True) != (owner, epoch, login):
+                    raise fail("authz_stale")
                 return dict(
                     row, state=status["state"], settlementState=status["settlementState"]
                 ), None

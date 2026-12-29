@@ -883,6 +883,37 @@ class AgentRuntimeService:
         except (AgentRuntimeError, ValueError, TypeError):
             return True
 
+    def revalidate_receipt(self, owner, payload, body, epoch):
+        """Require current access to the original private request, even for terminal turns."""
+        turn, session_id = payload["turnId"], payload["sessionId"]
+        self.revalidate_turn_payload(owner, payload)
+        state = payload["state"]
+        if payload["referencesUnavailable"] or state not in TERMINAL_STATES | {"running"}:
+            raise fail("state_conflict")
+        if state == "running" and not self.ledger.turn(turn, owner_user_id=owner)["started"]:
+            raise fail("state_conflict")
+        data = self._turn_data(owner, turn)
+        meta, user = data["meta"], data["user"]
+        session = self._recovery_session(owner, session_id)
+        if (
+            session["archived_at"] is not None
+            or data["turn"]["session_id"] != session_id
+            or not user
+            or user["session_id"] != session_id
+            or user["message_id"] != turn + ":user"
+            or user["body"] != body["message"]
+            or "requestStudyId" not in meta
+            or meta["requestStudyId"] != session["study_id"]
+            or json_line(meta.get("request")) != json_line(body)
+        ):
+            raise fail("state_conflict")
+        # Reuse the read-only source and pinned argument checks for every state,
+        # not just failures that offer an editable retry.
+        context = SkillContext(self.skills, TurnRuntimeState(turn, owner, session_id, epoch))
+        if self._retry_input(owner, session, data, payload["references"], context) is None:
+            raise fail("state_conflict")
+        self.ledger.check_receipt_scope(owner, session_id, meta["requestStudyId"])
+
     def revalidate_turn_payload(self, owner, payload):
         session = self._recovery_session(owner, payload["sessionId"])
         row = self._recovery_ledger(
