@@ -34,6 +34,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from research_workbench.report_release import (
+    CATALOG_SCHEMA,
+    DAILY_REPORT_SCHEMA,
+    FLOW_INDEX_SCHEMA,
     MAX_FILE_BYTES,
     MAX_FILES,
     MAX_JSON_BYTES,
@@ -79,8 +82,93 @@ STAGES = {
     "confirm_app_baseline",
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
-# These paths are never extracted into a report snapshot. Unknown paths still
-# require an application release, including files elsewhere under public/.
+# Only data/renderer boundaries require the deployed application to catch up.
+# Each exact rule documents why it participates; ordinary app modules, engine,
+# docs, workflows and tests do not acquire a dependency on a daily publication.
+CONTRACT_FILE_GROUPS = (
+    (
+        "Snapshot validation, ACTIVE reload/serving and reader projection contracts",
+        (
+            "server/src/research_workbench/app.py",
+            "server/src/research_workbench/report_release.py",
+            "server/src/research_workbench/web.py",
+            "server/src/research_workbench/reader_index.py",
+            "server/src/research_workbench/reader_delivery.py",
+            "server/src/research_workbench/reader_render.py",
+            "server/src/research_workbench/reader_lookup.py",
+            "server/src/research_workbench/public_content_search.py",
+            "server/src/research_workbench/public_content_source.py",
+            "server/src/research_workbench/public_daily_index.py",
+            "server/src/research_workbench/paper_lookup.py",
+            "server/src/research_workbench/paper_identity.py",
+        ),
+    ),
+    (
+        "Installed daily schema, legacy byte registry and deterministic index/prose projections",
+        (
+            "server/src/research_workbench/daily_report_contract.py",
+            "server/src/research_workbench/daily_text_rules.json",
+            "server/src/research_workbench/legacy_daily_v1.json",
+            "server/src/research_workbench/daily_archive_projection.py",
+            "server/src/research_workbench/daily_pr_search_titles.json",
+            "server/src/research_workbench/public_daily_projection.py",
+            "server/src/research_workbench/public_reader_note_policy.py",
+        ),
+    ),
+    (
+        "Public daily/catalog/topic loaders, structured prose and pinned topic rendering",
+        (
+            "src/ReaderApp.tsx",
+            "src/pages/DocxPreview.tsx",
+            "src/pages/DailyReportReader.tsx",
+            "src/pages/report-preview-data.ts",
+            "src/pages/report-index.ts",
+            "src/pages/daily-report-v2.mjs",
+            "src/pages/daily-report-projection.ts",
+            "src/pages/public-reader-notes.ts",
+            "src/pages/public-reader-note-policy.mjs",
+            "src/pages/chapter-intros.ts",
+            "src/pages/reader-pages.ts",
+            "src/pages/lazy-reader.ts",
+            "src/pages/topic-index.ts",
+            "src/pages/topic-directory-model.ts",
+            "src/pages/BrowserTopicPages.tsx",
+            "src/pages/TopicPages.tsx",
+            "src/pages/TopicLanding.tsx",
+            "src/pages/TopicRoute.tsx",
+            "src/pages/PublicTopicVersion.tsx",
+            "src/pages/TopicResearchReport.tsx",
+            "src/pages/TopicAcademicPaper.tsx",
+            "src/pages/topic-report.ts",
+            "src/pages/academic-paper.ts",
+            "src/pages/topic-survey.ts",
+        ),
+    ),
+    (
+        "Sealed reader seed, renderer, hydration/route assets and snapshot manifest publisher",
+        (
+            "index.html",
+            "src/main.tsx",
+            "vite.config.ts",
+            "scripts/compile_reader.py",
+            "scripts/render-reader.tsx",
+            "scripts/reader-publication.ts",
+            "scripts/reader-renderer.ts",
+            "scripts/reader-routes.ts",
+            "scripts/reader-runtime.ts",
+            "scripts/reader-imports.ts",
+            "scripts/reader-bootstrap.js",
+            "scripts/sync_live_reports.py",
+        ),
+    ),
+)
+CONTRACT_FILES = frozenset(
+    path.encode("ascii") for _, paths in CONTRACT_FILE_GROUPS for path in paths
+)
+# This directory is solely the public reader's seed/query/cache protocol. Tests
+# within it are excluded by non_runtime_path before matching this prefix.
+CONTRACT_PREFIXES = (b"src/features/reader/",)
+# Keep the old runtime-change count as a diagnostic, never as the release gate.
 NON_RUNTIME_DIRS = (
     b".github/",
     b"benchmarks/",
@@ -103,10 +191,19 @@ NON_RUNTIME_FILES = {
     b"src/pages/phase2c-live-server.mjs",
     b"src/pages/phase2c-test-support.tsx",
 }
-PUBLISHER_PATH = "scripts/sync_live_reports.py"
-# Pin the installed source on startup. Replacing the file on disk must not
-# allow a still-running older worker to accept a new publisher from Git.
-PUBLISHER_SOURCE = Path(__file__).read_bytes()
+# Additive state-v2 fields; older v1/v2 state files receive these defaults.
+GUARD_DEFAULTS = dict(
+    app_change_count=0,
+    contract_change_count=0,
+    non_blocking_app_change_count=0,
+    blocking_reason=None,
+    last_error_code=None,
+)
+# The public projection normally omits a view marker. If one is supplied, do
+# not silently ignore it. These are the deployed v1/v2 projection contracts,
+# not a range inferred from the candidate Git checkout or an upstream bundle.
+REPORT_VIEWS = {1: "pipeline-report-view/4", 2: "pipeline-report-view/5"}
+VIEW_FIELDS = ("viewVersion", "view_format", "viewFormat")
 TOPIC_SHARDS = "word-reports/topic-index/"
 ACTIVATION_RETRY_SECONDS = 30.0
 HEALTHZ_MAX_BYTES = 65536
@@ -156,6 +253,10 @@ def non_runtime_path(path):
 
 class SyncError(ValueError):
     """Fixed, non-sensitive diagnostic code; never include raw subprocess errors."""
+
+
+class SnapshotCompatibilityError(SyncError):
+    """The staged public data requires a compatible application or repaired data."""
 
 
 def git_error_class(stderr, *, proxy=""):
@@ -534,6 +635,7 @@ def default_state():
         app_baseline_confirmed_at=None,
         app_baseline_receipt_sha256=None,
         app_baseline_checked_head=None,
+        **GUARD_DEFAULTS,
     )
 
 
@@ -549,7 +651,12 @@ def validate_state(value):
             "app_baseline_receipt_sha256",
             "app_baseline_checked_head",
         }
-        require(set(value) == set(default_state()) - additions, "state_schema")
+        require(
+            set(default_state()) - additions - GUARD_DEFAULTS.keys()
+            <= set(value)
+            <= set(default_state()) - additions,
+            "state_schema",
+        )
         value = {**default_state(), **value, "version": 2}
         if value["pending_publication"] is not None:
             require(type(value["pending_publication"]) is dict, "state_schema")
@@ -559,6 +666,12 @@ def validate_state(value):
                 "format": REPORTS_V1,
             }
     template = default_state()
+    if type(value) is dict and value.get("version") == 2:
+        require(
+            set(template) - GUARD_DEFAULTS.keys() <= set(value) <= set(template),
+            "state_schema",
+        )
+        value = {**GUARD_DEFAULTS, **value}
     require(type(value) is dict and set(value) == set(template), "state_schema")
     require(type(value["version"]) is int and value["version"] == 2, "state_schema")
     require(value["active_format"] in (None, REPORTS_V1, REPORTS_V2), "state_schema")
@@ -569,8 +682,33 @@ def validate_state(value):
         "activation_verified",
     ):
         require(type(value[key]) is bool, "state_schema")
-    for key in ("pending_app_changed_files_count", "snapshot_bytes", "snapshot_count"):
+    for key in (
+        "pending_app_changed_files_count",
+        "snapshot_bytes",
+        "snapshot_count",
+        "app_change_count",
+        "contract_change_count",
+        "non_blocking_app_change_count",
+    ):
         require(type(value[key]) is int and 0 <= value[key] < 2**63, "state_schema")
+    require(
+        value["blocking_reason"]
+        in (
+            None,
+            "app_baseline_unconfirmed",
+            "render_contract_changed",
+            "snapshot_incompatible",
+        ),
+        "state_schema",
+    )
+    require(
+        value["last_error_code"] is None
+        or (
+            type(value["last_error_code"]) is str
+            and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", value["last_error_code"])
+        ),
+        "state_schema",
+    )
     for key in (
         "last_poll_success_timestamp",
         "last_activation_success_timestamp",
@@ -979,26 +1117,6 @@ class Git:
             else:
                 os.chmod(self.mirror, 0o700)
 
-    def publisher_installed(self, commit):
-        # Compare bytes only. Never import or execute the fetched script.
-        entry, _ = self.local("ls-tree", "-l", commit, "--", PUBLISHER_PATH, limit=512)
-        if not entry:
-            return False
-        mode, kind, _, size, _ = entry.split()
-        if (
-            mode not in (b"100644", b"100755")
-            or kind != b"blob"
-            or int(size) != len(PUBLISHER_SOURCE)
-        ):
-            return False
-        source, _ = self.local(
-            "cat-file",
-            "blob",
-            f"{commit}:{PUBLISHER_PATH}",
-            limit=len(PUBLISHER_SOURCE),
-        )
-        return source == PUBLISHER_SOURCE
-
     def extract(self, commit, destination):
         raw, _ = self.local(
             "ls-tree",
@@ -1082,6 +1200,82 @@ class Git:
             process.stdin.close()
             require(process.wait() == 0, "git_failed")
         return files
+
+
+def validate_public_contract(directory, files):
+    """Check installed versions before sealing; never load candidate Python/JS.
+
+    Full schema, identity, index, hash and retention checks still run through
+    validate_candidate afterwards, including every historical report/feedback
+    document. Missing view markers retain the existing public data contract.
+    """
+
+    def version(document, schema, code):
+        versions = {
+            option["properties"]["schemaVersion"].get("const")
+            for option in schema.get("anyOf", [schema])
+        }
+        declaration = schema.get("properties", {}).get("schemaVersion", {})
+        versions.update(declaration.get("enum", ()))
+        value = document.get("schemaVersion") if type(document) is dict else None
+        if type(value) is not int or value not in versions:
+            raise SnapshotCompatibilityError(code)
+        return value
+
+    def view(document, supported):
+        for key in VIEW_FIELDS:
+            if key in document and document[key] not in supported:
+                raise SnapshotCompatibilityError("snapshot_view_unsupported")
+
+    with SafeDirectory(directory) as root:
+
+        def read(name):
+            if name not in files:
+                raise SnapshotCompatibilityError("snapshot_missing_index")
+            return strict_json_loads(
+                root.read(name, size=files[name]["size"], limit=MAX_JSON_BYTES)
+            )
+
+        for name, schema in (
+            ("catalog", CATALOG_SCHEMA),
+            ("flow-index", FLOW_INDEX_SCHEMA),
+            ("topics", TOPICS_SCHEMA),
+        ):
+            document = read("word-reports/" + name + ".json")
+            version(
+                document,
+                schema,
+                "snapshot_" + name.replace("-", "_") + "_schema_unsupported",
+            )
+            view(document, tuple(REPORT_VIEWS.values()))
+        reports = {}
+        for name in sorted(files):
+            parts = name.split("/")
+            if (
+                len(parts) != 4
+                or parts[0] != "word-reports"
+                or parts[-1] != "report.json"
+            ):
+                continue
+            document = read(name)
+            schema_version = version(
+                document, DAILY_REPORT_SCHEMA, "snapshot_report_schema_unsupported"
+            )
+            view(document, (REPORT_VIEWS[schema_version],))
+            reports[name.removeprefix("word-reports/")] = schema_version
+        catalog = read("word-reports/catalog.json")
+        validate_schema(catalog, CATALOG_SCHEMA)
+        for record in catalog["days"].values():
+            for entry in record["versions"]:
+                schema_version = reports.get(entry["path"])
+                if "schemaVersion" in entry:
+                    declared = entry["schemaVersion"]
+                    if type(declared) is not int or declared != schema_version:
+                        raise SnapshotCompatibilityError(
+                            "snapshot_catalog_report_schema_mismatch"
+                        )
+                # Unknown references are rejected by the full snapshot validator.
+                view(entry, (REPORT_VIEWS.get(schema_version),))
 
 
 def add_topic_shards(directory, files):
@@ -1732,7 +1926,7 @@ class Publisher:
         return git, git.oid("refs/workbench-sync/candidate^{commit}")
 
     @staticmethod
-    def app_change_count(git, baseline, commit):
+    def app_change_counts(git, baseline, commit):
         # Count both sides of a rename; its destination alone can hide an app
         # deletion when a file is moved into one of the hot content trees.
         changed, _ = git.local(
@@ -1747,14 +1941,31 @@ class Publisher:
             "--",
             limit=MAX_FILES * 4300,
         )
-        count = 0
+        app_count = contract_count = 0
         for path in changed.split(b"\0"):
             if not path or path.startswith(HOT_PREFIXES) or non_runtime_path(path):
                 continue
-            if path == PUBLISHER_PATH.encode() and git.publisher_installed(commit):
-                continue
-            count += 1
-        return count
+            app_count += 1
+            if path in CONTRACT_FILES or path.startswith(CONTRACT_PREFIXES):
+                contract_count += 1
+        return dict(
+            app_change_count=app_count,
+            contract_change_count=contract_count,
+            non_blocking_app_change_count=app_count - contract_count,
+        )
+
+    def wait_for_app_release(self, reason, error_code=None):
+        self.state.update(
+            pending_app_release=True,
+            pending_app_changed_files_count=min(
+                self.state["contract_change_count"], MAX_FILES
+            ),
+            blocking_reason=reason,
+            last_error_code=error_code or reason,
+        )
+        self.note_poll()
+        self.save_state()
+        return {"status": "waiting_app_release", "pending_app_release": True}
 
     def confirm_app_baseline(self, commit):
         """Explicit operator action: verify sealed deployed web AND running API.
@@ -1794,7 +2005,8 @@ class Publisher:
             "merge-base", "--is-ancestor", commit, head, accepted=(0, 1, 128)
         )
         require(
-            code == 0 and self.app_change_count(git, commit, head) == 0,
+            code == 0
+            and self.app_change_counts(git, commit, head)["contract_change_count"] == 0,
             "unreleased_app_changes",
         )
         with SafeDirectory(directory) as root:
@@ -1808,6 +2020,7 @@ class Publisher:
             app_baseline_receipt_sha256=receipt_hash,
             pending_app_release=False,
             pending_app_changed_files_count=0,
+            **GUARD_DEFAULTS,
         )
         self.save_state()
         return {
@@ -1851,20 +2064,13 @@ class Publisher:
                         "pause_reason": "non_fast_forward",
                     }
             baseline = self.state["app_baseline_commit"] or accepted
-            count = (
-                MAX_FILES
-                if baseline is None
-                else self.app_change_count(git, baseline, commit)
-            )
-            if count:
-                self.state.update(
-                    pending_app_release=True,
-                    pending_app_changed_files_count=min(count, MAX_FILES),
-                )
-                self.note_poll()
-                self.save_state()
-                return {"status": "waiting_app_release", "pending_app_release": True}
-            # A revert or a publisher-only upgrade can resolve an earlier
+            self.state.update(GUARD_DEFAULTS)
+            if baseline is None:
+                return self.wait_for_app_release("app_baseline_unconfirmed")
+            self.state.update(self.app_change_counts(git, baseline, commit))
+            if self.state["contract_change_count"]:
+                return self.wait_for_app_release("render_contract_changed")
+            # A revert or a compatible repaired snapshot can resolve an earlier
             # wait. A legacy accepted snapshot alone is not deployment proof.
             if self.state["app_baseline_commit"]:
                 self.state.update(
@@ -1896,9 +2102,19 @@ class Publisher:
                 self.stage = "extract"
                 files = git.extract(commit, directory)
                 self.stage = "validation"
-                add_topic_shards(directory, files)
-                snapshot_id = self.build_manifest(directory, files, commit)
-                self.validate_candidate(directory, snapshot_id, previous)
+                try:
+                    validate_public_contract(directory, files)
+                    add_topic_shards(directory, files)
+                    snapshot_id = self.build_manifest(directory, files, commit)
+                    self.validate_candidate(directory, snapshot_id, previous)
+                except (SnapshotCompatibilityError, ReleaseValidationError) as error:
+                    code = (
+                        error.reason
+                        if isinstance(error, ReleaseValidationError)
+                        else str(error)
+                    )
+                    self.fail("validation")
+                    return self.wait_for_app_release("snapshot_incompatible", code)
                 self.publish(directory, snapshot_id, commit, tree, feedback_tree)
         self.verify_activation()
         return {"status": "published"}

@@ -412,25 +412,66 @@ reviewed installed backend wheel as the API. It never executes fetched repositor
 code. Each fetch pins a commit. Only the exact `public/word-reports/` and
 `public/feedback-pages/` trees and their historical archives enter the snapshot.
 
-The publisher compares the entire candidate with the confirmed application
-baseline. It ignores known documentation, test, benchmark and CI paths listed in
-`non_runtime_path`. If only those paths changed, a healthy current snapshot stays
-in place and `last_accepted_commit` advances. Report changes in the same range
-still publish normally. Neither operation changes the application baseline.
-Application code, dependencies, build configuration and unknown paths still
-return `waiting_app_release` without changing ACTIVE or `last_accepted_commit`.
-Rename detection is disabled so a move into an ignored or published tree cannot
-hide removal of an application file.
+普通科研工作台、后端业务、引擎、文档、测试和 CI 改动不再挡住每日新日报。
+同步器只在日报阅读器契约发生变化，或候选数据不兼容/损坏时等待整站发版或
+数据修复；等待期间保留当前公开目录与已接受提交。此规则修复了 2026-12-28
+期日报因无关业务改动而迟迟无法热同步的问题。
 
-For a standalone publisher update, install the reviewed script and restart only
-the publisher. A change to `scripts/sync_live_reports.py` is accepted only when
-the candidate is a regular file matching the bytes loaded at publisher startup.
-With a confirmed application baseline, the next clean comparison clears a stale
-`pending_app_release` flag, including after a revert. No manual state edit or
-new baseline confirmation is needed.
+The publisher compares `app_baseline_commit..candidate`, never merely the last
+accepted report commit. `CONTRACT_FILE_GROUPS` contains the exact reviewed paths
+and their reasons; `CONTRACT_PREFIXES` covers only `src/features/reader/` (its
+tests/fixtures are excluded by `non_runtime_path`). The groups are:
+
+| Rule | Deployed contract that must catch up |
+| --- | --- |
+| Backend snapshot/reader core | `app.py` live-manager wiring/health identity; `report_release.py`, `web.py`, `reader_index.py`, `reader_delivery.py`, `reader_render.py`, `reader_lookup.py`, `public_content_search.py`, `public_content_source.py`, `public_daily_index.py`, `paper_lookup.py`, `paper_identity.py` under `server/src/research_workbench/` |
+| Installed daily contracts | `daily_report_contract.py`, `daily_text_rules.json`, `legacy_daily_v1.json`, `daily_archive_projection.py`, `daily_pr_search_titles.json`, `public_daily_projection.py`, `public_reader_note_policy.py` in that same backend directory |
+| Frontend public data boundary | `src/features/reader/`; exact daily/catalog/topic loader and renderer paths enumerated in `CONTRACT_FILE_GROUPS`, including `DailyReportReader`, `report-preview-data`, `daily-report-v2`, `topic-index`, `TopicRoute` and pinned topic readers |
+| Sealed publication/hydration | `index.html`, `src/main.tsx`, `vite.config.ts`, `scripts/compile_reader.py`, `scripts/render-reader.tsx`, the six enumerated `scripts/reader-*` modules and `scripts/sync_live_reports.py` |
+
+Other paths are diagnostic application changes, not release blockers. No fetched
+source is imported or executed. Rename detection stays disabled, so moving a
+contract file into a report/test/ordinary directory still exposes its deletion.
+The publisher itself now follows the application contract gate too: installing
+new script bytes alone is not deployment evidence. Deploy and explicitly confirm
+the reviewed application baseline through the existing Stage B command below.
+
+Before sealing any changed snapshot, the installed backend schemas check catalog
+and flow-index schema 1, topics schema 1/2 and **every** report schema 1/2 (not only
+the newest issue). Legacy v1 report bytes must still match the installed read-only
+registry. Current public reports omit a view marker; absence remains compatible.
+If `viewVersion`, `view_format` or `viewFormat` is supplied, a report must declare
+`pipeline-report-view/4` for schema 1 or `pipeline-report-view/5` for schema 2.
+Index-level markers must name one of those supported views; a catalog version's
+optional schema/view declarations must agree with its referenced report. Unknown
+versions, booleans/nulls or mismatched declarations fail closed.
+
+The existing complete snapshot validator then checks required metadata, identity,
+dates, counts, catalog/current references, deterministic flow projection, topic
+shards, feedback release/index/documents/media, hashes, budgets and immutable URL
+retention. A version/view or validation failure returns `waiting_app_release`,
+sets `pending_app_release=true`, and exposes a fixed `last_error_code`; it never
+seals/publishes that candidate. Path/mode extraction and operational failures
+retain the existing `error` outcome. Repaired compatible data or a contract revert
+clears a stale wait on the next cycle with a confirmed application baseline.
+
+State v2 keeps all existing field names/types and adds `app_change_count`,
+`contract_change_count`, `non_blocking_app_change_count`, `blocking_reason` and
+`last_error_code`, also returned by `--status`. Existing v1/v2 files receive safe
+defaults without losing pause/pending/journal fields. `app_change_count` retains
+the runtime-path classification (docs/tests/CI do not count); only
+`contract_change_count` blocks. `pending_app_changed_files_count` now counts the
+blocking contract paths, so a pure incompatible-data wait may have count zero.
+`blocking_reason` distinguishes `app_baseline_unconfirmed`,
+`render_contract_changed` and `snapshot_incompatible`. Confirmation verifies the
+same deployed web receipt, running web/backend commits and installed wheel, allows
+newer ordinary business/report commits, rejects newer contract changes, and
+clears the pending flag and all five diagnostics. It cannot bypass snapshot
+validation on the next publication. Application baseline evidence never advances
+implicitly with a report publication or noop.
 
 State v1 migrates idempotently to v2, preserving pause, failures, accepted commit,
-sticky pending_app_release and any publication journal. The new fields record
+legacy pending_app_release and any publication journal. The deployment fields record
 active_feedback_tree_oid, active_format and explicit app-baseline evidence.
 The publisher rebuilds the snapshot even at the same accepted head if the active
 format is v1, the feedback tree marker is missing or different, or the snapshot

@@ -20,6 +20,9 @@ from pathlib import Path
 
 import pytest
 from test_static_cache_and_live_reports import (
+    DAILY,
+    DAY,
+    VERSION,
     activate,
     feedback_data,
     json_bytes,
@@ -139,6 +142,7 @@ class Repository:
         shutil.copytree(seed / "word-reports", self.repo / "public/word-reports")
         self.feedback("initial")
         self.write("index.html", b"deployed app")
+        self.write("scripts/sync_live_reports.py", SCRIPT.read_bytes())
         self.first = self.commit()
         self.options = sync.parse_args(
             [
@@ -179,6 +183,39 @@ class Repository:
     def feedback(self, text):
         for name, raw in feedback_data(text=text).items():
             self.write("public/" + name, raw)
+
+    def daily(self):
+        """A complete next issue, preserving old immutable report/feedback URLs."""
+        day, version = "2026-12-02", "b" * 64
+        path = f"{day}/{version}/report.json"
+        report = json.loads((self.repo / "public" / DAILY).read_bytes())
+        report.update(day=day, sha256=version, title="Next daily issue")
+        self.write("public/word-reports/" + path, json_bytes(report))
+        catalog = json.loads((self.repo / "public/word-reports/catalog.json").read_bytes())
+        catalog["days"][day] = dict(
+            current=version,
+            versions=[dict(sha256=version, path=path, counts=report["counts"])],
+        )
+        self.write("public/word-reports/catalog.json", json_bytes(catalog))
+        index = json.loads((self.repo / "public/feedback-pages/index.json").read_bytes())
+        for name, raw in feedback_data(text="Next daily issue").items():
+            if not name.startswith("feedback-pages/documents/"):
+                continue
+            document = json.loads(raw)
+            document["page"] = f"reports-{day}"
+            document["route"] = document["route"].replace(DAY, day).replace(VERSION, version)
+            raw = json_bytes(document)
+            sha = hashlib.sha256(raw).hexdigest()
+            self.write(f"public/feedback-pages/documents/{sha}.json", raw)
+            index[document["route"]] = sha
+        index["/reports/latest"] = index[f"/reports/{day}"]
+        raw = json_bytes(index)
+        self.write("public/feedback-pages/index.json", raw)
+        self.write(
+            "public/feedback-pages/release.json",
+            json_bytes(dict(inputs="c" * 64, index=hashlib.sha256(raw).hexdigest())),
+        )
+        return "public/word-reports/" + path
 
     def commit(self):
         self.git("add", "--all")
@@ -705,7 +742,7 @@ def test_one_commit_two_trees_and_full_archive(repository, kind):
     assert r.once()["status"] == "noop"
 
 
-def test_publisher_upgrade_rechecks_pending_changes_without_republishing(repository):
+def test_contract_revert_rechecks_pending_changes_without_republishing(repository):
     r = repository
     initial = r.once()
     r.write(".github/workflows/pages.yml", b"ci")
@@ -751,10 +788,9 @@ def test_renames_across_the_static_boundary_require_an_app_release(repository, s
 @pytest.mark.parametrize(
     "name",
     [
-        "server/app.py",
-        "public/feedback-pages-evil/a.json",
-        "public/word-reports-old/a.json",
-        "config/site.json",
+        *sorted(path.decode() for path in sync.CONTRACT_FILES),
+        "src/features/reader/snapshot.ts",
+        "src/features/reader/new-protocol.ts",
     ],
 )
 def test_mixed_changes_wait_for_explicit_deployed_app_confirmation(repository, name):
@@ -767,6 +803,8 @@ def test_mixed_changes_wait_for_explicit_deployed_app_confirmation(repository, n
     pending = r.once()
     assert pending["status"] == "waiting_app_release"
     assert pending["pending_app_release"]
+    assert pending["contract_change_count"] == pending["pending_app_changed_files_count"] == 1
+    assert pending["blocking_reason"] == pending["last_error_code"] == "render_contract_changed"
     assert pending["last_accepted_commit"] == r.first
     assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
     rejected = r.confirm(r.first)
@@ -778,6 +816,7 @@ def test_mixed_changes_wait_for_explicit_deployed_app_confirmation(repository, n
     confirmed = r.confirm(commit)
     assert confirmed["status"] == "app_baseline_confirmed"
     assert not confirmed["pending_app_release"]
+    assert all(confirmed[key] == value for key, value in sync.GUARD_DEFAULTS.items())
     assert confirmed["app_baseline_receipt_sha256"]
     assert confirmed["app_baseline_confirmed_at"]
     assert r.once()["status"] == "published"
@@ -785,6 +824,284 @@ def test_mixed_changes_wait_for_explicit_deployed_app_confirmation(repository, n
     r.commit()
     assert not r.once()["pending_app_release"]
     assert initial["active_snapshot_id"] != r.publisher.pointer()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "src/pages/WorkbenchAgentWorkspace.tsx",
+        "src/pages/workbench-agent-skills.ts",
+        "src/pages/workbench-material-manifest-api.ts",
+        "src/pages/WorkbenchProjectJudgments.tsx",
+        "server/src/research_workbench/agent_runtime/chat.py",
+        "server/src/research_workbench/agent_skills/material_manifest.py",
+        "server/src/research_workbench/project_judgments/api.py",
+        "server/src/research_workbench/research/jobs.py",
+        "engine/src/research_execution/app.py",
+        "docs/architecture/live-reports-v1.md",
+        "server/tests/test_live_reports_sync.py",
+        "src/features/reader/snapshot.test.ts",
+        "src/features/reader/__fixtures__/snapshot.ts",
+        "src/pages/daily-report-v2.test.tsx",
+        ".github/workflows/pages.yml",
+        "package.json",
+        "public/feedback-pages-evil/a.json",
+        "public/word-reports-old/a.json",
+        "config/site.json",
+        "new-business-module.py",
+    ],
+)
+def test_ordinary_changes_publish_a_complete_new_issue_and_keep_baseline(repository, name):
+    r = repository
+    initial = r.once()
+    report_path = r.daily()
+    r.write(name, b"ordinary change")
+    commit = r.commit()
+    result = r.once()
+    assert result["status"] == "published" and not result["pending_app_release"]
+    assert result["app_change_count"] == result["non_blocking_app_change_count"]
+    assert result["contract_change_count"] == result["pending_app_changed_files_count"] == 0
+    assert result["blocking_reason"] is result["last_error_code"] is None
+    assert result["app_baseline_commit"] == r.first
+    assert result["active_source_commit"] == result["last_accepted_commit"] == commit
+    assert result["active_snapshot_id"] != initial["active_snapshot_id"]
+    with r.publisher.active() as snapshot:
+        assert (
+            snapshot.root.read(report_path.removeprefix("public/"))
+            == (r.repo / report_path).read_bytes()
+        )
+        catalog = json.loads(snapshot.root.read("word-reports/catalog.json"))
+        assert max(catalog["days"]) == "2026-12-02"
+    # Use the real activation consumer too; the complete issue must load cleanly.
+    manager = LiveReportsManager(r.publisher.reports)
+    try:
+        manager.initialize()
+        assert manager.summary()["activeSourceCommit"] == commit
+        assert manager.summary()["degraded"] is False
+    finally:
+        manager.close()
+    noop = r.once()
+    assert noop["status"] == "noop" and not noop["pending_app_release"]
+    # Ordinary newer commits must not prevent Stage B confirming the deployed baseline.
+    assert r.confirm(r.first)["status"] == "app_baseline_confirmed"
+
+
+def test_business_diagnostics_count_without_turning_into_a_release_gate(repository):
+    r = repository
+    r.once()
+    r.daily()
+    for name in ("server/business.py", "engine/worker.py", "src/pages/WorkbenchChat.tsx"):
+        r.write(name, b"ordinary")
+    r.commit()
+    published = r.once()
+    assert published["app_change_count"] == published["non_blocking_app_change_count"] == 3
+    assert published["contract_change_count"] == 0
+    assert r.publisher.status()["non_blocking_app_change_count"] == 3
+    r.write("src/features/reader/snapshot.ts", b"new contract")
+    r.commit()
+    blocked = r.once()
+    assert blocked["app_change_count"] == 4 and blocked["contract_change_count"] == 1
+    assert blocked["non_blocking_app_change_count"] == 3
+    assert blocked["active_source_commit"] == published["active_source_commit"]
+
+
+@pytest.mark.parametrize(
+    "case,code",
+    [
+        ("catalog_future", "snapshot_catalog_schema_unsupported"),
+        ("catalog_bool", "snapshot_catalog_schema_unsupported"),
+        ("catalog_missing_version", "snapshot_catalog_schema_unsupported"),
+        ("report_future", "snapshot_report_schema_unsupported"),
+        ("report_bool", "snapshot_report_schema_unsupported"),
+        ("report_missing_version", "snapshot_report_schema_unsupported"),
+        ("historical_future", "snapshot_report_schema_unsupported"),
+        ("flow_future", "snapshot_flow_index_schema_unsupported"),
+        ("topics_future", "snapshot_topics_schema_unsupported"),
+        ("catalog_view", "snapshot_view_unsupported"),
+        ("report_view", "snapshot_view_unsupported"),
+        ("report_view_null", "snapshot_view_unsupported"),
+        ("report_view_number", "snapshot_view_unsupported"),
+        ("report_wrong_view", "snapshot_view_unsupported"),
+        ("record_view", "snapshot_view_unsupported"),
+        ("record_schema", "snapshot_catalog_report_schema_mismatch"),
+        ("catalog_current", "catalog_current"),
+        ("catalog_counts", "report_counts"),
+        ("catalog_reference", "reference"),
+        ("catalog_missing", "snapshot_missing_index"),
+        ("catalog_duplicate", "json_duplicate_key"),
+        ("report_identity", "report_identity"),
+        ("report_counts", "daily_structure"),
+        ("report_json", "json_invalid"),
+        ("feedback_release", "json_nonfinite"),
+        ("feedback_index", "feedback_document_missing"),
+    ],
+)
+def test_incompatible_or_damaged_new_snapshot_waits_without_touching_active(repository, case, code):
+    r = repository
+    initial = r.once()
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    report_path = r.daily()
+    catalog_path = "public/word-reports/catalog.json"
+    catalog = json.loads((r.repo / catalog_path).read_bytes())
+    report = json.loads((r.repo / report_path).read_bytes())
+    record = catalog["days"]["2026-12-02"]["versions"][0]
+    if case == "catalog_future":
+        catalog["schemaVersion"] = 99
+    elif case == "catalog_bool":
+        catalog["schemaVersion"] = True
+    elif case == "catalog_missing_version":
+        del catalog["schemaVersion"]
+    elif case in ("report_future", "report_bool"):
+        report["schemaVersion"] = 99 if case.endswith("future") else True
+    elif case == "report_missing_version":
+        del report["schemaVersion"]
+    elif case == "historical_future":
+        old = json.loads((r.repo / "public" / DAILY).read_bytes())
+        old["schemaVersion"] = 99
+        r.write("public/" + DAILY, json_bytes(old))
+    elif case in ("flow_future", "topics_future"):
+        path = (
+            "public/word-reports/"
+            + ("flow-index" if case.startswith("flow") else "topics")
+            + ".json"
+        )
+        document = json.loads((r.repo / path).read_bytes())
+        document["schemaVersion"] = 99
+        r.write(path, json_bytes(document))
+    elif case == "catalog_view":
+        catalog["viewVersion"] = "pipeline-report-view/6"
+    elif case.startswith("report_view") or case == "report_wrong_view":
+        report["viewVersion"] = {
+            "report_view": "pipeline-report-view/6",
+            "report_view_null": None,
+            "report_view_number": 5,
+            "report_wrong_view": "pipeline-report-view/4",
+        }[case]
+    elif case == "record_view":
+        record["viewVersion"] = "pipeline-report-view/6"
+    elif case == "record_schema":
+        record["schemaVersion"] = 1
+    elif case == "catalog_current":
+        catalog["days"]["2026-12-02"]["current"] = "f" * 64
+    elif case == "catalog_counts":
+        record["counts"]["upstream"] = 99
+    elif case == "catalog_reference":
+        record["path"] = "2026-12-02/" + "b" * 64 + "/missing.json"
+    elif case == "report_identity":
+        report["day"] = "2026-12-03"
+    elif case == "report_counts":
+        report["counts"]["upstream"] = 1
+    elif case == "feedback_release":
+        r.write("public/feedback-pages/release.json", b'{"inputs":NaN}')
+    elif case == "feedback_index":
+        index_path = "public/feedback-pages/index.json"
+        index = json.loads((r.repo / index_path).read_bytes())
+        index["/reports/latest"] = "f" * 64
+        raw = json_bytes(index)
+        r.write(index_path, raw)
+        r.write(
+            "public/feedback-pages/release.json",
+            json_bytes(dict(inputs="c" * 64, index=hashlib.sha256(raw).hexdigest())),
+        )
+    r.write(report_path, b"{" if case == "report_json" else json_bytes(report))
+    r.write(catalog_path, json_bytes(catalog))
+    if case == "catalog_missing":
+        (r.repo / catalog_path).unlink()
+    elif case == "catalog_duplicate":
+        r.write(catalog_path, b'{"schemaVersion":1,"schemaVersion":1,"days":{}}')
+    commit = r.commit()
+    result = r.once()
+    assert result["status"] == "waiting_app_release"
+    assert result["pending_app_release"] and result["blocking_reason"] == "snapshot_incompatible"
+    assert result["last_error_code"] == code
+    assert result["contract_change_count"] == result["non_blocking_app_change_count"] == 0
+    assert result["upstream_commit"] == commit
+    assert result["last_accepted_commit"] == result["active_source_commit"] == r.first
+    assert result["active_snapshot_id"] == initial["active_snapshot_id"]
+    assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+    assert not list(r.publisher.staging.iterdir())
+    status = sync.Publisher(r.options).status()
+    assert status["last_error_code"] == code and status["pending_app_release"]
+
+
+@pytest.mark.parametrize("field", [None, *sync.VIEW_FIELDS])
+def test_supported_or_implicit_view_contract_keeps_pure_report_sync_compatible(repository, field):
+    r = repository
+    initial = r.once()
+    path = r.daily()
+    if field:
+        report = json.loads((r.repo / path).read_bytes())
+        report[field] = "pipeline-report-view/5"
+        r.write(path, json_bytes(report))
+    commit = r.commit()
+    published = r.once()
+    assert published["status"] == "published"
+    assert published["active_source_commit"] == commit
+    assert published["active_snapshot_id"] != initial["active_snapshot_id"]
+    assert not published["pending_app_release"]
+    assert all(published[key] == value for key, value in sync.GUARD_DEFAULTS.items())
+    assert r.once()["status"] == "noop"
+
+
+def test_repaired_snapshot_clears_wait_and_confirmation_cannot_bypass_schema(repository):
+    r = repository
+    r.once()
+    path = r.daily()
+    report = json.loads((r.repo / path).read_bytes())
+    r.write(path, json_bytes({**report, "schemaVersion": 99}))
+    commit = r.commit()
+    assert r.once()["status"] == "waiting_app_release"
+    assert r.confirm(commit)["status"] == "app_baseline_confirmed"
+    assert r.once()["last_error_code"] == "snapshot_report_schema_unsupported"
+    r.write(path, json_bytes(report))
+    repaired = r.commit()
+    result = r.once()
+    assert result["status"] == "published" and result["active_source_commit"] == repaired
+    assert result["last_error_code"] is result["blocking_reason"] is None
+    assert not result["pending_app_release"]
+
+
+def test_existing_v2_state_migrates_additive_diagnostics_without_resetting_old_fields():
+    old = {
+        key: value for key, value in sync.default_state().items() if key not in sync.GUARD_DEFAULTS
+    }
+    old.update(pending_app_release=True, pending_app_changed_files_count=26)
+    migrated = sync.validate_state(old)
+    assert all(migrated[key] == value for key, value in old.items())
+    assert all(migrated[key] == value for key, value in sync.GUARD_DEFAULTS.items())
+    assert sync.validate_state(migrated) == migrated
+
+
+def test_new_installation_still_requires_explicit_baseline_confirmation(repository):
+    r = repository
+    with r.publisher.lock():
+        r.publisher.state = sync.default_state()
+        r.publisher.save_state()
+    blocked = r.once()
+    assert blocked["status"] == "waiting_app_release" and blocked["pending_app_release"]
+    assert blocked["blocking_reason"] == "app_baseline_unconfirmed"
+    assert blocked["last_accepted_commit"] is blocked["active_source_commit"] is None
+    assert r.publisher.pointer() is None
+    assert r.confirm(r.first)["status"] == "app_baseline_confirmed"
+    assert r.once()["status"] == "published"
+
+
+def test_status_once_cli_and_lock_contention_preserve_state(repository, monkeypatch, capsys):
+    r = repository
+    monkeypatch.setattr(sync, "Publisher", lambda *_: r.publisher)
+    assert sync.main(["--once"]) == 0
+    published = json.loads(capsys.readouterr().out)
+    assert published["status"] == "published"
+    assert sync.main(["--status"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["status"] == "ok" and status["active_source_commit"] == r.first
+    state = (r.publisher.state_dir / "state.json").read_bytes()
+    with r.publisher.lock():
+        busy = r.publisher.execute("once")
+    assert busy == {"status": "error", "stage": "lock", "reason": "lock_busy"}
+    assert (r.publisher.state_dir / "state.json").read_bytes() == state
+    assert sync.main(["--once"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "noop"
 
 
 def test_same_head_legacy_state_and_v1_force_v2_rebuild(repository):
@@ -1212,7 +1529,9 @@ def test_bad_candidate_does_not_publish_and_fetch_is_frozen(repository, monkeypa
     r.write("public/feedback-pages/release.json", b'{"inputs":NaN}')
     r.commit()
     pointer = (r.publisher.reports / "ACTIVE").read_bytes()
-    assert r.publisher.execute("once")["status"] == "error"
+    rejected = r.once()
+    assert rejected["status"] == "waiting_app_release"
+    assert rejected["last_error_code"] == "json_nonfinite"
     assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
 
 
