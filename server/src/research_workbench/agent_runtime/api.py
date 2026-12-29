@@ -479,6 +479,10 @@ def build_agent_runtime_router(
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member)
 
+    @router.post("/turn-receipt")
+    async def first_turn_receipt(request: Request, member=Depends(member_dependency)):
+        return await submit_turn(None, request, member, receipt_only=True)
+
     @router.post("/sessions/{session_id}/turn-receipt")
     async def turn_receipt(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member, receipt_only=True)
@@ -494,7 +498,7 @@ def build_agent_runtime_router(
         # Legacy clients can still request a lookup. No header can turn the
         # dedicated receipt route into a submission.
         legacy = request.headers.getlist("x-turn-receipt-only")
-        if legacy and (legacy != ["1"] or session_id is None):
+        if legacy and legacy != ["1"]:
             raise fail("invalid_request")
         receipt_only = receipt_only or bool(legacy)
         fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
@@ -594,15 +598,25 @@ def build_agent_runtime_router(
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
             if receipt_only:
-                row = worker.ledger.turn_receipt(owner, session_id, normalized, key, epoch)
+                row = worker.ledger.turn_receipt(
+                    owner, session_id, normalized, key, epoch, first=first
+                )
                 status = worker.turn_payload(owner, row["turn_id"])
                 authenticate(detached, member, write=True)
-                worker.revalidate_receipt(owner, status, normalized, epoch)
+                session = None
+                if first:
+                    session = worker.sessions.mutation_result(
+                        owner, row["session_id"], epoch, login
+                    )
+                    authenticate(detached, member, write=True)
+                    if session["studyId"] != first.study_id or session["archivedAt"] is not None:
+                        raise fail("state_conflict")
+                worker.revalidate_receipt(owner, status, normalized, epoch, first=first)
                 if authenticate(detached, member, write=True) != (owner, epoch, login):
                     raise fail("authz_stale")
                 return dict(
                     row, state=status["state"], settlementState=status["settlementState"]
-                ), None
+                ), session
             row = worker.ledger.reserve_turn(
                 owner,
                 session_id,

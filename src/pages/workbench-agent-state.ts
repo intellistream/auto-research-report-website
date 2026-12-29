@@ -76,17 +76,12 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
     canResendDraft: category === "not_sent" };
 }
 
-// Only an authoritative refusal can release an uncertain write. An overloaded
-// intermediary may reject a retry before it reaches the original receipt.
-export function replayFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
-  const failure = { ...original, ...agentFailure(error), key: original.key };
-  const conflict = error instanceof AgentApiError && (error.status === 409
-    || ["idempotency_conflict", "stream_conflict"].includes(error.code));
-  if (error instanceof AgentApiError && !conflict && failure.category !== "status_unknown"
-    && ([400, 403, 404, 410, 413, 422].includes(error.status)
-      || (error.status === 429 && error.code === "quota_exceeded"))) return failure;
-  return { ...failure, category: "status_unknown", canResendDraft: false, inspected: false, retryable: false,
-    message: conflict ? "原请求仍在确认中，请稍后再次核实。" : failure.message };
+export function receiptFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
+  // A failed lookup says nothing about whether the original write arrived.
+  return { ...original, inspected: false, canResendDraft: false,
+    message: error instanceof AgentApiError && error.code === "state_conflict"
+      ? "原请求尚未启动。核实不会开始执行，请稍后刷新状态。"
+      : "尚未查到原请求的结果。草稿已保留，请稍后再次核实。" };
 }
 
 export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;

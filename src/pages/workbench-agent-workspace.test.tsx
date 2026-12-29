@@ -807,6 +807,79 @@ describe("issue 273 cross-route drafts", () => {
   function showRoute(path: string) {
     return render(<StrictMode><MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><RouteHarness /></WorkbenchSessionProvider></MemoryRouter></StrictMode>);
   }
+  it.each([[401, "authz_stale"], [403, "membership_revoked"], [403, "public_source_disabled"]] as const)(
+    "keeps first receipt scoped to current access: %s %s", async (status, code) => {
+      intercept = path => path === "/api/agent/turns" ? Promise.reject(new TypeError("offline"))
+        : path === "/api/agent/turn-receipt" ? json({ detail: { code } }, status) : undefined;
+      showRoute("/research?project=p1"); await ready();
+      fireEvent.change(composer(), { target: { value: "PRIVATE_FIRST" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      fireEvent.click(await screen.findByRole("button", { name: "核实原请求" }));
+      await flush();
+      if (code === "public_source_disabled") {
+        expect(composer().disabled).toBe(true);
+        expect(composer().value).toBe("PRIVATE_FIRST");
+      } else {
+        await waitFor(() => expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull());
+        expect(document.body.textContent).not.toContain("PRIVATE_FIRST");
+      }
+      expect(calls("/api/agent/turn-receipt", "POST")).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+      expect(channels).toHaveLength(0);
+    });
+  it.each(["missing", "unsupported", "prepared", "unknown", "wrong-project", "late", "completed", "cancelled"] as const)(
+    "observes first turn without a second submission or subscription: %s", async mode => {
+      intercept = path => path === "/api/agent/turns" ? Promise.reject(new TypeError("network")) : undefined;
+      const view = showRoute("/research?project=p1"); await ready();
+      const question = "first offline";
+      fireEvent.change(composer(), { target: { value: question } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      const verify = await screen.findByRole("button", { name: "核实原请求" });
+      const pending = deferred<Response>();
+      intercept = path => path === "/api/agent/turn-receipt" ? pending.promise : undefined;
+      fireEvent.click(verify); fireEvent.click(verify);
+      const checks = () => calls("/api/agent/turn-receipt", "POST");
+      await waitFor(() => expect(checks()).toHaveLength(1));
+      const original = calls("/api/agent/turns", "POST")[0][1]!;
+      const lookup = checks()[0][1]!;
+      expect(lookup.body).toBe(original.body);
+      const key = new Headers(original.headers).get("Idempotency-Key");
+      expect(key).toBeTruthy();
+      expect(new Headers(lookup.headers).get("Idempotency-Key")).toBe(key);
+      expect(new Headers(lookup.headers).has("X-Turn-Receipt-Only")).toBe(false);
+      const terminal = mode === "completed" || mode === "cancelled";
+      const turn = recoveryTurn({ state: terminal ? mode : "prepared", settlementState: terminal ? "settled" : "pending",
+        errorCode: mode === "cancelled" ? "stream_start_timeout" : null });
+      details.s1.turns = [turn];
+      details.s1.messages = [{ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: "s1",
+        role: "user", body: question, sourceRefs: [], references: [], createdAt: stamp }];
+      if (mode === "late") {
+        view.unmount();
+        showRoute("/research?project=p2"); await ready();
+        fireEvent.change(composer(), { target: { value: "另一项目草稿" } });
+      }
+      const result = { session: mode === "wrong-project" ? { ...details.s1, studyId: "p2" } : details.s1,
+        turn: mode === "unknown" ? { ...turn, state: "unknown" } : mode === "late" || mode === "wrong-project" ? { ...turn, state: "running" } : turn };
+      await act(async () => pending.resolve(mode === "unsupported" ? json({}, 404) : mode === "missing"
+        ? json({ detail: { code: "idempotency_conflict" } }, 409) : json(result)));
+      await flush();
+      if (mode === "late") expect(composer().value).toBe("另一项目草稿");
+      else if (terminal) {
+        await waitFor(() => expect(composer().value).toBe(""));
+        if (mode === "cancelled") {
+          fireEvent.click(await screen.findByRole("button", { name: "恢复问题到输入框" }));
+          expect(composer().value).toBe(question);
+        }
+      } else {
+        expect(composer().value).toBe(question);
+        expect(composer().disabled).toBe(true);
+        expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+      }
+      expect(checks()).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+      expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+      expect(channels).toHaveLength(0);
+    });
   it.each(["/research", "/research?draft=new"])("discards a mode-only draft across a route boundary: %s", async path => {
     showRoute(path); await ready();
     chooseNatureSkill();

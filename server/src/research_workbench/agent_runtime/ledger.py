@@ -65,7 +65,11 @@ def validate_idempotency_key(value):
     return value
 
 
-def request_digests(session_id, normalized_body, idempotency_key):
+def request_digests(session_id, normalized_body, idempotency_key, *, first=None):
+    if (session_id is None) != (first is not None):
+        raise fail("invalid_request")
+    if first:
+        normalized_body = dict(studyId=first.study_id, input=normalized_body)
     key = validate_idempotency_key(idempotency_key)
     return (
         hashlib.sha256(key.encode("ascii")).hexdigest(),
@@ -179,10 +183,13 @@ class AgentLedgerManager:
             raise fail("not_found")
         return dict(row)
 
-    def turn_receipt(self, owner, session_id, body, key, epoch):
-        key_digest, body_digest = request_digests(session_id, body, key)
+    def turn_receipt(self, owner, session_id, body, key, epoch, *, first=None):
+        key_digest, body_digest = request_digests(session_id, body, key, first=first)
         with self.control_store.connection() as db:
-            self.authorize(owner, epoch, write=True, db=db)
+            if first:
+                first.authorize(self, db, owner, epoch)
+            else:
+                self.authorize(owner, epoch, write=True, db=db)
             row = db.execute(
                 "SELECT turn_id, session_id, request_digest, authz_version FROM wb_agent_usage_ledger "
                 "WHERE owner_user_id=? AND idempotency_digest=?",
@@ -190,7 +197,7 @@ class AgentLedgerManager:
             ).fetchone()
         if (
             not row
-            or row["session_id"] != session_id
+            or (not first and row["session_id"] != session_id)
             or row["request_digest"] != body_digest
             or row["authz_version"] != epoch
         ):
@@ -229,10 +236,7 @@ class AgentLedgerManager:
         integer(reserved_cost_nusd)
         if type(authz_version) is not int or authz_version <= 0:
             raise fail("authz_stale")
-        if (session_id is None) != (first is not None):
-            raise fail("invalid_request")
-        request = dict(studyId=first.study_id, input=normalized_body) if first else normalized_body
-        digests = request_digests(session_id, request, idempotency_key)
+        digests = request_digests(session_id, normalized_body, idempotency_key, first=first)
         candidate = str(uuid4())
         with lock_scope(_LEDGER_LOCK):
             if first:

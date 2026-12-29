@@ -35,7 +35,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, replayFailure, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, receiptFailure, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
@@ -1727,28 +1727,33 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     connectTurn(turn, null, allowStart);
     if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
   }
-  async function submitFirstTurn(operation: PendingFirstTurn) {
+  async function submitFirstTurn(operation: PendingFirstTurn, mode: "send" | "observe") {
     const { input, projectId, idempotencyKey } = operation;
     const selected = current.current;
     if (selected.activeSessionId || selected.activeProjectId !== projectId || !sessionConfirmed(selected)
-      || (selected.composer.pendingStart && selected.composer.pendingStart !== operation)) return;
+      || selected.composer.pendingStart !== (mode === "observe" ? operation : undefined)) return;
+    const receiptOnly = mode === "observe";
+    if (receiptOnly && (!idempotencyKey || operation.failure.category !== "status_unknown"
+      || JSON.stringify(input) !== operation.requestFingerprint)) return;
     if (blockDisabledSources(operation.input.references ?? [])) return;
     await perform(async signal => {
       readVersions.current.detail++;
       prepareConversation();
       dispatch({ type: "PATCH", patch: { composer: { ...selected.composer, pendingStart: operation } } });
       const { session: item, turn } = await request(next =>
-        agentApi.startConversation(projectId, input, { idempotencyKey, signal: next }), signal);
+        agentApi.startConversation(projectId, input, { idempotencyKey, receiptOnly, signal: next }), signal);
       if (current.current.composer.pendingStart !== operation) throw abortError();
+      if (receiptOnly && !["running", "completed", "failed", "cancelled"].includes(turn.state))
+        throw new AgentApiError("原请求尚未启动。", "state_conflict", 409);
       adoptCreatedSession(item, projectId, signal);
       dispatch({ type: "PATCH", patch: { composer: { ...current.current.composer, pendingStart: undefined } } });
       dispatch({ type: "CLEAR_FAILURE", key: operation.failure.key });
       clearAcknowledgedInput(operation);
-      await acceptTurn(turn, input, true);
+      await acceptTurn(turn, input, !receiptOnly);
     }, error => {
       const composer = current.current.composer;
       if (composer.pendingStart !== operation) return;
-      const failure = selected.composer.pendingStart ? replayFailure(operation.failure, error)
+      const failure = receiptOnly ? receiptFailure(operation.failure, error)
         : { ...operation.failure, ...agentFailure(error), key: operation.failure.key };
       const pendingStart = failure.category === "status_unknown" ? { ...operation, failure } : undefined;
       dispatch({ type: "PATCH", patch: { composer: { ...composer, pendingStart } } });
@@ -1811,7 +1816,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       return submitFirstTurn({ idempotencyKey, projectId, input, requestFingerprint: JSON.stringify(input), failure: {
         ...agentFailure(new AgentApiError("发送结果尚未确认。", "network_error", 0, { write: true })),
         key: "turn:new", operationKind: "turn", requestedSkill: input.tool ?? null, projectId, idempotencyKey,
-      } });
+      } }, "send");
     }
     await perform(async signal => {
       readVersions.current.detail++;
@@ -1845,7 +1850,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   async function retryUncertainTurn(sessionId?: string) {
     if (!sessionId) {
       const pending = current.current.composer.pendingStart;
-      if (pending) await submitFirstTurn(pending);
+      if (pending) await submitFirstTurn(pending, "observe");
       return;
     }
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
@@ -1867,11 +1872,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       clearAcknowledgedInput(operation);
       await acceptTurn(turn, operation.input);
     }, error => {
-      // A failed lookup says nothing about whether the original write arrived.
-      operation.failure = { ...operation.failure, inspected: false, canResendDraft: false,
-        message: error instanceof AgentApiError && error.code === "state_conflict"
-          ? "原请求尚未启动。核实不会开始执行，请稍后刷新状态。"
-          : "尚未查到原请求的结果。草稿已保留，请稍后再次核实。" };
+      operation.failure = receiptFailure(operation.failure, error);
       dispatch({ type: "SET_FAILURE", failure: operation.failure });
     });
   }

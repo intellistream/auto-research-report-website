@@ -1011,8 +1011,12 @@ it.each([false, true])("merges a first turn with an older session list, recoveri
     if (path === "/api/agent/turns" && init.method === "POST") {
       attempts++;
       if (lost && attempts === 1) return Promise.reject(new TypeError("lost"));
-      if (lost && attempts === 2) return json({ detail: { code: "rate_limited" } }, 429);
       return json({ session, turn }, 201);
+    }
+    if (path === "/api/agent/turn-receipt" && init.method === "POST") {
+      attempts++;
+      if (attempts === 2) return json({ detail: { code: "rate_limited" } }, 429);
+      return json({ session, turn: { ...turn, state: "running" } });
     }
   };
   const open = () => render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
@@ -1036,15 +1040,19 @@ it.each([false, true])("merges a first turn with an older session list, recoveri
     expect(draft?.composer.pendingStart?.idempotencyKey).toBe(keyOf(original));
     expect(draft?.composer.text).toBe(question);
     open();
-    fireEvent.click(await readyRecoveryButton("核实原请求"));
+    const check = await readyRecoveryButton("核实原请求");
+    expect(attempts).toBe(1);
+    expect(streams).toHaveLength(0);
+    fireEvent.click(check);
     await waitFor(() => expect(attempts).toBe(2));
     expect(input().disabled).toBe(true);
     fireEvent.click(await readyRecoveryButton("核实原请求"));
     await waitFor(() => expect(streams).toHaveLength(1));
   }
   expect(posts("/sessions")).toHaveLength(0);
-  expect(posts("/turns")).toHaveLength(lost ? 3 : 1);
-  for (const [, init] of posts("/turns")) {
+  expect(posts("/turns")).toHaveLength(1);
+  expect(posts("/turn-receipt")).toHaveLength(lost ? 2 : 0);
+  for (const [, init] of [...posts("/turns"), ...posts("/turn-receipt")]) {
     expect(keyOf(init)).toBe(keyOf(original));
     expect(init?.body).toBe(original.body);
   }
