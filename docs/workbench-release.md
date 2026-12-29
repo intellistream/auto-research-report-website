@@ -1,5 +1,48 @@
 # Private workbench release artifact
 
+## Explicit private research rollout and recovery
+
+Private materials are disabled by default on both sides:
+`WORKBENCH_PRIVATE_RESEARCH_ENABLED=0` and `ENGINE_PRIVATE_CHANNEL_ENABLED=0`.
+Deploy the reviewed website adapter together with producer
+`fd30bc22f31946df75d38c62592621f5ff802310` (325 locked files), using separate
+server and engine environments. A frontend deployment alone cannot enable the
+feature. First deploy the paired engine, backend and frontend with both flags
+off, then validate ordinary questions, public deep research and old histories.
+Enable only the approved tenant/model/policy after the restricted socket and
+native Linux identity, DAC, locks and parser checks pass. Local Darwin results
+leave those native checks as `pending_linux_native_ci`.
+
+The direct deep research draft and ready problem-card conversion share material
+preparation. Users explicitly select private comparison, build a manifest, then
+approve a separate private card after reviewing the public title, pinned ranges,
+excerpt digests, provider, budget and expiry. The title is used for public
+search; problem-card prose, project judgments and private quotations are never
+automatically inserted. Existing public cards cannot be upgraded. A disabled
+private service retains the draft and shows materials not sent; choosing public
+requires a new manifest and explicit public confirmation.
+
+Private cards recover from the session's dedicated no-store list, then read
+the exact run/attempt through reauthorized history. They do not use public job
+polling, downloads, PDF, share or export. Account, authorization, project,
+session and route changes clear private views and invalidate late responses.
+Only matching consumedDigest/textDigest at private_synthesis means consumed;
+received, excluded, failed and not_sent stay separate. Fees do not establish
+adoption. Cancellation with unknown delivery remains pending_verification;
+refund requires independently verified NoStart. Refresh an uncertain approval
+by its original callId/actionId, never create a replacement execution.
+
+To stop rollout, close new approval and send gates first, while retaining the
+new reader/reconciler and revocation facts. Drain or quarantine unknown debt
+before changing binaries. Back up control and owner databases consistently in
+a write maintenance window. Prefer disabling the entry over reverting data;
+never restore an old wallet, delete private tables or erase witnesses to roll
+back. Old software must not resume writes unless compatibility with private
+reserved states, cleanup and fences has been independently demonstrated.
+Missing evidence hides old results and leaves costs pending; it never invents
+NoStart, refunds, receipts or another model run. See
+`server/INTERNAL_EXECUTION_V1.md` for the local channel identity contract.
+
 The main site is [workbench.sage.org.ai](https://workbench.sage.org.ai/).
 GitHub Pages remains the [public archive mirror](https://lab.sage.org.ai/auto-research-report-website/).
 Set its `VITE_WORKBENCH_ORIGIN` to `https://workbench.sage.org.ai`; keep the main-site

@@ -66,14 +66,16 @@ class FrozenResearchHTTP:
                     "title": "Prefill Decode KV cache test environment cleanup"
                     if self.related_only
                     else "Prefill Decode KV cache handoff",
-                    "state": "open",
+                    "state": "closed",
                     "body": "Prefill and Decode KV cache are mentioned only as test fixtures. This patch cleans the test environment and does not change the cache mechanism. No benchmark is supplied."
                     if self.related_only
                     else "Prefill writes KV cache state and decode reuses it. The patch adapts buffer handoff. No paired benchmark is supplied.",
                     "created_at": self.stamp,
                     "updated_at": self.stamp,
+                    "closed_at": self.stamp,
                     "pull_request": {
-                        "html_url": f"https://github.com/vllm-project/vllm/pull/{number}"
+                        "html_url": f"https://github.com/vllm-project/vllm/pull/{number}",
+                        "merged_at": self.stamp,
                     },
                 }
                 for number in range(701, 713 if self.many_prs else 702)
@@ -82,7 +84,40 @@ class FrozenResearchHTTP:
             200, json={"total_count": len(rows), "incomplete_results": False, "items": rows}
         )
 
+    @staticmethod
+    def decode(request):
+        wire = json.loads(request.content)
+        text = wire["messages"][1]["content"]
+        for _ in range(4):
+            text = html.unescape(text)
+        return wire, json.JSONDecoder().raw_decode(text[text.index("{") :])[0]
+
+    @staticmethod
+    def reply(output):
+        return httpx.Response(
+            200,
+            json={
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                    "opencode": {"billing_source": "go", "list_cost": "0.00001"},
+                },
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": json.dumps(output)},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    def edit(self, draft):
+        return draft, []
+
     def model(self, request):
+        from copy import deepcopy
+
         from sage_vllm_daily.topics import (
             evidence_reading,
             query,
@@ -95,18 +130,41 @@ class FrozenResearchHTTP:
         wire = json.loads(request.content)
         assert request.method == "POST"
         assert str(request.url) == "https://opencode.ai/inference/go/openai/v1/chat/completions"
-        assert wire["model"] == "deepseek-v4.1-flash" and wire["stream"] is False
+        assert wire["model"] in {"deepseek-v4.1-flash", "kimi-k3.1-pro"}
+        if wire["stream"]:
+            assert wire["model"] == "kimi-k3.1-pro" and wire["stream_options"] == {
+                "include_usage": True
+            }
         system = wire["messages"][0]["content"]
         if query_plan.PLAN_PROMPT in system:
-            kind = "plan"
-            output = query_plan.build_query_plan("Prefill Decode KV cache").model_dump()
+            kind, output = (
+                "plan",
+                query_plan.build_query_plan("Prefill Decode KV cache").model_dump(),
+            )
         else:
-            text = wire["messages"][1]["content"]
-            for _ in range(4):
-                text = html.unescape(text)
-            payload = json.JSONDecoder().raw_decode(text[text.index("{") :])[0]
-            if report_title.TITLE_PROMPT in system:
-                kind, output = "title", {"title": "Decode reuses KV cache"}
+            _, payload = self.decode(request)
+            if query.TRIAGE_PROMPT in system:
+                kind = "triage"
+                output = {
+                    "decisions": [
+                        {
+                            "sourceId": row["sourceId"],
+                            "relevance": "related" if self.related_only else "direct",
+                            "reason": "Test environment context only."
+                            if self.related_only
+                            else "Cache state handoff mechanism.",
+                            "mechanismSpanIds": [
+                                span["spanId"]
+                                for span in row["spans"]
+                                if span["field"] == "summary"
+                            ][:4],
+                            "changeKind": "non_runtime"
+                            if self.related_only
+                            else "performance_mechanism",
+                        }
+                        for row in payload["sources"]
+                    ]
+                }
             elif evidence_reading.READING_PROMPT in system:
                 kind = "read"
                 output = {
@@ -129,67 +187,98 @@ class FrozenResearchHTTP:
                 }
             elif research_synthesis.SYNTHESIS_PROMPT in system:
                 kind = "synthesis"
+                packet = json.loads(payload["evidencePacket"])
+                ids = packet["allowedSourceIds"]
                 output = {
+                    "title": "Decode reuses KV cache",
                     "abstract": "Prefill processes prompts; Decode reuses KV cache. Paired performance evidence is missing.",
-                    "abstractSourceIds": [PAPER_ID],
-                    "researchQuestions": [row["text"] for row in payload["queryPlan"]["questions"]],
+                    "abstractSourceIds": ids[:1],
+                    "researchQuestions": [row["text"] for row in packet["plan"]["questions"]],
                     "sections": [
-                        {
-                            "title": "Mechanism comparison",
-                            "paragraphs": [
-                                "Prefill processes prompt tokens; Decode reuses cached state. The PR adapts buffer handoff."
-                            ],
-                            "sourceIds": [PAPER_ID, PR_ID],
-                        },
-                        {
-                            "title": "Evidence limits",
-                            "paragraphs": [
-                                "Only supplied excerpts were read. Missing paired benchmarks prevent claims about hardware gains."
-                            ],
-                            "sourceIds": [PAPER_ID],
-                        },
-                        {
-                            "title": "Minimal validation",
-                            "paragraphs": [
-                                "待执行验证计划：fix the model, request length and concurrency, compare buffer handoff settings and record latency and cache use. Output disagreement would reject compatibility."
-                            ],
-                            "sourceIds": [PAPER_ID, PR_ID],
-                        },
+                        {"title": title, "paragraphs": [body], "sourceIds": ids}
+                        for title, body in [
+                            (
+                                "Mechanism comparison",
+                                "Prefill processes prompt tokens; Decode reuses cached state. The PR adapts buffer handoff.",
+                            ),
+                            (
+                                "Evidence limits",
+                                "Only supplied excerpts were read. Missing paired benchmarks prevent claims about hardware gains.",
+                            ),
+                            (
+                                "Minimal validation",
+                                "待执行验证计划：fix the model, request length and concurrency, compare buffer handoff settings and record latency and cache use. Output disagreement would reject compatibility.",
+                            ),
+                        ]
                     ],
                     "taxonomy": [],
-                    "gaps": [],
+                    "limitations": ["No paired benchmark or independent reproduction."],
+                    "comparisonTables": [
+                        {
+                            "title": "机制与工程边界对比",
+                            "rows": [
+                                {
+                                    "method": "KV cache",
+                                    "mechanism": "Decode reuses KV cache for generation.",
+                                    "implementation": "Author description only.",
+                                    "platform": "Unknown; no hardware benchmark.",
+                                    "evidenceLevel": "mixed",
+                                    "sourceIds": ids[:1],
+                                }
+                            ],
+                        }
+                    ],
+                    "gaps": [
+                        {
+                            "title": "待复现实验",
+                            "observation": "No paired benchmark.",
+                            "question": "Does the handoff change latency?",
+                            "validation": "待执行验证计划：固定模型和负载，对照开关，测量延迟；无差异则否定收益。",
+                            "sourceIds": ids[:1],
+                        }
+                    ],
                 }
             elif research_synthesis.REVIEW_PROMPT in system:
                 kind = "research_review"
                 self.reviews += 1
-                approved = not self.revise or self.reviews > 1
+                packet = json.loads(payload["evidencePacket"])
+                draft, corrections = self.edit(deepcopy(payload["draft"]))
                 assessment = {
-                    "verdict": "supported" if approved else "needs_evidence",
+                    "verdict": "supported",
                     "reason": "Scoped to the source excerpts.",
-                    "sourceIds": [PAPER_ID, PR_ID],
+                    "sourceIds": draft["sections"][0]["sourceIds"],
                     "sectionIndexes": [0],
                 }
-                plan = payload["queryPlan"]
+                if self.revise and self.reviews == 1:
+                    draft["abstractSourceIds"] = ["unread-source"]
                 output = {
-                    "approved": approved,
-                    "questionAssessments": [
-                        {**assessment, "questionId": row["id"]} for row in plan["questions"]
-                    ],
-                    "requirementAssessments": [
-                        {**assessment, "requirementId": name, "sectionIndexes": [index]}
-                        for index, name in enumerate(plan["requestedOutputs"])
-                    ],
-                    "issues": []
-                    if approved
-                    else [
-                        {
-                            "kind": "scope_mismatch",
-                            "claim": "Applicability",
-                            "reason": "Narrow the scope to abstracts.",
-                            "sourceIds": [PAPER_ID],
-                        }
-                    ],
+                    "report": draft,
+                    "editorReview": {
+                        "approved": not self.related_only,
+                        "questionAssessments": [
+                            {**assessment, "questionId": row["id"]}
+                            for row in packet["plan"]["questions"]
+                        ],
+                        "requirementAssessments": [
+                            {**assessment, "requirementId": row["id"]}
+                            for row in packet["plan"]["requestedOutputs"]
+                        ],
+                        "gapAssessments": [
+                            {
+                                "gapId": row["gapId"],
+                                "verdict": "supported",
+                                "sourceIds": row["sourceIds"],
+                                "note": "待验证，未实测。",
+                            }
+                            for row in payload["requiredGapBindings"]
+                        ],
+                        "issues": [],
+                        "corrections": corrections,
+                        "openQuestions": [],
+                    },
                 }
+            elif report_title.TITLE_PROMPT in system:
+                kind, output = "title", {"title": "Decode reuses KV cache"}
             elif verification.REVIEW_PROMPT in system:
                 kind = "pr_review"
                 output = {
@@ -199,13 +288,13 @@ class FrozenResearchHTTP:
                     "gapAssessments": [],
                     "prAssessments": [
                         {
-                            "sourceId": identity,
+                            "sourceId": sid,
                             "verdict": "supported",
                             "relevanceSupported": True,
-                            "reason": "Bound to the corresponding author description.",
-                            "sourceIds": [identity],
+                            "reason": "Author description only.",
+                            "sourceIds": [sid],
                         }
-                        for identity in payload["requiredPRIds"]
+                        for sid in payload["requiredPRIds"]
                     ],
                 }
             elif verification.SUPPLEMENT_PROMPT in system:
@@ -216,7 +305,7 @@ class FrozenResearchHTTP:
                 output = {
                     "prDecisions": [
                         {
-                            "sourceId": identity,
+                            "sourceId": sid,
                             "relevance": "related" if self.related_only else "direct",
                             "reason": "Test environment context only."
                             if self.related_only
@@ -231,28 +320,13 @@ class FrozenResearchHTTP:
                                 }
                             ),
                         }
-                        for identity in payload["expectedPRIds"]
+                        for sid in payload["expectedPRIds"]
                     ],
                     "gaps": [],
                 }
         self.events.append("model")
         self.model_calls.append(kind)
-        return httpx.Response(
-            200,
-            json={
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "opencode": {"billing_source": "go", "list_cost": "0.00001"},
-                },
-                "choices": [
-                    {
-                        "message": {"role": "assistant", "content": json.dumps(output)},
-                        "finish_reason": "stop",
-                    }
-                ],
-            },
-        )
+        return self.reply(output)
 
     def external(self, request):
         if request.url.host == "opencode.ai":

@@ -16,9 +16,9 @@ from research_execution import producer
 def test_fixed_program_has_no_old_internal_service_or_website_package():
     proof = producer.verify_producer()
     assert proof == {
-        "commit": "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8",
-        "sourceTree": "a4210101412600305c6f312b46d14690d444c9ef",
-        "files": 312,
+        "commit": "fd30bc22f31946df75d38c62592621f5ff802310",
+        "sourceTree": "b3af081710758ea2a0ef6e8257cef506eae1cd25",
+        "files": 325,
     }
     assert importlib.util.find_spec("sage_vllm_daily.internal_engine") is None
     assert importlib.util.find_spec("research_workbench") is None

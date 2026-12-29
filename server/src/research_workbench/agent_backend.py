@@ -328,6 +328,16 @@ async def start_workspace(
     )
     app.include_router(files)
     runs, manifests = _mount_projects(app, runtime, options, config, require_agent_member)
+    from .agent_skills.private_research_api import build_private_research_router
+
+    private = build_private_research_router(
+        store=runs.service,
+        settings=config.private_research,
+        member_dependency=require_agent_member,
+    )
+    app.include_router(private)
+    life.expose(private_research=private.service)
+    life.close_in_thread(private.service.dispatch.close)
     skills = build_agent_skills_router(**shared, manifests=manifests)
     life.expose(skill_runs=runs, agent_skills=skills.service)
     for router in (

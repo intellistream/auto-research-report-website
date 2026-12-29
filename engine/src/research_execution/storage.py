@@ -180,9 +180,13 @@ class EngineStore:
 
     def accept(self, identity, payload):
         execution_id(identity)
+        from .private_budget import occupied
+
         validate(payload)
         now = self.clock()
         with self.connection(write=True) as conn:
+            if occupied(conn, identity):
+                raise EngineError("execution_conflict")
             existing = conn.execute("SELECT * FROM executions WHERE id=?", (identity,)).fetchone()
             if existing is not None:
                 if existing["digest"] != payload["requestDigest"]:
@@ -350,7 +354,10 @@ class EngineStore:
             )
 
     def recover_interrupted(self):
+        from .private_budget import interrupt_private
+
         with self.connection(write=True) as conn:
+            interrupt_private(conn)
             for row in conn.execute("SELECT * FROM executions WHERE status='running'").fetchall():
                 self._finish(
                     conn,

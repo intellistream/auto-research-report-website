@@ -4,22 +4,22 @@ import type { MaterialManifestView, MaterialReceipt, MaterialSelection } from ".
 import { deepMaterialError, deepMaterialKey, manifestChoices, materialRange,
   type DeepMaterialChoice, type DeepMaterialsClient, type DeepMaterialsState } from "./workbench-deep-materials";
 import "./workbench-deep-materials.css";
+import { privateReceiptReasons } from "./workbench-private-research";
 
 export function deepReceiptLabel(item: MaterialSelection, receipt?: MaterialReceipt): string {
   if (!receipt) return "尚无发送回执";
   if (receipt.status === "consumed") return item.selected && receipt.evidenceId === item.evidenceId && item.textDigest
-    && receipt.consumedDigest === item.textDigest ? "已消费（摘要一致）" : "消费尚未核实";
+    && receipt.consumedDigest === item.textDigest && receipt.consumerStage === "private_synthesis" ? "已消费（摘要一致）" : "消费尚未核实";
   return ({ not_sent: "未发送", received: "已接收，尚无消费回执", excluded: "已排除", failed: "处理失败，发送情况未核实" } as const)[receipt.status];
 }
-function ReceiptList({ view }: { view: MaterialManifestView }) {
+export function ReceiptList({ view }: { view: MaterialManifestView }) {
   if (!view.manifest) return <p role="status">材料已失效，无法显示当前回执。</p>;
   return <details open><summary>清单版本 {view.revision} · 发送与消费回执</summary>
     <ul>{view.manifest.materials.map(item => {
       const receipt = view.receipts.find(entry => entry.evidenceId === item.evidenceId);
       return <li key={deepMaterialKey(item)}>{item.evidenceId}{item.sourceKey.startsWith("local_file:") && ` · 文件 ${item.sourceKey.slice(11)}`} · {item.pinnedRevision} · {materialRange(item.locator)}
         {item.textBytes != null && ` · ${item.textBytes} 字节`} · {deepReceiptLabel(item, receipt)}
-        {receipt?.reason === "engine_materials_unsupported" && " · 当前研究引擎不支持私有材料"}
-        {receipt?.reason === "user_excluded" && " · 用户排除"}</li>;
+        {receipt?.reason && Object.hasOwn(privateReceiptReasons, receipt.reason) && ` · ${privateReceiptReasons[receipt.reason]}`}</li>;
     })}</ul>
   </details>;
 }

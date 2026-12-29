@@ -6,7 +6,7 @@ import json
 from importlib.resources import files
 from pathlib import Path
 
-PRODUCER_COMMIT = "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+PRODUCER_COMMIT = "fd30bc22f31946df75d38c62592621f5ff802310"
 
 
 def verify_producer():
@@ -27,7 +27,15 @@ def verify_producer():
         path = root / name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError("producer bytes differ from the fixed unmodified revision")
-    for name in ("topics.jobs", "topics.query", "topics.pdf", "topics.reports"):
+    for name in (
+        "topics.jobs",
+        "topics.query",
+        "topics.pdf",
+        "topics.reports",
+        "topics.private_materials",
+        "topics.report_boundary",
+        "_query_phase",
+    ):
         module = importlib.util.find_spec("sage_vllm_daily." + name)
         if (
             module is None

@@ -16,6 +16,8 @@ import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunCompletedFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 import type { SkillRunView } from "./workbench-research-contracts";
+import { privateResearchCardFixture } from "./workbench-private-research-fixtures";
+import { materialManifestFixture } from "./workbench-material-manifest-fixtures";
 
 const stamp = "2026-12-10T00:00:00Z";
 const login: Session = { authenticated: true, csrf_token: "offline-csrf", expires_at: "2099-01-01T00:00:00Z", member: {
@@ -3929,4 +3931,53 @@ it("does not retry an older project pin or replace an unrelated draft", async ()
   expect(posts("/turns")).toHaveLength(0);
   expect(input().value).toBe("当前草稿");
   expect(document.body.textContent).toContain("核实已选引用");
+});
+
+it.each(["enabled", "disabled", "stale-parent"])("routes a ready problem card through a fresh private manifest: %s", async mode => {
+  run = { ...structuredClone(skillRunCompletedFixture), workflowVersion: "research-v2", skillKey: "problem_definition",
+    artifacts: [{ id: "route-A", revision: 2, kind: "route_card", state: "ready" }] };
+  const artifact = { ...skillRunArtifactFixture, id: "route-A", revision: 2, kind: "route_card", state: "ready", evidenceIds: ["e1"],
+    judgmentIds: ["local-judgment"], markdown: "# 私有问题卡\nPRIVATE_ARTIFACT_PROSE" };
+  evidence = [{ ...evidence[2], id: "e1", displayName: "同名.pdf", sourceKey: "local_file:f1", pinnedRevision: "parse-v1", locator: privateResearchCardFixture.materials[0].locator }];
+  let issued: typeof privateResearchCardFixture | undefined;
+  interceptor = (path, init) => {
+    if (path.endsWith("/research-turns")) return json({ items: [{ ...run, runId: run.id, artifactRefs: run.artifacts, summary: "问题定义产物", createdAt: 1, nextAction: "read" }], cursor: null, writable: true });
+    if (path.endsWith("/export")) return new Response(artifact.markdown, { headers: { "Content-Type": "text/markdown", "X-Markdown-Bytes": String(new TextEncoder().encode(artifact.markdown).length) } });
+    if (path.includes("/artifacts/")) return json(artifact);
+    if (path === "/api/notes/v1/items") return json({ items: [], hasMore: false, nextCursor: null });
+    if (path.endsWith("/material-manifests") && init.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      return json({ ...materialManifestFixture, id: "m-private", manifest: { ...materialManifestFixture.manifest!, id: "m-private", query: body.query,
+        materials: privateResearchCardFixture.materials, receipts: privateResearchCardFixture.receipts }, receipts: privateResearchCardFixture.receipts, unsupported: [] }, 201);
+    }
+    if (path.endsWith("/private-research/cards")) {
+      if (init.method !== "POST") return json({ cards: issued ? [issued] : [] });
+      if (mode === "disabled") return json({ detail: { code: "private_research_disabled" } }, 503);
+      const body = JSON.parse(String(init.body)); expect(body.parent).toEqual({ artifactId: "route-A", revision: 2 });
+      issued = { ...structuredClone(privateResearchCardFixture), actionId: body.actionId, query: "经核对的公开题目" }; return json(issued, 201);
+    }
+  };
+  await mount(false, { initialSelection: undefined }, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  fireEvent.click(await screen.findByRole("button", { name: "转深研草稿" }));
+  const preview = await screen.findByLabelText("问题卡转深研预览"); expect(preview.textContent).toContain("route-A");
+  expect((screen.getByRole("textbox", { name: "研究问题" }) as HTMLTextAreaElement).value).toBe("");
+  expect(posts("/turns")).toHaveLength(0); expect(posts("/research-drafts")).toHaveLength(0);
+  fireEvent.change(screen.getByRole("textbox", { name: "研究问题" }), { target: { value: "经核对的公开题目" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "我已核对题目可以用于公开检索" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /同名.pdf/ }));
+  if (mode === "stale-parent") run = { ...run, artifacts: [...run.artifacts, { id: "route-B", revision: 3, state: "ready", kind: "route_card" }] };
+  const prepare = screen.getByRole("button", { name: "核对材料并生成确认卡" });
+  await waitFor(() => expect((prepare as HTMLButtonElement).disabled).toBe(false)); fireEvent.click(prepare); fireEvent.click(prepare);
+  if (mode === "enabled") {
+    await screen.findByRole("region", { name: "私有深研卡" }); expect(posts("/private-research/cards")).toHaveLength(1);
+    expect(posts("/material-manifests")).toHaveLength(1);
+  } else if (mode === "disabled") {
+    await screen.findByText(/私有研究尚未启用，材料未送/); expect(screen.queryByRole("region", { name: "私有深研卡" })).toBeNull();
+  } else {
+    await screen.findByText(/父稿、材料版本/); expect(posts("/material-manifests")).toHaveLength(0); expect(posts("/private-research/cards")).toHaveLength(0);
+  }
+  expect(posts("/research-drafts")).toHaveLength(0); expect(posts("/confirm")).toHaveLength(0);
+  const sent = fetcher.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => String(init?.body)).join("\n");
+  expect(sent).not.toContain("PRIVATE_ARTIFACT_PROSE"); expect(sent).not.toContain("local-judgment");
 });

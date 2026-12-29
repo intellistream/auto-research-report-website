@@ -7,32 +7,37 @@ import os
 import stat
 from pathlib import Path
 
+from .private_channel import ENV_KEYS as PRIVATE_ENV_KEYS
 from .protocol import GENERATION_CONFIG
 from .research_policy import ENV_KEYS, ResearchExecutionConfig
 
-KEYS = ENV_KEYS | {
-    "ENGINE_SITE_BUDGET_ORIGIN",
-    "ENGINE_DATA_DIR",
-    "ENGINE_SERVER_TOKEN",
-    "ENGINE_GENERATION_CONFIG",
-    "ENGINE_MAX_ACTIVE",
-    "ENGINE_MINIMUM_FREE_BYTES",
-    "RESEARCH_MODEL_BACKEND",
-    "OPENCODE_GO_API_KEY",
-    "LONGCAT_API_KEY",
-    "GITHUB_TOKEN",
-    "TOPIC_PDF_FONT",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-}
+KEYS = (
+    ENV_KEYS
+    | PRIVATE_ENV_KEYS
+    | {
+        "ENGINE_SITE_BUDGET_ORIGIN",
+        "ENGINE_DATA_DIR",
+        "ENGINE_SERVER_TOKEN",
+        "ENGINE_GENERATION_CONFIG",
+        "ENGINE_MAX_ACTIVE",
+        "ENGINE_MINIMUM_FREE_BYTES",
+        "RESEARCH_MODEL_BACKEND",
+        "OPENCODE_GO_API_KEY",
+        "LONGCAT_API_KEY",
+        "GITHUB_TOKEN",
+        "TOPIC_PDF_FONT",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
 
 
 def load_configuration(path):

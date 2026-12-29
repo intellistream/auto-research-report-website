@@ -81,6 +81,14 @@ def crash(*args, **kwargs):
 wallet.reserve = crash
 AgentLedgerManager(store, None).prepare_call(sys.argv[2], 1, site_tokens=100, site_cost_nusd=100)
 """
+        if sys.platform == "darwin":
+            # Use the same stable-path test fixture in the actual crash child;
+            # Linux still executes the native guards and original program.
+            program = (
+                f"import sys\nsys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+                "from test_turn_loop_unified import portable_file_opening\n"
+                "_portability = portable_file_opening.__wrapped__()\nnext(_portability)\n"
+            ) + program
         result = subprocess.run(
             [sys.executable, "-c", program, str(env.control.database_path), turn["turn_id"]],
             capture_output=True,
@@ -277,6 +285,7 @@ def test_engine_durable_receipt_replays_without_calling_provider_again(
                 "usage": {
                     "prompt_tokens": 5,
                     "completion_tokens": 5,
+                    "total_tokens": 10,
                     "opencode": {"billing_source": "go", "list_cost": "0.00000001"},
                 }
             },

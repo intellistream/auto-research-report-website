@@ -14,7 +14,6 @@ from quality_upgrade_http import QualityUpgradeHTTP
 from research_execution import producer
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient
 from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.topics import research_synthesis
 from sage_vllm_daily.topics.agent_markdown import render_agent_markdown
 from sage_vllm_daily.topics.evidence_reading import _unknown_reading_usage
 from sage_vllm_daily.topics.model_budget import CountedModel
@@ -46,6 +45,16 @@ class WithdrawalPrecisionHTTP(QualityUpgradeHTTP):
         super().__init__(withdrawn=False)
         self.bad_claim = bad_claim
 
+    def edit(self, draft):
+        draft, corrections = super().edit(draft)
+        if self.bad_claim:
+            for section in draft["sections"]:
+                section["paragraphs"] = [
+                    text for text in section["paragraphs"] if text != self.bad_claim
+                ]
+            corrections.append({"description": self.bad_claim, "sourceIds": [self.source_id]})
+        return draft, corrections
+
     def source(self, request):
         if request.url.host == "api.github.com":
             self.events.append("github")
@@ -61,11 +70,13 @@ class WithdrawalPrecisionHTTP(QualityUpgradeHTTP):
                             "One Ascend 910B4 with synthetic data, PyTorch 2.10.0 and torch-npu 2.10.0.\n"
                             "All 12 eager/PIECEWISE validation combinations and both physical NZ writeback checks passed bitwise comparisons."
                         ),
-                        "state": "open",
+                        "state": "closed",
                         "created_at": self.stamp,
                         "updated_at": self.stamp,
+                        "closed_at": self.stamp,
                         "pull_request": {
-                            "html_url": "https://github.com/vllm-project/vllm-ascend/pull/22533"
+                            "html_url": "https://github.com/vllm-project/vllm-ascend/pull/22533",
+                            "merged_at": self.stamp,
                         },
                     }
                 ]
@@ -133,7 +144,9 @@ def test_precise_withdrawal_preserves_real_excerpts_and_unexecuted_plans(replay,
         assert report["comparisonTables"][0]["title"] == fixture.table_title
         if bad_claim:
             assert bad_claim not in paragraphs
-            assert any(row["claim"] == bad_claim.rstrip("。") for row in report["withdrawnClaims"])
+            assert any(
+                row["description"] == bad_claim for row in report["editorReview"]["corrections"]
+            )
         else:
             assert report["withdrawnClaims"] == []
         html = env.client.get(base + "html", headers=quality_fixture.HEADERS).text
@@ -170,13 +183,53 @@ class PinnedProducerHTTP(WithdrawalPrecisionHTTP):
         self.pr_batches, self.research_payloads = [], []
         self.github_calls = []
         self.github_repositories = set()
+        self.search_repositories = set()
         self.rate_limits = 0
+
+    def edit(self, draft):
+        draft, corrections = super().edit(draft)
+        draft["comparisonTables"][0]["rows"][0]["mechanism"] = self.observation
+        corrections.append(
+            {
+                "description": "Removed unsupported 999% claim; retained author observation and platform.",
+                "sourceIds": [self.ascend_id],
+            }
+        )
+        return draft, corrections
 
     def source(self, request):
         if request.url.host != "api.github.com":
             return super().source(request)
+        if "/pulls/" in request.url.path:
+            repository, number = request.url.path.removeprefix("/repos/").rsplit("/pulls/", 1)
+            response = self.source(
+                httpx.Request(
+                    "GET",
+                    "https://api.github.com/search/issues",
+                    params={"q": "repo:" + repository},
+                    extensions={"fixture_identity": True},
+                )
+            )
+            row = next(row for row in response.json()["items"] if row["number"] == int(number))
+            return httpx.Response(
+                200,
+                json={
+                    **row,
+                    "base": {"repo": {"full_name": repository}},
+                    "html_url": row["pull_request"]["html_url"],
+                    **(
+                        {"merged_at": row["pull_request"]["merged_at"]}
+                        if "merged_at" in row["pull_request"]
+                        else {}
+                    ),
+                },
+            )
         self.github_calls.append(str(request.url))
-        if self.failure == "github_rate_limit" and len(self.github_repositories) == 2:
+        if (
+            self.failure == "github_rate_limit"
+            and not request.extensions.get("fixture_identity")
+            and len(self.search_repositories) == 2
+        ):
             self.rate_limits += 1
             self.events.append("github")
             return httpx.Response(
@@ -187,9 +240,12 @@ class PinnedProducerHTTP(WithdrawalPrecisionHTTP):
         ascend = "repo:vllm-project/vllm-ascend" in request.url.params["q"]
         repository = "vllm-project/vllm-ascend" if ascend else "vllm-project/vllm"
         self.github_repositories.add(repository)
+        if not request.extensions.get("fixture_identity"):
+            self.search_repositories.add(repository)
         if rows:
             # Explicitly closed but without a merge field: status remains unknown.
             rows[0].update(state="closed", closed_at=self.stamp)
+            rows[0]["pull_request"].pop("merged_at", None)
         number = 73555 if ascend else 702
         # The numerical slice is from upstream's frozen PR #73555 fixture.
         body = (
@@ -238,15 +294,14 @@ class PinnedProducerHTTP(WithdrawalPrecisionHTTP):
         body = json.loads(envelope["choices"][0]["message"]["content"])
         if kind == "pr_write":
             self.pr_batches.append(payload["expectedPRIds"])
-            if self.failure in {"invalid_enum", "unbound_number"}:
+            if self.failure in {"invalid_enum", "unbound_source"}:
                 for row in body["prDecisions"]:
                     if row["sourceId"] == self.bad_id:
                         if self.failure == "invalid_enum":
                             row["relevance"] = "invalid"
                         else:
-                            row["effects_and_limits"] = "Measured throughput improves 987654321%."
+                            row["sourceId"] = "unread-source-987654321"
         if kind in {"synthesis", "local_repair", "research_review"}:
-            assert research_synthesis.PR_STATUS_PROMPT in wire["messages"][0]["content"]
             self.research_payloads.append((kind, payload))
         if kind == "synthesis":
             body["sections"].append(
@@ -268,12 +323,14 @@ class PinnedProducerHTTP(WithdrawalPrecisionHTTP):
 
 
 def pinned_report(env, fixture):
-    assert producer.verify_producer()["commit"] == "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+    assert producer.verify_producer()["commit"] == "fd30bc22f31946df75d38c62592621f5ff802310"
     identity = str(uuid4())
     assert (
         env.client.put(
             quality_fixture.BASE + identity,
-            json=quality_fixture.payload("Compare Prefill Decode KV cache engineering mechanisms"),
+            json=quality_fixture.payload(
+                "KV cache https://github.com/vllm-project/vllm-ascend/pull/22533 https://github.com/vllm-project/vllm/pull/702"
+            ),
             headers=quality_fixture.HEADERS,
         ).status_code
         == 202
@@ -297,20 +354,24 @@ def test_pinned_withdrawal_and_status_bridge_preserve_evidence_boundaries(replay
     assert row["platform"] == fixture.platform
     assert row["evidenceLevel"] == "metadata_excerpt"
     assert "999" not in row["mechanism"]
-    assert any("999" in row["claim"] for row in report["withdrawnClaims"])
+    assert any("999" in row["description"] for row in report["editorReview"]["corrections"])
     assert {kind for kind, _ in fixture.research_payloads} == {
         "synthesis",
-        "local_repair",
         "research_review",
     }
-    shared = fixture.research_payloads[0][1]["readings"]
-    assert all(payload["readings"] == shared for _, payload in fixture.research_payloads)
+    shared_packet = fixture.research_payloads[0][1]["evidencePacket"]
+    assert all(
+        payload["evidencePacket"] == shared_packet for _, payload in fixture.research_payloads
+    )
+    shared = json.loads(shared_packet)["sources"]
     readings = {row["sourceId"]: row for row in shared}
     sources = {row["id"]: row for row in report["pullRequests"]}
     for identity, known in ((fixture.source_id, False), (fixture.ascend_id, True)):
         reading = readings[identity]
         metadata = reading["sourceMetadata"]
         assert set(metadata) == {
+            "number",
+            "apiState",
             "repository",
             "state",
             "mergedAt",
@@ -323,7 +384,8 @@ def test_pinned_withdrawal_and_status_bridge_preserve_evidence_boundaries(replay
         assert metadata["mergeStateKnown"] is known
         assert metadata["observedAt"] == sources[identity]["observedAt"]
         assert metadata["mergedAt"] == sources[identity]["mergedAt"]
-        assert metadata["statusSource"] == "github_search"
+        assert metadata["statusSource"] == sources[identity]["apiSource"]
+        assert metadata["statusSource"] == ("github_search" if known else "github_pulls")
         assert ("仅证明快照时的合入状态" if known else "合入状态未知") in metadata["statusBoundary"]
         assert "不证明发行版已包含、Ascend 兼容或性能复现" in metadata["statusBoundary"]
         assert reading["readDepth"] == "metadata_excerpt"
@@ -342,7 +404,7 @@ def test_pinned_withdrawal_and_status_bridge_preserve_evidence_boundaries(replay
         )
 
 
-@pytest.mark.parametrize("failure", ["invalid_enum", "unbound_number", "github_rate_limit"])
+@pytest.mark.parametrize("failure", ["invalid_enum", "unbound_source", "github_rate_limit"])
 def test_pinned_pr_failure_never_clears_same_batch_valid_ascend_prs(replay, failure):
     fixture = PinnedProducerHTTP(failure)
     with replay(fixture) as env:
@@ -356,12 +418,21 @@ def test_pinned_pr_failure_never_clears_same_batch_valid_ascend_prs(replay, fail
         for batch in fixture.pr_batches
     )
     if failure == "github_rate_limit":
-        assert fixture.rate_limits == 1 and len(fixture.github_calls) <= 12
+        assert fixture.rate_limits == 1
+        assert (
+            report["researchProcess"]["retrievalBudget"]["httpRequests"]
+            <= report["researchProcess"]["retrievalBudget"]["maxHttpRequests"]
+            == 20
+        )
         assert "github_rate_limited" in json.dumps(report["coverage"])
     else:
         assert fixture.pr_batches[1] == [fixture.bad_id]
         assert progress[fixture.bad_id]["status"] == "metadata_only"
-        assert progress[fixture.bad_id]["relevance"] == "pending"
+        assert progress[fixture.bad_id]["relevance"] == "direct"
+        assert (
+            progress[fixture.bad_id]["effects_and_limits"]
+            == "本条仅保留作者材料，未独立核验；效果、实验条件和适用范围仍待核查。"
+        )
         assert "987654321" not in json.dumps(progress)
 
 
@@ -444,13 +515,14 @@ def test_new_optional_fields_survive_real_worker_and_all_report_formats(replay, 
         )
         assert table["title"] in pdf
         markdown = render_agent_markdown(
-            report, job_id=identity, source_commit="466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+            report, job_id=identity, source_commit="fd30bc22f31946df75d38c62592621f5ff802310"
         )
         assert table["title"] in markdown and "|" in markdown
-        assert bool(report["withdrawnClaims"]) is withdrawn
+        assert report["withdrawnClaims"] == []
+        assert bool(report["editorReview"]["corrections"]) is withdrawn
         if withdrawn:
             assert "999" not in report["abstract"]
-            assert all(w["relocationStatus"] == "withdrawn" for w in report["withdrawnClaims"])
-            assert "Withdrawn Claims" in markdown
-            assert report["quality"]["status"] == "limited"
+            assert any("999" in row["description"] for row in report["editorReview"]["corrections"])
+            assert report["editorReview"]["status"] == "approved"
+            assert report["quality"]["status"] == "sufficient"
         quality_fixture.assert_metered(env, report, fixture)

@@ -127,6 +127,9 @@ export interface AgentTurn {
   requestedSkill?: AgentSkillName | null;
 }
 export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  private_research_disabled: "私有研究尚未启用，材料未送。",
+  private_research_unavailable: "私有研究或来源已不可用，请重新核对权限。",
+  private_confirmation_conflict: "私有确认已失效，请重建材料清单。",
   invalid_request: "请求内容无效，请重新编辑。", state_conflict: "请求状态已改变，请刷新状态。",
   version_conflict: "引用版本已改变，请重新选择资料。", unauthenticated: "请重新登录。",
   public_source_disabled: "本项目已关闭公开资料，请取消选择相关材料后继续。",

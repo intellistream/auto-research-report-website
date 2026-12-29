@@ -25,6 +25,7 @@ export type ResearchArtifactsData = ResearchArtifactsScope & {
 };
 export type ResearchArtifactsSlotContext = ResearchArtifactsScope & { epoch: ProjectEpochToken };
 export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & ProjectMaterialActions & {
+  onDeepResearchDraft?: WorkbenchSkillRunPanelProps["onDeepResearchDraft"];
   data?: ResearchArtifactsData;
   feed?: import("./workbench-research-turns").ResearchFeed;
   onOriginal?: (anchor: import("./workbench-local-files-types").LocalFileAnchor) => void;
@@ -48,7 +49,7 @@ export type ResearchArtifactsTab = (typeof tabs)[number];
 export function WorkbenchResearchArtifactsPanel(props: WorkbenchResearchArtifactsPanelProps) {
   return <ArtifactsPanel key={JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0])} {...props} />;
 }
-function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
+function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, onDeepResearchDraft, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
   renderReportPanel, renderMarkdown, reportFocused, onShowRun, citationEvidence, onInvalidated,
   activeTab, onTabChange, status, headerActions, ...materials }: WorkbenchResearchArtifactsPanelProps) {
   const [localTab, setLocalTab] = useState<ResearchArtifactsTab>("当前成果");
@@ -102,7 +103,7 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, p
         </div>}
         {hasRun && !showRun && <button type="button" onClick={onShowRun}>查看本会话成果</button>}
         {hasRun && <div hidden={!showRun}>
-          <WorkbenchSkillRunPanel feed={feed} onOriginal={onOriginal} onQuote={onQuote} projectId={projectId} authzEpoch={authzEpoch} revocationEpoch={revocationEpoch}
+          <WorkbenchSkillRunPanel onDeepResearchDraft={onDeepResearchDraft} feed={feed} onOriginal={onOriginal} onQuote={onQuote} projectId={projectId} authzEpoch={authzEpoch} revocationEpoch={revocationEpoch}
             headingTarget={tab === "当前成果" && showRun ? headingTarget : null}
             onCitationEvidenceNeeded={tab === "当前成果" && showRun ? onCitationEvidenceNeeded : undefined}
             evidence={citations} runIds={data.runIds} api={skillRunsApi} canWrite={canWrite} renderMarkdown={renderMarkdown} onInvalidated={erase} />

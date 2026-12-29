@@ -31,6 +31,7 @@ const ScopeComparison = deferredPanel(
 );
 
 type Options = {
+  onDeepResearchDraft?: WorkbenchResearchArtifactsPanelProps["onDeepResearchDraft"];
   draftOwner?: symbol; draftUser?: string;
   judgmentRequirements?: WeakMap<AgentWorkspaceState["composer"], string>;
   catalog: ComposerFile[];
@@ -527,6 +528,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     return () => { selectionLease.current = undefined; };
   }, [lease]);
   const panelProps: Omit<WorkbenchResearchArtifactsPanelProps, "renderReportPanel"> = {
+    onDeepResearchDraft: options.onDeepResearchDraft,
     judgmentScopeKey: JSON.stringify([scope, sessionBoundary, authIdentity]),
     feed, projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
     canWrite: options.canWrite && available, activeTab, onTabChange: tab => {

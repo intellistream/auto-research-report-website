@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Future component inputs only: these vectors are NOT a current GET endpoint.
+// Live and restored private projections share these strict receipt semantics.
 // Semantics follow vx.edk8: receipt/settlement/sealing do not prove consumption;
 // accepted probe findings match each text digest, reverse findings are failed.
 import { cleanup, render, screen, within } from "@testing-library/react";
@@ -14,13 +14,15 @@ const base = history.confirmed as MaterialManifestView;
 const selected = base.manifest!.materials.find(item => item.selected)!;
 const item = { ...selected };
 const receipt: MaterialReceipt = { evidenceId: item.evidenceId, status: "not_sent", reason: null, consumedDigest: null, consumerStage: "private_research" };
-const matching: MaterialReceipt = { ...receipt, status: "consumed", consumedDigest: item.textDigest! };
+const matching: MaterialReceipt = { ...receipt, status: "consumed", consumedDigest: item.textDigest!, consumerStage: "private_synthesis" };
 const card = { callId: "synthetic-component-only", projectId: base.projectId, sessionId: base.sessionId,
   manifestId: base.id, manifestRevision: base.revision, manifestDigest: base.manifest!.digest } as ResearchCard;
 const vectors: { name: string; item?: MaterialSelection; receipt?: MaterialReceipt; label: string }[] = [
   { name: "no receipt", label: "尚无发送回执" },
   { name: "received without accepted output", receipt: { ...receipt, status: "received" }, label: "已接收，尚无消费回执" },
   { name: "wrong text digest", receipt: { ...matching, consumedDigest: "f".repeat(64) }, label: "消费尚未核实" },
+  { name: "wrong consumer stage", receipt: { ...matching, consumerStage: "private_research" }, label: "消费尚未核实" },
+  { name: "missing consumer stage", receipt: { ...matching, consumerStage: null }, label: "消费尚未核实" },
   { name: "other evidence with the same digest", receipt: { ...matching, evidenceId: "other-evidence" }, label: "尚无发送回执" },
   { name: "missing text digest", item: { ...item, textDigest: undefined }, receipt: matching, label: "消费尚未核实" },
   { name: "user exclusion cannot become consumption", item: { ...item, selected: false }, receipt: matching, label: "消费尚未核实" },

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+import test_deep_material_binding as private_fx
 import uvicorn
 from test_research import env as source_env
 
@@ -27,6 +28,278 @@ from research_workbench.config import WorkbenchConfig
 from research_workbench.engine_protocol import GENERATION_CONFIG, EngineConfig
 
 STUDIES = "/api/research/studies"
+worlds, private_env = private_fx.worlds, private_fx.env
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "invalid", "missing", "conflict", "cancel", "disconnect", "no_start"]
+)
+def test_private_real_processes_original_http_and_history(private_env, tmp_path, case):
+    """Installed producer, two real service processes, real socket and HTTP bytes."""
+    import html
+
+    import pymupdf
+    from private_process_acceptance import Processes, wait_result
+    from test_private_research_api import body, url
+
+    e = private_env
+    token = e.control.create_v4_session(private_fx.OWNER, absolute_seconds=86400)
+    pins, expected = [], {}
+    with e.client(token=token) as http:
+        for fmt in ("pdf", "md"):
+            for version in ("v1", "v2"):
+                text = (
+                    f"Synthetic {fmt} {version} measurement {secrets.token_hex(20)} under 32 users."
+                )
+                if fmt == "pdf":
+                    with pymupdf.open() as doc:
+                        doc.new_page().insert_text((35, 80), text)
+                        raw = doc.tobytes()
+                else:
+                    raw = text
+                file = private_fx.files.ready(
+                    (http, e.local, private_fx.files.LocalFileWorker(e.local), None, e.session),
+                    filename="same." + fmt,
+                    text=raw,
+                    target=dict(studyId=e.study["id"]),
+                )
+                location = e.private_rows(
+                    "SELECT location_id,page_number,body FROM local_file_locations JOIN kb_nodes USING(node_id) WHERE file_id=? ORDER BY ordinal",
+                    (file["fileId"],),
+                )[0]
+                response = http.post(
+                    "/api/agent/projects/" + e.study["id"] + "/evidence",
+                    json=dict(
+                        sourceKey="local_file:" + file["fileId"],
+                        pinnedRevision=file["parseVersion"],
+                        locator=dict(
+                            page=location["page_number"],
+                            locationId=location["location_id"],
+                            parseVersion=file["parseVersion"],
+                            section=None,
+                        ),
+                    ),
+                )
+                assert response.status_code == 201, response.text
+                pin = dict(
+                    evidenceId=response.json()["id"],
+                    pinnedRevision=file["parseVersion"],
+                    expectedUse="private_context",
+                )
+                pins.append(pin)
+                expected[pin["evidenceId"]] = location["body"]
+        note, author = private_fx.note(e), private_fx.original(e, "Author " + secrets.token_hex(24))
+        expected[note["evidenceId"]] = "笔记正文"
+        expected[author["evidenceId"]] = e.private_rows(
+            "SELECT body FROM agent_messages WHERE message_id=?", (author["evidenceId"],)
+        )[0]["body"]
+        unselected = private_fx.original(e, "UNSELECTED-" + secrets.token_hex(24)) | dict(
+            selected=False, confirmAuthor=False
+        )
+        filtered = private_fx.original(e, "fixture-7sVxA03_h7")
+        response = http.post(
+            f"/api/agent/sessions/{e.session}/material-manifests",
+            json=dict(
+                projectId=e.study["id"],
+                query="Prefill Decode KV cache",
+                days=30,
+                mode="deep_research",
+                selections=[*pins, note, author, unselected, filtered],
+            ),
+        )
+        assert response.status_code == 201, response.text
+        view = response.json()
+        assert len(view["manifest"]["materials"]) == 8
+    invalid = case == "invalid"
+    processes = Processes(e, tmp_path, defer=case == "no_start")
+    try:
+        if invalid:
+            processes.invalid.touch()
+        hold = tmp_path / "provider-hold"
+        if case in {"cancel", "disconnect"}:
+            hold.touch()
+        with processes.client(token) as http:
+            issued = http.post(url(e), json=body(view))
+            assert issued.status_code == 201, issued.text
+            card = issued.json()
+            path = f"/api/agent/private-research/cards/{card['callId']}/confirm"
+            consent = dict(challenge=card["challenge"], confirmationHash=card["confirmationHash"])
+            response = http.post(path, json=consent)
+            assert response.status_code == 202, response.text
+            run = response.json()
+            assert http.post(path, json=consent).json() == run
+            if case == "no_start":
+                response = http.post(
+                    f"/api/agent/private-research/runs/{run['runId']}/cancel", json={}
+                )
+                assert response.status_code == 200 and response.json()["feeStatus"] == "refunded", (
+                    response.text
+                )
+                assert e.rows("SELECT refunded FROM wb_research_usage")[0]["refunded"] == 1
+                assert not processes.wires()
+                return
+            if case in {"cancel", "disconnect"}:
+                deadline = time.monotonic() + 10
+                while not (tmp_path / "provider-entered").exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(0.02)
+                before = len(processes.wires())
+                if case == "cancel":
+                    response = http.post(
+                        f"/api/agent/private-research/runs/{run['runId']}/cancel", json={}
+                    )
+                    assert (
+                        response.status_code == 200
+                        and response.json()["feeStatus"] == "pending_verification"
+                    ), response.text
+                else:
+                    processes.stop("site")
+                hold.unlink()
+                processes.stop("engine")
+                if case == "cancel":
+                    processes.stop("site")
+                processes.start_engine()
+                processes.start_site()
+                with processes.client(token) as fresh_http:
+                    assert fresh_http.post(path, json=consent).json() == run
+                    assert (
+                        fresh_http.get(
+                            f"/api/agent/private-research/runs/{run['runId']}/attempts/{run['attemptId']}"
+                        ).json()["findings"]
+                        == []
+                    )
+                assert len(processes.wires()) == before
+                assert e.rows("SELECT refunded FROM wb_research_usage")[0]["refunded"] == 0
+                return
+            result = wait_result(http, run)
+            assert len(result["receipts"]) == 8
+            consumed = [r for r in result["receipts"] if r["status"] == "consumed"]
+            assert len(consumed) == (0 if invalid else 6)
+            assert len(result["findings"]) == (0 if invalid else 6)
+            assert result["sources"] and all(
+                r["url"].startswith("https://") for r in result["sources"]
+            )
+            assert all(
+                set(r["sourceIds"]) <= {s["id"] for s in result["sources"]}
+                for r in result["findings"]
+            )
+            for finding in result["findings"]:
+                assert (
+                    finding["analysis"]
+                    == "Observed UTF-8 digest "
+                    + hashlib.sha256(expected[finding["evidenceId"]].encode()).hexdigest()
+                )
+            for receipt in consumed:
+                assert receipt["consumerStage"] == "private_synthesis"
+                assert (
+                    receipt["consumedDigest"]
+                    == hashlib.sha256(expected[receipt["evidenceId"]].encode()).hexdigest()
+                )
+            if invalid:
+                assert (
+                    len(
+                        [
+                            r
+                            for r in result["receipts"]
+                            if r["status"] == "failed" and r["reason"] == "response_invalid"
+                        ]
+                    )
+                    == 6
+                )
+            assert len([r for r in result["receipts"] if r["reason"] == "credential_detected"]) == 1
+            wires = processes.wires()
+            comparisons = []
+            for wire in wires:
+                payload = wire["body"]
+                texts = [message["content"] for message in payload["messages"]]
+                try:
+                    data = json.loads(html.unescape("\n".join(texts[1].split("\n")[1:-1])))
+                except (ValueError, IndexError):
+                    data = None
+                if isinstance(data, dict) and "materials" in data:
+                    comparisons.append((payload, data))
+                else:
+                    assert all(text not in str(texts) for text in expected.values())
+            assert len(comparisons) == 1
+            payload, data = comparisons[0]
+            assert not payload.get("tools") and payload["stream"] is False
+            assert {r["evidenceId"]: r["text"] for r in data["materials"]} == expected
+            assert all(
+                "UNSELECTED-" not in str(w) and "fixture-7sVxA03_h7" not in str(w) for w in wires
+            )
+            assert result["costNusd"] == len(wires) * 10000
+            before = len(wires)
+        processes.stop("site")
+        processes.stop("engine")
+        e.clock[0] += 301  # History uses current authority, never the expired execution grant.
+        baseline = os.environ.get("PRIVATE_BASELINE_SERVER_SOURCE")
+        if baseline:
+            # Downgrade software only. Preserve the extended v2/#509 database
+            # and all debits/witnesses, then resume the new software unchanged.
+            with e.control.connection() as db:
+                prior_wallet = list(
+                    db.execute("SELECT key,value FROM wb_runtime_meta ORDER BY key")
+                )
+            rollback = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).with_name("probe_private_software_rollback.py")),
+                    "--source",
+                    baseline,
+                    "--root",
+                    str(e.root),
+                    "--owner",
+                    private_fx.OWNER,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            assert rollback.returncode == 0, rollback.stderr
+            assert json.loads(rollback.stdout)["oldSoftwareReadable"]
+            with e.control.connection() as db:
+                assert [
+                    tuple(r)
+                    for r in db.execute("SELECT key,value FROM wb_runtime_meta ORDER BY key")
+                ] == [tuple(r) for r in prior_wallet]
+        processes.start_engine()
+        processes.start_site()
+        fresh = e.control.create_v4_session(private_fx.OWNER, absolute_seconds=86400)
+        with processes.client(fresh) as http:
+            again = wait_result(http, run)
+            assert again == result
+            assert len(processes.wires()) == before
+            assert http.get(url(e)).json()["cards"][0]["runId"] == run["runId"]
+            if case in {"missing", "conflict"}:
+                with e.control.transaction() as db:
+                    event_key = db.execute(
+                        "SELECT key FROM wb_runtime_meta WHERE key GLOB '@private-query-v1:witness:*:event:*' ORDER BY key LIMIT 1"
+                    ).fetchone()[0]
+                    if case == "missing":
+                        db.execute("DELETE FROM wb_runtime_meta WHERE key=?", (event_key,))
+                    else:
+                        db.execute(
+                            "UPDATE wb_runtime_meta SET value=json_set(value,'$.cost_nusd',1) WHERE key=?",
+                            (event_key,),
+                        )
+                history = (
+                    f"/api/agent/private-research/runs/{run['runId']}/attempts/{run['attemptId']}"
+                )
+                assert http.get(history).status_code == 404
+                assert e.private_rows("SELECT result,binding FROM private_query_attempts")[
+                    0
+                ] == dict(result=None, binding=None)
+                assert len(processes.wires()) == before
+                return
+            with e.kb.transaction(private_fx.OWNER) as db:
+                db.execute("UPDATE highlight_notes SET deleted_at=1")
+            history = f"/api/agent/private-research/runs/{run['runId']}/attempts/{run['attemptId']}"
+            assert http.get(history).status_code == 404
+            assert e.private_rows("SELECT result,binding FROM private_query_attempts")[0] == dict(
+                result=None, binding=None
+            )
+    finally:
+        processes.close()
 
 
 def free_port():
@@ -697,7 +970,7 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     row = wait_job(a, study, identity)
     assert set(row["report"]) == {"html", "json", "pdf"}
     report = a.get(row["report"]["json"]).json()
-    assert report["generation"]["evidenceVersion"] == "topic-query-research-rendering-v8"
+    assert report["generation"]["evidenceVersion"] == "topic-query-lean-editor-v1"
     assert report["quality"]["status"] == "sufficient"
     assert report["synthesisStatus"] == "generated"
     assert report["prCoverage"]["direct"] == 1
@@ -727,7 +1000,7 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     assert all(event["testOnly"] for event in events)
     assert len([event for event in events if event["provider"] == "arxiv"]) >= 2
     paid_calls = len([event for event in events if event["provider"] == "model"])
-    assert paid_calls == report["researchProcess"]["model_attempts"] == 6
+    assert paid_calls == report["researchProcess"]["model_attempts"] == 8
     budget = m.get("/api/admin/site-budget").json()
     assert budget["used"] == {"tokens": paid_calls * 30, "cost_nusd": paid_calls * 10000}
     assert budget["reserved"] == {"tokens": 0, "cost_nusd": 0}
@@ -773,9 +1046,10 @@ def test_producer_tables_and_withdrawals_keep_private_artifacts_and_exact_billin
     title = report["comparisonTables"][0]["title"]
     assert title == "机制与工程边界对比"
     assert report["comparisonTables"][0]["rows"][0]["sourceIds"] == ["arxiv-2611.00001"]
-    assert report["withdrawnClaims"] and "999" not in report["abstract"]
-    assert all(w["relocationStatus"] == "withdrawn" for w in report["withdrawnClaims"])
-    assert row["qualityStatus"] == report["quality"]["status"] == "limited"
+    assert report["withdrawnClaims"] == [] and "999" not in report["abstract"]
+    assert report["editorReview"]["status"] == "approved"
+    assert any("999" in item["description"] for item in report["editorReview"]["corrections"])
+    assert row["qualityStatus"] == report["quality"]["status"] == "sufficient"
     assert "<table" in artifacts["html"].text and title in artifacts["html"].text
     text = "".join(
         "".join(

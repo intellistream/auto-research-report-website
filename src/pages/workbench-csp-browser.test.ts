@@ -64,6 +64,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
             usage: { bytes: 0, files: 0 }, remaining: { bytes: 10000000, files: 100 },
           });
           if (pathname.endsWith("/research-turns")) return json(response, { items: [], cursor: null, writable: true });
+          if (pathname.endsWith("/private-research/cards")) return json(response, { cards: [] });
           if (pathname.endsWith("/research-cards")) return json(response, { sessionId: "s1", cards: [] });
           if (pathname === "/api/agent/usage") return json(response, {
             track1: { charged: 0, dailyGenerationLimit: 10, active: 0, activeJobLimit: 2, resetsAt: "2099-01-01T00:00:00Z" },

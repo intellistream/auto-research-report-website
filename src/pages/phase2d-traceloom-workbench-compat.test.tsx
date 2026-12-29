@@ -198,6 +198,7 @@ beforeEach(async () => {
     if (path === "/api/agent/sessions/s1") return json(details[0]);
     if (method === "GET" && path === "/api/agent/sessions/s1/materials" && !url.search)
       return session ? json({ studyId: "p1", references: [], pending: false }) : denied("authentication_required");
+    if (path.endsWith("/private-research/cards")) return json({ cards: [] });
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
     if (method === "GET" && path === "/api/agent/sessions/s1/research-turns" && !url.search)
       return json({ items: [], cursor: null, writable: false });

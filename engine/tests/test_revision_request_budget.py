@@ -7,16 +7,19 @@ from time import monotonic
 import httpx
 import pytest
 import test_site_budget as wallet_fixture
+from editor_http import sse_response
 from research_execution.site_budget import MAX_MODEL_REQUEST_BYTES, ModelRequestRejected
 from sage_vllm_daily.agents.harness import Budget, LLMClient, ModelRequestError
 from sage_vllm_daily.config import ModelConfig, ResearchStagePolicy
-from sage_vllm_daily.topics.model_budget import CountedModel
+from sage_vllm_daily.topics.model_budget import CountedModel, ResearchContextOptions
 from sage_vllm_daily.topics.query import _safe_model_metadata
 from sage_vllm_daily.topics.query_plan import build_query_plan
 from sage_vllm_daily.topics.research_synthesis import (
-    review_research,
+    EditorPacket,
+    build_editor_packet,
+    edit_research,
+    report_references,
     synthesize_research,
-    validate_research_bindings,
 )
 from sage_vllm_daily.topics.verification import Deadline
 
@@ -32,6 +35,7 @@ def paid_response(body):
             "usage": {
                 "prompt_tokens": 100,
                 "completion_tokens": 100,
+                "total_tokens": 200,
                 "opencode": {"billing_source": "go", "list_cost": "0.00001"},
             },
         },
@@ -158,7 +162,7 @@ def test_actual_wallet_rejection_has_unsent_receipt(budget_context, stage):
 def document():
     plan = build_query_plan("KV cache").model_dump()
     text = "KV cache retains the decode state. No paired benchmark is supplied."
-    paper = {"id": "p", "summary": text}
+    paper = {"id": "p", "summary": text, "url": "https://arxiv.org/abs/2403.02310"}
     reading = {
         "sourceId": "p",
         "readDepth": "abstract_only",
@@ -191,60 +195,88 @@ def document():
     return plan, paper, reading, body
 
 
-@pytest.mark.parametrize("mode", ["revision", "local_repair", "local_repair_failure"])
-def test_synthesis_review_revision_closes_with_large_context(budget_context, mode):
-    plan, paper, reading, clean = document()
-    calls, sizes = [], []
-    # Existing PR review receipts are context, never extra source evidence.
-    # Their size is deliberately large but bounded and contains no private text.
-    analysis = {"prReview": {"notice": "Synthetic context. " * 6200}}
-    for section in clean["sections"]:
-        section["paragraphs"][0] += (
-            "现有摘录仅说明缓存保留生成状态，尚无配对基准，适用条件需要独立验证。" * 40
-        )
+@pytest.mark.parametrize("mode", ["unchanged", "corrected", "incomplete_stream"])
+def test_draft_editor_preserves_large_exact_packet_and_meters_every_frame(budget_context, mode):
+    plan, paper, reading, body = document()
+    body.update(
+        title="KV cache evidence boundary",
+        limitations=["No paired benchmark."],
+        gaps=[
+            {
+                "title": "Validation",
+                "observation": "No paired benchmark.",
+                "question": "Does latency change?",
+                "validation": "待执行验证计划：固定模型与负载，对照开关，测量延迟；无差异则否定收益。",
+                "sourceIds": ["p"],
+            }
+        ],
+        comparisonTables=[
+            {
+                "title": "Boundary",
+                "rows": [
+                    {
+                        "method": "KV cache",
+                        "mechanism": "Retains decode state.",
+                        "implementation": "Author description.",
+                        "platform": "Unknown",
+                        "evidenceLevel": "abstract_only",
+                        "sourceIds": ["p"],
+                    }
+                ],
+            }
+        ],
+    )
+    packet = build_editor_packet("KV cache", plan, [reading], [paper], [], {})
+    # Host-only synthetic public context proves the adapter preserves frames
+    # exceeding its former 128 KiB ceiling, rather than clipping them.
+    data = packet.data()
+    data["syntheticContext"] = "Public fixture context. " * 5600
+    packet = EditorPacket(json.dumps(data, ensure_ascii=False))
+    seen, wires = [], []
 
     def provider(request):
-        sizes.append(len(request.content))
-        payload = json.loads(request.content)
-        system = payload["messages"][0]["content"]
-        if "本次只修复 bindingWarnings" in system:
-            calls.append("local_repair")
-            if mode == "local_repair_failure":
-                raise httpx.ReadTimeout("offline local patch failure", request=request)
-            return paid_response({"repairs": [{"path": "abstract", "text": clean["abstract"]}]})
-        if "独立研究审阅" in system:
-            calls.append("review")
-            approved = calls.count("review") == 2
+        wires.append(request.content)
+        wire = json.loads(request.content)
+        import html
+
+        text = html.unescape(wire["messages"][1]["content"])
+        value = json.JSONDecoder().raw_decode(text[text.index("{") :])[0]
+        seen.append(value)
+        assert value["evidencePacket"] == packet.serialized
+        assert wire["stream"] is True and wire["stream_options"] == {"include_usage": True}
+        assert not wire.get("tools")
+        if "draft" not in value:
+            result = deepcopy(body)
+        else:
+            result = deepcopy(value["draft"])
+            if mode == "corrected":
+                result["abstract"] = (
+                    "The editor retained the mechanism and clarified the missing benchmark."
+                )
             assessment = {
                 "verdict": "supported",
-                "reason": "证据范围内。",
+                "reason": "Exact evidence scope.",
                 "sourceIds": ["p"],
                 "sectionIndexes": [0],
             }
-            return paid_response(
-                {
-                    "approved": approved,
-                    "questionAssessments": [{**assessment, "questionId": "q1"}],
+            result = {
+                "report": result,
+                "editorReview": {
+                    "approved": True,
+                    "questionAssessments": [
+                        {**assessment, "questionId": q["id"]} for q in plan["questions"]
+                    ],
                     "requirementAssessments": [
                         {**assessment, "requirementId": key} for key in plan["requestedOutputs"]
                     ],
-                    "issues": []
-                    if approved
-                    else [
-                        {
-                            "kind": "scope_mismatch",
-                            "claim": "适用条件",
-                            "reason": "进一步收窄。",
-                            "sourceIds": ["p"],
-                        }
-                    ],
-                }
-            )
-        calls.append("revision" if "revision" in calls or "review" in calls else "synthesis")
-        result = deepcopy(clean)
-        if calls[-1] == "synthesis" and mode != "revision":
-            result["abstract"] += "实测吞吐提升 999%。"
-        return paid_response(result)
+                    "issues": [],
+                    "corrections": [],
+                    "openQuestions": [],
+                },
+            }
+        return sse_response(
+            paid_response(result), complete=not (mode == "incomplete_stream" and "draft" in value)
+        )
 
     adapter, callbacks = transport(provider, budget_context)
     adapter.allowed_models = frozenset({"deepseek-v4.1-flash", "kimi-k3.1-pro"})
@@ -255,34 +287,42 @@ def test_synthesis_review_revision_closes_with_large_context(budget_context, mod
         transport=adapter,
         research_stage_policy=ResearchStagePolicy(),
     ) as client:
-        deadline = Deadline(30)
-        counted = CountedModel(client, deadline)
-        draft = synthesize_research(plan, [reading], [paper], [], analysis, counted, deadline)
-        assert "999" not in draft["abstract"]
-        assert draft["sections"] == clean["sections"]
-        assert validate_research_bindings(draft, [reading], [paper], allow_local=True)
-        review = review_research(plan, draft, [reading], [paper], [], counted, deadline)
-        assert review["approved"] is False
-        revised = synthesize_research(
-            plan, [reading], [paper], [], analysis, counted, deadline, previous=draft, review=review
-        )
-        final = review_research(plan, revised, [reading], [paper], [], counted, deadline)
-        assert final["status"] == "approved" and final["approved"] is True
-        expected = ["topic-research-synthesis"]
-        if mode != "revision":
-            expected.append("topic-research-local-repair")
-        expected += ["topic-research-review", "topic-research-revision", "topic-research-review"]
-        assert counted.max_attempts == 64 and len(counted.attempts) == len(expected)
-        assert [r["stage"] for r in counted.attempts] == expected
-    assert calls == ["synthesis"] + ([] if mode == "revision" else ["local_repair"]) + [
-        "review",
-        "revision",
-        "review",
+        deadline = Deadline(1800)
+        model = CountedModel(client, deadline)
+        context = ResearchContextOptions(context_window_tokens=224000)
+        draft = synthesize_research(packet, model, deadline, context_options=context)
+        assert draft.model_dump() == body and report_references(draft, packet)
+        if mode == "incomplete_stream":
+            from sage_vllm_daily.agents.harness import HarnessError
+
+            with pytest.raises(HarnessError):
+                edit_research(packet, draft, model, deadline, context_options=context)
+        else:
+            final = edit_research(packet, draft, model, deadline, context_options=context)
+            assert final.editorReview.approved is True
+            assert final.report.sections == draft.sections
+            assert (final.report.abstract != draft.abstract) is (mode == "corrected")
+        assert draft.model_dump() == body
+        assert len(model.attempts) == 2
+        assert [r["stage"] for r in model.attempts] == [
+            "topic-research-synthesis",
+            "topic-research-review",
+        ]
+    assert len(seen) == 2 and seen[1]["draft"] == body
+    assert all(len(wire) > 128 * 1024 for wire in wires)
+    reserves = [value for action, value in callbacks if action == "reserve"]
+    assert [r["tokens"] for r in reserves] == [
+        len(w) + 1024 + json.loads(w)["max_tokens"] for w in wires
     ]
-    assert sizes[0] < 128 * 1024
-    assert sizes[calls.index("revision")] > 128 * 1024
-    if mode != "revision":
-        assert sizes[calls.index("local_repair")] > 128 * 1024
-    actions = [a for a, _ in callbacks]
-    assert actions.count("reserve") == actions.count("sent") == len(expected)
-    assert actions.count("settle") == len(expected) - (mode == "local_repair_failure")
+    assert len({r["identity"] for r in reserves}) == 2
+    assert [action for action, _ in callbacks] == [
+        "reserve",
+        "sent",
+        "settle",
+        "reserve",
+        "sent",
+    ] + ([] if mode == "incomplete_stream" else ["settle"])
+    assert bool(budget_context[0].pending()) is False
+    if mode == "incomplete_stream":
+        with budget_context[0].store.connection() as db:
+            assert budget_context[0]._read(db, reserves[-1]["identity"])["phase"] == "sent_unknown"

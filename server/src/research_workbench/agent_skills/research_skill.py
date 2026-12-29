@@ -340,6 +340,24 @@ class ResearchSkillBridge:
         row = {"call_id": call_id, "session_id": session_id, "created_at": now}
         with self.kb_store.transaction(owner) as db:
             self._session(db, session_id)
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='private_query_cards' AND type='table'"
+            ).fetchone():
+                private_cards = db.execute(
+                    "SELECT c.manifest_id,m.body_json FROM private_query_cards c "
+                    "JOIN agent_material_manifests m USING(manifest_id) "
+                    "LEFT JOIN private_query_attempts a ON a.run_id=c.run_id "
+                    "WHERE c.project_id=? AND ((c.run_id IS NULL AND c.expires_at>?) "
+                    "OR a.state IN ('approved','running') OR (a.state='cancelled' AND a.delivery='unknown'))",
+                    (project_id, now),
+                )
+                for private_card in private_cards:
+                    private_args = json.loads(private_card["body_json"])
+                    if private_card["manifest_id"] == manifest_id or (
+                        private_args["query"].casefold() == args["query"].casefold()
+                        and private_args["days"] == args["days"]
+                    ):
+                        raise ResearchSkillError("manifest_rebuild_required")
             if manifest_id is not None or manifest_revision is not None:
                 if (
                     type(manifest_revision) is not int

@@ -965,6 +965,11 @@ def _verify_private(db, owner):
                 dossiers="research_dossier" in tables(db),
             )
 
+            if "private_query_attempts" in tables(db):
+                from .private_query_schema import install_private_queries
+
+                install_private_queries(expected)
+
         memory_tables = {
             "agent_memory_schema",
             "agent_memory_meta",

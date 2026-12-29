@@ -19,6 +19,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Conversation, type Job, type OwnerReport, type Study, type WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
+import { PrivateResearchCardView, usePrivateResearchCards, type PrivateResearchClient } from "./WorkbenchPrivateResearchCard";
+import { privateResearchError, revalidateProblemResearchParent, type ProblemResearchParent } from "./workbench-private-research";
 import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
 import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
@@ -246,6 +248,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const rawNotesApi = useMemo(() => props.notesApi ?? new WorkbenchNotesApi(auth), [props.notesApi, auth]);
   const deepEvidenceApi = useMemo(() => new WorkbenchProjectEvidenceApi(auth), [auth]);
   const deepManifestApi = useMemo(() => new WorkbenchMaterialManifestApi(auth), [auth]);
+  const privateApi = useMemo(() => new WorkbenchAgentApi(auth), [auth]);
+  const privatePreparations = useRef(new Map<string, { signature: string; actionId: string; view: import("./workbench-research-contracts").MaterialManifestView }>());
+  const privatePrepareFlight = useRef(new Set<string>());
+  const problemDraftActions = useRef(new Map<string, string>());
   const rawMemoryApi = useMemo(() => props.memoryApi ?? new WorkbenchMemoryApi(auth), [props.memoryApi, auth]);
 
   // Guard even injected clients: aborting transport alone does not fence late promises.
@@ -270,6 +276,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!propsRef.current.available || (write && !canWrite())) return Promise.reject(new AgentApiError("当前为只读状态，无法修改私人知识。", "readonly", 400, { dispatched: false }));
     return request(work, signal).then(result => { if (!contextCurrent()) throw abortError(); return result; });
   }, [contextCurrent, request]);
+  const privateClient = useMemo<PrivateResearchClient>(() => ({
+    listPrivateResearchCards: (id, signal) => contextRequest(next => privateApi.listPrivateResearchCards(id, next), signal),
+    confirmPrivateResearchCard: (card, signal) => contextRequest(next => privateApi.confirmPrivateResearchCard(card, next), signal, true),
+    privateResearchAttempt: (card, signal) => contextRequest(next => privateApi.privateResearchAttempt(card, next), signal),
+    cancelPrivateResearch: (card, signal) => contextRequest(next => privateApi.cancelPrivateResearch(card, next), signal, true),
+  }), [contextRequest, privateApi]);
+  const privateScope = JSON.stringify([props.scope, state.activeProjectId, state.activeSessionId, renderedContext, revocationEditorEpoch, props.researchSearch]);
+  const privateCards = usePrivateResearchCards(privateClient, privateScope, state.activeSessionId, state.activeProjectId,
+    props.available && !cleared.current && !sourceRevoked.current && sessionConfirmed(state));
   const natureComposer = useRef<typeof state.composer | null>(null);
   const materialSeedSession = useRef<string | undefined>(undefined);
   const layout = useReaderLayout(props.floating, dispatch);
@@ -344,6 +359,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const draftOwner = useMemo(() => Symbol(), [session.member.user_id, props.sessionValidation?.loginGeneration,
     state.activeProjectId, state.activeSessionId, quarantined, draftGeneration]);
   const nature = useWorkbenchNatureSkills({
+    onDeepResearchDraft: parent => startProblemResearchDraft(parent),
     draftOwner, draftUser: session.member.user_id,
     judgmentRequirements: props.floating ? undefined : props.composerDraftStore?.judgmentRequirements,
     publicSourcesEnabled: !state.activeProjectId || (state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS).use_public_daily,
@@ -606,6 +622,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }, [props.onClearMemory, props.composerDraftStore, props.floating, props.scope, wipeAllMemory, dispatch]);
 
   const contextChange = useCallback(() => {
+    privatePreparations.current.clear(); privatePrepareFlight.current.clear(); problemDraftActions.current.clear();
     contextEpoch.current++; materialSeedSession.current = undefined; verification.current?.abort();
     streamQueue.current?.discard();
     const pending = pendingResearchConfirm.current;
@@ -2053,20 +2070,57 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       }
     });
   }
+  async function startProblemResearchDraft(parent: ProblemResearchParent) {
+    if (!canWrite() || current.current.activeProjectId !== parent.projectId || current.current.activeSessionId !== parent.sessionId) return;
+    await perform(async signal => {
+      const evidenceIds = await request(next => revalidateProblemResearchParent(nature.panelProps.skillRunsApi, parent,
+        current.current.activeProjectId!, current.current.activeSessionId!, next), signal);
+      const key = JSON.stringify([parent.runId, parent.artifactId, parent.revision]);
+      const actionId = problemDraftActions.current.get(key) ?? crypto.randomUUID();
+      problemDraftActions.current.set(key, actionId);
+      dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: parent.projectId, query: "", days: 7,
+        materialMode: "private", actionId, parent: { ...parent, evidenceIds } }, localDraftComposer: { text: "", selectedSkill: "research_query", references: [] } } });
+      if (viewportWidth < 1280) closeReader();
+    }, error => setComposerNotice(privateResearchError(error)));
+  }
   async function prepareResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
     if (researchLocked(previous?.callId) || !validResearchQuery(draft.query) || !current.current.projects.some(project => project.id === draft.projectId)) return;
     const callId = crypto.randomUUID();
+    const privateMode = draft.materialMode === "private", actionId = draft.actionId ?? callId;
+    if (privateMode && (previous || privatePrepareFlight.current.has(actionId))) return;
+    if (privateMode) privatePrepareFlight.current.add(actionId);
     const source = previous ? current.current.researchComposerSources[previous.callId]?.snapshot : current.current.localDraftComposer;
     let created: ResearchCard | undefined;
     await perform(async signal => {
       readVersions.current.cards++;
       const sessionId = await ensureSession(signal);
+      if (draft.parent) await request(next => revalidateProblemResearchParent(nature.panelProps.skillRunsApi, draft.parent!, draft.projectId, sessionId, next), signal);
       const input = { projectId: draft.projectId, query: normalizeResearchQuery(draft.query), days: draft.days };
-      const view = draft.materialChoices === undefined ? undefined : await request(next =>
+      if (privateMode && !draft.materialChoices?.some(c => c.selection.selected !== false && c.selection.expectedUse === "private_context" && !c.unavailable))
+        throw new AgentApiError("请至少选择一项有效私有材料。", "private_confirmation_conflict", 409);
+      const signature = JSON.stringify([sessionId, input, draft.parent, draft.materialChoices?.map(c => [c.selection, c.file, c.unavailable, c.recordExclusion])]);
+      const prior = privateMode ? privatePreparations.current.get(actionId) : undefined;
+      const view = prior?.signature === signature ? prior.view : draft.materialChoices === undefined ? undefined : await request(next =>
         createDeepMaterialManifest({ evidence: deepEvidenceApi, manifests: deepManifestApi }, sessionId, input, draft.materialChoices!, next), signal);
       if (view && (!view.manifest || view.state !== "draft" || view.manifest.mode !== "deep_research"
         || view.sessionId !== sessionId || view.projectId !== input.projectId || view.manifest.query !== input.query || view.manifest.days !== input.days))
         throw new AgentApiError("材料清单与当前研究不一致，请重新核对。", "manifest_rebuild_required", 409);
+      if (privateMode) {
+        if (!view?.manifest || !view.manifest.materials.some(m => m.selected && m.expectedUse === "private_context" && m.textDigest && m.textBytes))
+          throw new AgentApiError("需要有效私有摘录。", "private_confirmation_conflict", 409);
+        const issuedActionId = prior?.signature === signature ? prior.actionId : prior ? crypto.randomUUID() : actionId;
+        privatePreparations.current.set(actionId, { signature, actionId: issuedActionId, view });
+        const card = await request(next => privateApi.issuePrivateResearchCard(sessionId, {
+          manifestId: view.id, revision: view.revision, digest: view.manifest!.digest, actionId: issuedActionId,
+          ...(draft.parent ? { parent: { artifactId: draft.parent.artifactId, revision: draft.parent.revision } } : {}),
+        }, next), signal);
+        if (card.projectId !== input.projectId || card.sessionId !== sessionId || card.manifestId !== view.id || card.revision !== view.revision
+          || card.digest !== view.manifest.digest || card.actionId !== issuedActionId || card.query !== input.query || card.days !== input.days)
+          throw new AgentApiError("私有卡绑定不一致。", "private_confirmation_conflict", 409);
+        privateCards.add(card); privateCards.reload();
+        dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined } });
+        return;
+      }
       const card = await request(next => agentApi.createResearchDraft(sessionId, { ...input, callId,
         ...(view ? { manifestId: view.id, manifestRevision: view.revision } : {}) }, next), signal);
       if (view && (card.manifestId !== view.id || card.manifestRevision !== view.revision || card.manifestDigest !== view.manifest?.digest))
@@ -2079,9 +2133,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       const previousStarted = previous && current.current.researchCards.some(item => item.callId === previous.callId && (item.jobId || ["confirmed", "confirming"].includes(item.status)));
       if (!previousStarted && !Object.values(current.current.pendingFailures).some(failure => failure.operationKind === "research_supersede")) created = card;
     }, error => {
+      if (privateMode) {
+        const local = current.current.localDraftResearchCard;
+        if (local) dispatch({ type: "PATCH", patch: { localDraftResearchCard: { ...local, privateError: privateResearchError(error) } } });
+        else setComposerNotice(privateResearchError(error));
+        return;
+      }
       if (draft.materialChoices !== undefined) setComposerNotice(deepMaterialError(error));
       researchFailure(error, "research_draft", callId);
     });
+    privatePrepareFlight.current.delete(actionId);
     return created;
   }
   async function startResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
@@ -2807,6 +2868,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onPrepareResearch={(draft, card) => void prepareResearch(draft, card)} onConfirmResearch={(card, draft) => void confirmResearch(card, draft)} onRejectResearch={card => void rejectResearch(card)} onRefreshResearch={id => void refreshResearch(id)}
           onStartResearch={(draft, card) => void startResearch(draft, card)}
           deepMaterials={deepMaterials}
+          privateResearchCards={privateCards.cards.map(card => <PrivateResearchCardView key={`${privateScope}:${card.callId}`} card={card}
+            client={privateClient} disabled={!props.available || busy || !canWrite()} onChange={privateCards.add} />)}
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
         <div hidden={showOverview} className="wb-agent-composer-slot">{selectionPreviewSlot}
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}

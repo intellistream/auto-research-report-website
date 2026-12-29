@@ -112,32 +112,46 @@ export interface ResearchConfirmCardProps {
 }
 export function ResearchConfirmCard({ card, projects, standalone, memberRole, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart, materialsClient, materialReferences = [], materialsProjectId, sessionId }: ResearchConfirmCardProps) {
   const serverCard = "callId" in card ? card : undefined;
+  const localCard = "callId" in card ? undefined : card;
   const needsExplicitProject = standalone || !card.projectId;
   const [projectId, setProjectId] = useState(needsExplicitProject ? "" : card.projectId);
   const [query, setQuery] = useState(card.query), [days, setDays] = useState<ResearchDays>(card.days);
   const [chosen, setChosen] = useState(!needsExplicitProject);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [materialState, setMaterialState] = useState<DeepMaterialsState>({ choices: [], ready: false, dirty: false });
-  const withMaterials = !!serverCard?.manifestId || materialReferences.some(isDeepMaterialReference) || materialsOpen;
+  const [materialMode, setMaterialMode] = useState<"public" | "private">(localCard?.materialMode === "private" ? "private" : "public");
+  const [actionId] = useState(() => localCard?.actionId || crypto.randomUUID());
+  const [publicTitleChecked, setPublicTitleChecked] = useState(false);
+  const parent = localCard?.parent;
+  const withMaterials = materialMode === "private" || !!serverCard?.manifestId || materialReferences.some(isDeepMaterialReference) || materialsOpen;
   const materialScopeMatches = projectId === (materialsProjectId === undefined ? standalone ? null : card.projectId : materialsProjectId);
   const queryValid = validResearchQuery(query), projectValid = projects.some(project => project.id === projectId);
   const quota = serverCard?.quota, track1 = usage?.track1;
   const remaining = quota?.remainingDaily ?? (track1 ? Math.max(0, track1.dailyGenerationLimit - track1.charged) : undefined);
   const readonly = memberRole === "viewer", input: LocalResearchDraft = { projectId, query: normalizeResearchQuery(query), days,
+    ...(materialMode === "private" ? { materialMode, actionId } : {}), ...(parent ? { parent } : {}),
     ...(withMaterials ? { materialChoices: materialState.choices } : {}) };
   const expired = serverCard && serverCard.confirmationExpiresAt * (serverCard.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now();
-  const blocked = disabled || busy || readonly || !chosen || !projectValid || !queryValid;
+  const blocked = disabled || busy || readonly || !chosen || !projectValid || !queryValid || !!parent && !publicTitleChecked;
   const changed = !!serverCard && (projectId !== serverCard.projectId || input.query !== serverCard.query || days !== serverCard.days
     || !!serverCard.rebuildRequired || withMaterials && (!serverCard.manifestId || materialState.dirty));
   const materialsBlocked = withMaterials && (!materialScopeMatches || !materialsClient || !materialState.ready || materialState.projectId !== projectId || materialState.manifestId !== serverCard?.manifestId
     || materialState.sessionId !== (serverCard?.sessionId ?? sessionId) || materialState.manifestRevision !== serverCard?.manifestRevision || materialState.manifestDigest !== serverCard?.manifestDigest
     || materialState.choices.some(item => item.selection.selected !== false && (item.unavailable || item.selection.kind === "author_fact" && !item.fullText)));
   return <section className="wb-agent-research-confirmation" aria-label="深度研究确认" data-call-id={serverCard?.callId}><h3>深度研究</h3>
+    {parent && <div aria-label="问题卡转深研预览"><p>父问题卡 {parent.artifactId} · revision {parent.revision}</p>
+      <details><summary>可重新选择的来源</summary><ul>{parent.evidenceIds.map(id => <li key={id}>{id}</li>)}</ul></details>
+      <p>填写可公开检索的题目并核对时间范围，下方来源需重新选择。问题卡全文和局部技能判断不会自动加入。</p>
+      <label><input type="checkbox" checked={publicTitleChecked} onChange={e => setPublicTitleChecked(e.target.checked)} />我已核对题目可以用于公开检索</label></div>}
     {needsExplicitProject && <p>请选择报告归属的目标项目。</p>}
     <label>目标项目<select aria-label="目标项目" value={projectId} disabled={busy || readonly} onChange={event => { setProjectId(event.target.value); setChosen(true); }}>
       <option value="">请选择目标项目</option>{projects.map(project => <option value={project.id} key={project.id}>{project.name}</option>)}
     </select></label>
-    <label>研究问题<textarea aria-label="研究问题" value={query} disabled={busy || readonly} onChange={event => setQuery(event.target.value)} /></label>
+    <label>研究问题<textarea aria-label="研究问题" value={query} disabled={busy || readonly} onChange={event => { setQuery(event.target.value); setPublicTitleChecked(false); }} /></label>
+    {!serverCard && <fieldset disabled={disabled || busy || readonly}><legend>研究材料用途</legend>
+      <label><input type="radio" name={`material-mode-${actionId}`} checked={materialMode === "public"} onChange={() => { setMaterialMode("public"); setMaterialsOpen(true); }} />仅公开检索（私有材料未送）</label>
+      <label><input type="radio" name={`material-mode-${actionId}`} checked={materialMode === "private"} onChange={() => setMaterialMode("private")} />显式使用私有材料比较</label>
+    </fieldset>}
     {!queryValid && <p role="status">请输入 2–120 个字符，且包含文字或数字。</p>}
     <label>时间范围<select aria-label="研究时间范围" value={days} disabled={busy || readonly} onChange={event => setDays(Number(event.target.value) as ResearchDays)}>
       {RESEARCH_DAYS.map(value => <option key={value} value={value}>{value} 天</option>)}</select></label>
@@ -152,12 +166,17 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     {expired && <p role="status">确认已过期，开始研究时将重新核对。</p>}
     {serverCard?.lastErrorCode && <p role="status">上次请求未能执行，请核对后重试。</p>}
     {changed && <p role="status">将按修改后的问题与范围开始研究。</p>}
-    {withMaterials && <p className="wb-deep-scope" role="note">本次只检索公开资料，私有材料不会传给当前研究引擎，未传输、未消费。请按此范围确认费用或取消。</p>}
+    {withMaterials && <p className="wb-deep-scope" role="note">{materialMode === "private"
+      ? "将先生成私有确认卡，核对提供方、摘录和预算后再批准。题目将走公开检索，私有原话只用于最后比较。服务未启用时停留在此，不自动发送。"
+      : "本次只检索公开资料，私有材料不会传给当前研究引擎，未传输、未消费。请按此范围确认费用或取消。"}</p>}
+    {materialMode === "private" && !materialState.choices.some(c => c.selection.selected !== false && c.selection.expectedUse === "private_context" && !c.unavailable)
+      && <p role="status">请至少选择一项有效私有材料。</p>}
+    {localCard?.privateError && <p role="alert">{localCard.privateError}</p>}
     <div className="wb-agent-confirm-actions">
       {withMaterials ? <>
-        {(!serverCard?.manifestId || changed || expired) && <button disabled={blocked || materialsBlocked} onClick={() => onPrepare?.(input)}>核对材料并生成确认卡</button>}
-        <button className="wb-agent-primary" disabled={blocked || materialsBlocked || !serverCard?.manifestId || !serverCard.confirmationHash || changed || expired
-          || remaining === 0 || !!quota && quota.remainingActive <= 0} onClick={() => onConfirm({ projectId, query: input.query, days })}>开始研究</button>
+        {(!serverCard?.manifestId || changed || expired) && <button disabled={blocked || materialsBlocked || materialMode === "private" && !materialState.choices.some(c => c.selection.selected !== false && c.selection.expectedUse === "private_context" && !c.unavailable)} onClick={() => onPrepare?.(input)}>核对材料并生成确认卡</button>}
+        {materialMode === "public" && <button className="wb-agent-primary" disabled={blocked || materialsBlocked || !serverCard?.manifestId || !serverCard.confirmationHash || changed || expired
+          || remaining === 0 || !!quota && quota.remainingActive <= 0} onClick={() => onConfirm({ projectId, query: input.query, days })}>开始研究</button>}
       </> : onStart ? <button className="wb-agent-primary" disabled={blocked || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onStart(input)}>开始研究</button> : <>
         {onPrepare && (!serverCard || changed || expired) && <button disabled={blocked} onClick={() => onPrepare(input)}>准备确认卡</button>}
         <button className="wb-agent-primary" disabled={blocked || !serverCard || changed || expired || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onConfirm(input)}>开始研究</button></>}

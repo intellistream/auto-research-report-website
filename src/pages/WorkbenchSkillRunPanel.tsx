@@ -54,6 +54,7 @@ import type { ResearchFeed } from "./workbench-research-turns";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 
 export type WorkbenchSkillRunPanelProps = {
+  onDeepResearchDraft?: (parent: import("./workbench-private-research").ProblemResearchParent) => void | Promise<void>;
   feed?: ResearchFeed;
   onOriginal?: (anchor: LocalFileAnchor) => void;
   onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
@@ -103,14 +104,26 @@ function receiptCoverage(reason: string, source?: ProjectEvidenceItem): string {
     .map(part => part.replace(/^实际已读 0 页（/, "文字覆盖（")).join(" · ");
 }
 
-function ResearchTools({ artifact, text, run, check, feed, onQuote, onOriginal, canWrite }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite"> & { artifact: SkillArtifact; text: string; run: SkillRunView; check?: StageVerification | null }) {
+function ResearchTools({ artifact, text, run, check, feed, onQuote, onOriginal, canWrite, onDeepResearchDraft }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite" | "onDeepResearchDraft"> & { artifact: SkillArtifact; text: string; run: SkillRunView; check?: StageVerification | null }) {
   const item = feed?.items.find(i => i.runId === artifact.runId);
   const [open, setOpen] = useState(false);
+  const transferring = useRef(false), [transferError, setTransferError] = useState("");
   const path = "/api/agent/skill-runs/" + encodeURIComponent(artifact.runId) + "/artifacts/" + encodeURIComponent(artifact.id) + "/export?revision=" + artifact.revision;
   const anchors = item?.projectId === run.projectId && item.sessionId === run.sessionId && item.state !== "revoked" ? item.anchors?.[artifact.id] ?? [] : [];
   const complete = run.state === "completed" && artifact.state === "ready"
     && (!item?.intent || item.accepted === artifact.id);
   return <>
+    {complete && canWrite && onDeepResearchDraft && run.skillKey === "problem_definition" && artifact.kind === "route_card"
+      && !run.judgmentsNeedReview && artifact.revision === Math.max(...run.artifacts.filter(a => a.kind === "route_card" && a.state !== "revoked").map(a => a.revision)) &&
+      <button type="button" onClick={async () => {
+        if (transferring.current) return;
+        transferring.current = true; setTransferError("");
+        try { await onDeepResearchDraft({ runId: run.id, artifactId: artifact.id, revision: artifact.revision,
+          projectId: run.projectId, sessionId: run.sessionId, evidenceIds: artifact.evidenceIds }); }
+        catch { setTransferError("父稿或来源已变化，请刷新后重新核对。"); }
+        finally { transferring.current = false; }
+      }}>转深研草稿</button>}
+    {transferError && <span role="alert">{transferError}</span>}
     {complete && feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
       <details onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && text.split(/\r?\n/).map((line, i) => line.trim() &&
         <button key={i} type="button" onClick={e => {
@@ -289,7 +302,7 @@ export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
   const key = JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0]);
   return <SkillRunPanel key={key} {...props} />;
 }
-function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated, headingTarget }: WorkbenchSkillRunPanelProps) {
+function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, onDeepResearchDraft, evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated, headingTarget }: WorkbenchSkillRunPanelProps) {
   const panel = useRef<HTMLElement>(null);
   useReaderLayerControls(panel, headingTarget);
   const detailsId = useId();
@@ -911,7 +924,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 <p className="wb-draft-boundary" role="status" data-state={artifact.state}>{methodNotice(artifact, run.judgmentsNeedReview ? null : selectedCheck)}</p>}
               {!unavailable && artifact.kind !== "experiment_plan" && artifact.state === "partial" && <p className="wb-draft-boundary" role="status" data-state={artifact.state}>{routeDraftNotice(artifact) || "阶段草稿 · 部分产出，尚非完整成稿"}</p>}
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
-                <ArtifactReader text={text} display={display} navigation={outputSwitch} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools check={selectedCheck} text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite && !stale}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                <ArtifactReader text={text} display={display} navigation={outputSwitch} tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools onDeepResearchDraft={onDeepResearchDraft ? parent => authorizeTransfer(artifact, guard.capture().signal, () => { void onDeepResearchDraft(parent); }) : undefined} check={selectedCheck} text={text} artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite && !stale}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
                   citations={{ anchors, materials, onOriginal }}
                   onCitationEvidenceNeeded={authorized && (!!item.anchors?.[artifact.id]?.length || /local_file:|\[材料[:：]/.test(artifact.markdown)) ? onCitationEvidenceNeeded : undefined}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}

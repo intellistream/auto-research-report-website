@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from editor_http import sse_response
 from research_execution import app as application
 from research_execution.budget_recovery import BudgetJournal
 from research_execution.runner import load_configuration
@@ -346,17 +347,19 @@ def test_real_p2_stages_share_budget_transport(tmp_path, monkeypatch, attempts):
     def provider(req):
         calls.append((json.loads(req.content), req.extensions["timeout"]["read"]))
         assert callbacks[-1] == "sent"
-        return httpx.Response(
+        response = httpx.Response(
             200,
             json={
                 "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
                 "usage": {
                     "prompt_tokens": 10,
                     "completion_tokens": 20,
+                    "total_tokens": 30,
                     "opencode": {"billing_source": "go", "list_cost": "0.00001"},
                 },
             },
         )
+        return sse_response(response) if json.loads(req.content)["stream"] else response
 
     base = ModelConfig.for_report("opencode-go")
     adapter = BudgetTransport(
@@ -384,6 +387,8 @@ def test_real_p2_stages_share_budget_transport(tmp_path, monkeypatch, attempts):
     assert [row[0]["model"] for row in calls] == ["deepseek-v4.1-flash"] * 11 + [
         "kimi-k3.1-pro"
     ] * 3
-    assert [row[0]["max_tokens"] for row in calls] == [4096] * 11 + [8192, 16384, 8192]
-    assert [row[1] for row in calls] == pytest.approx([90] * 11 + [180, 240, 180], abs=0.1)
+    assert [row[0]["max_tokens"] for row in calls] == [4096] * 11 + [8192, 16384, 16384]
+    assert [row[1] for row in calls] == pytest.approx([90] * 11 + [180, 240, 240], abs=0.1)
+    assert [row[0]["stream"] for row in calls] == [False] * 12 + [True, True]
+    assert policy.editor.stage_tokens == 128000
     assert callbacks == ["reserve", "sent", "settle"] * 14

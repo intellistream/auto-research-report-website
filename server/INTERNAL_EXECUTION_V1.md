@@ -7,6 +7,49 @@ Its implementation now lives in this repository at engine/src/research_execution
 See ../engine/README.md for its separate installation and fixed unchanged daily-program dependency.
 The wire contract and website HTTP client remain unchanged by this ownership migration.
 
+## Restricted local private research channel
+
+Private research does not extend the HTTP v1 submission DTO. Both
+`WORKBENCH_PRIVATE_RESEARCH_ENABLED` and `ENGINE_PRIVATE_CHANNEL_ENABLED` default
+to `0`. The browser uses dedicated `/api/agent/.../private-research/...` cards,
+confirmation, cancellation and reauthorized read-only history; it never connects
+to the engine. Issuing a card invokes no model. Confirmation returns 202 for
+approval only, with the same run/attempt on a repeated challenge.
+
+The website and existing engine lifespan connect through a filesystem
+AF_UNIX/SOCK_STREAM endpoint, default
+`/root/workbench/run/private-channel/materials.sock`. Its non-symlink parent is
+exactly UID 991 / GID 989 / mode 02750 and the socket is mode 0660. The engine
+requires client UID 992 and primary GID 989. The website independently checks
+socket inode GID 989 and peer UID 991 / primary GID 988: the socket sharing group
+is distinct from the engine process group. Linux requires native SO_PEERCRED;
+Darwin development tests use getpeereid. There is no fallback to anonymous,
+supplementary-group-only or public network transport. Override paths with
+`WORKBENCH_PRIVATE_CHANNEL_PATH` / `ENGINE_PRIVATE_CHANNEL_PATH`, and peer
+identities with `WORKBENCH_PRIVATE_ENGINE_UID/GID` and
+`ENGINE_PRIVATE_CLIENT_UID/GID` only for an approved deployment identity change.
+
+The wire authenticates a single-use challenge and exact run/attempt, confirmation
+and protocol version, then enforces bounded frames, timeouts, concurrency and
+monotonic sequences. Control/excerpts/results and body-free provider facts use
+distinct connections. HostBoundary observes the real provider transport;
+ordinary budget callbacks and runner output cannot mint independent delivery,
+settlement or acceptance evidence. Persist observations before ACK. No frames,
+text, grants or result traces enter normal logs, outbox, report caches, exports
+or public artifacts. The website environment cannot import engine/producer;
+the producer remains pinned to `fd30bc22f31946df75d38c62592621f5ff802310`.
+
+Current login, project/session, manifest and source versions are rechecked at
+approval, send and historical read. Consumption requires matching
+textDigest/consumedDigest and consumerStage=private_synthesis. Received bytes or
+settled fees alone do not prove adoption. Only independent durable NoStart
+permits an unstarted refund; cancellation alone does not. Lost ACK, missing
+facts and unknown delivery retain pending_verification and never start a fresh
+run. Reopening reads a safe projection, without restoring execution powers.
+
+Native Linux cross-UID/GID, DAC, inotify, /proc writer/record locks and parser
+RLIMIT_AS remain `pending_linux_native_ci` until official Ubuntu validation.
+
 ## Fixed routes and authentication
 
 Every /internal/v1 request requires exactly one Authorization: Bearer <server-token>

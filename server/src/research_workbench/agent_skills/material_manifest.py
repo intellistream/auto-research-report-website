@@ -19,6 +19,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from ..agent_storage.private_query_fence import manifest_denied
 from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedError
 from ..project_evidence.mod_observation import describe_observation
 from ..project_evidence.resolver import fail
@@ -721,6 +722,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
             ranges = preview.get("ranges")
             bound = "modPRv1" in preview
             manifest = ResearchRunMaterialManifest.model_validate(body)
+            if manifest.mode == "deep_research" and manifest_denied(control, owner, manifest.id):
+                raise conflict("manifest_revoked")
             if (
                 manifest.ownerId != owner
                 or manifest.projectId != row["study_id"]

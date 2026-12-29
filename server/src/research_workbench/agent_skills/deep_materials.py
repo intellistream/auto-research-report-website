@@ -38,6 +38,11 @@ def check_limits(items):
 
 
 def statement(store, owner, project, session, db, control, selection):
+    item, _ = resolve_statement(store, owner, project, session, db, control, selection)
+    return item
+
+
+def resolve_statement(store, owner, project, session, db, control, selection):
     """Only original runtime input and private note markdown qualify."""
     identity = selection.evidenceId
     if selection.expectedUse != "private_context" or not re.fullmatch(r"[\w.:/-]{1,160}", identity):
@@ -107,7 +112,7 @@ def statement(store, owner, project, session, db, control, selection):
             exclusionReason=None,
         ),
         text,
-    )
+    ), text
 
 
 def file_text(db, item, project):

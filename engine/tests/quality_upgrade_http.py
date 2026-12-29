@@ -24,6 +24,18 @@ class QualityUpgradeHTTP(FrozenResearchHTTP):
         super().__init__()
         self.withdrawn = withdrawn
 
+    def edit(self, draft):
+        corrections = []
+        if self.withdrawn:
+            draft["abstract"] = draft["abstract"].replace(" Measured throughput improves 999%.", "")
+            corrections.append(
+                {
+                    "description": "Removed unsupported 999% throughput claim.",
+                    "sourceIds": draft["abstractSourceIds"],
+                }
+            )
+        return draft, corrections
+
     def model(self, request):
         system = json.loads(request.content)["messages"][0]["content"]
         if "本次只修复 bindingWarnings" in system:

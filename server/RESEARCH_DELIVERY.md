@@ -1,10 +1,38 @@
 # Website-owned studies and reliable execution delivery (T02 / Archive v3)
 
+Private research uses dedicated `/api/agent/.../private-research/...` routes;
+the public draft/execution DTOs remain strict. It defaults off. A controlled
+`WORKBENCH_PRIVATE_RESEARCH_ENABLED=1` and an available local channel are both
+required before issuing or confirming a new private card. Configure
+`WORKBENCH_PRIVATE_CHANNEL_PATH` to the same filesystem socket as the engine.
+The socket inode is UID 991/GID 989/0660, while the **engine process primary
+identity is UID 991/GID 988** (`WORKBENCH_PRIVATE_ENGINE_UID/GID`). Both inode
+and native peer identity are checked; these GIDs serve different purposes.
+
+Cards/attempts install lazily on explicit private issue/approval, preserving
+control version 4, owner research version 2 and engine protocol 1. Ordinary
+reads never create private tables. Current owner/epoch/project/session, source
+versions, complete selected ranges, parent route-card revision, consent digest,
+expiry, wallet and same-query exclusions are checked again at admission.
+Unapproved expired cards release their public-draft exclusion; an accepted run
+never regains execution authority through refresh, restart or history reads.
+
+Independent host observations live under `@private-query-v1:witness:` in the
+control database. Wallet reservations/settlements and terminal usage share the
+same transactions with those immutable facts. The namespace contains hashes
+and fee facts, no excerpt, locator, credential or trace. Restore conflicts
+quarantine authority. Missing/conflicting facts deny history and clear terminal
+packages; the ledger cannot reconstruct evidence. History reauthorizes a new
+login against current sources and original sealed bytes, then returns only
+findings, valid public references and the complete merged receipt inventory.
+Cancellation/connection loss keep unknown amounts pending; an independent,
+durable engine NoStart is required for a refund. There is no automatic resend.
+
 The website owns study/job/report ownership, the one personal research usage
 ledger, all browser access checks, the private file catalog, retention and
 deletion. This repository also owns the separate execution service at
 `engine/src/research_execution`, using the fixed unchanged daily research program
-`intellistream/auto-research-report@466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8`.
+`intellistream/auto-research-report@fd30bc22f31946df75d38c62592621f5ff802310`.
 This producer pin includes upstream PR #178–#182: optional hypothesis exports,
 source-local withdrawal and PR failure isolation, and bounded PR status snapshots.
 Machine-channel exports remain separate; a merged snapshot is not evidence of

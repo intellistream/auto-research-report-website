@@ -85,6 +85,9 @@ export function receiptFailure(original: AgentFailureRecord, error: unknown): Ag
 }
 
 export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;
+  materialMode?: "public" | "private"; actionId?: string;
+  privateError?: string;
+  parent?: import("./workbench-private-research").ProblemResearchParent;
   materialChoices?: import("./workbench-deep-materials").DeepMaterialChoice[]; }
 export function normalizeResearchQuery(query: string): string { return query.normalize("NFKC").replace(/\s+/gu, " ").trim(); }
 export function validResearchQuery(query: string): boolean {

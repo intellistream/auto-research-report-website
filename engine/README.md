@@ -1,14 +1,32 @@
 # Website-owned internal research execution service v1
 
+Private materials are off by default. `ENGINE_PRIVATE_CHANNEL_ENABLED=1`
+enables a filesystem AF_UNIX channel owned by the existing instance lock,
+lifespan and EngineStore. `ENGINE_PRIVATE_CHANNEL_PATH` defaults to
+`/root/workbench/run/private-channel/materials.sock`. Provision its real parent
+directory as UID 991, GID 989, mode 02750; the host binds the socket at 0660.
+No HTTP or CLI endpoint accepts material packets. Linux requires exact
+SO_PEERCRED client UID/GID 992:989 (`ENGINE_PRIVATE_CLIENT_UID/GID`); Darwin
+uses native getpeereid for local acceptance. Linux has no fallback.
+
+The channel owns a separate provider-boundary observer and authenticated facts
+connection. It records bounded, content-free hashes, original reservations and
+actual fee facts before ordinary callbacks; runner output cannot create facts.
+Missing facts or a lost connection freeze delivery and liabilities. Requests
+never retry automatically. A NoStart response durably burns both execution
+identities before a site may refund an unstarted approval. Socket enablement
+requires a paired site configuration and native Linux CI/operational acceptance;
+macOS acceptance does not certify Linux DAC, inotify or cross-UID isolation.
+
 This separate Python process belongs to the website repository. It contains the
 HTTP adapter, execution SQLite, protocol, runner and safe logging migrated from
 daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
 ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
-program at 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8 (reviewed through PR #182). No daily PR87 service package,
+program at fd30bc22f31946df75d38c62592621f5ff802310 (reviewed through PR #206). No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 312 packaged producer code/resource files before opening an
+producer-lock.json checks all 325 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +46,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8; status must be empty.
+# HEAD must be fd30bc22f31946df75d38c62592621f5ff802310; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -204,8 +222,8 @@ The only unshipped package-tree file is workflow/README.md (documentation).
 
 ~~~sh
 git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
-git -C /tmp/reviewed-producer checkout --detach 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
-test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
+git -C /tmp/reviewed-producer checkout --detach fd30bc22f31946df75d38c62592621f5ff802310
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = fd30bc22f31946df75d38c62592621f5ff802310
 ENGINE_PY=/absolute/engine-venv/bin/python
 $ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
 $ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl
