@@ -5083,12 +5083,15 @@ describe("separate upload and management routes", () => {
     const files = localApi(); localFileFixtures = [sample];
     show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
     const trigger = screen.getByRole("button", { name: "使用范围" }); trigger.focus(); openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    // The dialog shell appears before its lazy panels are ready.
+    await act(async () => { await import("./WorkbenchLocalFilesPanel"); });
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
     expect(within(card).getByRole("button", { name: "引用本文件" })).toBeTruthy();
     const upload = within(manager).getByRole("button", { name: "上传文献" }); upload.focus(); fireEvent.click(upload);
+    await act(async () => { await import("./WorkbenchLocalFileUploadPanel"); });
     let dialog = await screen.findByRole("dialog", { name: "上传文献" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("study");
