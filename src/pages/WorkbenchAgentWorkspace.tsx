@@ -131,6 +131,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
   const [projectContinuation, setProjectContinuation] = useState<{
     projectId: string; sessionId: string | null; context: number; generation: number; draft: string; phase?: "creating" | "failed";
+    loginGeneration?: number; allowMaterialRepair?: boolean;
   } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
@@ -2248,14 +2249,21 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current;
     if (!canWrite() || !selected.activeProjectId || !natureSkillRequest(selected.composer.text, selected.composer.selectedSkill)?.query) return;
     setProjectContinuation({ projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
-      generation: generation.current, draft: JSON.stringify(selected.composer) });
+      generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, draft: JSON.stringify(selected.composer) });
   }
   useEffect(() => {
     if (!projectContinuation) return;
     const selected = current.current;
-    if (cleared.current || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
+    if (cleared.current || session.member.role === "viewer" || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
+      || projectContinuation.loginGeneration !== props.sessionValidation?.loginGeneration
       || selected.activeProjectId !== projectContinuation.projectId || projectContinuation.sessionId !== null && selected.activeSessionId !== projectContinuation.sessionId
       || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
+    // Explicit project assignment supports retry/merge before its first receipt.
+    // A failed send must not resume on a later background refresh.
+    if (materials.error || materials.conflict) {
+      if (!projectContinuation.allowMaterialRepair) setProjectContinuation(null);
+      return;
+    }
     // A moved conversation must finish its authoritative detail/material read first.
     if (!props.available || !sessionReady || busy || writeLock.current) return;
     if (!selected.activeSessionId) {
@@ -2267,10 +2275,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       });
       return;
     }
+    // The receipt ref can be ready one render before loading clears. sendTurn
+    // still rejects that render, so keep the intent until both agree.
     if (!materials.ready || !materials.isReady() || !moveConfirmed()) return;
+    if (materials.loading) {
+      if (projectContinuation.allowMaterialRepair || !projectContinuation.sessionId)
+        setProjectContinuation({ ...projectContinuation, sessionId: selected.activeSessionId, allowMaterialRepair: false });
+      return;
+    }
     setProjectContinuation(null);
     void sendTurn();
-  }, [projectContinuation, props.available, sessionReady, materials.ready, materials.version, busy, state.composer, state.activeSessionId, state.pendingSessionMoves]);
+  }, [projectContinuation, props.available, props.sessionValidation?.loginGeneration, session.member.role, state.activeProjectId, sessionReady, materials.loading,
+    materials.ready, materials.version, materials.error, materials.conflict, busy, state.composer, state.activeSessionId, state.pendingSessionMoves]);
   const composerTurnId = isTurnStreaming(state.activeTurn) ? state.activeTurn?.turnId
     : state.sessionDetail?.turns?.find(turn => turn.state === "prepared" || turn.state === "running")?.turnId;
   const showOverview = !props.floating && params.overview && !overviewDismissed;
@@ -2413,7 +2429,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (next.activeSessionId && next.retainedSessionDrafts[next.activeSessionId]?.drafts.length) { focusComposer(); return; }
       if (natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
         setProjectContinuation({ projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
-          generation: generation.current, draft: JSON.stringify(next.composer) });
+          generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, allowMaterialRepair: true, draft: JSON.stringify(next.composer) });
       }
       focusComposer();
     } catch (error) {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { StrictMode } from "react";
+import * as materialHooks from "./workbench/useConversationMaterials";
+import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -2590,6 +2591,75 @@ it("does not treat an arbitrary null-to-session navigation as request-owned crea
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   expect(posts("/confirm-and-start")).toHaveLength(0);
 });
+
+it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", "viewer", "logout", "account", "error", "conflict", "wrong project"] as const)(
+  "waits for the loading commit after a verified material receipt: %s", async outcome => {
+    // The receipt ref can be visible to a route render before setLoading(false) commits.
+    // Keep the real GET/PATCH/GET and isReady check, and control only that last render.
+    const real = materialHooks.useConversationMaterials;
+    let edit!: (text: string) => void;
+    let release: (() => void) | undefined;
+    vi.spyOn(materialHooks, "useConversationMaterials").mockImplementation(function useHeldLoading(options) {
+      const materials = real(options);
+      const [held, setHeld] = useState(true);
+      if (held && options.state.activeSessionId === "s1" && materials.ready && !materials.loading) {
+        edit = text => options.dispatch({ type: "COMPOSER", patch: { text } });
+        release = () => setHeld(false);
+        return { ...materials, loading: true };
+      }
+      return materials;
+    });
+    let denied = false, refresh = false, switched = false;
+    interceptor = (path, init) => {
+      if (path === "/api/session" && switched) return json({ ...login, member: { ...login.member, user_id: "owner-B" } });
+      if (path === "/api/session" && denied) {
+        if (outcome === "viewer") return json({ ...login, member: { ...login.member, role: "viewer" } });
+        if (outcome === "disabled") return json({ detail: { code: "member_disabled" } }, 403);
+        return json({ detail: { code: "session_revoked" } }, 401);
+      }
+      if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+      if (refresh && path.endsWith("/s1/materials")) return outcome === "error"
+        ? json({ detail: { code: "unavailable" } }, 500)
+        : json({ studyId: outcome === "wrong project" ? "p2" : "p1", references: [], pending: false });
+      if (path.endsWith("/research-materials/preview")) return previewResponse(JSON.parse(String(init.body)));
+    };
+    await checkedWorkspace("/research?project=p1");
+    await readyRecoveryButton("移除引用：paper.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+    fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
+    fireEvent.click(await readyRecoveryButton("发送"));
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(posts("/research-materials/preview")).toHaveLength(0);
+    if (outcome === "edit" || outcome === "clear") {
+      act(() => edit(outcome === "edit" ? "另一个问题" : ""));
+      act(() => edit("分析这篇论文的机制与实验"));
+    } else if (outcome === "project" || outcome === "session" || outcome === "logout") {
+      fireEvent.click(screen.getByRole("button", { name: outcome === "project" ? "项目 p2" : outcome === "session" ? "会话 p2" : "退出登录" }));
+    } else if (outcome !== "ready") {
+      denied = outcome === "revoked" || outcome === "disabled" || outcome === "viewer";
+      switched = outcome === "account";
+      refresh = !denied && !switched;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      if (refresh) {
+        await screen.findByText(outcome === "error" ? /无法恢复已选资料/ : outcome === "wrong project" ? /会话归属尚未确认/ : /检测到会话资料/);
+        refresh = false;
+      }
+    }
+    await act(async () => { release!(); });
+    if (outcome === "ready") {
+      await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(1));
+      await screen.findByRole("region", { name: "材料确认清单" });
+    }
+    if (outcome === "error" || outcome === "conflict" || outcome === "wrong project") {
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await readyRecoveryButton("发送");
+    }
+    expect(posts("/api/agent/sessions")).toHaveLength(1);
+    expect(posts("/research-materials/preview")).toHaveLength(outcome === "ready" ? 1 : 0);
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
 
 const previewBoundaries = ["project", "session", "auth"] as const;
 it.each(previewBoundaries)("discards a created-session preview arriving after a real workspace %s boundary",
