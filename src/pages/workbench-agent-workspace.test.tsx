@@ -3,7 +3,8 @@ import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
 import { SelectionExcerpts, selectionKey, selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode, useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from "@testing-library/react";
+import { createRequire } from "node:module";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import CommandSearchModal from "../shell/CommandSearchModal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5044,6 +5045,22 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("149");
   });
 
+  function earlierPageButton() {
+    // Use the same name algorithm as Testing Library (0.5.16 lacks an ESM types export).
+    const { computeAccessibleName }: { computeAccessibleName(element: Element): string } = createRequire(import.meta.url)("dom-accessibility-api");
+    const name = "加载更早请求状态";
+    // Avoid computing styles for hundreds of unrelated plain-text card actions.
+    // Keep the whole document in scope, including controls named by other elements.
+    const matches = screen.getAllByRole("button", { hidden: true }).filter(button => {
+      if (button instanceof HTMLButtonElement && !button.childElementCount
+        && !button.matches("[id], [aria-label], [aria-labelledby], [aria-owns], [title], label *")
+        && button.textContent?.trim() !== name) return false;
+      return computeAccessibleName(button) === name && !isInaccessible(button);
+    });
+    expect(matches).toHaveLength(1);
+    return matches[0];
+  }
+
   it("caps refresh pages after a burst of new turns with missing timestamps and keeps the cursor usable", async () => {
     const history = Array.from({ length: 100 }, (_, index) => refreshHistoryTurn(100 - index));
     serveRefreshHistory(history, undefined, true);
@@ -5058,7 +5075,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
       .toEqual([null, "50", "100", "150"]);
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(200); expect(pageCard(100)).toBeNull();
-    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    const loadEarlier = earlierPageButton();
     expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
     await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(250));
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("200");
