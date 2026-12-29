@@ -3332,6 +3332,30 @@ describe("independent adversarial audit regressions", () => {
     expect(screen.getByTestId("location").textContent).toContain(query.includes("session") ? "session=s3" : "project=p2");
   });
 
+  it.each(["p1", "p2"])("checks the explicit project %s before reading while the session is pending", async projectId => {
+    const sessionId = projectId === "p1" ? "s1" : "s3";
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/" + sessionId ? pending.promise : undefined;
+    show(`/research?project=${projectId}&session=${sessionId}&job=j1`);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    if (projectId === "p1") {
+      await screen.findByTitle("当前报告预览");
+      expect(composer().disabled).toBe(true);
+      expect(vi.mocked(api.report).mock.calls[0].slice(0, 2)).toEqual(["p1", "j1"]);
+    } else {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(document.querySelector('option[value="j1"]')).toBeNull();
+    }
+    await act(async () => pending.resolve(json(details[sessionId])));
+    await ready();
+    if (projectId === "p2") {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    } else expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
   it("waits for the linked session before reading and ignores its late response after a switch", async () => {
     const pending = deferred<Response>();
     intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;

@@ -2100,8 +2100,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   // The owner endpoint spans projects. Resolve the URL context before mounting
   // a reader, even when navigation retains the same report identifier.
   const linkedProject = params.projectId || params.legacyStudyId;
+  // An explicit project can bind an owner read before session verification.
+  // Session-only links need the detail first. Draft actions still require canPrefill().
   const contextPending = (linkedProject && linkedProject !== state.activeProjectId)
-    || (params.sessionId && (params.sessionId !== state.activeSessionId || !sessionReady))
+    || (params.sessionId && (params.sessionId !== state.activeSessionId || (!linkedProject && !sessionReady)))
     || (params.legacyConversationId && linkedConversation?.id !== params.legacyConversationId);
   const originJob: OwnerReport | undefined = contextPending ? undefined : state.reader.job;
   const expectedStudy = linkedProject || (params.sessionId ? state.activeProjectId : params.legacyConversationId && linkedConversation?.storageStudyId);
