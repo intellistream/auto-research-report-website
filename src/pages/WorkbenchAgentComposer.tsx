@@ -19,9 +19,10 @@ export function SelectionSuggestions({ disabled, onChoose }: { disabled: boolean
 
 export interface WorkbenchAgentComposerProps {
   selectionLength?: number;
+  unverifiedPins?: ReadonlySet<string>;
   floatingMode?: "welcome" | "followUp";
   onAvailableSources?: () => void; sourcesDisabled?: boolean;
-  composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
+  composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; sendPaused?: boolean; streaming: boolean;
   /** Only the local text draft; actions continue to obey disabled. */
   textDisabled?: boolean;
   /** Changes only when source revocation retires the previous input node. */
@@ -131,7 +132,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   // Sending always ships the draft verbatim. The trigger is only consumed when
   // the user explicitly picks an option, never as a side effect of pressing send.
   function submit() {
-    if (disabled || props.streaming || !composer.text.trim()) return;
+    if (disabled || props.sendPaused || props.streaming || !composer.text.trim()) return;
     setMention(null);
     props.onSend(composer.text);
   }
@@ -146,7 +147,9 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     <form className="wb-agent-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
       <div className="wb-agent-reference-bar" aria-label="当前对话的临时资料库">
         {!!composer.references.length && <small className="wb-materials-label">已选资料 · {composer.references.length}</small>}
-        {composer.references.map(reference => {
+        {composer.references.map(item => {
+          const reference = props.unverifiedPins?.has(item.id)
+            ? { ...item, label: "待核实的项目资料", unavailable: true } : item;
           const report = reportsById.get(reference.id);
           const quote = reference.kind === "public_selection" && excerpts?.get(selectionKey(reference));
           const version = reference.parseVersion ?? reference.reportVersion ?? reference.pinnedRevision
@@ -206,7 +209,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         </span>}
         </div>
         {props.streaming ? <button type="button" className="wb-agent-send" aria-label="停止生成" title="停止生成" onClick={props.onCancelTurn}><Square size={14} fill="currentColor" aria-hidden="true" /></button>
-          : <button type="submit" className="wb-agent-primary wb-agent-send" title="发送" aria-label="发送" disabled={disabled || !composer.text.trim()}><ArrowUp size={20} strokeWidth={2.25} aria-hidden="true" /></button>}
+          : <button type="submit" className="wb-agent-primary wb-agent-send" title="发送" aria-label="发送" disabled={disabled || props.sendPaused || !composer.text.trim()}><ArrowUp size={20} strokeWidth={2.25} aria-hidden="true" /></button>}
       </div>
     </form>{readonly && <p className="wb-agent-composer-hint">当前账号仅可浏览和删除自己的内容。</p>}</div>;
 }

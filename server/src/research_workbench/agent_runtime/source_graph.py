@@ -203,6 +203,15 @@ class SourceGraph:
                     or not self.journal.public_source_validator(source)
                 ):
                     raise ValueError("unavailable sealed publication")
+            if kind == "project_card":
+                from .card_evidence import verify_pin
+
+                verify_pin(db, source, session["study_id"] if session is not None else None)
+                if (
+                    self.journal.public_source_validator is None
+                    or not self.journal.public_source_validator(source)
+                ):
+                    raise ValueError("unavailable project card")
             if (
                 not history
                 and db.execute(
@@ -220,6 +229,7 @@ class SourceGraph:
                     "note": "use_notes",
                     "notes": "use_notes",
                     "public_daily": "use_public_daily",
+                    "project_card": "use_public_daily",
                 }.get(kind)
                 if switch and not settings[switch]:
                     raise ValueError("disabled source")

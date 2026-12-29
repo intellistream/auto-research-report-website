@@ -65,7 +65,11 @@ def validate_idempotency_key(value):
     return value
 
 
-def request_digests(session_id, normalized_body, idempotency_key):
+def request_digests(session_id, normalized_body, idempotency_key, *, first=None):
+    if (session_id is None) != (first is not None):
+        raise fail("invalid_request")
+    if first:
+        normalized_body = dict(studyId=first.study_id, input=normalized_body)
     key = validate_idempotency_key(idempotency_key)
     return (
         hashlib.sha256(key.encode("ascii")).hexdigest(),
@@ -179,6 +183,36 @@ class AgentLedgerManager:
             raise fail("not_found")
         return dict(row)
 
+    def turn_receipt(
+        self, owner, session_id, body, key, epoch, *, first=None, missing="idempotency_conflict"
+    ):
+        key_digest, body_digest = request_digests(session_id, body, key, first=first)
+        with self.control_store.connection() as db:
+            if first:
+                first.authorize(self, db, owner, epoch)
+            else:
+                self.authorize(owner, epoch, write=True, db=db)
+            row = db.execute(
+                "SELECT turn_id, session_id, request_digest, authz_version FROM wb_agent_usage_ledger "
+                "WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner, key_digest),
+            ).fetchone()
+        if not row:
+            raise fail(missing)
+        if (
+            (not first and row["session_id"] != session_id)
+            or row["request_digest"] != body_digest
+            or row["authz_version"] != epoch
+        ):
+            raise fail("idempotency_conflict")
+        return dict(row)
+
+    def check_receipt_scope(self, owner, session_id, study_id):
+        with self.kb_store.connection(owner) as db:
+            active = _writable_session(self.kb_store, db, session_id)
+            if active["study_id"] != study_id:
+                raise fail("state_conflict")
+
     def reserve_turn(
         self,
         owner_user_id,
@@ -194,6 +228,7 @@ class AgentLedgerManager:
         body=None,
         report_argument_versions=None,
         first: SessionScope | None = None,
+        check_new_turn=None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -205,10 +240,7 @@ class AgentLedgerManager:
         integer(reserved_cost_nusd)
         if type(authz_version) is not int or authz_version <= 0:
             raise fail("authz_stale")
-        if (session_id is None) != (first is not None):
-            raise fail("invalid_request")
-        request = dict(studyId=first.study_id, input=normalized_body) if first else normalized_body
-        digests = request_digests(session_id, request, idempotency_key)
+        digests = request_digests(session_id, normalized_body, idempotency_key, first=first)
         candidate = str(uuid4())
         with lock_scope(_LEDGER_LOCK):
             if first:
@@ -231,6 +263,7 @@ class AgentLedgerManager:
                     reserved_cost_nusd=reserved_cost_nusd,
                     price_version=price_version,
                     turn_id=candidate,
+                    check_new_turn=check_new_turn,
                 )
 
             try:
@@ -255,6 +288,7 @@ class AgentLedgerManager:
                         normalized_body,
                         report_argument_versions if row["turn_id"] == candidate else None,
                         first,
+                        row["turn_id"] == candidate,
                     )
                 except AgentRuntimeError as exc:
                     if exc.code == "not_found" or (
@@ -270,7 +304,7 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body, report_argument_versions=None, first=None):
+    def _materialize(self, row, body, report_argument_versions=None, first=None, original=False):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
@@ -330,9 +364,12 @@ class AgentLedgerManager:
                     now=row["created_at"],
                 )
             # Store validated execution options only in the owner's private DB.
-            EventJournal(self.kb_store, clock=self.clock).update_metadata(
-                owner, turn, request=body, reportArgumentVersions=report_argument_versions
-            )
+            # A later handoff repair cannot attest to the original project.
+            # Explicit null proves an unassigned session. Absence proves nothing.
+            metadata = dict(request=body, reportArgumentVersions=report_argument_versions)
+            if original and first is None:
+                metadata["requestStudyId"] = active["study_id"]
+            EventJournal(self.kb_store, clock=self.clock).update_metadata(owner, turn, **metadata)
 
     def release_if_unstarted(
         self, turn_id, *, orphaned_only=False, min_age_seconds=None, expired_only=False

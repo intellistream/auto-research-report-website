@@ -1,3 +1,4 @@
+import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import { stageLabel } from "./workbench-job-stages";
 import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
@@ -182,12 +183,17 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     : disclosure === "evidence_only" ? { status: "仅有证据摘录", description: "综合正文未达标，已有材料可供核对。", open: "查看已有材料" }
     : disclosure === "quality_unverified" ? { status: "成品质量尚未确认", description: "请核对正文与证据边界。", open: "查看已有结果" } : copy;
   const title = researchTitle(card.title, card.query);
+  const job = card.job;
+  const bound = card.reportReady === true && card.jobId && job && job.status === "complete" && job.id === card.jobId && job.reportId === readableId
+    && card.reportId === readableId && job.studyId === card.studyId && card.studyId === card.projectId
+    && !job.reportExpired && !job.reportArchived && !job.deleteState;
   const [draft, setDraft] = useState<{ query: string; days: ResearchDays; action: string } | null>(null);
   return <section className="wb-agent-research-progress" aria-label="研究进度" data-call-id={card.callId} tabIndex={-1} data-quality={complete ? quality.qualityStatus : undefined}><h3 style={{ overflowWrap: "anywhere" }}>{title}</h3>
     <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
     <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? resultCopy.status : progressLabel(phase)}</p>
     {card.jobStatus === "running" && typeof card.job?.updatedAt === "string" && Number.isFinite(Date.parse(card.job.updatedAt)) && <p className="wb-agent-meta">最近更新：{dateText(card.job.updatedAt)}</p>}
+    {readableId && <WorkbenchResearchScope scope={bound ? job?.researchScope : undefined} />}
     {complete && <div aria-label="研究质量">
       <p>{resultCopy.description}</p>
       {quality.bodyProduced === false && <p>本次未形成有证据支持的实质正文。</p>}

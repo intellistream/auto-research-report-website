@@ -46,6 +46,7 @@ class Projection:
     limitations: tuple[str, ...] = ()
     display_name: str | None = None
     mod_observation: dict | None = None
+    metadata: dict | None = None
 
 
 class EvidenceResolver:
@@ -58,7 +59,15 @@ class EvidenceResolver:
     def resolve(self, owner, project, db, control, source_key, revision, locator):
         """Fail closed on every read, even before asynchronous source cleanup runs."""
         try:
-            source = UserKBStore._live_source(db, source_key)
+            source = UserKBStore._live_source(
+                db,
+                source_key,
+                **(
+                    {"source_type": "card", "source_id": source_key}
+                    if source_key.startswith("card:")
+                    else {}
+                ),
+            )
             if source is not None:
                 UserKBStore._source(db, source_key, self.clock(), excerpt=True)
             if source is not None and source["source_type"] == "local_file":
@@ -71,6 +80,10 @@ class EvidenceResolver:
                 return self._public(source_key, revision, locator)
             if source_key.startswith("mod:"):
                 return self._mod(source_key, revision, locator)
+            if source_key.startswith("card:"):
+                from .public_cards import resolve_public_card
+
+                return resolve_public_card(self.public, source_key, revision, locator)
             if source_key.startswith("arxiv:"):
                 return self._arxiv(source_key, revision, locator)
         except (

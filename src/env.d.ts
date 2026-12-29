@@ -26,6 +26,11 @@ declare module "virtual:preview-terms" {
   export default terms;
 }
 
+declare module "virtual:preview-papers" {
+  const papers: import("./features/reader/paper-lookup").PaperLookupRecord[] | undefined;
+  export default papers;
+}
+
 declare module "virtual:workload-directory" {
   const data: ReturnType<typeof import("../scripts/workload-modules").projectDirectory>;
   export default data;

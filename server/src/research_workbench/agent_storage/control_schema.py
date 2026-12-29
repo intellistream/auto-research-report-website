@@ -1771,6 +1771,7 @@ class ControlPlaneStore:
         reserved_cost_nusd,
         price_version,
         turn_id=None,
+        check_new_turn=None,
     ):
         _integer(reserved_tokens)
         _integer(reserved_cost_nusd)
@@ -1790,6 +1791,10 @@ class ControlPlaneStore:
                 ):
                     raise IdempotencyConflictError()
                 return dict(old)
+            # Serialize admission with changes to call accounting. A replay
+            # above only recovers an existing receipt and consumes no quota.
+            if check_new_turn is not None:
+                check_new_turn(db)
             # Starting a conversation reserves both identifiers in the same
             # authoritative receipt. A replay above recovers the original pair.
             if session_id is None:

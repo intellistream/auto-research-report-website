@@ -155,7 +155,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
         {error && <Notice error>状态暂未更新：{error}<button onClick={() => setRefresh(v => v + 1)}>恢复读取</button></Notice>}{actionError && <Notice error>{actionError}</Notice>}
         {!visibleJobs.length && <div className="wb-conversation-empty"><h3>开始一次研究</h3><p>发送报告请求，真实执行进度和结果会显示在这里。</p></div>}
         {jobs.length < total && <button disabled={busy || studyBusy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
-        <ol className="wb-job-list wb-conversation-turns" aria-label="报告请求与执行记录">{visibleJobs.sort((a,b) => a.number - b.number).map(job => <WorkbenchJobCard key={job.id} api={api} job={job} conversation available={available} busy={busy} interrupted={!!error}
+        <ol className="wb-job-list wb-conversation-turns" aria-label="报告请求与执行记录">{visibleJobs.sort((a,b) => a.number - b.number).map(job => <WorkbenchJobCard key={JSON.stringify([job.studyId, job.id, job.reportVersion])} api={api} job={job} conversation available={available} busy={busy} interrupted={!!error}
           retryDisabled={!available || !!operation || unavailableQuota} onOpen={() => { setPanelOpen(true); openJob(job.id); }} onRemove={() => setRemove(job)} onRetry={() => onGenerate(undefined, job.id)} />)}</ol>
         {operation && <div className="wb-submission-receipt" role="status"><p>{operation.query || "重试报告请求"}</p><span>{operation.state === "pending" ? "正在提交报告请求…" : "提交结果待确认，尚不能确认任务状态。"}</span></div>}
       </div>

@@ -419,6 +419,7 @@ def build_agent_runtime_router(
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
         from ..local_files.catalog import composer_files
+        from .answer_policy import pending_session_usage
 
         first_page = "turns_cursor" not in request.query_params
 
@@ -442,6 +443,11 @@ def build_agent_runtime_router(
                 # Resolve the initial page's grants on live handles, not an archive.
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
                     result["composerFiles"] = composer_files(db, ctl, owner, session_id)
+                    # A session-wide admission snapshot, independent of the visible turn page.
+                    result["usageBlocked"] = (
+                        worker.answer_generator is not None
+                        and pending_session_usage(ctl, owner, session_id)
+                    )
 
         return await private_query(
             request, member, read, verify=verify, lane="history", bind_login=first_page
@@ -479,7 +485,15 @@ def build_agent_runtime_router(
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member)
 
-    async def submit_turn(session_id, request, member):
+    @router.post("/turn-receipt")
+    async def first_turn_receipt(request: Request, member=Depends(member_dependency)):
+        return await submit_turn(None, request, member, receipt_only=True)
+
+    @router.post("/sessions/{session_id}/turn-receipt")
+    async def turn_receipt(session_id: str, request: Request, member=Depends(member_dependency)):
+        return await submit_turn(session_id, request, member, receipt_only=True)
+
+    async def submit_turn(session_id, request, member, *, receipt_only=False):
         owner, epoch, login = await authenticate_async(
             request, member, session_id=session_id, write=session_id is None
         )
@@ -487,6 +501,12 @@ def build_agent_runtime_router(
         if len(keys) != 1:
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
+        # Legacy clients can still request a lookup. No header can turn the
+        # dedicated receipt route into a submission.
+        legacy = request.headers.getlist("x-turn-receipt-only")
+        if legacy and legacy != ["1"]:
+            raise fail("invalid_request")
+        receipt_only = receipt_only or bool(legacy)
         fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
         if session_id is None:
             fields.add("studyId")
@@ -526,7 +546,7 @@ def build_agent_runtime_router(
         def reserve_local(worker, snapshot):
             if local or hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-            from .answer_policy import ordinary_request
+            from .answer_policy import ordinary_request, pending_session_usage
 
             automatic = ordinary_request(body)
             normalized = dict(body)
@@ -583,6 +603,44 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
+            guard_usage = automatic and not first and worker.answer_generator is not None
+
+            def check_new_turn(db):
+                if pending_session_usage(db, owner, session_id):
+                    raise fail("usage_pending")
+
+            # Refuse a stale page before reservation. Recheck under the
+            # control writer lock if a paid call appears after this read.
+            paused = False
+            if guard_usage and not receipt_only:
+                with worker.control_store.connection() as db:
+                    paused = pending_session_usage(db, owner, session_id)
+            if receipt_only or paused:
+                row = worker.ledger.turn_receipt(
+                    owner,
+                    session_id,
+                    normalized,
+                    key,
+                    epoch,
+                    first=first,
+                    missing="usage_pending" if paused else "idempotency_conflict",
+                )
+                status = worker.turn_payload(owner, row["turn_id"])
+                authenticate(detached, member, write=True)
+                session = None
+                if first:
+                    session = worker.sessions.mutation_result(
+                        owner, row["session_id"], epoch, login
+                    )
+                    authenticate(detached, member, write=True)
+                    if session["studyId"] != first.study_id or session["archivedAt"] is not None:
+                        raise fail("state_conflict")
+                worker.revalidate_receipt(owner, status, normalized, epoch, first=first)
+                if authenticate(detached, member, write=True) != (owner, epoch, login):
+                    raise fail("authz_stale")
+                return dict(
+                    row, state=status["state"], settlementState=status["settlementState"]
+                ), session
             row = worker.ledger.reserve_turn(
                 owner,
                 session_id,
@@ -590,6 +648,7 @@ def build_agent_runtime_router(
                 idempotency_key=key,
                 authz_version=epoch,
                 report_argument_versions=versions,
+                check_new_turn=check_new_turn if guard_usage else None,
                 first=first,
             )
             # Quota states (reserved, settled, released) are not conversation

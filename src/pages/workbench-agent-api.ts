@@ -135,7 +135,8 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
   if (value.turns !== undefined && !Array.isArray(value.turns)) throw new Error("Invalid turns");
   const turns = (value.turns ?? []) as unknown[];
   if (value.turnsNextCursor != null && typeof value.turnsNextCursor !== "string") throw new Error("Invalid turns cursor");
-  return { ...value, messages, ...(value.composerFiles === undefined ? {} : { composerFiles: parseComposerFiles(value.composerFiles) }), turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
+  return { ...value, messages, usageBlocked: typeof value.usageBlocked === "boolean" ? value.usageBlocked : undefined,
+    ...(value.composerFiles === undefined ? {} : { composerFiles: parseComposerFiles(value.composerFiles) }), turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
 }
 
 export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
@@ -193,9 +194,10 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.deleteSessionRequest(sessionId, { signal });
   }
-  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<{ session: AgentSession; turn: AgentTurn }> {
-    return this.request("/api/agent/turns", {
-      method: "POST", body: { ...input, studyId }, ...options, parse: value => {
+  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<{ session: AgentSession; turn: AgentTurn }> {
+    const { receiptOnly, ...write } = options;
+    return this.request(receiptOnly ? "/api/agent/turn-receipt" : "/api/agent/turns", {
+      method: "POST", body: { ...input, studyId }, ...write, parse: value => {
         if (!agentObject(value)) throw new Error("Invalid conversation receipt");
         const session = parseSession(value.session);
         if (session.studyId !== studyId || session.archivedAt != null) throw new Error("Conversation scope changed");
@@ -203,13 +205,16 @@ export class WorkbenchAgentApi extends WorkspaceClient {
       },
     });
   }
-  createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<AgentTurn> {
+  createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<AgentTurn> {
     // These tools resolve report IDs from the chips. Omitting arguments makes the
     // server default to { query: message }, which neither report tool accepts.
     const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports";
     const body = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
       ? { ...input, arguments: {} } : input;
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/turns`, { method: "POST", body, ...options, parse: value => normalizeAgentTurn(value, sessionId) });
+    const { receiptOnly, ...write } = options;
+    const route = receiptOnly ? "turn-receipt" : "turns";
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/${route}`, { method: "POST", body, ...write,
+      parse: value => normalizeAgentTurn(value, sessionId) });
   }
   getTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });

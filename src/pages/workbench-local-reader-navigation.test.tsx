@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WorkbenchLocalFileReader from "./WorkbenchLocalFileReader";
-import type { NotesClientLike } from "./workbench-agent-contracts";
+import { AgentApiError, type NotesClientLike } from "./workbench-agent-contracts";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileAnchor, LocalFileRecord, LocalFileSegment } from "./workbench-local-files-types";
 
@@ -158,4 +158,58 @@ it("never reuses paragraphs across documents or scopes with the same revision na
   expect(screen.queryByText("SECOND")).toBeNull();
   await screen.findByRole("alert");
   expect(screen.queryByText("SECOND")).toBeNull();
+});
+
+describe("verified judgment PDF segments", () => {
+  const anchor: LocalFileAnchor = { fileId: "f1", locationId: "l0", parseVersion: "v1", location: { kind: "pdf", page: 2 }, useSegmentBounds: true };
+  const pdf = { kind: "pdf" as const, page: 2, pageWidth: 200, pageHeight: 300, bbox: [10, 20, 90, 60] as [number, number, number, number] };
+  const stored = { ...segments[0], location: pdf };
+  const reader = (api: WorkbenchLocalFilesApi, target = anchor) =>
+    <WorkbenchLocalFileReader api={api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }} anchor={target} canWrite onChanged={vi.fn()} />;
+  async function position() {
+    return JSON.parse((await screen.findByLabelText("PDF 原页位置")).textContent!);
+  }
+  it("uses only the matching authorized segment bounds and drops them on page change", async () => {
+    const f = fixture("pdf");
+    f.location.mockResolvedValue(stored);
+    render(reader(f.api));
+    expect(await position()).toEqual(pdf);
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await position()).toEqual({ kind: "pdf", page: 3 });
+  });
+  it.each([undefined, [0, 0, 300, 20], [1, 2, 3], [0, 1, NaN, 2], [50, 10, 20, 30]].map(bbox => ({ bbox })))("falls back to the page for missing or invalid bounds %j", async ({ bbox }) => {
+    const f = fixture("pdf");
+    f.location.mockResolvedValue({ ...stored, location: { ...pdf, bbox: bbox as typeof pdf.bbox } });
+    render(reader(f.api));
+    expect((await position()).bbox).toBeUndefined();
+  });
+  it.each([{ fileId: "other" }, { parseVersion: "v2" }, { locationId: "other" }, { location: { ...pdf, page: 1 } }])("rejects mismatched location %j", async patch => {
+    const f = fixture("pdf");
+    f.location.mockResolvedValue({ ...stored, ...patch });
+    render(reader(f.api));
+    await screen.findByRole("alert");
+    expect(screen.queryByLabelText("PDF 原页位置")).toBeNull();
+  });
+  it("clears displayed bounds when revalidation returns 410", async () => {
+    const f = fixture("pdf"), denied = vi.fn();
+    f.location.mockResolvedValueOnce(stored).mockRejectedValueOnce(new AgentApiError("已撤回", "source_deleted", 410));
+    render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
+      anchor={anchor} canWrite onChanged={vi.fn()} onAccessDenied={denied} />);
+    expect(await position()).toEqual(pdf);
+    fireEvent.focus(window);
+    await screen.findByRole("alert");
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("PDF 原页位置")).toBeNull();
+  });
+  it("ignores the first delayed bounds after a same-page segment switch", async () => {
+    const f = fixture("pdf");
+    let release!: (result: LocalFileSegment) => void;
+    f.location.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({ ...stored, locationId: "l1", location: { ...pdf, bbox: undefined } });
+    const view = render(reader(f.api));
+    view.rerender(reader(f.api, { ...anchor, locationId: "l1" }));
+    expect((await position()).bbox).toBeUndefined();
+    await act(async () => release(stored));
+    expect((await position()).bbox).toBeUndefined();
+  });
 });

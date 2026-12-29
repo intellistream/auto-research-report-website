@@ -246,7 +246,22 @@ async def _retrieve(host, state, body):
         from .material_scope import turn_scope
 
         origin = body.get("selectionOrigin", "explicit" if references else "empty")
-        state.material_scope = turn_scope(state, origin)
+
+        def readable_project_cards(ctx):
+            cards = {}
+            for chip in ctx.state.references:
+                if chip["kind"] == "project":
+                    card = ctx.runtime.service.references.card_selection(chip, context=ctx)
+                    if card:
+                        cards[chip["id"]] = card["target"]["locator"]
+            return cards
+
+        cards = (
+            await context.run_sync(readable_project_cards, content=False)
+            if any(chip["kind"] == "project" for chip in references)
+            else {}
+        )
+        state.material_scope = turn_scope(state, origin, project_cards=cards)
         # Preserve the existing quoted-search syntax when matching file passages.
         state.material_scope["quoted"] = any(c in query for c in ('"', "“", "「"))
         references = state.references = state.material_scope["references"]
@@ -344,11 +359,15 @@ async def _retrieve(host, state, body):
         from .context_work import check_cancelled
 
         service, snapshot = context.runtime.service, context.state
-        public, selected = [], []
+        public, selected, cards = [], [], []
         for chip in snapshot.references:
             check_cancelled(snapshot)
             if chip["kind"] == "public_selection":
                 public.append(service.references.public_selection(chip))
+            elif chip["kind"] == "project":
+                card = service.references.card_selection(chip, context=context)
+                if card and not any(item["resourceId"] == card["resourceId"] for item in cards):
+                    cards.append(card)
             elif chip["kind"] == "section" and "anchor" in chip:
                 selected.append(
                     service.references.private_selection(
@@ -371,13 +390,13 @@ async def _retrieve(host, state, body):
                         selected_refs.update(context.runtime.authorize_node(context, db, row)[0])
                 service.track_sources(snapshot, selected_refs)
                 service.verify_sources(snapshot, selected_refs, db=db)
-        return public, selected
+        return public, selected, cards
 
-    selected_public, selected_private = [], []
+    selected_public, selected_private, selected_cards = [], [], []
     if references:
-        selected_public, selected_private = await SkillContext(host.skills, state).run_sync(
-            selections, content=False
-        )
+        selected_public, selected_private, selected_cards = await SkillContext(
+            host.skills, state
+        ).run_sync(selections, content=False)
     if selected_public:
         from .public_provenance import register
 
@@ -402,6 +421,10 @@ async def _retrieve(host, state, body):
                 ],
             ),
         )
+    if selected_cards:
+        from .card_evidence import attach
+
+        await attach(SkillContext(host.skills, state), evidence, selected_cards)
     if getattr(state, "full_file_context", None):
         evidence.data = dict(evidence.data, selectedFiles=state.full_file_context)
         evidence.citations = tuple(

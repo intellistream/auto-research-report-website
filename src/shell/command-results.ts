@@ -1,4 +1,5 @@
 import { matchCommandPR } from "../features/reader/search";
+import { lookupPapers, paperReadDepthLabel, type PaperLookupRecord } from "../features/reader/paper-lookup";
 import type { SearchCategory } from "../features/reader/command-terms";
 import type { CommandCatalog } from "../features/reader/command-builder";
 import { navigationTerm, normalizeTerms, sources } from "../navigation-terms";
@@ -43,15 +44,16 @@ const stageLabels: Record<string, string> = stageNames;
 
 export type SearchResultItem = {
   id: string;
-  kind: "topic" | "stage" | "report" | "pr" | "mod";
+  kind: "topic" | "stage" | "report" | "pr" | "mod" | "paper";
   title: string;
   subtitle: string;
   badge?: string;
   badgeTone?: "vllm" | "ascend" | "topic" | "stage" | "report";
   to: string;
+  evidence?: PaperLookupRecord;
 };
 
-export function computeCommandSearchResults({ query, category, topics, days, catalog, deduplicatedPRs, matched = false, commands, hits }: {
+export function computeCommandSearchResults({ query, category, topics, days, catalog, deduplicatedPRs, matched = false, commands, hits, dailyPapers = [] }: {
   query: string;
   category: SearchCategory;
   topics?: ReadonlyArray<Pick<TopicIndex["topics"][number], "id" | "title" | "description">>;
@@ -61,11 +63,22 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
   matched?: boolean;
   commands: CommandCatalog;
   hits: ReadonlySet<string>;
+  dailyPapers?: readonly PaperLookupRecord[];
 }): SearchResultItem[] {
   const needle = query.normalize("NFKC").trim().toLowerCase().replace(/^#\s*/, "");
   const normalizedNeedle = normalizeTerms(needle);
   const matchesTerm = (value: string) => !needle || value.toLowerCase().includes(needle) || normalizeTerms(value).includes(normalizedNeedle);
   const list: SearchResultItem[] = [];
+
+  if (category === "all" || category === "topic") {
+    for (const record of lookupPapers([...commands.papers, ...dailyPapers], query)) {
+      const { arxivId, version } = record.paperIdentity;
+      const identityLabel = arxivId ? `${arxivId}${version === null ? " · 版本未提供" : `v${version}`}` : "版本未提供";
+      list.push({ id: "paper-" + record.key, kind: "paper", title: record.title,
+        subtitle: `${identityLabel} · ${paperReadDepthLabel[record.readDepth]} · ${record.sourceLabel}`,
+        badge: "论文", badgeTone: "topic", to: record.to, evidence: record });
+    }
+  }
 
   // 1. Topics & Stages
   if (category === "all" || category === "topic") {

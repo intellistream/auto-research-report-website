@@ -13,6 +13,7 @@ import type { AgentCitation, AgentMessage, AgentParagraph, StructuredReferenceCh
 import { Link } from "react-router-dom";
 import { publicSelectionPath } from "./public-content-source";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
+import { CardCitationDetails, CardCitationDetailsList } from "./CardCitationDetails";
 
 function publicReferencePath(reference: StructuredReferenceChip): string | undefined {
   if (reference.kind !== "public_selection" || !reference.dailyReportId || !reference.anchor) return;
@@ -42,6 +43,7 @@ export function AgentCitations({ citations, onOpenReport, onOpenLocalFile }: { c
     return <li key={citation.citationId || citation.resourceId || citation.url || `${id}:${index}`}>
       {citation.sourceDeleted ? <span>来源已删除</span> : citation.fileId && citation.parseVersion && citation.locationId && onOpenLocalFile ? <button type="button" onClick={() => onOpenLocalFile(citation as LocalFileAnchor)}>{title}</button> : publicPath ? <Link to={publicPath} title="定位原文" aria-label={`${title} · 定位原文`}>{title}<ArrowUpRight size={14} aria-hidden /></Link> : id && onOpenReport ? <button type="button" onClick={() => onOpenReport(id, citation.sectionId)}>{title}</button>
         : citation.url && isSafeHttpUrl(citation.url) ? <a href={citation.url} rel="noopener noreferrer" target="_blank">{title}</a> : <span>{title}</span>}
+      <CardCitationDetails citation={citation} />
     </li>;
   })}</ul>;
 }
@@ -170,6 +172,8 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
       {message.citationNotice && <p className="wb-agent-meta">{message.citationNotice}</p>}
       {!!message.citations?.length && <AgentCitations citations={message.citations} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
       </>}
+      {message.role === "assistant" && (paragraphAnswer || message.answerFormat === MARKDOWN_CITATIONS) &&
+        <CardCitationDetailsList citations={[...(message.citations || []), ...(message.paragraphs || []).flatMap(p => p.citations)]} />}
     </>}
   </article>;
 }

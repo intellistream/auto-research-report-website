@@ -7,7 +7,7 @@ export type LocalFileBinding = { bindingId: string; scope: "session" | "study" |
 export type NewFileBinding = Omit<LocalFileBinding, "bindingId">;
 export type LocalFileLocation = { kind: "pdf"; page: number; bbox?: [number, number, number, number]; pageWidth?: number; pageHeight?: number; rotation?: number }
   | { kind: "text"; lineStart?: number; lineEnd?: number; heading?: string; paragraph?: number; originalStart?: number; originalEnd?: number; charStart?: number; charEnd?: number };
-export interface LocalFileAnchor { selection?: { start: number; end: number }; textSelection?: { start: number; end: number }; fileId: string; parseVersion: string; locationId: string; location?: LocalFileLocation; representation?: "native" | "ocr" | "visual_description"; aiReviewed?: boolean; }
+export interface LocalFileAnchor { useSegmentBounds?: true; selection?: { start: number; end: number }; textSelection?: { start: number; end: number }; fileId: string; parseVersion: string; locationId: string; location?: LocalFileLocation; representation?: "native" | "ocr" | "visual_description"; aiReviewed?: boolean; }
 export interface LocalFileIssue { code?: string; category?: string; message: string; retryable?: boolean; page?: number; bbox?: number[]; }
 export interface LocalFileCoverage { totalPages: number; usablePages: number[]; missing: (number | LocalFileIssue)[]; issues: LocalFileIssue[]; }
 export interface LocalFileRecord {

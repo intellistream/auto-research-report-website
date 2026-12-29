@@ -23,6 +23,8 @@ from pydantic import (
 )
 from pydantic.json_schema import models_json_schema
 
+from .paper_identity import ARXIV_ID_PATTERN, parse_arxiv_id
+
 Id = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
 Revision = Annotated[int, Field(ge=1, le=2_147_483_647)]
 SchemaVersion = Annotated[int, Field(ge=1, le=1, json_schema_extra={"const": 1})]
@@ -50,41 +52,11 @@ ArtifactState = Literal["partial", "ready", "revoked"]
 RetentionClass = Literal["metadata", "source_excerpt", "user_summary", "user_note"]
 
 # Canonical wire identities deliberately exclude prefixes, URLs and versions.
-ARXIV_ID_PATTERN = r"^(?:[0-9]{4}\.[0-9]{4,5}|[a-z][a-z.-]+/[0-9]{7})$"
 PR_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#[1-9][0-9]*$"
 
 
 class StrictContract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
-
-
-def parse_arxiv_id(value: str) -> tuple[str, int | None]:
-    """Separate identity/version; a bare identity has no inferred version."""
-    if not isinstance(value, str) or len(value) > 500:
-        raise ValueError("arXiv ID must be a bounded string")
-    candidate = value.strip()
-    if candidate.lower().startswith("arxiv:"):
-        candidate = candidate[6:].strip()
-    elif "://" in candidate:
-        url = urlsplit(candidate)
-        if url.scheme not in {"http", "https"} or url.netloc.lower() not in {
-            "arxiv.org",
-            "www.arxiv.org",
-            "export.arxiv.org",
-        }:
-            raise ValueError("expected an arxiv.org URL")
-        if not url.path.startswith(("/abs/", "/pdf/")):
-            raise ValueError("expected an arXiv abstract or PDF URL")
-        candidate = url.path[5:]
-        if candidate.endswith(".pdf"):
-            candidate = candidate[:-4]
-    match = re.fullmatch(r"(.+?)(?:v([1-9][0-9]*))?", candidate)
-    if not match or not re.fullmatch(ARXIV_ID_PATTERN, match[1]):
-        raise ValueError("invalid arXiv identity")
-    version = int(match[2]) if match[2] else None
-    if version is not None and version > 2_147_483_647:
-        raise ValueError("arXiv version is too large")
-    return match[1], version
 
 
 def normalize_pr_key(value: str) -> str:
@@ -362,6 +334,9 @@ class JudgmentEvidenceRelation(StrictContract):
 
 
 class WriteJudgment(JudgmentContent):
+    # PATCH omission retains the live Notes link. Explicit null detaches it.
+    noteId: Id | None = None
+    expectedNoteVersion: Annotated[int, Field(ge=1, le=9_007_199_254_740_991)] | None = None
     mechanismEntries: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
         default_factory=list
     )
@@ -390,7 +365,12 @@ class FalsifiableJudgmentCard(JudgmentContent):
 
 class JudgmentValidationError(StrictContract):
     field: ShortText
-    code: Literal["required", "support_locator_required"]
+    code: Literal[
+        "required",
+        "support_locator_required",
+        "counter_locator_required",
+        "evidence_locator_required",
+    ]
     message: ShortText
 
 
@@ -418,17 +398,42 @@ def validate_ready_judgment(
     for field in ("baseline", "intervention", "metric", "decisionRule"):
         if card.experiment is None or not getattr(card.experiment, field).strip():
             required(f"experiment.{field}")
-    if not any(
-        item.id in card.supportingEvidenceIds
-        and item.projectId == card.projectId
-        and item.locator.is_resolvable()
+    resolved = {
+        item.id
         for item in evidence
+        if item.projectId == card.projectId and item.locator.is_resolvable()
+    }
+    # Each declared relation must stand on its own. Keep this gate out of
+    # model parsing so existing records and incomplete drafts remain readable.
+    support, counter = card.supportingEvidenceIds, card.counterEvidenceIds
+    status = card.epistemicStatus
+    for field, ids, code, kind, mandatory in (
+        (
+            "supportingEvidenceIds",
+            support,
+            "support_locator_required",
+            "supporting",
+            status in {"hypothesis", "supported_in_scope"},
+        ),
+        ("counterEvidenceIds", counter, "counter_locator_required", "counter", status == "refuted"),
     ):
+        invalid = [f"{field}.{i}" for i, identity in enumerate(ids) if identity not in resolved]
+        if mandatory and not ids:
+            invalid.append(field)
+        for path in invalid:
+            errors.append(
+                JudgmentValidationError(
+                    field=path,
+                    code=code,
+                    message=f"Resolved {kind} evidence with a source locator is required",
+                )
+            )
+    if status == "inconclusive" and not (support or counter):
         errors.append(
             JudgmentValidationError(
                 field="supportingEvidenceIds",
-                code="support_locator_required",
-                message="Resolved supporting evidence with a source locator is required",
+                code="evidence_locator_required",
+                message="Resolved supporting or counter evidence with a source locator is required",
             )
         )
     return errors

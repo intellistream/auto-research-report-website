@@ -13,6 +13,9 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const asset = /^assets\/[A-Za-z0-9_][A-Za-z0-9._-]*-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|json|woff2?|svg|webp|png|jpe?g|avif|gif|wasm)$/;
 // Before sharding, the workload viewer used this finite list of data files.
 const legacy = /^workload-data\/(?:[0-9a-f]{20}\.json\.gz|baseline\.json\.gz|catalog\.json)$/;
+// Project pins outlive a browser client. Carry their immutable metadata across
+// generations; the fresh index still decides whether a source is withdrawn.
+const cardEvidence = /^card-evidence\/[a-f0-9]{64}\.json$/;
 
 async function verified(file, expected) {
   if (!/^[0-9a-f]{64}$/.test(expected) || !(await lstat(file)).isFile()) {
@@ -48,8 +51,8 @@ export async function retainAssets(staging, files, previous) {
     for (const [relative, expected] of Object.entries(prior.files)) {
       // Do not copy the ancestors of an ancestor. The budget is generations,
       // not the accumulated history of every release that preceded them.
-      if (Object.hasOwn(prior.retainedAssets ?? {}, relative)) continue;
-      if (!asset.test(relative) && !legacy.test(relative)) continue;
+      if (Object.hasOwn(prior.retainedAssets ?? {}, relative) && !cardEvidence.test(relative)) continue;
+      if (!asset.test(relative) && !legacy.test(relative) && !cardEvidence.test(relative)) continue;
       if (files.has(relative)) {
         if (files.get(relative) !== expected && !["workload-data/catalog.json", "workload-data/baseline.json.gz"].includes(relative)) {
           throw new Error("Immutable path collision: " + relative);

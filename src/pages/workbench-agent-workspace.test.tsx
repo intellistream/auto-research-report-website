@@ -3,7 +3,8 @@ import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
 import { SelectionExcerpts, selectionKey, selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode, useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from "@testing-library/react";
+import { createRequire } from "node:module";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import CommandSearchModal from "../shell/CommandSearchModal";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -224,6 +225,10 @@ beforeEach(async () => {
       return json({ ...details[id], composerFiles: localFileFixtures });
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
+    if (url.pathname === "/api/agent/sessions/s1/turn-receipt") {
+      turns.t1 = recoveryTurn({ references: body.references || [] });
+      return json(turns.t1);
+    }
     const started = url.pathname === "/api/agent/turns" && method === "POST" ? createConversation() : null;
     if (started || match) {
       const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: started?.sessionId ?? match![1], userMessageId: `t${nextTurn}:user`, references: body.references || [], requestedSkill: body.tool === "auto_retrieval" && body.arguments?.automatic === true ? null : body.tool ?? null });
@@ -373,6 +378,7 @@ describe("deep material manifest binding in the workspace", () => {
 });
 
 const turnPosts = () => calls(/\/agent(?:\/sessions\/[^/]+)?\/turns$/, "POST");
+const receiptPosts = () => calls(/\/sessions\/[^/]+\/turn-receipt$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
 const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;
@@ -801,6 +807,79 @@ describe("issue 273 cross-route drafts", () => {
   function showRoute(path: string) {
     return render(<StrictMode><MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><RouteHarness /></WorkbenchSessionProvider></MemoryRouter></StrictMode>);
   }
+  it.each([[401, "authz_stale"], [403, "membership_revoked"], [403, "public_source_disabled"]] as const)(
+    "keeps first receipt scoped to current access: %s %s", async (status, code) => {
+      intercept = path => path === "/api/agent/turns" ? Promise.reject(new TypeError("offline"))
+        : path === "/api/agent/turn-receipt" ? json({ detail: { code } }, status) : undefined;
+      showRoute("/research?project=p1"); await ready();
+      fireEvent.change(composer(), { target: { value: "PRIVATE_FIRST" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      fireEvent.click(await screen.findByRole("button", { name: "核实原请求" }));
+      await flush();
+      if (code === "public_source_disabled") {
+        expect(composer().disabled).toBe(true);
+        expect(composer().value).toBe("PRIVATE_FIRST");
+      } else {
+        await waitFor(() => expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull());
+        expect(document.body.textContent).not.toContain("PRIVATE_FIRST");
+      }
+      expect(calls("/api/agent/turn-receipt", "POST")).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+      expect(channels).toHaveLength(0);
+    });
+  it.each(["missing", "unsupported", "prepared", "unknown", "wrong-project", "late", "completed", "cancelled"] as const)(
+    "observes first turn without a second submission or subscription: %s", async mode => {
+      intercept = path => path === "/api/agent/turns" ? Promise.reject(new TypeError("network")) : undefined;
+      const view = showRoute("/research?project=p1"); await ready();
+      const question = "first offline";
+      fireEvent.change(composer(), { target: { value: question } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      const verify = await screen.findByRole("button", { name: "核实原请求" });
+      const pending = deferred<Response>();
+      intercept = path => path === "/api/agent/turn-receipt" ? pending.promise : undefined;
+      fireEvent.click(verify); fireEvent.click(verify);
+      const checks = () => calls("/api/agent/turn-receipt", "POST");
+      await waitFor(() => expect(checks()).toHaveLength(1));
+      const original = calls("/api/agent/turns", "POST")[0][1]!;
+      const lookup = checks()[0][1]!;
+      expect(lookup.body).toBe(original.body);
+      const key = new Headers(original.headers).get("Idempotency-Key");
+      expect(key).toBeTruthy();
+      expect(new Headers(lookup.headers).get("Idempotency-Key")).toBe(key);
+      expect(new Headers(lookup.headers).has("X-Turn-Receipt-Only")).toBe(false);
+      const terminal = mode === "completed" || mode === "cancelled";
+      const turn = recoveryTurn({ state: terminal ? mode : "prepared", settlementState: terminal ? "settled" : "pending",
+        errorCode: mode === "cancelled" ? "stream_start_timeout" : null });
+      details.s1.turns = [turn];
+      details.s1.messages = [{ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: "s1",
+        role: "user", body: question, sourceRefs: [], references: [], createdAt: stamp }];
+      if (mode === "late") {
+        view.unmount();
+        showRoute("/research?project=p2"); await ready();
+        fireEvent.change(composer(), { target: { value: "另一项目草稿" } });
+      }
+      const result = { session: mode === "wrong-project" ? { ...details.s1, studyId: "p2" } : details.s1,
+        turn: mode === "unknown" ? { ...turn, state: "unknown" } : mode === "late" || mode === "wrong-project" ? { ...turn, state: "running" } : turn };
+      await act(async () => pending.resolve(mode === "unsupported" ? json({}, 404) : mode === "missing"
+        ? json({ detail: { code: "idempotency_conflict" } }, 409) : json(result)));
+      await flush();
+      if (mode === "late") expect(composer().value).toBe("另一项目草稿");
+      else if (terminal) {
+        await waitFor(() => expect(composer().value).toBe(""));
+        if (mode === "cancelled") {
+          fireEvent.click(await screen.findByRole("button", { name: "恢复问题到输入框" }));
+          expect(composer().value).toBe(question);
+        }
+      } else {
+        expect(composer().value).toBe(question);
+        expect(composer().disabled).toBe(true);
+        expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+      }
+      expect(checks()).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+      expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+      expect(channels).toHaveLength(0);
+    });
   it.each(["/research", "/research?draft=new"])("discards a mode-only draft across a route boundary: %s", async path => {
     showRoute(path); await ready();
     chooseNatureSkill();
@@ -864,11 +943,81 @@ describe("issue 273 cross-route drafts", () => {
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
     await screen.findByRole("heading", { name: "已提交，正在确认" });
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
-    intercept = path => path.endsWith("/turns") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
-    await waitFor(() => expect(turnPosts()).toHaveLength(2));
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
+    await waitFor(() => expect(receiptPosts()).toHaveLength(1)); expect(turnPosts()).toHaveLength(1);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+  });
+  it.each(["prepared", "unknown", "missing", "unsupported", "remount", "running", "completed"])("observes original receipts without creating or starting a turn: %s", async mode => {
+    intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "保留原请求" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("button", { name: "核实原请求" });
+    const turn = recoveryTurn({ state: mode === "running" || mode === "completed" ? mode : "prepared" });
+    turns.t1 = turn;
+    if (mode === "remount") {
+      fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+      details.s1.turns = [turn];
+      fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+      await screen.findByRole("button", { name: "核实原请求" });
+    } else {
+      intercept = path => path.endsWith("/turn-receipt") ? mode === "unsupported" ? json({}, 404)
+        : mode === "missing" ? json({ detail: { code: "idempotency_conflict" } }, 409)
+        : json(mode === "unknown" ? { ...turn, state: "unknown" } : turn) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+    }
+    await flush();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls("/api/agent/sessions/s1/turn-receipt", "POST")).toHaveLength(mode === "remount" ? 0 : 1);
+    expect(calls(/\/events$/).map(([, init]) => init?.method)).toEqual(mode === "running" ? ["POST"] : []);
+    if (mode !== "running" && mode !== "completed") {
+      expect(composer().value).toBe("保留原请求");
+      expect(composer().disabled).toBe(true);
+      expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
+    }
+  });
+  it("checks only the original receipt during material loading and keeps a missing receipt locked", async () => {
+    const loading = deferred<Response>();
+    intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "只核对这笔" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("button", { name: "核实原请求" });
+    const [url, first] = turnPosts()[0];
+    const key = new Headers(first?.headers).get("Idempotency-Key");
+    expect(key).toBeTruthy();
+    expect(new Headers(first?.headers).has("X-Turn-Receipt-Only")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    intercept = path => path.endsWith("/s1/materials") ? loading.promise
+      : path.endsWith("/turn-receipt") ? json({ detail: { code: "idempotency_conflict" } }, 409) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    await screen.findByText("正在加载资料清单…");
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(1);
+    fireEvent.click(verify); await flush();
+    expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()[0][0]).toBe(String(url).replace(/\/turns$/, "/turn-receipt"));
+    expect(new Headers(receiptPosts()[0][1]?.headers).has("X-Turn-Receipt-Only")).toBe(false);
+    expect(receiptPosts()[0][1]).toMatchObject({ method: "POST", credentials: "include", body: first?.body,
+      headers: { "Idempotency-Key": key, "X-CSRF-Token": "fixture-csrf" } });
+    await act(async () => loading.resolve(json({ studyId: "p1", references: [], pending: false })));
+    expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+    expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(0);
+  });
+  it("blocks a fresh text-only turn when material ownership differs from session detail", async () => {
+    intercept = path => path.endsWith("/s1/materials") ? json({ studyId: "p2", references: [], pending: false }) : undefined;
+    show(); await ready();
+    await screen.findByText(/会话归属尚未确认/);
+    fireEvent.change(composer(), { target: { value: "不要发到别的项目" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
   });
   it("preserves a research composer until its uncertain confirmation is explicitly reconciled", async () => {
     showRoute("/research?project=p1&session=s1"); await ready();
@@ -958,6 +1107,44 @@ describe("issue 185 existing session project management", () => {
     expect(calls("/api/agent/projects/p2/settings", "PATCH")).toHaveLength(1);
     expect(JSON.parse(String(calls("/api/agent/projects/p2/settings", "PATCH")[0][1]?.body))).toEqual({ use_reports: true });
     expect(calls("/api/agent/projects/p1/settings", "PATCH")).toHaveLength(0);
+  });
+  it.each(["local", "added", "removed", "pending"])("protects moved section drafts against external changes (%s)", async scenario => {
+    show("/research?project=p1&session=s1&job=j1", { renderReportPanel: props => { reportSlot = props; return null; } }); await ready(); await flush();
+    act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "核对原章节" }));
+    if (scenario === "removed") {
+      await waitFor(() => expect(savedMaterials.s1).toEqual([sectionRef]));
+      await flush();
+    }
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("对话操作：A 第一对话"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：A 第一对话" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
+    intercept = path => {
+      if (details.s1.studyId !== "p2" || !path.endsWith("/s1/materials")) return;
+      return json({ studyId: "p2", pending: scenario === "pending", references: scenario === "added"
+        ? [{ ...sectionRef, reportVersion: "other-version" }] : [] });
+    };
+    fireEvent.click(button("确认移入"));
+    await screen.findByText("已移入项目「Project B」"); await flush();
+    expect(composer().value).toBe("核对原章节");
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    if (scenario !== "local") {
+      fireEvent.keyDown(composer(), { key: "Enter", code: "Enter" }); await flush();
+      expect(turnPosts()).toHaveLength(0);
+      fireEvent.click(button("发送")); await flush();
+      expect(turnPosts()).toHaveLength(0);
+      if (scenario !== "pending") expect(screen.getByText("检测到会话资料已在其他位置更新")).toBeTruthy();
+      return;
+    }
+    expect(savedMaterials.s1).toEqual([]);
+    fireEvent.change(composer(), { target: { value: "   " } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); fireEvent.click(button("发送")); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "核对原章节" } });
+    fireEvent.click(button("发送"));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).references).toEqual([sectionRef]);
   });
   it.each([true, false])("keeps the original draft and reference across move, retry and return (active=%s)", async active => {
     show("/research?project=p1&session=s1&job=j1"); await ready();
@@ -1884,8 +2071,8 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       expect(composer().value).toBe("");
     }
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
-    expect(turnPosts()).toHaveLength(scenario === "switch" ? 1 : 2);
-    for (const [, init] of turnPosts()) {
+    expect(turnPosts()).toHaveLength(1); expect(receiptPosts()).toHaveLength(scenario === "switch" ? 0 : 1);
+    for (const [, init] of [...turnPosts(), ...receiptPosts()]) {
       expect(init?.body).toBe(original.body);
       expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
     }
@@ -2756,6 +2943,8 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     fireEvent.change(composer(), { target: { value: "API_LOSS_PRIVATE_DRAFT" } });
     fireEvent.click(sourceSwitch("项目报告"));
     fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+    await waitFor(() => expect(calls("/api/agent/memories")).toHaveLength(1));
+    expect(calls("/api/agent/memories")[0][1]?.signal?.aborted).toBe(false);
     await act(async () => denial.resolve(json({ detail: { code, message: "访问被拒绝" } }, status)));
     await screen.findByText(/工作区.*清空/);
     expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(notify).toHaveBeenCalledTimes(1);
@@ -3155,7 +3344,9 @@ describe("independent adversarial audit regressions", () => {
   it("revokes hidden running chat on a generic legacy archive 403", async () => {
     showResearch("/research?project=p1&session=s1"); const channel = await send("ARCHIVE_PRIVATE");
     vi.mocked(WorkbenchApi.prototype.archives).mockRejectedValueOnce(new WorkbenchError("denied", "forbidden", 403));
-    fireEvent.click(screen.getByRole("button", { name: "测试归档" })); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
+    await waitFor(() => expect(WorkbenchApi.prototype.archives).toHaveBeenCalled());
+    await waitFor(() => expect(sessionState!.session).toBeUndefined());
     expect(sessionState!.session).toBeUndefined(); expect(channel.cancel).toHaveBeenCalled();
     expect(calls(/\/events$/)[0][1]?.signal?.aborted).toBe(true); expect(document.body.textContent).not.toContain("ARCHIVE_PRIVATE");
   });
@@ -3316,6 +3507,222 @@ describe("independent adversarial audit regressions", () => {
     await act(async () => old.resolve(json(oldCard)));
     expect(screen.queryByRole("button", { name: "开始研究" })).toBeNull(); expect(confirmations()).toHaveLength(1);
   });
+  it.each(["project=p2&session=s3", "project=p2", "session=s3"])("isolates a foreign owner report under %s and returns to the local list", async query => {
+    jobs.push(report("j3", "p2", 3));
+    show("/research?" + query + "&job=j1");
+    await screen.findByRole("button", { name: "打开生成对话" });
+    const panel = within(screen.getByRole("complementary", { name: "报告阅读" }));
+    expect(panel.getByText("这份报告不属于当前项目。请从本人报告总览打开。")).toBeTruthy();
+    expect(panel.queryByText(/Project B/)).toBeNull();
+    expect(panel.queryByRole("option", { name: /报告 #1/ })).toBeNull();
+    expect(await panel.findByRole("option", { name: /报告 #3/ })).toBeTruthy();
+    expect(api.report).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: "返回项目报告" }));
+    await flush();
+    expect(screen.getByTestId("location").textContent).not.toContain("job=");
+    expect(screen.getByTestId("location").textContent).toContain(query.includes("session") ? "session=s3" : "project=p2");
+  });
+
+  it.each(["p1", "p2"])("checks the explicit project %s before reading while the session is pending", async projectId => {
+    const sessionId = projectId === "p1" ? "s1" : "s3";
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/" + sessionId ? pending.promise : undefined;
+    show(`/research?project=${projectId}&session=${sessionId}&job=j1`);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    if (projectId === "p1") {
+      await screen.findByTitle("当前报告预览");
+      expect(composer().disabled).toBe(true);
+      expect(vi.mocked(api.report).mock.calls[0].slice(0, 2)).toEqual(["p1", "j1"]);
+    } else {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(document.querySelector('option[value="j1"]')).toBeNull();
+    }
+    await act(async () => pending.resolve(json(details[sessionId])));
+    await ready();
+    if (projectId === "p2") {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    } else expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("rejects a listed foreign session before reading an otherwise matching project report", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    show("/research?project=p1&session=s3&job=j1");
+    await screen.findByRole("button", { name: "B 对话" });
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(document.querySelector('option[value="j1"]')).toBeNull();
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(api.report).not.toHaveBeenCalled();
+    expect(composer().disabled).toBe(true);
+  });
+
+  it.each([false, true])("revokes an unknown session reader on conflicting detail (late file %s)", async late => {
+    const pending = deferred<Response>(), file = deferred<Blob>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    if (late) vi.mocked(api.report).mockReturnValue(file.promise);
+    show("/research?project=p1&session=s3&job=j1", {
+      renderReportPanel: props => { reportSlot = props; return <WorkbenchReportPanel {...props} />; },
+    });
+    await waitFor(() => expect(api.report).toHaveBeenCalled());
+    if (!late) await screen.findByTitle("当前报告预览");
+    const stale = reportSlot!;
+    expect(stale.agent.askDisabled).toBe(true);
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    expect(reportSlot!.job).toBeUndefined();
+    await act(async () => file.resolve(new Blob(["late private body"])));
+    act(() => {
+      stale.agent.onTabChange!("outline");
+      stale.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "blocked" });
+      stale.onSource!();
+    });
+    await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s3&job=j1");
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
+    expect(composer().value).toBe("");
+    expect(calls("/api/agent/projects/p1/jobs/j1/origin")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("retains two rejected report links across back, stale detail and failed reads until a verified move", async () => {
+    const first = "/research?project=p1&session=s3&job=j1", second = "/research?project=p2&session=s1&job=j3";
+    jobs.push(report("j3", "p2", 3));
+    let a = deferred<Response>(), b = deferred<Response>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? a.promise : path === "/api/agent/sessions/s1" ? b.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={[first]}><App /></MemoryRouter>);
+    const blocked = async () => {
+      await flush();
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+      expect(composer().disabled).toBe(true);
+    };
+    await screen.findByTitle("当前报告预览");
+    await act(async () => a.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    act(() => go(second));
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p2", "j3", "json", expect.any(AbortSignal)));
+    await act(async () => b.resolve(json(details.s1)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    vi.mocked(api.report).mockClear();
+    a = deferred<Response>(); b = deferred<Response>();
+    act(() => go(-1));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await blocked();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(2));
+    const moved = { ...details.s3, studyId: "p1" };
+    await act(async () => a.resolve(json(moved)));
+    await act(async () => b.resolve(json({}, 503)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    await blocked();
+    a = deferred<Response>();
+    act(() => go(first));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(3));
+    await blocked();
+    await act(async () => a.resolve(json(moved)));
+    await screen.findByTitle("当前报告预览");
+    expect(api.report).toHaveBeenCalledWith("p1", "j1", "json", expect.any(AbortSignal));
+    vi.mocked(api.report).mockClear();
+    b = deferred<Response>();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(3));
+    await blocked();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["account", "login", "logout", "authorization"])("isolates rejected report links on %s across route remounts", async change => {
+    const path = "/research?project=p1&session=s3&job=j1", composerDraftStore = createComposerDraftStore();
+    let pending = deferred<Response>(), clear!: () => void;
+    const overrides = {
+      composerDraftStore, sessionValidation: { loginGeneration: 1, checkGeneration: 1, confirmedGeneration: 1 },
+      onClearMemory: (listener: () => void) => { clear = listener; return () => {}; },
+    };
+    intercept = url => url.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : url === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    const view = show(path, overrides);
+    await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    view.unmount();
+    vi.mocked(api.report).mockClear();
+    pending = deferred<Response>();
+    const reopened = show(path, overrides);
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    if (change === "logout") act(() => clear());
+    if (change === "login") overrides.sessionValidation = { ...overrides.sessionValidation, loginGeneration: 2 };
+    if (change === "account" || change === "authorization") {
+      serverSession = change === "account" ? login("owner-b") : login("owner-a", 3);
+      api.adoptSession(serverSession);
+    }
+    if (change === "logout") {
+      reopened.unmount();
+      show(path, overrides);
+    } else {
+      reopened.rerender(<MemoryRouter initialEntries={[path]}><Harness overrides={overrides} /></MemoryRouter>);
+    }
+    await screen.findByTitle("当前报告预览");
+    expect(composer().disabled).toBe(true);
+  });
+
+  it("waits for the linked session before reading and ignores its late response after a switch", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?session=s3&job=j1"]}><App /></MemoryRouter>);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    act(() => go("/research?project=p1&session=s2&job=j1"));
+    await ready(); await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1");
+  });
+
+  it("unmounts an open owner report on a same-id project switch and reopens it from the overview", async () => {
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?project=p1&session=s1&job=j1"]}><App /></MemoryRouter>);
+    await screen.findByTitle("当前报告预览");
+    const reads = vi.mocked(api.report).mock.calls.length;
+    act(() => go("/research?project=p2&session=s3&job=j1"));
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).toHaveBeenCalledTimes(reads);
+    act(() => go("/research?view=reports&job=j1"));
+    await screen.findByTitle("当前报告预览");
+    expect(screen.queryByText(/这份报告不属于当前项目/)).toBeNull();
+  });
+
+  it.each([[403, /工作区.*清空/], [404, "找不到这条内容，可能已被删除"]] as const)("keeps owner report failure %s distinct from a project mismatch", async (status, message) => {
+    vi.mocked(api.ownerReport).mockRejectedValue(new WorkbenchError("denied", "unavailable", status));
+    show("/research?project=p2&session=s3&job=j1");
+    await screen.findByText(message);
+    expect(screen.queryByText(/这份报告不属于/)).toBeNull();
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
+  it("checks a legacy conversation's project before mounting the owner reader", async () => {
+    vi.mocked(api.conversation).mockResolvedValue({ ...project("p2"), id: "c2", projectId: "p2", storageStudyId: "p2", requestCount: 1, legacy: false });
+    show("/research?conversation=c2&job=j1");
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
   it("keeps the report URL coordinate when switching projects with the same job parameter", async () => {
     let navigate!: ReturnType<typeof useNavigate>;
     function RouteControl() { navigate = useNavigate(); return <Harness overrides={{ renderReportPanel: reportRenderer }} />; }
@@ -3403,12 +3810,12 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     turns.recovered = recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull(); expect(composer().disabled).toBe(true);
-    intercept = path => path.endsWith("/turns") ? json(turns.recovered) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(turns.recovered) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(channels).toHaveLength(0); // The idempotent receipt is already terminal.
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(2);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
   });
   it("keeps explicit SSE internal_error failures terminal rather than uncertain HTTP writes", async () => {
     show(); const channel = await send();
@@ -3548,7 +3955,11 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(composer().value).toBe("保留我的未确认草稿"); expect(calls("/api/agent/turns/other-turn")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
-    if (status !== "completed" && status !== "unavailable") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0); }
+    if (status === "prepared" || status === "reserved") {
+      expect(calls(/\/events$/)).toHaveLength(0);
+      expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
+    }
+    if (status === "running") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0); }
     expect(turnPosts()).toHaveLength(1);
   });
   it.each(["turn", "research"])("publishes recovery UI for an unexpected transport AbortError on %s", async kind => {
@@ -3697,8 +4108,8 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(original[2]?.idempotencyKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().value).toBe("");
     expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
   });
@@ -3722,8 +4133,8 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(originalKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
@@ -3741,9 +4152,9 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(originalKey).toBeTruthy(); expect(original[1].references).toEqual([sectionRef]); expect(original[1].tool).toBe("note_lookup");
     expect(new Headers(originalPost?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(composer().disabled).toBe(true);
-    intercept = path => path.endsWith("/turns") ? json({ detail: { code } }, status) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
-    expect(create).toHaveBeenCalledTimes(2); expect(turnPosts()).toHaveLength(2); expect(channels).toHaveLength(0);
+    expect(create).toHaveBeenCalledTimes(2); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("原始请求");
@@ -3757,12 +4168,12 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     const turn: AgentTurn = recoveryTurn({ turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" });
     turns.t1 = turn;
-    intercept = path => path.endsWith("/turns") ? json(turn, 201) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(turn, 201) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
-    expect(create).toHaveBeenCalledTimes(3); expect(turnPosts()).toHaveLength(3);
+    expect(create).toHaveBeenCalledTimes(3); expect(receiptPosts()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(originalKey); }
-    for (const [, init] of turnPosts()) {
+    for (const [, init] of [...turnPosts(), ...receiptPosts()]) {
       expect(init?.body).toBe(originalPost?.body); expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(originalKey);
     }
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
@@ -3773,11 +4184,11 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await emit(channels[0], "message.delta", { messageId: "recovered-message", text: "原请求已恢复执行" });
     expect(screen.getByText("原请求已恢复执行")).toBeTruthy();
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(3);
+    expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
   });
   it.each(["server", "network", "abort"])("keeps the original key after another uncertain retry: %s", async kind => {
     const create = await uncertainRequest(), original = create.mock.calls[0];
-    intercept = path => path.endsWith("/turns") ? kind === "server" ? json({ detail: { code: "internal_error" } }, 500)
+    intercept = path => path.endsWith("/turn-receipt") ? kind === "server" ? json({ detail: { code: "internal_error" } }, 500)
       : Promise.reject(kind === "abort" ? new DOMException("transport aborted", "AbortError") : new TypeError("network lost")) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(composer().disabled).toBe(true);
@@ -3787,23 +4198,20 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(create).toHaveBeenCalledTimes(3);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(original[2]?.idempotencyKey); }
   });
-  it.each([400, 404, 422, 429])("clears the uncertain operation after an authoritative retry rejection %s", async status => {
+  it.each([400, 404, 422, 429])("keeps the uncertain operation after a receipt lookup error %s", async status => {
     const create = await uncertainRequest();
-    intercept = path => path.endsWith("/turns") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
-    expect(screen.getByRole("heading", { name: status === 429 ? "达到使用上限" : "未提交，可重试" })).toBeTruthy();
-    expect(composer().disabled).toBe(false); expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+    expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(create.mock.calls[0][2]?.idempotencyKey);
-    expect(screen.getByRole("alert").getAttribute("data-category")).toBe(status === 429 ? "quota_exceeded" : "not_sent");
+    expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     expect(composer().value).toBe("原始请求"); expect(channels).toHaveLength(0);
-    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await waitFor(() => expect(channels).toHaveLength(1));
-    expect(create).toHaveBeenCalledTimes(3); expect(create.mock.calls[2][1]).toEqual(create.mock.calls[0][1]);
-    expect(create.mock.calls[2][2]?.idempotencyKey).not.toBe(create.mock.calls[0][2]?.idempotencyKey);
-    expect(new Headers(turnPosts()[2][1]?.headers).get("Idempotency-Key")).toBe(create.mock.calls[2][2]?.idempotencyKey);
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(create).toHaveBeenCalledTimes(2); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()).toHaveLength(1);
   });
   it.each(["completed", "failed", "cancelled"] as const)("keeps an uncertain request locked after a terminal turn with matching content: %s", async state => {
     await uncertainRequest(); details.s1.messages.push(persisted("matched"));
@@ -4531,7 +4939,11 @@ describe("F2 durable per-request recovery and safe retries", () => {
         missingRequirements: [], reasonCodes: [], nextActions: [] })];
       const view = show(); await flush(); await screen.findByText("恢复原问题");
       expect(turnPosts()).toHaveLength(0);
-      if (state === "prepared" || state === "running") {
+      if (state === "prepared") {
+        expect(calls(/\/events$/)).toHaveLength(0);
+        expect(within(statusCard()).getByText(/尚未启动/)).toBeTruthy();
+        expect(statusCard().dataset.state).toBe(state); expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+      } else if (state === "running") {
         await waitFor(() => expect(channels.at(-1)?.turnId).toBe("durable"));
         const request = calls("/api/agent/turns/durable/events").at(-1)![1]!;
         expect(request.method).toBe("POST"); expect(new Headers(request.headers).has("Last-Event-ID")).toBe(false);
@@ -4670,7 +5082,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
   });
 
   it("refreshes a known active turn after a connection failure without creating a request", async () => {
-    const turn = seed({ state: "prepared" }); let rejectConnection = true;
+    const turn = seed({ state: "running" }); let rejectConnection = true;
     intercept = path => path === turn.eventsUrl && rejectConnection ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
     show(); await screen.findByRole("heading", { name: "已提交，正在确认" });
     fireEvent.change(composer(), { target: { value: "不得另建请求" } }); expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
@@ -4696,6 +5108,79 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 
+  const syncing = "正在同步本对话的资料，完成后可手动重试。";
+  it.each(["failed", "cancelled"] as const)("waits for retry materials before offering a settled %s turn", async state => {
+    for (const automatic of [false, true]) for (const referenced of [false, true]) {
+      const message = " 原问题保持原样 ", references = referenced ? [sectionRef] : [];
+      const retryInput = automatic
+        ? { message, references, tool: "auto_retrieval" as const, arguments: { query: message, automatic: true } }
+        : { message, references, tool: "decompose_report" as const, arguments: { reportId: "j1", includeContext: false } };
+      const name = automatic ? "重试上次问题" : "重试";
+      seed({ state, settlementState: "settled", errorCode: "provider_unavailable", retryable: true, retryInput }, referenced);
+      const hold = deferred<Response>();
+      intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+      const view = show();
+      await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "GET").length).toBeGreaterThan(0));
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(within(statusCard()).getByText(syncing)).toBeTruthy();
+      await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+      const retry = await screen.findByRole("button", { name });
+      expect(screen.queryByText(syncing)).toBeNull();
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+      fireEvent.click(retry);
+      await waitFor(() => expect(turnPosts()).toHaveLength(1));
+      expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+      expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+      await waitFor(() => expect(channels).toHaveLength(1));
+      expect(channels[0].turnId).not.toBe("durable");
+      expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
+      view.unmount(); channels = []; fetcher.mockClear();
+    }
+  });
+
+  it("waits for retry materials to finish saving without sending the draft", async () => {
+    const retryInput = { message: "恢复原问题", tool: "decompose_report" as const, arguments: { reportId: "j1" }, references: [sectionRef] };
+    seed({ state: "failed", settlementState: "settled", retryable: true, retryInput }, true);
+    savedMaterials.s1 = [sectionRef];
+    const hold = deferred<Response>();
+    intercept = (path, init) => path.endsWith("/s1/materials") && init.method === "PATCH" ? hold.promise : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "当前草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: /^移除引用：/ }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "PATCH")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(within(statusCard()).getByText(syncing)).toBeTruthy();
+    savedMaterials.s1 = [];
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(composer().value).toBe("当前草稿");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry);
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+  });
+
+  it.each(["project", "account"])("discards late retry materials after changing %s", async target => {
+    seed({ state: "failed", settlementState: "settled", retryable: true,
+      retryInput: { message: "恢复原问题", tool: "decompose_report", references: [sectionRef] } }, true);
+    const hold = deferred<Response>();
+    intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+    const view = show();
+    await waitFor(() => expect(calls("/api/agent/sessions/s1/materials", "GET").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    if (target === "project") fireEvent.click(await screen.findByRole("button", { name: "B 对话" }));
+    else {
+      details.s1 = { ...details.s1, turns: [], messages: [] };
+      intercept = undefined; serverSession = login("owner-b"); api.adoptSession(serverSession);
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
+    }
+    await flush();
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [sectionRef], pending: false })));
+    await flush();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+  });
+
   it.each(["failed", "cancelled"] as const)("retries a settled %s only on a click with the revalidated question, tool, arguments and references", async state => {
     for (const referenced of [false, true]) {
       const retryInput = { message: " 原问题保持原样 ", tool: "decompose_report" as const, arguments: { reportId: "j1", includeContext: false }, references: referenced ? [sectionRef] : [] };
@@ -4708,6 +5193,22 @@ describe("F2 durable per-request recovery and safe retries", () => {
       expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
       view.unmount(); channels = []; fetcher.mockClear();
     }
+  });
+
+  it("blocks a settled retry while a material conflict is unresolved", async () => {
+    seed({ state: "failed", settlementState: "settled", errorCode: "provider_unavailable", retryable: true,
+      retryInput: { message: "恢复原问题", tool: "decompose_report", references: [sectionRef] } }, true);
+    savedMaterials.s1 = [sectionRef];
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "当前草稿" } });
+    savedMaterials.s1 = [];
+    fireEvent.focus(window);
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    expect(screen.getByText("请确认本次选择后再发送。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(composer().value).toBe("当前草稿");
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
   });
 
   it("uses the revalidated automatic question only after an explicit settled retry", async () => {
@@ -4914,6 +5415,22 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("149");
   });
 
+  function earlierPageButton() {
+    // Use the same name algorithm as Testing Library (0.5.16 lacks an ESM types export).
+    const { computeAccessibleName }: { computeAccessibleName(element: Element): string } = createRequire(import.meta.url)("dom-accessibility-api");
+    const name = "加载更早请求状态";
+    // Avoid computing styles for hundreds of unrelated plain-text card actions.
+    // Keep the whole document in scope, including controls named by other elements.
+    const matches = screen.getAllByRole("button", { hidden: true }).filter(button => {
+      if (button instanceof HTMLButtonElement && !button.childElementCount
+        && !button.matches("[id], [aria-label], [aria-labelledby], [aria-owns], [title], label *")
+        && button.textContent?.trim() !== name) return false;
+      return computeAccessibleName(button) === name && !isInaccessible(button);
+    });
+    expect(matches).toHaveLength(1);
+    return matches[0];
+  }
+
   it("caps refresh pages after a burst of new turns with missing timestamps and keeps the cursor usable", async () => {
     const history = Array.from({ length: 100 }, (_, index) => refreshHistoryTurn(100 - index));
     serveRefreshHistory(history, undefined, true);
@@ -4928,7 +5445,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
       .toEqual([null, "50", "100", "150"]);
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(200); expect(pageCard(100)).toBeNull();
-    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    const loadEarlier = earlierPageButton();
     expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
     await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(250));
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("200");
@@ -5143,7 +5660,11 @@ describe("separate upload and management routes", () => {
       upload: vi.fn<WorkbenchLocalFilesApi["upload"]>().mockImplementation(async (file, target, _key, _progress, _signal, referenceSession) => {
         const record: LocalFileRecord = { ...sample, filename: file.name, fileId: file.name, state: "processing", phase: "queued", parseVersion: null,
           bindings: target.studyId ? [{ bindingId: file.name, scope: "study", studyId: target.studyId }] : [{ bindingId: file.name, scope: "session", sessionId: target.sessionId }] };
-        if (referenceSession) (savedMaterials[referenceSession] ??= []).push({ id:"local:"+file.name, kind:"local_file", fileId:file.name, label:file.name, parseVersion:"v1" });
+        if (referenceSession) {
+          const saved = savedMaterials[referenceSession] ??= [];
+          if (!saved.some(ref => ref.fileId === record.fileId)) saved.push({
+            id: "local:" + record.fileId, kind: "local_file", fileId: record.fileId, label: file.name, parseVersion: "v1" });
+        }
         records.set(record.fileId, record); return { file: record, reused: false };
       }),
       detail: vi.fn().mockImplementation(async (id: string) => ({ ...records.get(id)!, state: "ready", phase: "complete", parseVersion: "v1" })),
@@ -5290,6 +5811,26 @@ describe("separate upload and management routes", () => {
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
     return dialog;
   }
+
+  it("keeps verified upload separate from a conflicting external chapter version", async () => {
+    const files = localApi();
+    savedMaterials.s1 = [sectionRef];
+    show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
+    fireEvent.change(composer(), { target: { value: "保留原章节" } });
+    const dialog = await readyUpload("new.txt");
+    savedMaterials.s1 = savedMaterials.s1.map(ref => ref.id === sectionRef.id ? { ...ref, reportVersion: "external" } : ref);
+    const before = calls(/s1\/materials$/, "PATCH").length;
+    files.detail.mockResolvedValueOnce({ ...sample, fileId: "new.txt", filename: "new.txt", parseVersion: "real-v8" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "加入已选资料" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByText("检测到会话资料已在其他位置更新");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(calls(/s1\/materials$/, "PATCH")).toHaveLength(before);
+    expect(composer().value).toBe("保留原章节");
+    expect(document.querySelectorAll('[data-ref-id="local:new.txt"]')).toHaveLength(1);
+    expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+  });
 
   it("adds the freshly verified upload version, preserves draft and other references, deduplicates, and waits for Send", async () => {
     const files = localApi(); show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi,
@@ -6000,7 +6541,8 @@ describe("cancel acknowledgement recovery", () => {
   it.each(["prepared", "running"] as const)("retains the %s cancel acknowledgement when every verification read times out", async state => {
     const seeded = recoveryTurn({ state });
     turns.t1 = seeded; details.s1.turns = [seeded];
-    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    show(); await waitFor(() => expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy()); await flush();
+    expect(channels).toHaveLength(state === "running" ? 1 : 0);
     const never = deferred<Response>();
     intercept = path => path === cancelPath ? json(turns.t1, 202) : path === turnPath ? never.promise : undefined;
     vi.useFakeTimers(); stop(); await flush();
@@ -6008,7 +6550,7 @@ describe("cancel acknowledgement recovery", () => {
     expect(calls(turnPath, "GET")).toHaveLength(4);
     expect(calls(turnPath, "GET").every(([, init]) => init?.signal?.aborted)).toBe(true);
     expect(screen.getByText(state === "running" ? /最近一次核实显示任务仍在运行/ : /最近一次核实显示任务仍在等待执行/)).toBeTruthy();
-    expect(channels).toHaveLength(2);
+    expect(channels).toHaveLength(state === "running" ? 2 : 0);
     await act(async () => never.resolve(json({ ...seeded, state: "cancelled" })));
     expect(screen.queryByText("已取消")).toBeNull();
     expect(calls(cancelPath, "POST")).toHaveLength(1);
@@ -6146,7 +6688,7 @@ describe("cancel acknowledgement recovery", () => {
   });
   it("follows prepared to running to terminal despite one older prepared observation in between", async () => {
     const seeded = recoveryTurn({ state: "prepared" }); turns.t1 = seeded; details.s1.turns = [seeded];
-    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    show(); await waitFor(() => expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy()); await flush(); expect(channels).toHaveLength(0);
     let reads = 0;
     intercept = path => {
       if (path === cancelPath) return json(seeded, 202);
@@ -7419,6 +7961,71 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
     expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
     expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
   });
+  it("keeps a typed draft in the paused session without blocking a different conversation", async () => {
+    seedFailure({ settlementState: "pending" });
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "独立手填问题" } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(composer().value).toBe("独立手填问题");
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
+    expect(composer().value).toBe("");
+    fireEvent.change(composer(), { target: { value: "另一个会话" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(calls("/api/agent/sessions/s2/turns", "POST")).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("allows explicit follow-up after a completed answer with optional fees still pending", async () => {
+    const turn = seedFailure({ state: "completed", settlementState: "pending", errorCode: null });
+    show(); await ready();
+    expect(screen.getByText(/前置费用核对中/)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "继续" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(turn.settlementState).toBe("pending");
+  });
+  it("stops repeated sends after usage_pending from a stale page", async () => {
+    intercept = path => path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "first draft" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    fireEvent.change(composer(), { target: { value: "second draft" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await flush();
+    expect(composer().value).toBe("second draft");
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
+    // An empty refresh cannot prove that a previous paid call settled.
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "新建对话继续提问" })).toBeTruthy();
+  });
+  it.each(["failed", "cancelled"] as const)("pauses restored ordinary sends until settlement: %s", async state => {
+    const turn = seedFailure({ state, settlementState: "pending" });
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "恢复问题到输入框" }));
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(composer().value).toBe("  原问题逐字恢复\n保留第二行  ");
+    expect(screen.queryByText(/尚未发送/)).toBeNull();
+    fireEvent.change(composer(), { target: { value: "edited" } });
+    const send = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send); await flush();
+    expect(screen.getByText(/当前对话已暂停/)).toBeTruthy();
+    expect(composer().value).toBe("edited");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    Object.assign(turn, { settlementState: "settled" });
+    fireEvent.click(within(document.querySelector('[data-turn-id="qa-recovery"]') as HTMLElement).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(send); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("edited");
+    expect(screen.queryByText(/尚未发送/)).toBeNull();
+  });
   it("preserves an unsent draft and restores the original only after the user clears it", async () => {
     seedFailure(); show(); await ready();
     fireEvent.change(composer(), { target: { value: "必须保留的未发新草稿" } }); fetcher.mockClear();
@@ -7441,6 +8048,218 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
     expect(screen.queryByText("正在加载资料清单…")).toBeNull();
     expect(calls(/\/materials$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
   });
+  const retryQuestion = "按原范围重试";
+  const originalInput = { message: retryQuestion, tool: "auto_retrieval" as const,
+    arguments: { query: retryQuestion, automatic: true }, references: [] };
+  const retryCard = () => within(document.querySelector('[data-turn-id="qa-recovery"]') as HTMLElement);
+  function seedRetry(usageBlocked?: boolean, paged = false) {
+    seedFailure({ settlementState: "settled", retryable: true, retryInput: originalInput });
+    const old = recoveryTurn({ turnId: "old", state: "failed", errorCode: "provider_unavailable", completedAt: stamp });
+    turns.old = old;
+    details.s1.usageBlocked = usageBlocked;
+    if (paged) details.s1.turnsNextCursor = "older";
+    else details.s1.turns!.push(old);
+    return old;
+  }
+
+  it.each([true, false, undefined])("checks session usage separately from individual retry grants (%s)", async blocked => {
+    const old = seedRetry(blocked);
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "保留本对话草稿" } });
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(blocked !== false);
+    expect(screen.getAllByRole("button", { name: "重试上次问题" })).toHaveLength(1);
+    if (blocked !== false) {
+      expect(retryCard().getByText(/本对话仍有费用待核/)).toBeTruthy();
+      fireEvent.click(retry()); fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+      expect(composer().value).toBe("保留本对话草稿");
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+      if (blocked === undefined) old.settlementState = "settled";
+      else details.s1.usageBlocked = false;
+      fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+      await waitFor(() => expect(retry().disabled).toBe(false));
+    }
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry()); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    expect(composer().value).toBe("保留本对话草稿");
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+  });
+
+  it("prioritizes pending usage while retry materials sync and rechecks both before sending", async () => {
+    seedRetry(true);
+    const hold = deferred<Response>();
+    intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+    show();
+    await screen.findByText(/本对话仍有费用待核/);
+    expect(retryCard().queryByText(/正在同步本对话的资料/)).toBeNull();
+    expect(retryCard().queryByRole("button", { name: "重试上次问题" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+    const retry = await retryCard().findByRole("button", { name: "重试上次问题" });
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    details.s1.usageBlocked = false;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    await waitFor(() => expect(channels).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("keeps a blocker outside the visible page local to its session", async () => {
+    seedRetry(true, true);
+    show(); await ready();
+    const retry = retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true); fireEvent.click(retry);
+    fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await ready();
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "另一个项目" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(calls("/api/agent/sessions/s3/turns", "POST")).toHaveLength(1));
+  });
+
+  it("does not let a late history page clear a newer session denial", async () => {
+    seedRetry(false, true);
+    const older = deferred<Response>();
+    intercept = path => path.includes("turns_cursor=") ? older.promise
+      : path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "等待核对" } });
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(fetcher.mock.calls.filter(([input]) => String(input).includes("turns_cursor="))).toHaveLength(1));
+    fireEvent.click(retryCard().getByRole("button", { name: "重试上次问题" }));
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    await act(async () => older.resolve(json({ ...details.s1, turns: [], messages: [], turnsNextCursor: null })));
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(true);
+    details.s1.usageBlocked = true;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" })); await flush();
+    fireEvent.click(retry()); fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(retry().disabled).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(composer().value).toBe("等待核对");
+    details.s1.usageBlocked = false;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+  });
+
+  it("invalidates a clear usage snapshot when a new stream fails pending", async () => {
+    seedRetry(false, true);
+    show(); await ready();
+    const channel = await send("后续问题");
+    const refresh = deferred<Response>();
+    intercept = path => path.startsWith("/api/agent/sessions/s1?") || path === "/api/agent/sessions/s1"
+      ? refresh.promise : undefined;
+    Object.assign(turns[channel.turnId], { state: "failed", settlementState: "pending", errorCode: "provider_unavailable" });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(true);
+    fireEvent.click(retry()); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    await act(async () => refresh.resolve(json({ ...details.s1, usageBlocked: true })));
+    await flush();
+    expect(retry().disabled).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+  });
+
+  it.each(["session", "account"])("ignores a late session blocker after changing %s", async change => {
+    seedRetry(true, true);
+    const snapshot = structuredClone(details.s1), late = deferred<Response>();
+    let started = false;
+    intercept = path => {
+      if (path.split("?")[0] !== "/api/agent/sessions/s1") return undefined;
+      started = true;
+      return late.promise;
+    };
+    const view = show(); await waitFor(() => expect(started).toBe(true));
+    intercept = undefined;
+    if (change === "session") fireEvent.click(await screen.findByRole("button", { name: "B 对话" }));
+    else {
+      details.s1 = { ...details.s1, usageBlocked: false, turns: [], messages: [], turnsNextCursor: null };
+      serverSession = login("owner-b"); api.adoptSession(serverSession);
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
+    }
+    await ready(); fireEvent.change(composer(), { target: { value: "新会话草稿" } });
+    await act(async () => late.resolve(json(snapshot))); await flush();
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试上次问题" })).toBeNull();
+    expect(composer().value).toBe("新会话草稿");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+  });
+
+  it.each([undefined, "false", null])("keeps a denial on incomplete legacy refresh (%s)", async value => {
+    seedRetry(undefined, true);
+    Object.assign(details.s1, { usageBlocked: value });
+    intercept = path => path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    fireEvent.click(retry()); await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" })); await flush();
+    expect(retry().disabled).toBe(true); fireEvent.click(retry()); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+  });
+
+  it.each([true, false])("keeps manual entry and retry consistent after paging (blocked=%s)", async blocked => {
+    const old = seedRetry(blocked, true);
+    intercept = path => path.includes("turns_cursor=")
+      ? json({ ...details.s1, usageBlocked: !blocked, turns: [old], messages: [], turnsNextCursor: null }) : undefined;
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelector('[data-turn-id="old"]')).toBeTruthy());
+    const retry = retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(blocked);
+    expect(screen.getAllByRole("button", { name: "重试上次问题" })).toHaveLength(1);
+    expect(channels).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "分页后手动发送" } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    if (blocked) {
+      expect(composer().value).toBe("分页后手动发送");
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    } else {
+      await waitFor(() => expect(channels).toHaveLength(1));
+      expect(turnPosts()).toHaveLength(1);
+      expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("分页后手动发送");
+    }
+  });
+
+  it("permits exactly one explicit retry only after a refreshed settled grant and keeps the original default range", async () => {
+    const first = seedRetry(true);
+    const latest = turns["qa-recovery"];
+    Object.assign(latest, { settlementState: "pending", retryable: false, retryInput: null });
+    show(); await ready();
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    const refresh = () => fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    expect(retryCard().queryByRole("button", { name: /^重试/ })).toBeNull();
+    Object.assign(latest, { settlementState: "settled", retryable: true, retryInput: originalInput });
+    refresh();
+    const blocked = await retryCard().findByRole("button", { name: "重试上次问题" });
+    expect((blocked as HTMLButtonElement).disabled).toBe(true);
+    expect(retryCard().getByText(/本对话仍有费用待核/)).toBeTruthy();
+    fireEvent.click(blocked); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    first.settlementState = "settled";
+    details.s1.usageBlocked = false;
+    refresh();
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    expect(channels).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    const enabled = await retryCard().findByRole("button", { name: "重试上次问题" });
+    fireEvent.click(enabled); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toBeTruthy();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+  });
+
   it("keeps a completed answer and pending fees visible through refresh", async () => {
     const turn = seedFailure({ state: "completed", errorCode: null });
     details.s1.messages.push({ messageId: "qa-answer", turnId: turn.turnId, sessionId: "s1", role: "assistant", body: "已完成的实质回答", sourceRefs: [], createdAt: stamp });
@@ -7617,6 +8436,15 @@ describe("issue 494 consecutive ordinary QA failures", () => {
     fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" }));
     const retry = await within(latestCard()).findByRole("button", { name: "重试上次问题" });
     expect(turnPosts()).toHaveLength(0);
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    turns["qa-first"].settlementState = "settled";
+    details.s1.usageBlocked = false;
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
     fireEvent.click(retry); await waitFor(() => expect(turnPosts()).toHaveLength(1));
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
     expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { WorkbenchAgentApi } from "../workbench-agent-api";
-import type { StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
+import { AgentApiError, type StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
 type Choice = "merge" | "server" | "replace";
@@ -21,7 +21,7 @@ type Options = {
   create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
   seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
   previewIntent?: symbol;
-  onError?: (error: unknown) => boolean;
+  onError?: (error: unknown, context: { projectMaterial: boolean; current: boolean }) => boolean;
 };
 
 // Reads never replay a restored selection. Only explicit selection intents may
@@ -33,6 +33,9 @@ export function useConversationMaterials(options: Options) {
   const latest = useRef(options); latest.current = options;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  // Background reads and pending server processing block submission, but
+  // keep the editor and alternative drafts accessible.
+  const [pending, setPending] = useState(false);
   const [restoringSelection, setRestoringSelection] = useState(false);
   const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, writeReady]);
   const syncEpoch = useRef(0);
@@ -47,6 +50,10 @@ export function useConversationMaterials(options: Options) {
       && live.auth === auth && live.workspace.current.activeProjectId === studyId && live.workspace.current.activeSessionId === id
       && saved.revision === live.revision && saved.references === signature(live.workspace.current.composer.references));
   };
+  // A locally composed report can move before its first material write. A
+  // previously saved selection disappearing is a deletion, even after a move.
+  const localReports = useRef(new WeakMap<Chip[], { sessionId: string; moved: boolean }>());
+  const verifiedUploads = useRef(new WeakSet<Chip>());
   const observed = useRef<Chip[]>([]);
   const seed = useRef<Chip[]>([]);
   const authorization = useRef(new AbortController());
@@ -58,18 +65,19 @@ export function useConversationMaterials(options: Options) {
   const queues = useRef(new Map<string, Promise<void>>());
   useLayoutEffect(() => {
     const controller = new AbortController(); authorization.current = controller;
+    localReports.current = new WeakMap(); verifiedUploads.current = new WeakSet();
     queues.current.clear(); seed.current = []; unverified.current = undefined;
     return () => { controller.abort(); queues.current.clear(); seed.current = []; unverified.current = undefined; };
   }, [api, auth]);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>, serial = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined, serial = 0;
     const authLifetime = authorization.current;
     observed.current = latest.current.workspace.current.composer.references;
     pendingChoice.current = undefined;
     receipt.current = undefined; conflict.current = undefined; baseline.current = undefined; unverified.current = undefined;
-    setError(""); setLoading(false); setRestoringSelection(false); sync.current = () => {};
+    setPending(false); setError(""); setLoading(false); setRestoringSelection(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
     // Local to this account/project/session lifetime. A duplicate must not
     // advance the ticket while the original GET, PATCH or reread is in flight.
@@ -84,9 +92,14 @@ export function useConversationMaterials(options: Options) {
       // An omitted grant always means a strictly read-only refresh.
       const selection = next && { ...next, expectedServerRefs: next.expectedServerRefs
         ?? (baseline.current?.scope === scope ? baseline.current.references : undefined) };
+      const projectMaterial = (selection?.references ?? latest.current.workspace.current.composer.references)
+        .some(chip => ["project", "public_selection", "daily_report"].includes(chip.kind));
+      const upload = selection?.kind === "edit" && selection.references.find(ref => verifiedUploads.current.has(ref));
+      if (upload) verifiedUploads.current.delete(upload);
       const ticket = ++serial, epoch = ++syncEpoch.current;
+      if (!selection) setPending(true);
       receipt.current = undefined; renderReceipt(value => value + 1);
-      clearTimeout(timer);
+      clearTimeout(timer); timer = undefined;
       const authCurrent = () => !authLifetime.signal.aborted && latest.current.auth === auth;
       const inScope = () => !controller.signal.aborted && authCurrent() &&
         latest.current.workspace.current.activeSessionId === id && latest.current.workspace.current.activeProjectId === studyId;
@@ -117,6 +130,7 @@ export function useConversationMaterials(options: Options) {
           const changedElsewhere = previous && signature(previous) !== signature(result.references);
           baseline.current = { scope, references: result.references };
           let current = latest.current.workspace.current.composer.references;
+          if (result.references.length) localReports.current.delete(current);
           const checking = unverified.current;
           if (!selection && checking?.scope === scope) {
             if (!verifySelection(result.references, checking.desired)) return;
@@ -127,9 +141,21 @@ export function useConversationMaterials(options: Options) {
           const expected = selection?.expectedServerRefs;
           const staleChoice = expected && signature(expected) !== signature(result.references);
           const requiresChoice = conflict.current?.scope === scope && conflict.current.requiresChoice;
+          // No PATCH or receipt for local-only references. Deep research still
+          // requires an exact server receipt, and any remote delta wins.
+          const local = localReports.current.get(current);
+          if (local?.moved && local.sessionId === id && !result.references.length && !selection
+            && !conflict.current && !checking && !changedElsewhere && !latest.current.preserveDraft) return;
+          // Upload already links the whole file on the server. Only the
+          // session-authorized click can reconcile that exact extra pointer.
+          const acceptsUpload = upload && !requiresChoice && !checking && !latest.current.preserveDraft
+            && result.references.filter(ref => ref.fileId === upload.fileId).length === 1
+            && result.references.some(ref => ref.kind === "local_file" && ref.id === upload.id && ref.fileId === upload.fileId
+              && !ref.unavailable && !ref.locationId && !ref.page)
+            && sameMaterialSelection(result.references.filter(ref => ref.id !== upload.id), current.filter(ref => ref !== upload));
           if (requiresChoice && !explicitChoice || staleChoice || !selection && !same && (conflict.current?.scope === scope || checking?.scope === scope
             || latest.current.preserveDraft || current.length > 0)
-            || selection && !explicitChoice && selection.kind !== "seed" && !same && (changedElsewhere
+            || selection && !explicitChoice && !acceptsUpload && selection.kind !== "seed" && !same && (changedElsewhere
               || conflict.current?.scope === scope || !previous && selection?.kind === "switch")) {
             conflict.current = { scope, epoch, references: result.references, requiresChoice };
             renderReceipt(value => value + 1); return;
@@ -144,6 +170,7 @@ export function useConversationMaterials(options: Options) {
             if (add.length || remove.length) {
               if (!live() || !writable()) return;
               unverified.current = { scope, source: current, desired };
+              localReports.current.delete(current);
               await api.materials(id, controller.signal, { studyId, add, remove });
               if (!inScope()) return;
               result = await api.materials(id, controller.signal);
@@ -165,15 +192,16 @@ export function useConversationMaterials(options: Options) {
         } catch (cause) {
           // Revocation belongs to the authorization generation, not the latest
           // read ticket. A queued focus must not hide a real 401/403.
-          if (authCurrent() && latest.current.onError?.(cause)) {
+          if (authCurrent() && latest.current.onError?.(cause, { projectMaterial, current: inScope() })) {
             authLifetime.abort(); controller.abort(); queues.current.clear();
             receipt.current = undefined; conflict.current = undefined; unverified.current = undefined;
             sync.current = () => {}; return;
           }
-          if (live()) setError(selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
-        } finally {
-          if (live()) { pendingChoice.current = undefined; setLoading(false); }
-        }
+          if (live()) setError(cause instanceof AgentApiError && cause.status === 403
+            ? cause.code === "public_source_disabled" ? "本项目已关闭公开资料，请取消选择相关材料后继续。草稿已保留。"
+              : "资料权限核验未通过，请取消选择或刷新后核对项目权限。草稿已保留。"
+            : selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
+        } finally { if (live()) { pendingChoice.current = undefined; setLoading(false); setPending(timer !== undefined); } }
       };
       const queued = (queues.current.get(id) ?? Promise.resolve()).then(work);
       queues.current.set(id, queued);
@@ -214,19 +242,32 @@ export function useConversationMaterials(options: Options) {
     }
     if (observed.current !== refs) {
       const before = observed.current; observed.current = refs;
+      if ((!before.length || localReports.current.get(before)?.sessionId === id)
+        && baseline.current?.scope === scope && !baseline.current.references.length
+        && !conflict.current && !unverified.current && !pending && !error && refs.length && refs.every(ref =>
+          (ref.kind === "report" || ref.kind === "section") && ref.studyId && ref.studyId === studyId && ref.reportId && !ref.unavailable))
+        localReports.current.set(refs, { sessionId: id, moved: false });
       if (signature(before) !== signature(refs)) sync.current({ kind: "edit", references: refs });
     }
     if (revision !== previousRevision.current) { previousRevision.current = revision; sync.current(); }
   }, [refs, enabled, api, revision, id, studyId]);
   const displayedConflict = conflict.current?.scope === scope ? conflict.current : undefined;
-  return { loading, restoringSelection, error, ready: isReady(), isReady,
+  return { loading, pending, restoringSelection, error, ready: isReady(), isReady,
+    verifiedUpload: (ref: Chip) => {
+      const selected = latest.current.workspace.current.composer.references.find(item => item.id === ref.id);
+      if (selected && !observed.current.some(item => item.fileId === ref.fileId) && sameMaterialSelection([selected], [ref])) verifiedUploads.current.add(selected);
+    },
+    recordMove: (sessionId: string, references: Chip[]) => {
+      const local = localReports.current.get(references);
+      if (local?.sessionId === sessionId) local.moved = true;
+    },
     conflict: !!displayedConflict,
     conflictEpoch: displayedConflict?.epoch,
     isResolving: () => !!pendingChoice.current,
     resolvedPreviewIntent: receipt.current?.scope === scope ? receipt.current.previewIntent : undefined,
     resolvedConflictEpoch: receipt.current?.scope === scope ? receipt.current.resolves : undefined,
     serverReferences: displayedConflict?.references ?? [],
-    canResolve: writable() && !loading && !!baseline.current && !error,
+    canResolve: writable() && !loading && !pending && !!baseline.current && !error,
     resolve: (kind: Choice) => {
       // A callback retained from an earlier render cannot resolve a newer conflict.
       if (!displayedConflict || conflict.current !== displayedConflict || !writable()) return;

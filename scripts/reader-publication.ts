@@ -9,7 +9,7 @@ import { readerRoutes, readerVariants } from "./reader-routes";
 import labels from "../src/inference-stages.json";
 import problems from "../src/pages/distributed-parallel-data/problems.json";
 
-const config = { labels, related: problems.flatMap(problem => problem.prs.map(pr => pr.prId)) };
+const config = { labels, related: problems.flatMap(problem => problem.prs.map(pr => pr.prId)), paper_lookup: true };
 
 // Public Pages has no API. Publish search data separately so opening a reader
 // never transfers the offline dataset. The workbench serves a query API instead.
@@ -53,7 +53,7 @@ export function readerPublication(terms: CommandTerms, renderer?: () => Promise<
       for (const [group, table] of Object.entries(terms)) {
         this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/${group}.json`, source: JSON.stringify(table) });
       }
-      for (const part of ["recent", "observations", "chapters"]) {
+      for (const part of ["recent", "observations", "chapters", "papers"]) {
         this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/${part}.json`, source: JSON.stringify(data[part]) });
       }
     },

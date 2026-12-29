@@ -1,6 +1,9 @@
 import { readerPublication } from "./scripts/reader-publication";
+import { publicCardEvidenceAssets } from "./scripts/public-card-evidence";
 import { readerRenderer } from "./scripts/reader-renderer";
 import { compileCommands } from "./src/features/reader/command-builder";
+import { dailyPaperRecords } from "./src/features/reader/paper-lookup";
+import type { Catalog, Report } from "./src/pages/report-preview-data";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
@@ -146,12 +149,27 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const commandData: Plugin = {
     name: "command-catalog",
     resolveId(id) {
-      if (id === "virtual:command-catalog" || id === "virtual:preview-terms") return "\0" + id;
+      if (["virtual:command-catalog", "virtual:preview-terms", "virtual:preview-papers"].includes(id)) return "\0" + id;
     },
     handleHotUpdate({ file }) {
       if (file === modIndex) commands = loadCommands();
     },
     load(id) {
+      if (id === "\0virtual:preview-papers") {
+        if (command === "build") return "export default undefined;";
+        const path = resolve("public/word-reports/catalog.json");
+        this.addWatchFile(path);
+        const catalog = JSON.parse(readFileSync(path, "utf8")) as Catalog;
+        const papers = Object.keys(catalog.days).sort().reverse().flatMap(day => {
+          const record = catalog.days[day];
+          const current = record.versions.find(version => version.sha256 === record.current)!;
+          if (!current.counts.papers) return [];
+          const reportPath = resolve("public/word-reports", current.path);
+          this.addWatchFile(reportPath);
+          return dailyPaperRecords(JSON.parse(readFileSync(reportPath, "utf8")) as Report);
+        });
+        return "export default " + JSON.stringify(papers) + ";";
+      }
       if (id !== "\0virtual:command-catalog" && id !== "\0virtual:preview-terms") return;
       this.addWatchFile(modIndex);
       const projection = id === "\0virtual:command-catalog"
@@ -170,7 +188,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
+    plugins: [react(), publicCardEvidenceAssets(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
       ? () => readerRenderer([react(), commandData, modModules, aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules()])
       : undefined), modModules, workloadModules(), readerImports, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {

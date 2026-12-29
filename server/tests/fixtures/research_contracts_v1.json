@@ -3056,6 +3056,36 @@
     {
       "input": "A paper title",
       "error": true
+    },
+    {
+      "input": "https://arxiv.org/html/2608.16157v1#S3.SS3",
+      "id": "2608.16157",
+      "version": 1
+    },
+    {
+      "input": "https://arxiv.org/html/2608.16157",
+      "id": "2608.16157",
+      "version": null
+    },
+    {
+      "input": "https://arxiv.org.evil.example/html/2608.16157v1",
+      "error": true
+    },
+    {
+      "input": "https://name:password@arxiv.org/abs/2608.16157v1",
+      "error": true
+    },
+    {
+      "input": "2608.16157v2147483648",
+      "error": true
+    },
+    {
+      "input": "https://arxiv.org:443/abs/2608.16157v1",
+      "error": true
+    },
+    {
+      "input": "https://arxiv.org/abs/other/../2608.16157v1",
+      "error": true
     }
   ],
   "prCases": [

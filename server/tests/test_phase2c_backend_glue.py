@@ -130,7 +130,14 @@ def test_session_dtos_rename_and_index(env):
     assert renamed.json()["title"] == "Renamed session"
     assert renamed.json()["lastActiveAt"] > before["lastActiveAt"]
     detail = env.request("GET", f"/api/agent/sessions/{env.session}").json()
-    assert set(detail) == SESSION_FIELDS | {"messages", "turns", "turnsNextCursor", "composerFiles"}
+    assert set(detail) == SESSION_FIELDS | {
+        "messages",
+        "turns",
+        "turnsNextCursor",
+        "composerFiles",
+        "usageBlocked",
+    }
+    assert detail["usageBlocked"] is False
     assert detail["composerFiles"] == []  # no visible uploads, no follow-up read needed
     assert detail["messageCount"] == len(detail["messages"]) == 2
     for message in detail["messages"]:

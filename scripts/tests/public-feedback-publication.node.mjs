@@ -243,8 +243,10 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     for (const path of [
       "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
       "server/src/research_workbench/comment_emoji.json", "server/src/research_workbench/reader_index.py",
+      "server/src/research_workbench/paper_lookup.py", "server/src/research_workbench/paper_identity.py",
       "server/src/research_workbench/daily_text_rules.json",
       "server/src/research_workbench/legacy_daily_v1.json",
+      "server/schemas/ResearchContracts.v1.schema.json",
       "data/group-research",
     ])
       await cp(join(root, path), join(dir, path), { recursive: true,

@@ -135,6 +135,15 @@
 .wb-job-menu button { width: 100%; }
 .workbench .wb-job-menu button { justify-content: flex-start; border-color: transparent; }
 .workbench .wb-job-menu .wb-job-delete { border-top-color: var(--border-default, #d0ded5); }
+.wb-research-scope {
+  margin: .4rem 0 .65rem;
+  padding-inline-start: .75rem;
+  border-inline-start: 3px solid var(--border-strong, #baccc2);
+  color: var(--ink-secondary, #54665e);
+  font-size: .875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .wb-report-range { display: block; margin-top: .25rem; }
 .wb-report-quality { padding: .75rem 0; border-top: 1px solid var(--border-default, #d0ded5); }
 .wb-report-quality ul { padding-left: 1.25rem; }

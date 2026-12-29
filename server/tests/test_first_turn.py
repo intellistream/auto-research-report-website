@@ -1,7 +1,10 @@
 """First submission is a single recoverable operation, even with multiple tabs."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
+import httpx
 import pytest
 import test_agent_runtime_and_sse as harness
 
@@ -24,6 +27,10 @@ def client(env, owner=OWNER):
 
 def ask(api, key="first", body=QUESTION):
     return api.post("/api/agent/turns", json=body, headers={"Idempotency-Key": key})
+
+
+def observe(api, body=QUESTION, key="first"):
+    return api.post("/api/agent/turn-receipt", json=body, headers={"Idempotency-Key": key})
 
 
 def counts(env):
@@ -71,6 +78,8 @@ def test_interrupted_private_insert_rolls_back_and_recovers_the_original_receipt
     assert counts(env) == (1, 0, 0, 0, 0)
     with env.control.connection() as db:
         receipt = db.execute("SELECT session_id,turn_id FROM wb_agent_usage_ledger").fetchone()
+    assert observe(api, body).status_code == 404
+    assert counts(env) == (1, 0, 0, 0, 0)
     recovered = ask(api, body=body)
     assert recovered.status_code == 201
     result = recovered.json()
@@ -168,3 +177,150 @@ def test_revocation_between_control_and_private_cannot_create_or_start_a_turn(
     assert counts(env) == (1, 0, 0, 0, 0)
     with env.control.connection() as db:
         assert db.execute("SELECT state FROM wb_agent_usage_ledger").fetchone()[0] == "released"
+
+
+def test_first_receipt_never_admits_or_starts_even_during_execution(env, monkeypatch):
+    async def scenario():
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def blocked(**_):
+            entered.set()
+            await finish.wait()
+            return "offline answer"
+
+        answer = Mock(side_effect=blocked)
+        app, runtime = harness.app_for(env, answer_generator=answer)
+        reserve = Mock(wraps=runtime.ledger.reserve_turn)
+        monkeypatch.setattr(runtime.ledger, "reserve_turn", reserve)
+        body = {"message": harness.PRIVATE, "references": [], "studyId": env.studies[OWNER]}
+        key = {"Idempotency-Key": "first"}
+        path = "/api/agent/turn-receipt"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=harness.ORIGIN,
+            headers=harness.headers(env),
+        ) as api:
+
+            async def check():
+                return await api.post(path, json=body, headers=key)
+
+            assert (await api.post(path, json=body)).status_code == 400
+            denied = await api.post(path, json=body, headers=key | {"X-CSRF-Token": "bad"})
+            assert denied.status_code == 403
+            assert (await check()).status_code == 409
+            assert counts(env) == (0, 0, 0, 0, 0)
+            reserve.assert_not_called()
+            created, racing = await asyncio.gather(
+                api.post("/api/agent/turns", json=body, headers=key), check()
+            )
+            assert created.status_code == 201 and racing.status_code in (404, 409)
+            turn = created.json()["turn"]
+            assert (await check()).status_code == 409
+            harness.assert_unstarted_subscription(env, {"turn_id": turn["turnId"]})
+            answer.assert_not_called()
+            execution = asyncio.create_task(api.post(turn["eventsUrl"]))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                running = (await check()).json()
+                assert running["session"]["sessionId"] == turn["sessionId"]
+                assert running["turn"] == turn | {"state": "running"}
+            finally:
+                finish.set()
+                assert (await execution).status_code == 200
+            for _ in range(2):
+                done = (await check()).json()
+                assert done["turn"] == turn | {"state": "completed", "settlementState": "settled"}
+            for changed in ({"message": "other"}, {"studyId": None}):
+                assert (await api.post(path, json=body | changed, headers=key)).status_code == 409
+            with env.kb.transaction(OWNER) as db:
+                db.execute("UPDATE agent_sessions SET study_id=NULL")
+            assert (await check()).status_code == 409
+            with env.control.transaction() as db:
+                db.execute("UPDATE wb_auth_sessions SET revoked_at=1 WHERE user_id=?", (OWNER,))
+            assert (await check()).status_code == 401
+            reserve.assert_called_once()
+            answer.assert_called_once()
+            assert counts(env)[2:4] == (1, 1)
+        await runtime.aclose()
+
+    assert observe(client(env, harness.VIEWER)).status_code == 403
+    asyncio.run(scenario())
+
+
+def test_first_receipt_after_expiry_preserves_release(env):
+    api = client(env)
+    body = QUESTION
+    turn = ask(api, body=body).json()["turn"]
+    worker = harness.UnstartedTurnReconciler(env.ledger)
+    for seconds in (59, 1, 30):
+        env.clock.now += seconds
+        worker.run_once()
+        result = observe(api, body)
+        row = env.ledger.turn(turn["turnId"])
+        assert not row["started"]
+        if seconds == 59:
+            assert result.status_code == 409 and row["charged_turn"] == 1
+        else:
+            assert result.json()["turn"] == turn | {
+                "state": "cancelled",
+                "settlementState": "settled",
+            }
+            assert row["state"] == "released" and row["charged_turn"] == 0
+            assert row["reserved_tokens"] == row["reserved_cost_nusd"] == 0
+    assert observe(client(env, OTHER), body).status_code == 409
+    assert counts(env) == (1, 0, 1, 1, 1)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    "fault,expected", [("logout", 401), ("move", 409), ("message", 409), ("viewer", 403)]
+)
+def test_first_receipt_rechecks_after_session_projection(env, monkeypatch, legacy, fault, expected):
+    app, runtime = harness.app_for(env)
+    api = harness.OfflineClient(app, base_url=harness.ORIGIN, headers=harness.headers(env))
+    body = QUESTION | {"studyId": env.studies[OWNER]}
+
+    def lookup():
+        if legacy:
+            return api.post(
+                "/api/agent/turns",
+                json=body,
+                headers={"Idempotency-Key": "first", "X-Turn-Receipt-Only": "1"},
+            )
+        return observe(api, body)
+
+    assert lookup().status_code == 409
+    assert counts(env) == (0, 0, 0, 0, 0)
+    turn = ask(api, body=body).json()["turn"]
+    tid = turn["turnId"]
+    assert lookup().status_code == 409
+    harness.assert_unstarted_subscription(env, {"turn_id": tid})
+    assert api.post(f"/api/agent/turns/{tid}/cancel").status_code == 202
+    response = lookup()
+    assert response.status_code == (201 if legacy else 200)
+    assert response.json()["turn"] == turn | {"state": "cancelled", "settlementState": "settled"}
+    project = type(runtime.sessions).mutation_result
+
+    def race(*args):
+        result = project(*args)
+        if fault in ("move", "message"):
+            with env.kb.transaction(OWNER) as db:
+                if fault == "move":
+                    db.execute("UPDATE agent_sessions SET study_id=NULL")
+                else:
+                    db.execute("DELETE FROM agent_messages WHERE turn_id=?", (tid,))
+        else:
+            with env.control.transaction() as db:
+                if fault == "viewer":
+                    db.execute("UPDATE wb_auth_members SET role='viewer' WHERE user_id=?", (OWNER,))
+                else:
+                    db.execute("UPDATE wb_auth_sessions SET revoked_at=1 WHERE user_id=?", (OWNER,))
+        return result
+
+    monkeypatch.setattr(type(runtime.sessions), "mutation_result", race)
+    row = env.ledger.turn(tid)
+    denied = lookup()
+    assert denied.status_code == expected, denied.text
+    assert tid not in denied.text
+    assert env.ledger.turn(tid) == row
+    assert counts(env) == (1, 0, 1, 1, 0 if fault == "message" else 1)

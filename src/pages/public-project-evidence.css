@@ -1,0 +1,7 @@
+.public-evidence-entry { display: inline-block; font-size: .85rem; max-width: 100%; }
+.public-evidence-entry button, .public-evidence-entry select { font: inherit; min-height: 36px; max-width: 100%; }
+.public-evidence-form { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); max-width: 28rem; overflow-wrap: anywhere; }
+.public-evidence-form label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.public-evidence-form p { margin: 0; }
+.cmd-result-row { min-width: 0; }
+.cmd-result-row > .public-evidence-entry { margin: 0 12px 8px 44px; }
