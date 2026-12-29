@@ -1,13 +1,15 @@
+import { pendingSnapshot, pruneTurns } from "./workbench-turn-recovery";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workbench-research-contracts";
 import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
-export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode"> & {
+export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode" | "judgmentRefs" | "judgmentsNeedReview"> & {
+  scopeDigest?: string;
   runId: string; createdAt: number; summary: string; stage: string | null;
   intent?: ResearchTurnInput["intent"] | "follow_up"; ref?: ResearchReference; accepted?: string; provisional?: boolean;
   artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
-  nextAction: "read" | "cancel" | "retry" | "confirm_cost" | "continue";
+  nextAction: null | "read" | "cancel" | "retry" | "confirm_cost" | "continue";
   recheck?: string[]; diff?: { op: "replace" | "insert"; before: string; after: string; blockId: string };
   answer?: string;
   successors?: Record<string,{runId:string; revision:number}>;
@@ -46,7 +48,7 @@ export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
 }
 
 export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, projectId: string | null, sid: string | null,
-  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false) {
+  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false, owner?: string) {
   const [items, setItems] = useState<ResearchItem[]>([]);
   const [writable, allow] = useState(false);
   const [target, select] = useState<ResearchReference>();
@@ -60,6 +62,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
   const refresh = useCallback(async (signal: AbortSignal, afterConfirmation = false) => {
     if (!enabled || pausedRef.current || !sid || !projectId || signal.aborted) return;
     const token = ++version.current;
+    const snapshot = owner ? pendingSnapshot() : [];
     historyRead.current.pending = afterConfirmation || !historyRead.current.complete;
     let cursor: string | null = null;
     const rows: ResearchItem[] = [];
@@ -74,15 +77,18 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
         active = page.writable;
         cursor = page.cursor;
       } while (cursor);
+      if (owner) void pruneTurns(snapshot, owner, projectId, sid,
+        rows.filter(i => !i.judgmentsNeedReview && i.state !== "revoked").map(i => i.runId),
+        () => !signal.aborted && version.current === token && !pausedRef.current).catch(() => {});
       const revisions = new Map(rows.map(row => [row.runId, row.revision]));
       setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
       historyRead.current = { complete: true, pending: false, resume: false };
       allow(active);
-      select(prev => prev && rows.some(i => i.runId === prev.runId) ? prev : undefined);
+      select(prev => prev && rows.some(i => i.runId === prev.runId && !i.judgmentsNeedReview) ? prev : undefined);
     } catch {
       if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
     } finally { if (version.current === token) historyRead.current.pending = false; }
-  }, [api, projectId, sid, enabled, invalidate]);
+  }, [api, projectId, sid, enabled, invalidate, owner]);
   useLayoutEffect(() => {
     const request = new AbortController();
     activeController.current = request; historyRead.current = { complete: false, pending: false, resume: false };
@@ -107,11 +113,12 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
     setItems(old => {
       const prior = old.find(i => i.runId === view.id);
       if (prior && !sameTurnScope(prior, { runId: view.id, projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey })) return old;
-      if (prior && prior.revision >= view.revision && prior.state === view.state) return old;
+      if (prior && (prior.revision > view.revision || prior.revision === view.revision && prior.state === view.state && !!prior.judgmentsNeedReview === !!view.judgmentsNeedReview)) return old;
       return mergeTurns(old, [{ createdAt: 0, summary: "", provisional: !prior, ...prior,
         projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey, runId: view.id, errorCode: view.errorCode,
         revision: view.revision, stage: view.phase, state: view.state, artifactRefs: view.artifacts,
-        nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
+        judgmentRefs: view.judgmentRefs, judgmentsNeedReview: view.judgmentsNeedReview,
+        nextAction: view.judgmentsNeedReview ? null : view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
     });
   };
   return { items, writable: writable && enabled && !paused, target, select, record, focused, focus, epoch,

@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedError
+from ..project_evidence.mod_observation import describe_observation
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import ProjectEvidenceStore, canonical
 from ..research.errors import ResearchError
@@ -32,7 +33,7 @@ from ..research_contracts import (
     ResearchRunMaterialManifest,
     compute_manifest_digest,
 )
-from . import deep_materials
+from . import deep_materials, judgment_context
 from . import evidence_packet as packet
 from .nature_skill_prompts import EXCERPT_BYTES, MATERIAL_BYTES, clip_utf8
 
@@ -537,7 +538,19 @@ class MaterialManifestStore(ProjectEvidenceStore):
         if row["study_id"] != project:
             raise fail(404, "not_found")
 
-    def _material(self, owner, project, db, control, selection, session, mode):
+    def _material(
+        self,
+        owner,
+        project,
+        db,
+        control,
+        selection,
+        session,
+        mode,
+        *,
+        observations=None,
+        bind=False,
+    ):
         deep = mode == "deep_research"
         if not deep and (selection.kind or not selection.selected):
             raise fail(422, "invalid_skill_selection")
@@ -590,6 +603,14 @@ class MaterialManifestStore(ProjectEvidenceStore):
             "pin": item.model_dump(mode="json"),
             "sourceVersion": source["source_version"],
         }
+        if observations is not None and projection.mod_observation is not None:
+            # Old previews have no observation binding. Never backfill them.
+            observations[item.id] = None
+            if bind:
+                if projection.identity != item.paperIdentity:
+                    raise conflict("source_revision_changed")
+                observations[item.id] = projection.mod_observation
+                fingerprint["modPRv1"] = projection.mod_observation
         if item.kind == "local_file":
             file = db.execute(
                 "SELECT sha256,parse_version FROM local_files WHERE file_id=?",
@@ -630,6 +651,38 @@ class MaterialManifestStore(ProjectEvidenceStore):
             if manifest
             else [MaterialReceipt.model_validate(value) for value in body.get("receipts", [])]
         )
+        # Pre-upgrade manifests stored the last run's consumption on a shared
+        # selection. It is not proof for any attempt, including on replay.
+        if (
+            manifest
+            and manifest.mode == "local_skill"
+            and row["state"] == "confirmed"
+            and any(r.status == "consumed" for r in receipts)
+        ):
+            receipts = [
+                MaterialReceipt(
+                    evidenceId=r.evidenceId,
+                    status="failed",
+                    reason="legacy_receipt_unverified",
+                    consumerStage=None,
+                    consumedDigest=None,
+                )
+                if r.status == "consumed"
+                else r
+                for r in receipts
+            ]
+            manifest = manifest.model_copy(update={"receipts": receipts})
+        # Only the authorized view gets the note. Never persist it as consumption.
+        if manifest and "_preview" in body:
+            records = manifest._mod_pr_observations
+            receipts = [
+                r.model_copy(update={"reason": describe_observation(records[r.evidenceId])})
+                if r.evidenceId in records
+                and r.status == "not_sent"
+                and r.reason == "public_lookup_pending"
+                else r
+                for r in receipts
+            ]
         return MaterialManifestView(
             id=row["manifest_id"],
             projectId=row["study_id"],
@@ -639,8 +692,14 @@ class MaterialManifestStore(ProjectEvidenceStore):
             manifest=manifest,
             receipts=receipts,
             unsupported=[item for item in receipts if item.reason == UNSUPPORTED],
-            canConfirm=row["state"] == "draft" and manifest is not None,
-            invalidationReason=body.get("invalidationReason") if manifest is None else None,
+            canConfirm=row["state"] == "draft"
+            and manifest is not None
+            and not manifest._judgments_stale,
+            invalidationReason=body.get("invalidationReason")
+            if manifest is None
+            else "judgment_changed"
+            if manifest._judgments_stale
+            else None,
         )
 
     @staticmethod
@@ -658,7 +717,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
         try:
             body = json.loads(row["body_json"])
             body.pop("_confirmation", None)
-            ranges = (body.pop("_preview", None) or {}).get("ranges")
+            preview = body.pop("_preview", None) or {}
+            ranges = preview.get("ranges")
+            bound = "modPRv1" in preview
             manifest = ResearchRunMaterialManifest.model_validate(body)
             if (
                 manifest.ownerId != owner
@@ -685,6 +746,10 @@ class MaterialManifestStore(ProjectEvidenceStore):
                     material,
                     manifest.sessionId,
                     manifest.mode,
+                    observations=manifest._mod_pr_observations
+                    if manifest.mode == "local_skill"
+                    else None,
+                    bind=bound,
                 )
                 if manifest.mode == "deep_research":
                     expected_receipts.append(_initial_receipt(current, manifest.mode))
@@ -700,6 +765,11 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 deep_materials.check_limits(manifest.materials)
                 if expected_receipts != manifest.receipts:
                     raise conflict("receipt_mismatch")
+            observations = manifest._mod_pr_observations
+            if bound and (
+                not observations or canonical(observations) != canonical(preview["modPRv1"])
+            ):
+                raise conflict("source_revision_changed")
             dependencies = {
                 r[0]
                 for r in db.execute(
@@ -710,6 +780,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             }
             if dependencies != expected_sources:
                 raise conflict("dependencies_changed")
+            judgment_context.resolve(self, db, control, manifest)
             fresh = self._row(db, manifest.id)
             if any(
                 fresh[key] != row[key]
@@ -741,14 +812,34 @@ class MaterialManifestStore(ProjectEvidenceStore):
             return self._create(db, control, owner, epoch, session_hash, session, body)
 
     def _create(
-        self, db, control, owner, epoch, session_hash, session, body, *, identity=None, ranges=None
+        self,
+        db,
+        control,
+        owner,
+        epoch,
+        session_hash,
+        session,
+        body,
+        *,
+        identity=None,
+        ranges=None,
+        bind_mod_pr=False,
     ):
         materials, receipts = [], []
+        observations = {} if bind_mod_pr and body.mode == "local_skill" else None
         for selection in body.selections:
             if selection.confirmAuthor != (selection.kind == "author_fact" and selection.selected):
                 raise fail(422, "author_confirmation_required")
             material = self._material(
-                owner, body.projectId, db, control, selection, session, body.mode
+                owner,
+                body.projectId,
+                db,
+                control,
+                selection,
+                session,
+                body.mode,
+                observations=observations,
+                bind=bind_mod_pr,
             )
             materials.append(material)
             receipts.append(_initial_receipt(material, body.mode))
@@ -765,6 +856,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             query=body.query,
             days=body.days,
             mode=body.mode,
+            judgmentRefs=body.judgmentRefs,
             digest="0" * 64,
             materials=sorted(materials, key=lambda m: m.evidenceId),
             receipts=sorted(receipts, key=lambda r: r.evidenceId),
@@ -789,6 +881,11 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 scope = f"覆盖 {pages} 页，" if pages else ""
                 clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
                 receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
+        judgment_context.resolve(self, db, control, manifest)
+        judgment_context.require_current(manifest)
+        preview = {"ranges": ranges} if ranges is not None else {}
+        if observations:
+            preview["modPRv1"] = observations
         manifest.digest = packet.scope(compute_manifest_digest(manifest), ranges)
         db.execute(
             "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
@@ -800,8 +897,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 manifest.digest,
                 epoch,
                 manifest.model_dump_json()
-                if ranges is None
-                else canonical(manifest.model_dump() | {"_preview": {"ranges": ranges}}),
+                if not preview
+                else canonical(manifest.model_dump() | {"_preview": preview}),
                 self.clock(),
             ),
         )
@@ -833,7 +930,10 @@ class MaterialManifestStore(ProjectEvidenceStore):
             if row["state"] == "revoked":
                 manifest = None
             self._authorize(control, owner, epoch, session_hash, row["study_id"])
-            return self._view(row, manifest)
+            return self._read_view(db, row, manifest)
+
+    def _read_view(self, db, row, manifest):
+        return self._view(row, manifest)
 
     @staticmethod
     def _segments(db, material, project):
@@ -1017,6 +1117,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             from .library_preview import verify_preview
 
             verify_preview(self, db, manifest, preview)
+        judgment_context.require_current(manifest)
         self._authorize(
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
         )

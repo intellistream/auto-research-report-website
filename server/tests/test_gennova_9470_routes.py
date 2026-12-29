@@ -123,7 +123,15 @@ def bound_final_case(final_draft_case, sql_env, monkeypatch):
         preview = {k: deepcopy(store.plan[k]) for k in packets.ROUTE_FIELDS if k in store.plan}
         materials = [dict(sid="0123456789abcdef", text="Controlled evidence", sourceKey="source")]
         manifest = SimpleNamespace(
-            id="manifest", projectId="project", digest="material-scope", receipts=[], materials=[]
+            judgmentRefs=[],
+            _judgments=(),
+            _judgments_stale=False,
+            _judgment_expiries=[],
+            id="manifest",
+            projectId="project",
+            digest="material-scope",
+            receipts=[],
+            materials=[],
         )
         row = dict(
             run_id="run",
@@ -697,7 +705,12 @@ def test_four_skills_route_after_restoring_frozen_output_budget(
 
         @contextmanager
         def fenced(self, *args):
-            yield (None, None, {"checkpoint_json": json.dumps({"paper": plan})}, None)
+            yield (
+                None,
+                None,
+                {"skill_key": skill, "checkpoint_json": json.dumps({"paper": plan})},
+                None,
+            )
 
         def model_call_key(self, *args):
             return hashlib.sha256(json.dumps(args).encode()).hexdigest()
@@ -829,7 +842,18 @@ def final_draft_case(sql_env, monkeypatch):
                         None,
                     )
             else:
-                yield (None, None, {"checkpoint_json": json.dumps({"paper": self.plan})}, None)
+                yield (
+                    None,
+                    None,
+                    {"skill_key": self.skill, "checkpoint_json": json.dumps({"paper": self.plan})},
+                    None,
+                )
+
+        def run_row(self, db, run_id):
+            _, edge, _ = _fix2_turn_metadata(self.spec)
+            assert self.spec.turn and run_id == edge[0]
+            # This fixture continues an artifact from the same skill, not a problem card.
+            return {"skill_key": self.skill}
 
         def model_call_key(self, *args):
             return hashlib.sha256(json.dumps(args).encode()).hexdigest()
@@ -1322,7 +1346,7 @@ def _fix2_turn_request_digest(info, question):
             requestKey="local-request",
         )
     )
-    return packets.digest(["session", request.model_dump()])
+    return packets.digest(["session", request.fingerprint_payload()])
 
 
 @pytest.fixture
@@ -1792,6 +1816,10 @@ def fix3_production_case(sql_env, monkeypatch):
             control=sql_env.control, ledger=sql_env.ledger, clock=lambda: state.now
         )
         manifest = SimpleNamespace(
+            judgmentRefs=[],
+            _judgments=(),
+            _judgments_stale=False,
+            _judgment_expiries=[],
             id="10000000-1111-4222-8333-444444444444",
             projectId="20000000-1111-4222-8333-444444444444",
             query="Compare latency",

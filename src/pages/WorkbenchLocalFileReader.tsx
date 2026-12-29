@@ -20,6 +20,7 @@ function validSegmentBounds(location: Extract<LocalFileLocation, { kind: "pdf" }
 }
 
 type ReaderProps = {
+  canSelectSegment?: (context: LocalFileContext) => boolean;
   onAccessDenied?: () => void;
   onSelectSegment?: (segment: LocalFileSegment, filename: string) => void;
   api: WorkbenchLocalFilesApi; notesApi: NotesClientLike; fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; canWrite: boolean; onChanged: () => void; onBack?: () => void; backLabel?: string; active?: boolean;
@@ -33,7 +34,7 @@ export default function WorkbenchLocalFileReader(props: ReaderProps) {
   return <ReaderSession key={key} {...props} />;
 }
 
-function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor, canWrite, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: ReaderProps) {
+function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor, canWrite, canSelectSegment, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: ReaderProps) {
   const [file, setFile] = useState<LocalFileReaderMetadata>(), [segments, setSegments] = useState<LocalFileSegment[]>([]), [active, setActive] = useState<LocalFileSegment>();
   const [raw, setRaw] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0), [loaded, setLoaded] = useState(0), [moreBusy, setMoreBusy] = useState(false);
@@ -42,7 +43,8 @@ function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor,
   const [downloadBusy, setDownloadBusy] = useState(false);
   const readController = useRef<AbortController | undefined>(undefined), downloadController = useRef<AbortController | undefined>(undefined);
   const originalCache = useRef<{ fileId: string; text: string } | undefined>(undefined), index = useRef<{ version: string; segments: LocalFileSegment[]; loaded: number; total: number; offset: number } | undefined>(undefined);
-  const contextKey = JSON.stringify(jumpSession ? { sessionId: jumpSession } : context), anchorKey = JSON.stringify(jump);
+  const readContext = jumpSession ? { sessionId: jumpSession } : context;
+  const contextKey = JSON.stringify(readContext), anchorKey = JSON.stringify(jump);
   const rawNode = useRef<HTMLDivElement>(null), sheet = useRef<HTMLElement>(null), readingScroll = useRef(0), landed = useRef<string | undefined>(undefined);
   const [startOffset, setStartOffset] = useState(0);
   const [pdfPosition, setPdfPosition] = useState<{ fileId: string; version: string; contextKey: string; location: Extract<LocalFileLocation, { kind: "pdf" }> }>();
@@ -198,13 +200,17 @@ function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor,
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > text.length) return segment.text;
     return <>{text.slice(0, start).join("")}<mark data-file-highlight>{text.slice(start, end).join("")}</mark>{text.slice(end).join("")}</>;
   }
+  const outOfScope = canSelectSegment && !canSelectSegment(readContext);
   const renderParsed = (segment: LocalFileSegment) => <div className="wb-local-parsed" key={segment.locationId}>
     {segment.representation !== "native" && <small>{segment.representation === "visual_description" ? "AI 图像说明（非逐字原文）" : `OCR 转写${segment.aiReviewed ? " · 经 AI 复核" : " · 待复核"}`}</small>}
     <LocalFileContentSelection local={{ enabled: canWrite && !!context.sessionId && segment.representation !== "visual_description", identity: `${fileId}:${segment.locationId}`, onAddNote: selected => {
       setPending({ segment, text: selected.text, start: selected.start, end: selected.end, nonce: Date.now() }); setNotesOpen(true);
     } }}><p className="wb-file-source-text">{parsedText(segment)}</p></LocalFileContentSelection>
-    {canWrite && onSelectSegment && file && segment.locationId && segment.representation !== "visual_description" &&
-      <button type="button" onClick={() => onSelectSegment(segment, file.filename)}>引用此段</button>}
+    {canWrite && onSelectSegment && !outOfScope && file && segment.locationId && segment.representation !== "visual_description" &&
+      <button type="button" onClick={() => {
+        if (!visible || loading || readController.current?.signal.aborted || (canSelectSegment && !canSelectSegment(readContext))) return;
+        onSelectSegment(segment, file.filename);
+      }}>引用此段</button>}
     {segment.representation === "visual_description" && canWrite && context.sessionId && <button type="button" onClick={() => { setPending({ segment, text: "", start: 0, end: 0, nonce: Date.now() }); setNotesOpen(true); }}>为此图写批注</button>}
   </div>;
   return <section className="wb-local-reader" aria-label="本地文献原文" aria-busy={loading} data-notes-open={notesOpen}>
@@ -215,6 +221,8 @@ function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor,
     {error && <p role="alert">{error}<button type="button" onClick={() => setRevision(value => value + 1)}>重试读取原文</button></p>}
     {file && <div className="wb-local-reader-body" hidden={loading}>
       <article ref={sheet} className="wb-local-reader-sheet" onScroll={event => { if (visible && !loading) readingScroll.current = event.currentTarget.scrollTop; }}><h2>{file.filename}</h2>
+        {canWrite && onSelectSegment && outOfScope && file.format !== "txt" &&
+          <p role="status">{readContext.sessionId ? "请切回文件所属对话后引用段落。" : "请先将文件关联到当前对话或项目，再引用段落。"}</p>}
         {file.format === "txt" ? <LocalFileContentSelection local={{ enabled: canWrite && !!context.sessionId, identity: `${fileId}:${contextKey}`, onAddNote: addTextNote }}>
           <div ref={rawNode} className="wb-file-original-text" role="document" aria-label="完整 TXT 原文" data-original-file={fileId}>{selectedText ? <>{raw.slice(0, selectedText.start)}<mark data-file-highlight>{raw.slice(selectedText.start, selectedText.end)}</mark>{raw.slice(selectedText.end)}</> : raw}</div>
         </LocalFileContentSelection> : file.format === "pdf" ? <>

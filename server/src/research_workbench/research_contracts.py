@@ -11,7 +11,16 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic.json_schema import models_json_schema
 
 from .paper_identity import ARXIV_ID_PATTERN, parse_arxiv_id
@@ -173,6 +182,14 @@ class MaterialReceipt(StrictContract):
     consumerStage: Id | None
 
 
+class JudgmentRef(StrictContract):
+    judgmentId: Id
+    revision: Revision
+
+
+JudgmentRefs = Annotated[list[JudgmentRef], Field(max_length=8)]
+
+
 class ResearchRunMaterialManifest(StrictContract):
     schemaVersion: SchemaVersion
     id: Id
@@ -187,6 +204,12 @@ class ResearchRunMaterialManifest(StrictContract):
         "public_only", "local_context", "private_materials", "deep_research", "local_skill"
     ]
     digest: Digest
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
+    # Authorized projection only lives for the duration of this transaction.
+    _mod_pr_observations: dict[str, dict | None] = PrivateAttr(default_factory=dict)
+    _judgments: tuple[dict, ...] = PrivateAttr(default=())
+    _judgments_stale: bool = PrivateAttr(default=False)
+    _judgment_expiries: list[float] = PrivateAttr(default_factory=list)
     materials: Annotated[list[MaterialSelection], Field(max_length=1000)]
     receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
 
@@ -204,6 +227,7 @@ class CreateMaterialManifest(StrictContract):
     projectId: Id
     query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
     days: Annotated[int, Field(ge=1, le=3650)]
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
     selections: Annotated[list[ManifestSelectionInput], Field(max_length=1000)]
     mode: Literal["deep_research", "local_skill"]
 
@@ -219,6 +243,14 @@ class MaterialManifestView(StrictContract):
     unsupported: Annotated[list[MaterialReceipt], Field(max_length=1000)]
     canConfirm: bool
     invalidationReason: ShortText | None
+
+    @field_serializer("manifest", mode="wrap", when_used="json-unless-none")
+    def _manifest_response(self, manifest, handler):
+        # Preserve the original deep-research wire shape without changing stored manifests.
+        data = handler(manifest)
+        if manifest.mode == "deep_research" and not manifest.judgmentRefs:
+            data.pop("judgmentRefs", None)
+        return data
 
 
 def _canonical_json(value: Any) -> str:
@@ -242,6 +274,8 @@ def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str,
     # A server-generated row ID is not execution scope. Equivalent drafts have
     # the same digest even when their storage IDs differ.
     payload = manifest.model_dump(mode="json", exclude={"id", "digest", "receipts", "materials"})
+    if not manifest.judgmentRefs:
+        payload.pop("judgmentRefs")  # Preserve pre-selection confirmation digests.
     payload["materials"] = sorted(
         [item.model_dump(mode="json") for item in manifest.materials if item.selected],
         key=_canonical_json,
@@ -484,6 +518,7 @@ class SkillArtifact(StrictContract):
     markdown: Annotated[str, Field(max_length=200_000)]
     evidenceIds: IdList
     judgmentIds: IdList
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
     state: ArtifactState
     readLimitations: TextList
     retentionClass: RetentionClass
@@ -510,6 +545,15 @@ class ResearchReference(StrictContract):
 
 
 class ResearchTurnInput(ResumeSkillRun):
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
+    expectedDigest: Digest | None = None
+
+    def fingerprint_payload(self):
+        # Empty selection keeps pre-judgment request keys replayable.
+        if not self.judgmentRefs and self.expectedDigest is None:
+            return self.model_dump(exclude={"judgmentRefs", "expectedDigest"})
+        return self.model_dump()
+
     ref: ResearchReference
     intent: Literal["ask", "challenge", "revise", "append_ablation"]
     query: str = Field(min_length=1, max_length=4000)
@@ -527,6 +571,8 @@ class SkillArtifactIndex(StrictContract):
 
 
 class SkillRunView(SkillRun):
+    judgmentRefs: JudgmentRefs = Field(default_factory=list)
+    judgmentsNeedReview: bool = False
     artifacts: Annotated[list[SkillArtifactIndex], Field(max_length=1000)]
     receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
     sourceRedacted: bool
@@ -620,6 +666,7 @@ CONTRACT_MODELS = (
     ProjectEvidenceItem,
     MaterialSelection,
     MaterialReceipt,
+    JudgmentRef,
     ResearchRunMaterialManifest,
     ManifestSelectionInput,
     CreateMaterialManifest,

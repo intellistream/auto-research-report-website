@@ -311,6 +311,7 @@ it("numbers page-less history by artifact order and keeps copied Markdown source
   const output = { ...artifact, state: "ready" as const, evidenceIds: ["missing", id], markdown: `## 无页材料\n结果[材料:${id}]。` };
   vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(output);
   props.feed.items[0].anchors = {};
+  vi.spyOn(props.api, "exportReadingMarkdown").mockResolvedValue("## 无页材料\n结果[材料:授权实验记录.txt]。");
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
   const view = render(<WorkbenchSkillRunPanel {...props} />);
@@ -349,6 +350,52 @@ it("makes citation, provenance and export surfaces exclusive and consumes Escape
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
   expect(nativeClose).not.toHaveBeenCalled();
+});
+
+it("keeps an incomplete problem card readable without publishing or copying it as final", async () => {
+  const props = citationProps("partial");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  const draft: SkillArtifact = { ...artifact, kind: "route_card", state: "partial", markdown: "原问题正文", readLimitations: ["问题卡待补充：基线。"] };
+  props.mock.setRun({ ...props.run, skillKey: "problem_definition",
+    artifacts: [{ ...props.run.artifacts[0], kind: draft.kind }] });
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(draft);
+  render(<WorkbenchSkillRunPanel {...props} />);
+  await screen.findByText("原问题正文");
+  expect(screen.getByText(/基线/, { selector: ".wb-draft-boundary" })).toBeTruthy();
+  expect(screen.queryByText("完整成稿")).toBeNull();
+  expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+  expect(screen.queryByText("引用段落")).toBeNull();
+  const exported = "问题卡草稿 · 问题卡待补充：基线。\n\n原问题正文（授权稿）";
+  const href = screen.getByRole("link", { name: "Markdown" }).getAttribute("href");
+  props.mock.fetchImpl.mockImplementationOnce(async path => {
+    expect(String(path)).toBe(href);
+    return new Response(exported, { headers: { "Content-Type": "text/markdown",
+      "Content-Length": String(new TextEncoder().encode(exported).length) } });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/草稿.*基线[\s\S]+原问题正文/)));
+  expect(writeText).toHaveBeenCalledWith(exported);
+});
+
+it("copies and saves the same v1 problem draft with one limitation", async () => {
+  const draft = { ...artifact, kind: "route_card" as const, markdown: "问题正文", readLimitations: ["基线待补"] };
+  const mock = server({ run: { ...partial, skillKey: "problem_definition",
+    artifacts: [{ ...partial.artifacts[0], kind: draft.kind }] }, artifacts: [draft] });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const createObjectURL = vi.fn((_blob: Blob) => "blob:draft");
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = vi.fn(); });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(standalone(mock.api));
+  fireEvent.click(await screen.findByRole("button", { name: "复制 Markdown" }));
+  const expected = "问题卡草稿 · 基线待补\n\n问题正文";
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected));
+  fireEvent.click(screen.getByRole("button", { name: "导出 .md" }));
+  await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+  const reader = new FileReader();
+  reader.readAsText(createObjectURL.mock.calls[0][0]);
+  await waitFor(() => expect(reader.result).toBe(expected));
 });
 
 it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision for %s drafts", async state => {
@@ -1285,6 +1332,76 @@ describe("structured diagnostics outside the report body", () => {
     return { ...mock, ...render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />) };
   }
 
+  it.each([
+    ["plan", "ready", "实验计划"],
+    ["existing", "ready", "无需新增实验"],
+    ["insufficient", "partial", "依据不足"],
+    ["existing", "partial", "方法草稿"],
+    [undefined, "ready", "方法草稿"],
+  ] as const)("shows the %s decision for a %s method outside the author's prose", async (methodDecision, state, expected) => {
+    const method = { ...ready, state, kind: "experiment_plan" as const };
+    const mock = server({ run: { ...run, skillKey: "method_design", artifacts: [{ ...run.artifacts[0], state, kind: method.kind }] },
+      artifacts: [method] });
+    vi.spyOn(mock.api, "getVerification").mockResolvedValue({ ...check, methodDecision, stage: "minimal_experiment_plan",
+      supported: 1, flagged: 0, codes: [], experimentBudget: undefined });
+    const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
+    await waitFor(() => expect(view.container.querySelector(".wb-draft-boundary")?.textContent).toContain(expected));
+    expect(view.container.querySelector(".wb-draft-boundary")?.textContent).toContain("未执行实验");
+    expect(view.container.querySelector(".wb-research-markdown")?.textContent).toBe("核心结论作者的可执行结论保持原样。");
+    expect(view.container.querySelector(".wb-state")?.textContent).not.toContain("完整成稿");
+    expect(view.container.querySelector(".wb-experiment-budget")).toBeNull();
+  });
+
+  it.each(["allowed", "revoked", "truncated", "missing", "changed", "interrupted"])("copies only the scoped review revision (%s)", async mode => {
+    const notice = "审稿意见待复核 · 条件未匹配 · 图表待核";
+    const review = { ...ready, kind: "review" as const, readLimitations: [notice, "材料 1 · 第 2 页未读"] };
+    const current: SkillRunView = { ...run, skillKey: "review_diagnosis", artifacts: [{ ...run.artifacts[0], kind: review.kind }] };
+    const mock = server({ run: current, artifacts: [review] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    const exported = "> " + notice + "\n\n" + review.markdown;
+    const view = render(standalone(mock.api));
+    await screen.findByRole("button", { name: /审稿意见待复核.*条件未匹配.*图表待核/ });
+    const button = await screen.findByRole("button", { name: "复制 Markdown" });
+    mock.fetchImpl.mockImplementationOnce(async path => {
+      expect(String(path)).toBe("/api/agent/skill-runs/run-A/artifacts/reading-A/export?revision=1&format=md");
+      if (mode === "revoked") return new Response(null, { status: 403 });
+      if (mode === "changed") mock.setRun({ ...current, revision: current.revision + 1 });
+      const length = new TextEncoder().encode(exported).length;
+      const headers = new Headers({ "Content-Type": "text/markdown", "Content-Length": String(length) });
+      if (mode !== "missing") headers.set("X-Markdown-Bytes", String(length + Number(mode === "truncated")));
+      const response = new Response(exported, { headers });
+      if (mode === "interrupted") vi.spyOn(response, "arrayBuffer").mockRejectedValue(new Error("stream interrupted"));
+      return response;
+    });
+    await act(async () => { fireEvent.click(button); });
+    if (mode === "allowed") expect(writeText).toHaveBeenCalledWith(exported);
+    else expect(writeText).not.toHaveBeenCalled();
+    if (mode === "revoked") expect(view.container.querySelector(".wb-research-markdown")).toBeNull();
+  });
+
+  it.each(["allowed", "revoked", "truncated", "changed"])("uses only the authorized method download for copy (%s)", async mode => {
+    const method = { ...ready, kind: "experiment_plan" as const };
+    const current: SkillRunView = { ...run, skillKey: "method_design", artifacts: [{ ...run.artifacts[0], kind: method.kind }] };
+    const mock = server({ run: current, artifacts: [method] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    const exported = "方法草稿，系统未执行实验。\n\n" + method.markdown;
+    const view = render(standalone(mock.api));
+    const button = await screen.findByRole("button", { name: "复制 Markdown" });
+    mock.fetchImpl.mockImplementationOnce(async path => {
+      expect(String(path)).toBe("/api/agent/skill-runs/run-A/artifacts/reading-A/export?revision=1&format=md");
+      if (mode === "revoked") return new Response(null, { status: 403 });
+      if (mode === "changed") mock.setRun({ ...current, revision: current.revision + 1 });
+      return new Response(exported, { headers: { "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Length": String(new TextEncoder().encode(exported).length + Number(mode === "truncated")) } });
+    });
+    await act(async () => { fireEvent.click(button); });
+    if (mode === "allowed") expect(writeText).toHaveBeenCalledWith(exported);
+    else expect(writeText).not.toHaveBeenCalled();
+    if (mode === "revoked") expect(view.container.querySelector(".wb-research-markdown")).toBeNull();
+  });
+
   it("shows a compact warning outside Markdown and opens and focuses verification without changing the two header rows", async () => {
     const view = setup();
     const notice = await screen.findByRole("button", { name: /超出实验预算.*查看核验提醒$/ });
@@ -1303,7 +1420,7 @@ describe("structured diagnostics outside the report body", () => {
     const section = screen.getByRole("region", { name: "核验与历史版本" });
     expect(document.activeElement).toBe(section);
     expect(section.querySelector("details")?.open).toBe(true);
-    expect(section.textContent).toContain("预计 16 / 8 GPU·h · 暂不可直接执行");
+    expect(section.textContent).toContain("预计 16 / 8 GPU·h");
     fireEvent.keyDown(section, { key: "Escape" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(toggle);
@@ -1323,7 +1440,7 @@ describe("structured diagnostics outside the report body", () => {
     expect(screen.queryByRole("button", { name: /查看核验提醒$/ })).toBeNull();
     expect(screen.getByRole("button", { name: "溯源与详情" }).getAttribute("aria-expanded")).toBe("false");
     openRunDetails();
-    expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("预算内 · 预计 3.0 / 8 GPU·h · 可执行");
+    expect(screen.getByRole("region", { name: "实验预算核验" }).textContent).toContain("预算内 · 预计 3.0 / 8 GPU·h");
   });
 
   it("preserves the billing block and failure warning ahead of report diagnostics", async () => {
@@ -1426,4 +1543,59 @@ describe("Fix1 verification versions and reader resilience", () => {
     expect(document.activeElement).toBe(toggle); expect(close).not.toHaveBeenCalled();
     fireEvent.keyDown(toggle, { key: "Escape" }); expect(close).toHaveBeenCalledOnce();
   });
+});
+
+it("hides inherited receipts while a new follow-up is queued", async () => {
+  const mock = server({run:{...partial,state:"queued",completedStages:[],artifacts:[],
+    receipts:[{...partial.receipts[0],evidenceId:"parent-only",consumedDigest:"a".repeat(64)}]}});
+  const view = render(standalone(mock.api));
+  await screen.findByText(/暂无消费回执/);
+  expect(view.container.textContent).not.toContain("parent-only");
+  expect(view.container.innerHTML).not.toContain("a".repeat(64));
+});
+
+it.each([["delivery_unconfirmed","投递情况待核实"],["legacy_receipt_unverified","旧稿缺少独立纳入记录"]])("labels %s without exposing receipt hashes", async (reason,label) => {
+  const mock = server({run:{...partial,receipts:[{...partial.receipts[0],status:"failed",reason,consumedDigest:"a".repeat(64)}]}});
+  const view = render(standalone(mock.api));
+  await waitFor(()=>expect(view.container.textContent).toContain(label));
+  expect(view.container.innerHTML).not.toContain("a".repeat(64));
+  expect(view.container.textContent).not.toContain(reason);
+});
+
+it.each(["success", "short", "denied", "switched", "revoked", "mixed", "changed"])("transfers only complete authorized reading exports: %s", async mode => {
+  const props = citationProps();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  const view = render(<WorkbenchSkillRunPanel {...props} />);
+  await screen.findByRole("heading", { name: "真实正文" });
+  let resolve!: (response: Response) => void;
+  const request = new Promise<Response>(done => { resolve = done; });
+  props.mock.fetchImpl.mockImplementationOnce(() => request);
+  fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
+  expect(String(props.mock.fetchImpl.mock.calls.at(-1)?.[0])).toContain("/reading-A/export?revision=1&format=md");
+  const text = "> 未选第 4 页\n\n授权正文";
+  if (mode === "mixed") props.mock.setRun({ ...props.run, skillKey: "method_design" });
+  if (mode === "changed") props.mock.setRun({ ...props.run, revision: props.run.revision + 1 });
+  if (mode === "switched") view.rerender(<WorkbenchSkillRunPanel {...props} authzEpoch={2} runIds={[]} />);
+  if (mode === "revoked") props.mock.setRun({ ...completed, state: "revoked", sourceRedacted: true });
+  await act(async () => {
+    resolve(new Response(text, { status: mode === "denied" ? 403 : 200,
+      headers: { "Content-Type": "text/markdown", "X-Markdown-Bytes": String(new TextEncoder().encode(text).length + Number(mode === "short")) } }));
+    await request;
+  });
+  if (mode === "success") await waitFor(() => expect(writeText).toHaveBeenCalledWith(text));
+  else expect(writeText).not.toHaveBeenCalled();
+});
+
+it("keeps long reading details expandable behind a short summary", async () => {
+  const props = citationProps();
+  const detail = "未选第 4 页".repeat(70);
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", readLimitations: ["图表待核 2 份", detail] });
+  render(<WorkbenchSkillRunPanel {...props} />);
+  await screen.findByText("图表待核 2 份");
+  fireEvent.click(screen.getByRole("button", { name: "溯源与详情" }));
+  const expansion = screen.getByText(/查看阅读明细/);
+  expect(expansion.closest("details")?.open).toBe(false);
+  fireEvent.click(expansion);
+  expect(screen.getByText(detail).closest("details")?.open).toBe(true);
 });

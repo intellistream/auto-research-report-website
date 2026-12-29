@@ -9,8 +9,9 @@ from fastapi import HTTPException
 from ..project_evidence.resolver import fail
 from ..research_contracts import SkillArtifact
 from . import evidence_packet as packets
-from . import stage_record
+from . import route_gate, stage_record
 from .artifact_store import iso
+from .judgment_context import require_current
 from .output_verification import CAPACITY, LIMIT
 from .paper_dossier import require_final, require_turn_base
 from .paper_index import digest, index
@@ -37,6 +38,7 @@ def document(db, row, aid, rev, now):
     if not record:
         raise fail(404, "not_found")
     a = SkillArtifact.model_validate_json(record[0])
+    route_gate.project(a, cp)
     text = a.markdown
     if len(text) >= CAPACITY:
         text += (stage_record.read(db, row, now, aid, None, None, True) or {}).get("markdown", "")
@@ -53,14 +55,50 @@ def block(text, key):
     return lines, n, lines[n].rstrip("\r\n")
 
 
-def create(store, actor, sid, body):
+def matching_turn(db, row, sid, body):
+    # This runs inside the same owner write transaction as admission. Rebuild
+    # the original fingerprint with each historical key, including pre-upgrade
+    # records, without reading or copying a stored question.
+    payload = body.fingerprint_payload()
+    for child in db.execute(
+        """SELECT r.run_id, r.request_key, json_extract(r.checkpoint_json,'$.requestDigest')
+           FROM research_parent p JOIN agent_skill_runs r ON r.run_id=p.child_run
+           WHERE p.parent_run=? AND p.parent_artifact=? AND p.parent_revision=?
+             AND r.study_id=? AND r.session_id=? AND r.manifest_id=?
+             AND r.state!='revoked' AND json_extract(r.checkpoint_json,'$.turn.intent')=?
+           ORDER BY r.rowid DESC""",
+        (
+            body.ref.runId,
+            body.ref.artifactId,
+            body.ref.revision,
+            row["study_id"],
+            sid,
+            row["manifest_id"],
+            body.intent,
+        ),
+    ):
+        if child[2] == digest([sid, payload | {"requestKey": child[1]}]):
+            return child[0]
+    return None
+
+
+def create(store, actor, sid, body, after=None):
     ref = body.ref
     with store.access(actor, ref.runId, write=True) as (db, control, row, manifest):
         cp = guard(row, True)
+        require_current(manifest)
         if row["session_id"] != sid:
             raise fail(404, "not_found")
         require_final(db, ref.runId, ref.artifactId, ref.revision)
-        fingerprint = digest([sid, body.model_dump()])
+        if body.judgmentRefs != manifest.judgmentRefs or body.expectedDigest != (
+            manifest.digest if manifest.judgmentRefs else None
+        ):
+            error = fail(409, "judgment_confirmation_required")
+            error.detail["message"] = (
+                "请刷新历史并确认本轮使用原稿的全部固定判断及材料摘要，或重新预览材料另开任务。"
+            )
+            raise error
+        fingerprint = digest([sid, body.fingerprint_payload()])
         prior = db.execute(
             "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
         ).fetchone()
@@ -72,6 +110,13 @@ def create(store, actor, sid, body):
         if store._request_key_used(db, body.requestKey):
             raise fail(409, "request_key_conflict")
         store._check_confirmation_key(db, body.requestKey)
+        # Only an explicit repeat of the latest match may start another run.
+        # Two tabs repeating the same predecessor cannot both win.
+        match = matching_turn(db, row, sid, body)
+        if match != after:
+            if not match:
+                raise fail(409, "request_key_conflict")
+            return match, None
         if body.intent in ("revise", "append_ablation") and ref.artifactId in cp.get(
             "successors", {}
         ):
@@ -228,6 +273,7 @@ def change(db, row, cp, now):
 def accept(store, actor, rid, body):
     with store.access(actor, rid, write=True) as (db, _, row, manifest):
         cp = guard(row, True)
+        require_current(manifest)
         if row["state"] != "completed" or cp.get("turn", {}).get("intent") not in (
             "revise",
             "append_ablation",
@@ -254,20 +300,23 @@ def accept(store, actor, rid, body):
         until = stage_record.cutoff(db, manifest, now, rid)
         aid = str(uuid4())
         rev = base.revision + 1
+        restricted = route_gate.limitations(text) if base.kind == "route_card" else []
+        if base.kind == "experiment_plan":
+            restricted = ["修改后须重新核实方法依据和研究决定。本次未执行实验。"]
         new = base.model_copy(
             update=dict(
                 id=aid,
                 runId=rid,
                 revision=rev,
-                state="ready",
+                state="partial" if restricted else "ready",
                 markdown=text[:CAPACITY],
                 readableUntil=iso(until),
-                readLimitations=["全稿数字、引文及幻灯片待重新核验"],
+                readLimitations=restricted + ["全稿数字、引文及幻灯片待重新核验"],
             )
         )
         db.execute(
-            "INSERT INTO agent_skill_artifacts VALUES(?,?,?,?,?,'source_excerpt',?,'ready')",
-            (aid, rid, rev, new.kind, new.model_dump_json(), until),
+            "INSERT INTO agent_skill_artifacts VALUES(?,?,?,?,?,'source_excerpt',?,?)",
+            (aid, rid, rev, new.kind, new.model_dump_json(), until, new.state),
         )
         store._dependencies(db, manifest, "artifact", aid, rev)
         original = db.execute(
@@ -317,6 +366,8 @@ def accept(store, actor, rid, body):
         stage_record.save(db, rid, diagnostic, text, until, aid)
         result = dict(runId=rid, artifactId=aid, revision=rev)
         previous.setdefault("successors", {})[base.id] = result
+        if new.kind == "route_card" and not restricted:
+            cp["readyRoute"] = aid
         cp.update(accepted=aid, acceptKey=body.requestKey)
         cp.setdefault("artifactChars", {})[aid] = len(text)
         # Reports and outlines derived from this version also lose their verification.
@@ -336,7 +387,7 @@ def accept(store, actor, rid, body):
             db,
             rid,
             "artifact.updated",
-            dict(artifactId=aid, artifactRevision=rev, state="ready"),
+            dict(artifactId=aid, artifactRevision=rev, state=new.state),
             now,
         )
         return result
@@ -410,7 +461,18 @@ def history(store, actor, sid, cursor):
                     summary=manifest.query[:120],
                     verification=diag,
                     artifactRefs=refs,
-                    nextAction=action(store, db, control, actor, row, cp),
+                    **(
+                        dict(
+                            judgmentRefs=view.judgmentRefs,
+                            scopeDigest=manifest.digest,
+                            judgmentsNeedReview=view.judgmentsNeedReview,
+                        )
+                        if view.judgmentRefs
+                        else {}
+                    ),
+                    nextAction=None
+                    if view.judgmentsNeedReview
+                    else action(store, db, control, actor, row, cp),
                     errorCode=view.errorCode,
                     recheck=cp.get("recheck", []),
                     accepted=cp.get("accepted"),

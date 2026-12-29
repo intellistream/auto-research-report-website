@@ -78,11 +78,18 @@ class IsolatedBridge:
             self.closed += 1
 
 
+def empty_manifest():
+    return SimpleNamespace(
+        materials=[], judgmentRefs=[], _judgments_stale=False, _judgment_expiries=[]
+    )
+
+
 class StoreSpy:
     """Observe delegation to store authority without emulating private-store SQL."""
 
     def __init__(self, skill="paper_reading"):
         self.skill = skill
+        self.judgments = ()
         self.completed, self.artifacts, self.trace, self.stops = [], [], [], []
         self.state, self.backend, self.unknown = "queued", None, False
         self.attempts, self.charged = {}, 0
@@ -119,9 +126,12 @@ class StoreSpy:
         self.attempts[spec.stageKey] = attempt
         return attempt, "synthetic private query"
 
-    def read_materials(self, identity, lease, spec, *, record_consumption):
+    def read_materials(
+        self, identity, lease, spec, *, record_consumption=True, with_judgments=False
+    ):
         self.trace.append(("materials", spec.stageKey, record_consumption))
-        return [{"text": "synthetic private excerpt"}]
+        materials = [{"text": "synthetic private excerpt"}]
+        return (materials, self.judgments) if with_judgments else materials
 
     def get_artifact(self, identity, run_id, artifact_id):
         return next(a for a in self.artifacts if a.id == artifact_id)
@@ -154,9 +164,11 @@ class Executor:
         self.billable, self.manages_admission = billable, managed
         self.failure, self.slow = failure, slow
         self.inputs, self.drained = [], []
+        self.started = asyncio.Event()
 
     async def __call__(self, stage):
         self.inputs.append(stage)
+        self.started.set()
         try:
             if stage.stage.stageKey == self.slow:
                 await asyncio.sleep(10)
@@ -298,6 +310,31 @@ def test_usage_unknown_blocks_replay_and_keeps_cost_pending(engine, backend, man
     assert len(executor.inputs) == 1 and not store.completed
 
 
+async def cancel_after_signal(runner, signal):
+    task = asyncio.create_task(runner.execute("owner", "run-1"))
+    ready = asyncio.create_task(signal.wait())
+    try:
+        await asyncio.wait({task, ready}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            # Surface the original error before expecting our own cancellation.
+            await task
+            pytest.fail("workflow exited before cancellation")
+        assert ready.done(), "workflow did not reach the cancellation point"
+        await ready
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        pending = [t for t in (task, ready) if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.wait(pending)
+            for t in pending:
+                if not t.cancelled():
+                    t.result()  # propagate cleanup errors
+
+
 @pytest.mark.parametrize("backend", ["python", "sage"])
 def test_managed_cancellation_drains_and_never_starts_next_stage(engine, backend):
     store, executor = StoreSpy(), Executor(billable=True, managed=True, slow="ingest_evidence")
@@ -309,15 +346,7 @@ def test_managed_cancellation_drains_and_never_starts_next_stage(engine, backend
         stage_runners={"sage": engine.SageStageRunner(bridge)},
     )
 
-    async def exercise():
-        task = asyncio.create_task(runner.execute("owner", "run-1"))
-        while not executor.inputs:
-            await asyncio.sleep(0.001)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-    asyncio.run(exercise())
+    asyncio.run(cancel_after_signal(runner, executor.started))
     assert store.state == "partial" and not store.completed
     assert store.stops[-1]["error_code"] == "worker_interrupted"
     assert executor.drained == ["ingest_evidence"]
@@ -501,7 +530,7 @@ class BillingSqlStore(StoreSpy):
             row = self.db.execute(
                 "SELECT * FROM agent_skill_runs WHERE run_id=?", (lease.run_id,)
             ).fetchone()
-            yield self.db, None, row, None
+            yield self.db, None, row, empty_manifest()
 
     def acquire_lease(self, identity, run_id, **kwargs):
         lease = super().acquire_lease(identity, run_id, **kwargs)
@@ -740,8 +769,8 @@ def test_actual_finish_stage_settlement_rejection_overrides_returned_cost(tmp_pa
 
         @contextmanager
         def fenced(self, identity, lease):
-            with super().fenced(identity, lease) as (db, _, row, _):
-                yield db, db, row, SimpleNamespace(materials=[])
+            with super().fenced(identity, lease) as (db, _, row, manifest):
+                yield db, db, row, manifest
 
         def finish_stage(self, *args):
             try:
@@ -869,15 +898,7 @@ def test_sqlite_bad_bridge_retains_native_receipt_without_artifact(
         stage_runners={"sage": engine.SageStageRunner(BrokenBridge())},
     )
     if trigger == "external_cancel":
-
-        async def interrupt():
-            task = asyncio.create_task(runner.execute("owner", "run-1"))
-            await returned.wait()
-            task.cancel()
-            await task
-
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(interrupt())
+        asyncio.run(cancel_after_signal(runner, returned))
     elif trigger == "cancel":
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(runner.execute("owner", "run-1"))
@@ -1076,7 +1097,8 @@ class FreezeStore:
         if not self.live:
             raise HTTPException(409, {"code": "stale_run_lease"})
         with self.db:
-            yield self.db, None, self.db.execute("SELECT * FROM agent_skill_runs").fetchone(), None
+            row = self.db.execute("SELECT * FROM agent_skill_runs").fetchone()
+            yield self.db, None, row, empty_manifest()
 
 
 @pytest.mark.parametrize("attempted", [False, True])

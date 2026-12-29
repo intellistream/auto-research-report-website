@@ -97,3 +97,56 @@ SSE 每次投递只读取已经提交的事件表，不保留正文内存广播�
 
 公共材料预览尚未选择技能，保持原快照摘要口径；技能专属容量检查在冻结与组包时执行。packet_budget_exhausted 的 reason 区分 packet_query_too_long（问题过长）、packet_output_too_large（输出额度过大）和 packet_material_too_large（材料及必要上下文无法装入），运行核验保留该原因，详情展示中文。实际 PPT 大纲的缺节/跳节仍硬拒绝；旧适配器的普通阶段正文保留 heading_missing 软诊断，不因没有页面结构而中止事实继承或已付费正文保存。
 CommonMark 代码、HTML、注释和链接节点不参与正文引文绑定；未闭合行内数学保护到行末，未闭合块级数学保护到文末。材料标签整组消费，非法外层不能借内部 SID 修复；页范围按页记录，同页全部授权 SID 都保留在 cited。
+
+## 四技能引用项目判断（#278）
+
+1. 用当前账号请求 `GET /api/agent/projects/{projectId}/judgments?lifecycle=active`，
+   按 `nextCursor` 翻页。只允许用户主动勾选当前修订，跳过 `needsReview` 或
+   `dependencyIssues` 非空的卡片。切账号、项目、会话或更换修订时清空选择并重新预览。
+2. 将可选字段 `"judgmentRefs":[{"judgmentId":"<卡片 id>","revision":2}]` 放入
+   `POST /api/agent/sessions/{sessionId}/research-materials/preview` 的原请求体。
+   直接创建 `/api/agent/sessions/{sessionId}/material-manifests` 时仅 `local_skill`
+   可用。最多 8 个不同判断，服务端投影合计最多 16 KiB UTF-8。超限请缩小选择。
+   不传或传空数组沿用原摘要。判断中的证据 ID 不会增加授权摘录。
+3. 展示 `view.manifest.judgmentRefs` 对应的原修订、条件和状态。用户确认后按原接口
+   `POST /api/agent/sessions/{sessionId}/material-manifests/{manifestId}/confirm-and-start`
+   传 `expectedDigest=scopeDigest` 和原确认字段。不要在启动请求中增补判断或重用
+   已改变选择的 requestKey。失效时重新预览，禁止自动换版。
+4. `GET /api/agent/skill-runs/{runId}` 返回 `judgmentRefs`、`judgmentsNeedReview`。
+   `GET /api/agent/skill-runs/{runId}/artifacts/{artifactId}` 返回 `judgmentIds`、
+   `judgmentRefs` 和 `readLimitations`。用原判断列表加
+   `?includeHistory=true&judgmentId=<id>` 按修订号追溯。出现 `judgment_changed`
+   或需复核时仅展示历史，停止续跑。撤权或删除后清掉本地副本和预览。
+   这些字段记录本次选择，不能证明模型正确理解判断，也不触发任何判断写入。
+
+联调需验证四入口显式选择与空选择、切账号/项目、确认后改版、撤回、来源撤权、
+历史导出及断线恢复。上线前另用固定材料和版本盲评条件保真、反证与允许放弃，
+并独立核对 #274 的深研材料消费回执。离线接口测试不能代替上述验收。
+
+### 定点追问与运行回执
+
+- 从 `GET /api/agent/sessions/{sid}/research-turns` 读取原稿。含判断的条目提供
+  `judgmentRefs` 和 `scopeDigest`。对 `ask / challenge / revise / append_ablation`
+  每次均先展示原修订、条件、关联反证及实验，说明将再次发送判断和原稿选段。
+  只有用户本轮确认后，才在同路径 POST 的原字段之外提交完整、同序的
+  `judgmentRefs` 和 `expectedDigest=scopeDigest`。禁止默认勾选或自动补发。
+  无判断时省略两字段，也可传空引用数组。不接受借追问扩选。
+- 收到 409 `judgment_confirmation_required` 时刷新历史并重新确认。若用户不希望
+  发送全部原判断，应重新预览材料并另开独立运行，不传原段落、反证或其他衍生内容。
+  断线重试沿用原请求键及完整请求。改选另用新键。收到 `judgment_changed`、
+  `judgmentsNeedReview=true` 或撤权时禁用接受、继续和复用。已保存历史稿仅可追溯。
+  发送前和提交结果时分别重验。提交前漂移不新增产物，已发生的费用照实结算。
+- 追问丢失本地键时，仍需重新输入并确认。服务端在同一写事务内按所属账号、
+  项目、会话、父运行、文稿修订、段落、意图、问题及固定判断范围匹配已接收请求。
+  同键同请求返回原运行。异键命中返回 409 `matching_turn` 和 `detail.runId`，
+  不创建任务或预留费用。客户端从授权历史查看原运行，不自动重发。
+  仅在用户明确另开相同一轮时，用新键、重新确认的请求体和查询参数
+  `?after=<最近匹配的运行ID>` 提交。若已有另一标签抢先新建则返回最新匹配；
+  若正文与指定原运行不符则拒绝。未知费用仍须先核销。
+- 展示当前 `SkillRunView.receipts`。按运行、阶段和尝试保存摘录摘要，展示本运行
+  最近已证实纳入的阶段。新追问排队时为 `not_sent`。未发送的重试不覆盖之前的纳入。
+  `failed/delivery_unconfirmed` 表示待核实，`failed/legacy_receipt_unverified`
+  表示旧稿缺少独立记录。历史事实沿用见覆盖说明。判断引用仅记录选择。
+- 与 #274 共用材料清单、预览摘要和契约。清单上的状态不能作为本次运行回执。
+  本地摘录的 `consumed` 仅说明进入已确认的请求，不证明模型理解，也不能用作深研
+  Engine 接收或纳入的依据。深研仍须按自己的执行身份和范围独立对账。

@@ -81,7 +81,7 @@ def exported_pages(source):
             slide = ET.fromstring(doc.read(f"ppt/slides/slide{number}.xml"))
             notes = ET.fromstring(doc.read(f"ppt/notesSlides/notesSlide{number}.xml"))
             body = slide.findall(f".//{{{slides.P}}}sp")[1]
-            cell = slide.findall(f".//{{{slides.A}}}tc")[1]
+            cell = slide.findall(f".//{{{slides.A}}}tc")[-1]
 
             def runs(node):
                 return [v.text for v in node.iter(f"{{{slides.A}}}t")]
@@ -354,9 +354,12 @@ def test_single_chapter_long_documents_skip_agenda_even_when_body_is_split(wide_
             ]
         )
     pages = slides.plan(source)
-    assert 4 <= len(pages) <= 16
+    if wide_table:
+        assert 4 <= len(pages) <= 16
+    else:
+        assert len(pages) == 1
     assert not any(p.title == "议程与核心发现" for p in pages)
-    assert pages[0].title == "试验" and pages[1].claim.startswith("中" * 20)
+    assert pages[0].title == "试验" and "完整内容" in pages[0].claim
     exported = list(exported_pages(source))
     assert len(exported) == len(pages)
     assert all(body != ["试验"] for body, _, _ in exported)
@@ -474,3 +477,393 @@ def test_horizontal_space_placeholders_are_removed_from_body_and_notes(token):
     ((body, _, notes),) = exported_pages(f"正文 {token} [sid] **")
     assert body == ["正文"] and notes[0] == "正文"
     assert not any(re.search(r"sid|\*\*", v, re.I) for v in body + notes)
+
+
+@pytest.mark.parametrize("count", [12, 13, 16])
+def test_five_part_outline_preserves_pages_and_material_anchors(count):
+    lines, titles = [], []
+    parts = iter(enumerate(slides.PAPER_PARTS, 1))
+    for n in range(1, count + 1):
+        if n in (1, 4, 6, 8, count - 1):
+            index, part = next(parts)
+            lines.append(f"## （{index}）{part}")
+        sep = "｜|:：—-"[n % 6]
+        ref = "[材料:a.pdf p.1]" if n % 2 else ""
+        lines.extend([f"### 第 {n} 页{sep}观点{n}", f"- 对照场景{n} {ref}", "- 同硬件固定负载"])
+        titles.append(f"{part} · 观点{n}")
+    source = "\n".join(lines)
+    assert [p.title for p in slides.plan(source)] == titles
+    pages = list(exported_pages(source))
+    assert len(pages) == count
+    for n, (body, cell, notes) in enumerate(pages, 1):
+        assert body == [f"对照场景{n}", "同硬件固定负载"]
+        assert cell == ("材料1 p.1" if n % 2 else "页码待核对")
+        assert ("原页 · 材料1 p.1" in notes) == bool(n % 2)
+        assert ("页码待核对" in notes) == (n % 2 == 0)
+        assert slides.PENDING in notes
+        assert not re.search(r"第\s*\d+\s*页|[｜|]", "".join(notes + body))
+
+
+def test_generic_summary_and_questions_do_not_promote_slide_numbers():
+    source = "\n".join(
+        f"### 第{i}页｜实验结论{i}\n固定负载吞吐提高 3.7× [材料:论文 p.37–38]" for i in range(1, 17)
+    )
+    pages = slides.plan(source)
+    assert pages[-1].title == "总结与局限"
+    for page in pages:
+        assert all(ref.label == "材料1 p.37–38" for ref in page.citations)
+        assert not re.search(r"第\d+页|｜", page.title + page.notes)
+    question = "请说明第 3 页与 p.9 的实验区别。"
+    ((body, cell, notes),) = exported_pages("## 出题\n" + question)
+    assert body == [question] and question in notes
+    assert cell == "页码待核对" and not any(v.startswith("原页 · ") for v in notes)
+
+
+def test_reading_sections_split_real_content_only():
+    lines = []
+    for part in slides.PAPER_PARTS:
+        lines.extend([f"## {part}", "仅有一项已知条件。"])
+    assert [p.title for p in slides.plan("\n".join(lines))] == list(slides.PAPER_PARTS)
+    lines[3] = "- 请求级调度没有工作流信息\n- 容器编排无法看到推理状态。"
+    lines[5] = "\n".join(f"### 设计{n}\n真实机制{n} [材料:论文 p.{n}]" for n in range(1, 18))
+    pages = slides.plan("\n".join(lines))
+    assert len(pages) == 16
+    assert pages[1].claim.endswith("工作流信息")
+    assert pages[2].claim.startswith("容器编排")
+    assert [ref.locator for p in pages for ref in p.citations] == [f"p.{n}" for n in range(1, 18)]
+
+
+def test_setext_parts_preserve_sparse_outline_and_unpaged_material():
+    source = "\n".join(
+        f"{part}\n---\n### 第{i}页｜观察{i}\n- 模型负载不变\n- 缺失页码 [材料:a.pdf]"
+        for i, part in enumerate(slides.PAPER_PARTS, 1)
+    )
+    pages = slides.plan(source)
+    assert [p.title for p in pages] == [
+        f"{part} · 观察{i}" for i, part in enumerate(slides.PAPER_PARTS, 1)
+    ]
+    assert all(not p.citations and "页码待核对" in p.speaker_notes() for p in pages)
+
+
+def test_outline_heading_with_source_and_four_points():
+    source = "### 第16页｜实验对照 [材料:论文 p.16]\n" + "\n".join(
+        f"- 负载条件{i}" for i in range(4)
+    )
+    ((body, cell, notes),) = exported_pages(source)
+    assert body == [f"负载条件{i}" for i in range(4)]
+    assert cell == "材料1 p.16" and "原页 · 材料1 p.16" in notes
+    assert "章节：实验对照" in notes
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "已有方案的适用前提是：只有在全部请求共享同一段上下文时，才能保证重算代价不超过给定上限。",
+        "已有方案的适用前提是：如果请求之间存在高度复用，而显存不足以驻留全部状态，就需要跟踪程序级局部性。",
+        "两类系统的共同缺口：请求级调度看不到复用，\n容器级调度不掌握状态，均缺少统一视图。",
+        "评估结果分为两个方面：吞吐提升依赖同一硬件预算；端到端延迟仍需在相同负载下复测。",
+    ],
+)
+def test_compact_paper_never_splits_a_paragraph(value):
+    source = "\n".join(
+        f"## {part}\n" + (value if i == 1 else "一条独立材料。")
+        for i, part in enumerate(slides.PAPER_PARTS)
+    )
+    pages = list(exported_pages(source))
+    assert len(pages) == 5
+    body, cell, notes = pages[1]
+    expected = value.replace("\n", " ")
+    assert body == [expected] and notes[0] == expected
+    assert cell == "页码待核对" and any("仅保留一页" in n for n in notes)
+
+
+def test_independent_paper_entries_keep_local_sources():
+    source = "\n".join(
+        f"## {part}\n"
+        + (
+            "- 第一项独立约束 [材料:甲 p.5]\n- 第二项独立约束 [材料:乙 p.8]"
+            if i == 1
+            else "一条独立材料。"
+        )
+        for i, part in enumerate(slides.PAPER_PARTS)
+    )
+    pages = list(exported_pages(source))
+    assert len(pages) == 6
+    for n, ref in enumerate(["材料1 p.5", "材料2 p.8"], 1):
+        body, cell, notes = pages[n]
+        assert body == [notes[0]] and cell == ref
+        assert [v for v in notes if v.startswith("原页 ·")] == ["原页 · " + ref]
+        assert not any("仅保留一页" in v for v in notes)
+
+
+@pytest.mark.parametrize("prefix", ["## 普通评审\n", "### 第3页｜实验条件\n- "])
+@pytest.mark.parametrize("length", [10, 100])
+def test_long_conditional_entries_are_complete_or_deferred(prefix, length):
+    text = "固定负载下，" + "对照同一模型和硬件，" * length + "仅当预算相同时才有可比性。"
+    source = prefix + text + " [材料:甲 p.18]"
+    ((body, cell, notes),) = exported_pages(source)
+    assert notes[0] == text and cell == "材料1 p.18"
+    assert body == ([text] if length == 10 else ["第 1 条完整内容及条件见演讲者备注"])
+    assert slides.plan(source)[0].conditions == "完整比较条件见演讲者备注"
+
+
+@pytest.mark.parametrize("outline", [False, True])
+def test_five_parts_keep_comparisons_with_each_claim(outline):
+    lines = []
+    first = "模型甲仅在同预算 90%、批量 32 时吞吐为基线的 70.5%。"
+    second = "模型乙批量 256 时延迟增加 33.6%，未核线上负载。"
+    long = "仅核对文字。" * 60 + "未读取原图，不能判断收益。"
+    n = 0
+    for part, size in zip(slides.PAPER_PARTS, (2, 2, 2, 4, 2), strict=True):
+        lines.append(f"## {part}")
+        for _ in range(size):
+            n += 1
+            lines.append(f"### 第{n}页｜观察{n}" if outline else f"### 观察{n}")
+            values = {7: [first, second], 8: [long]}.get(n, ["只介绍研究背景。"])
+            lines.extend(f"- {value} [材料:论文 p.8]" for value in values)
+    source = "\n".join(lines)
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source))) as doc:
+        for i in range(1, 13):
+            slide = ET.fromstring(doc.read(f"ppt/slides/slide{i}.xml"))
+            notes = ET.fromstring(doc.read(f"ppt/notesSlides/notesSlide{i}.xml"))
+            body = [v.text for v in slide.findall(".//{*}sp")[1].findall(".//{*}t")]
+            table = [v.text for v in slide.findall(".//{*}tbl//{*}t")]
+            detail = [v.text for v in notes.findall(".//{*}t")]
+            assert table == ["原页", "材料1 p.8"]
+            assert len(slide.findall(".//{*}gridCol")) == len(slide.findall(".//{*}tc")) == 1
+            assert "本栏不单列条件" not in "".join(slide.itertext()) + "".join(notes.itertext())
+            assert slides.PENDING in detail and "原页 · 材料1 p.8" in detail
+            if i == 7:
+                assert body == detail[:2] == [first, second]
+            elif i == 8:
+                assert body == ["第 1 条完整内容见演讲者备注"] and detail[0] == long
+            else:
+                assert body == ["只介绍研究背景。"]
+                assert first not in detail and second not in detail
+
+
+def test_five_part_notice_and_legacy_condition_projection():
+    warning = "引用的项目判断已变更或需复核，仅供追溯。"
+    value = "固定模型与基线，仅核对离线实验。"
+    source = "\n".join(f"## {part}\n{value}" for part in slides.PAPER_PARTS)
+    pages = slides.plan(warning + "\n\n" + source)
+    assert any(warning in page.notes for page in pages)
+    assert all(page.conditions is None for page in pages)
+    assert slides.plan("## 旧版报告\n" + value)[0].conditions == value
+    assert slides.plan("## 旧版报告\n研究背景")[0].conditions == "比较条件待核对"
+
+
+def test_legacy_condition_table_retains_both_columns():
+    source = "## 旧版报告\n模型甲仅在相同预算下可比。[材料:论文 p.9]"
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source))) as doc:
+        slide = ET.fromstring(doc.read("ppt/slides/slide1.xml"))
+        assert [v.text for v in slide.findall(".//{*}tbl//{*}t")] == [
+            "比较条件",
+            "模型甲仅在相同预算下可比。",
+            "原页",
+            "材料1 p.9",
+        ]
+        assert len(slide.findall(".//{*}gridCol")) == len(slide.findall(".//{*}tc")) == 2
+
+
+@pytest.mark.parametrize("count", [1, 3, 4])
+def test_method_scope_before_all_entries(count):
+    entries = [
+        "先核对环境。",
+        "已完成实测，时延下降三成。",
+        "未观察到吞吐提升。",
+        "没有复现实验现象。",
+    ][:count]
+    source = "## 未核实的收益\n" + "\n".join("- " + s for s in entries)
+    data = slides.generate(source, method_notice="系统未执行实验。")
+    with zipfile.ZipFile(io.BytesIO(data)) as doc:
+        root = ET.fromstring(doc.read("ppt/slides/slide2.xml"))
+        strings = [t.text for t in root.findall(".//{*}t")]
+        assert strings[1 : 2 + count] == [
+            slides.METHOD_SCOPE,
+            *[f"〔1.{i}〕{v}" for i, v in enumerate(entries, 1)],
+        ]
+        assert strings.count(slides.METHOD_SCOPE) == 1
+        assert "收益" not in strings[0]
+        assert slides.METHOD_SCOPE not in "".join(
+            ET.fromstring(doc.read("ppt/slides/slide1.xml")).itertext()
+        )
+
+
+def test_method_continuations_and_limit_keep_sources():
+    text = "稳定负载下仍未观察到等待时间下降。" * 42
+    source = "## 对照\n" + text + " [材料:测量记录 p.8]"
+    pages = slides.plan(source, method_notice="系统未执行实验。")[1:]
+    assert len(pages) > 1 and text in pages[0].notes
+    assert "".join(p.claim for p in pages) == text
+    for page in pages:
+        assert page.method_excerpt and page.citations[0].label == "材料1 p.8"
+        assert "章节：对照" in page.notes
+    data = slides.generate(source, method_notice="系统未执行实验。")
+    with zipfile.ZipFile(io.BytesIO(data)) as doc:
+        for n in range(2, len(pages) + 2):
+            visible = "".join(ET.fromstring(doc.read(f"ppt/slides/slide{n}.xml")).itertext())
+            assert visible.count(slides.METHOD_SCOPE) == 1 and "材料1 p.8" in visible
+    many = source + "".join(
+        f"\n## 第{i}节\n未复现第{i}项。 [材料:测量记录 p.{i}]" for i in range(1, 26)
+    )
+    limited = slides.plan(many + "\n- 仍未复现。", method_notice="系统未执行实验。")
+    assert len(limited) == slides.MAX_PAGES
+    assert limited[-1].notes.count("章节：第25节") == 1 and "仍未复现。" in limited[-1].notes
+    assert "未复现第25项" in limited[-1].notes and limited[-1].citations[-1].locator == "p.25"
+    assert not any(p.method_excerpt for p in slides.plan(source))
+
+
+def test_method_negation_stays_with_result_on_continuation():
+    lead = "甲" * 157 + "。"
+    result = "并未观察到吞吐量提升或端到端等待时间缩短。"
+    source = "## 对照\n" + lead + result + " [材料:记录 p.2]"
+    first, second = slides.plan(source, method_notice="待核")[1:]
+    assert first.claim == lead and second.claim == result
+    assert lead + result in first.notes and result in second.notes
+    assert first.citations == second.citations and "（续）" in second.title
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a" * 156 + " not observed in the U.S. study.",
+        "记录" + "1234567890.1234567890 " * 12 + "结束。",
+        "重复" * 400,
+        "首句。" + "持续运行，" * 100 + "并未改善。",
+    ],
+)
+def test_method_indivisible_entry_only_in_notes(value):
+    (page,) = slides.plan("## 结果\n" + value + " [材料:报告 p.7]", method_notice="待核")[1:]
+    assert "演讲者备注" in page.claim and value[:10] not in page.claim
+    assert value in page.notes and page.citations[0].locator == "p.7"
+
+
+def test_method_english_list_paginates_only_between_items():
+    entries = [f"Run {i} did not improve latency at 3.14 ms." for i in range(6)]
+    source = "## Results\n" + "\n".join("- " + s for s in entries)
+    pages = slides.plan(source, method_notice="待核")[1:]
+    assert len(pages) > 1
+    assert [s for p in pages for s in (p.claim, *p.bullets)] == entries
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [("“", "”"), ('"', '"'), ("‘", "’"), ("（「", "」）"), ("(", ")"), ("『", ""), ("", "”")],
+)
+def test_method_keeps_attribution_with_nested_or_unbalanced_quote(left, right):
+    text = "仅为引述：" + left + "逐项复核。" * 35 + "可推广。" + right
+    source = "## 对照\n" + text.replace("可推广", "\n可推广") + " [材料:报告 p.3]"
+    (page,) = slides.plan(source, method_notice="待核")[1:]
+    assert page.claim == slides.METHOD_NOTE and page.method_items == ("〔1.1〕",)
+    assert text.replace("可推广", " 可推广") in page.notes
+    assert "〔1.1〕 第1条 · 材料1 p.3" in page.notes
+
+
+@pytest.mark.parametrize("length", [280, 760, 1600, 3200])
+def test_method_long_notes_are_separate_and_addressable(length):
+    items = ["长" * length + f"第{i}条。" for i in range(1, 5)]
+    source = "## 记录\n" + "\n".join(
+        f"- {item} [材料:报告 p.{i}]" for i, item in enumerate(items, 1)
+    )
+    pages = slides.plan(source, method_notice="待核")[1:]
+    assert len(pages) == 4
+    for i, page in enumerate(pages, 1):
+        assert page.method_items == (f"〔1.{i}〕",)
+        assert f"〔1.{i}〕 第{i}条 · 材料1 p.{i}" in page.notes
+        assert "章节：记录" in page.notes
+        if length < 800:
+            assert items[i - 1] in page.notes
+        else:
+            assert "Markdown" in page.claim and "Markdown" in page.notes
+            assert items[i - 1] in source and len(page.notes) < 200
+
+
+def test_method_excess_notes_direct_to_first_omitted_item():
+    source = "## 记录\n" + ("- " + "长" * 500 + "。\n") * 30
+    pages = slides.plan(source, method_notice="待核")
+    assert len(pages) == slides.MAX_PAGES
+    assert pages[-1].method_items == ("〔1.15〕",)
+    assert "Markdown" in pages[-1].claim and "〔1.15〕" in pages[-1].notes
+
+
+@pytest.mark.parametrize("close", ["」”", ""])
+def test_method_group_keeps_intro_lists_and_paragraphs(close):
+    source = (
+        "## 节\n以下记录不可采信：\n\n“原文「\n- 数值 [材料:甲 p.2]\n\n末段"
+        + close
+        + " [材料:乙 p.3]"
+    )
+    (page,) = slides.plan(source, method_notice="提示")[1:]
+    assert page.claim == slides.METHOD_NOTE
+    assert "Markdown 第4–9行" in page.notes
+    assert source.split("\n", 1)[1].replace("\n\n", "\n") in page.notes
+    assert [r.locator for r in page.citations] == ["p.2", "p.3"]
+
+
+def test_method_line_spans_include_download_prefix_and_numeric_items():
+    repeated = "字" * 851 + " [材料:甲 p.2]"
+    source = f"## 同名\n- 记录\n- 20261229\n- {repeated}\n- {repeated}\n## 同名\n- {repeated}"
+    notice = "提示\n第二行"
+    first, *pages = slides.plan(source, method_notice=notice)[1:]
+    assert first.bullets == ["20261229"]
+    markdown = (slides.method_prefix(notice) + source).splitlines()
+    for page, line, identity in zip(pages, [7, 8, 10], ["1.3", "1.4", "2.1"], strict=True):
+        assert page.method_items == (f"〔{identity}〕",)
+        assert f"第{line}行" in page.claim and f"第{line}行" in page.notes
+        assert markdown[line - 1] == "- " + repeated
+
+
+def test_method_oversize_group_and_spill_keep_origin():
+    source = "## 记录\n" + ("- " + "长" * 180 + " [材料:甲 p.1]\n") * 14
+    source += "- 以下引文：“\n- " + "长" * 900 + "\n- 不应单列。” [材料:乙 p.3]\n"
+    source += ("- " + "余" * 180 + "\n") * 10
+    pages = slides.plan(source, method_notice="提示")
+    assert len(pages) == 16
+    assert "第18行起" in pages[-1].claim and "章节：记录" in pages[-1].notes
+    assert pages[-1].citations[0].source == "乙"
+    assert all("不应单列" not in page.claim for page in pages)
+
+
+def test_method_accumulated_notes_exact_limit():
+    def last_page(size):
+        text = "## 记录\n" + ("- " + "甲" * 180 + "\n") * 14
+        text += "- " + "乙" * size + " [材料:首 p.2]\n- " + "丙" * 500
+        pages = slides.plan(text, method_notice="提示")
+        assert len(pages) == slides.MAX_PAGES
+        return pages[-1]
+
+    size = 200 + 1200 - sum(map(len, last_page(200).speaker_notes()))
+    exact = last_page(size)
+    assert sum(map(len, exact.speaker_notes())) == 1200
+    assert "丙" * 500 in exact.notes
+    beyond = last_page(size + 1)
+    assert "第18行起" in beyond.claim and "章节：记录" in beyond.notes
+    assert beyond.citations[0].locator == "p.2"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ("阅读范围未核实",),
+        ("阅读范围受限 · 图表待核", "未选第 2–4 页；" * 20 + "图表待核第 1 页"),
+        ("共 300 份材料 · " + "选中未读 100 份、" * 6, "各材料页码见原稿的「溯源与详情」。"),
+    ],
+)
+def test_reading_scope_is_separate_from_legacy_body_and_sources(scope):
+    source = "## 旧稿\n模型甲低于基线。[材料:论文 p.7]\n## 后续\n另一项独立记录。"
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source, reading=scope))) as doc:
+
+        def runs(name):
+            return [v.text for v in ET.fromstring(doc.read(name)).findall(".//{*}t")]
+
+        first = runs("ppt/slides/slide1.xml")
+        notes = runs("ppt/notesSlides/notesSlide1.xml")
+        assert "材料1 p.7" in first and "模型甲低于基线。" in first
+        assert notes[-len(scope) :] == list(scope)
+        if len(scope) > 1:
+            assert "见本页备注" in "".join(first)
+        else:
+            assert scope[0] in first
+        assert "阅读范围" not in "".join(runs("ppt/slides/slide2.xml"))
+        assert scope[0] not in runs("ppt/notesSlides/notesSlide2.xml")

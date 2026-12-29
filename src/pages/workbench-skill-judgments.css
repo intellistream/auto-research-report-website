@@ -1,0 +1,14 @@
+.wb-skill-judgments { min-width: 0; margin-block: 4px; color: inherit; font-size: 13px; overflow-wrap: anywhere; }
+.wb-skill-judgments button { color: var(--brand-primary); background: transparent; border: 1px solid var(--border-default); border-radius: 8px; padding: 5px 10px; min-height: 34px; margin: 2px 6px 2px 0; cursor: pointer; font: inherit; }
+.wb-skill-judgments button:disabled { opacity: .6; cursor: default; }
+.wb-skill-judgments :focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 1px; }
+.wb-judgment-list { max-height: min(30dvh, 16rem); overflow: auto; padding-inline: 4px; }
+.wb-judgment-list label { display: flex; align-items: flex-start; gap: 8px; border-bottom: 1px solid var(--border-default); cursor: pointer; }
+.wb-judgment-list input { flex: none; width: 16px; height: 16px; margin: 10px 0 0; accent-color: var(--brand-primary); }
+.wb-judgment-summary { display: grid; min-width: 0; padding-block: 6px; gap: 2px; line-height: 1.5; }
+.wb-judgment-summary small { font-size: 12px; color: var(--ink-secondary); }
+.wb-skill-judgments p { margin-block: 4px; }
+@media (pointer: coarse) { .wb-skill-judgments button { min-height: 44px; } }
+.wb-confirmed-judgments { padding: 10px 12px; margin-bottom: 8px; border-left: 3px solid var(--brand-primary); background: var(--bg-subtle); font-size: 13px; }
+.wb-skill-judgments button[aria-expanded=true] { background: var(--brand-soft); }
+.wb-skill-judgments button:hover:not(:disabled) { border-color: var(--brand-primary); }

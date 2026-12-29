@@ -117,6 +117,17 @@ it("passes the original parsed segment to the research composer", async () => {
   expect(select).toHaveBeenCalledWith(segments[3], file.filename);
 });
 
+it("rechecks the reading grant on click even before the next render", async () => {
+  const f = fixture("md"), select = vi.fn();
+  let currentSession = "s1";
+  render(<WorkbenchLocalFileReader api={f.api} notesApi={notes} fileId="f1" context={{ sessionId: "s1" }}
+    canWrite onChanged={vi.fn()} canSelectSegment={context => context.sessionId === currentSession} onSelectSegment={select} />);
+  const button = (await screen.findAllByRole("button", { name: "引用此段" }))[0];
+  currentSession = "s2";
+  fireEvent.click(button);
+  expect(select).not.toHaveBeenCalled();
+});
+
 it("selects the published PDF paragraph with its real page and location", async () => {
   const f = fixture("pdf"), select = vi.fn();
   const paragraph: LocalFileSegment = { ...segments[8], location: { kind: "pdf", page: 2 } };

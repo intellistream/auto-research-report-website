@@ -2,12 +2,16 @@
 
 import json
 import os
+import unicodedata
 
 from fastapi import HTTPException
+from markdown_it import MarkdownIt
 
 from ..project_evidence.resolver import fail
+from . import route_gate
 from .claim_checks import verified_fact
 from .evidence_packet import coverage, fully_read
+from .nature_skill_prompts import _CITATION_WITH_LABEL
 from .paper_index import VERSION, digest, index
 from .workflow_specs import WORKFLOWS
 
@@ -34,6 +38,8 @@ def require_final(db, run, aid, revision):
         raise fail(409, "draft_not_accepted")
     skill, raw, kind = row
     cp = json.loads(raw)
+    if route_gate.state(kind, aid, "ready", cp) != "ready":
+        raise fail(409, "draft_not_accepted")
     if "turn" in cp:
         turn = cp["turn"]
         if (
@@ -58,6 +64,111 @@ def require_final(db, run, aid, revision):
         ).fetchone()
     ):
         raise fail(409, "draft_not_accepted")
+
+
+def _question(markdown):
+    """Compatibility identity for standalone cards, never a semantic comparison."""
+    tokens = MarkdownIt().parse(_CITATION_WITH_LABEL.sub("", markdown))
+    active = seen = False
+    question = None
+    for i, token in enumerate(tokens):
+        if token.type == "heading_open" and token.level == 0:
+            if active and token.tag != "h2":
+                return None
+            active = token.tag == "h2" and tokens[i + 1].content.strip() == "可证伪问题"
+            if active and seen:
+                return None
+            seen |= active
+        elif active and token.type == "inline" and tokens[i - 1].type == "paragraph_open":
+            if question is not None or token.level not in (1, 3):
+                return None
+            parts = []
+            for child in token.children or ():
+                if child.type in ("text", "code_inline"):
+                    parts.append(child.content)
+                elif child.type in ("softbreak", "hardbreak"):
+                    parts.append(" ")
+                elif child.type not in ("strong_open", "strong_close", "em_open", "em_close"):
+                    return None
+            # Match the route field's invisible fillers and selectors after
+            # entity decoding, before normalization (CGJ can block composition).
+            # Keep ordinary combining marks and reject ambiguous format controls.
+            visible = "".join(
+                c
+                for c in "".join(parts)
+                if c not in "\u034f\u115f\u1160\u3164\uffa0"
+                and not "\ufe00" <= c <= "\ufe0f"
+                and not "\U000e0100" <= c <= "\U000e01ef"
+            )
+            text = unicodedata.normalize("NFKC", visible)
+            if text.count("?") > 1 or any(unicodedata.category(c) == "Cf" for c in text):
+                return None
+            question = " ".join(text.split())
+            if not any(c.isalnum() for c in question) or question in ("未知", "待补充", "待查"):
+                return None
+        elif active and token.type in ("fence", "code_block", "html_block", "blockquote_open"):
+            return None
+    return question
+
+
+def _current_problem(db, project, edge, now):
+    # A scope limits the search, but cannot identify the question. Check every
+    # intervening run: an unrelated card must not hide a prior withdrawal.
+    seen = set()
+    newer = set()
+    for row in db.execute(
+        "SELECT d.run_id,d.id,d.revision "
+        "FROM research_dossier d JOIN agent_skill_runs r ON r.run_id=d.run_id "
+        "WHERE d.project_id=? AND d.readable_until>? AND r.state='completed' "
+        "AND r.skill_key='problem_definition' AND json_type(r.checkpoint_json,'$.turn') IS NULL "
+        "AND d.key_digest=(SELECT key_digest FROM research_dossier WHERE run_id=? AND id=? AND revision=?) "
+        "ORDER BY r.created_at DESC,d.rowid DESC",
+        (project, now, *edge),
+    ):
+        if row[0] in seen:
+            continue
+        seen.add(row[0])
+        if tuple(row) == edge and not newer:
+            return True
+        card = db.execute(
+            "SELECT json_extract(a.body_json,'$.markdown') FROM agent_skill_artifacts a "
+            "JOIN research_stage_record s ON s.run_id=a.run_id AND s.artifact_id=a.artifact_id "
+            "WHERE a.run_id=? AND a.artifact_id=? AND a.revision=? AND a.kind='route_card' "
+            "AND a.state!='revoked' AND s.stage='route_card_drafting' AND s.part=-2",
+            tuple(row),
+        ).fetchone()
+        question = _question(card[0]) if card and isinstance(card[0], str) else None
+        if not question:
+            return False
+        if tuple(row) == edge:
+            return question not in newer
+        newer.add(question)
+    return False
+
+
+def require_method_parents(store, db, row, cp):
+    # Frozen pre-upgrade edges must stay readable for history and erasure,
+    # but may no longer authorize a new model request.
+    if row["skill_key"] == "method_design":
+        for parent, aid, revision in cp.get("parents", []):
+            source = store.run_row(db, parent)
+            if source["skill_key"] == "problem_definition":
+                original = json.loads(source["checkpoint_json"])
+                if (
+                    original.get("recheck")
+                    or aid in original.get("successors", {})
+                    or not _current_problem(
+                        db, row["study_id"], (parent, aid, revision), store.clock()
+                    )
+                ):
+                    raise HTTPException(
+                        409,
+                        detail={
+                            "code": "draft_not_accepted",
+                            "message": "原问题卡已更新或需复核。请重新选择可用的问题卡后再设计方法。",
+                        },
+                    )
+                require_final(db, parent, aid, revision)
 
 
 def require_turn_base(db, cp):
@@ -123,6 +234,9 @@ def authorized(store, db, control, identity, parent, scope):
     def sources(s):
         return {(x.sourceKey, x.pinnedRevision) for x in s.materials if x.selected}
 
+    # Inherited facts must never carry a private claim into an unselected run.
+    if m.judgmentRefs and m.judgmentRefs != scope.judgmentRefs:
+        reject()
     if not sources(m) <= sources(scope):
         reject()
     return p, m
@@ -132,14 +246,27 @@ def parents(store, db, control, identity, manifest, spans):
     if os.getenv("WORKBENCH_RESEARCH_REUSE", "1") != "1":
         return []
     edges = []
+    route_scopes = set()
     for row in db.execute(
         "SELECT d.* FROM research_dossier d JOIN agent_skill_runs r ON r.run_id=d.run_id WHERE d.project_id=? AND d.readable_until>? AND r.state='completed' ORDER BY r.created_at DESC,d.rowid DESC",
         (manifest.projectId, store.clock()),
     ):
-        cp = json.loads(store.run_row(db, row["run_id"])["checkpoint_json"])
-        if "turn" in cp or cp.get("recheck"):
+        parent = store.run_row(db, row["run_id"])
+        cp = json.loads(parent["checkpoint_json"])
+        if "turn" in cp:
             continue
         body = json.loads(row["body_json"])
+        if parent["skill_key"] == "problem_definition":
+            # Never fall back to an earlier stage or a superseded proposal on
+            # the identical confirmed scope after an explicit withdrawal.
+            scope = row["key_digest"]
+            if scope in route_scopes:
+                continue
+            route_scopes.add(scope)
+            if cp.get("readyRoute") != row["id"]:
+                continue
+        if cp.get("recheck"):
+            continue
         if not set(body["directory"]) <= spans.keys() or not any(
             verified_fact(c, spans) for c in body["claims"]
         ):
@@ -154,6 +281,21 @@ def parents(store, db, control, identity, manifest, spans):
         if len(edges) == 4:
             break
     return edges
+
+
+def dossier_key(manifest):
+    return [
+        [
+            manifest.ownerId,
+            manifest.projectId,
+            m.sourceKey,
+            m.pinnedRevision,
+            manifest.digest,
+            VERSION,
+        ]
+        for m in manifest.materials
+        if m.selected
+    ]
 
 
 def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, until):
@@ -188,18 +330,7 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     cited.update(packet["cited"])
     cited.update(prior.get("cited", []))
     located = cited | {i for c in inherited.values() for i in c["spanIds"]}
-    key = [
-        [
-            manifest.ownerId,
-            manifest.projectId,
-            m.sourceKey,
-            m.pinnedRevision,
-            manifest.digest,
-            VERSION,
-        ]
-        for m in manifest.materials
-        if m.selected
-    ]
+    key = dossier_key(manifest)
     # A turn is a single, explicitly scoped reread. Require both a complete
     # original dossier and exact delivery of the frozen target. Never add
     # parent SIDs to this call's cursor or label it as a new full reading.
@@ -354,6 +485,14 @@ def read(store, identity, project, aid, revision):
             stat["full"] = fully_read(stat)
         return dict(
             revision=revision,
+            **(
+                dict(
+                    judgmentRefs=manifest.judgmentRefs,
+                    judgmentsNeedReview=manifest._judgments_stale,
+                )
+                if manifest.judgmentRefs
+                else {}
+            ),
             coverage=body["coverage"],
             facts=facts,
             locations={i: body["locations"][i] for c in facts for i in c["spanIds"]},

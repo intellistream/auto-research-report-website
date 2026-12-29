@@ -72,6 +72,29 @@ def test_identity_tools_reject_weak_types_and_unbounded_input(parser, value):
         parser(value)
 
 
+@pytest.mark.parametrize("mode", ["deep_research", "local_skill"])
+@pytest.mark.parametrize("refs", [[], [{"judgmentId": "j1", "revision": 2}]])
+def test_manifest_view_only_omits_empty_deep_research_refs(mode, refs):
+    raw = example("ResearchRunMaterialManifest") | {"mode": mode, "judgmentRefs": refs}
+    view = contracts.MaterialManifestView.model_validate(
+        example("MaterialManifestView")
+        | {"state": "confirmed", "manifest": raw, "invalidationReason": None}
+    )
+    stored = view.manifest.model_dump_json()
+    wire = json.loads(view.model_dump_json())["manifest"]
+    if mode == "deep_research" and not refs:
+        assert "judgmentRefs" not in wire
+    else:
+        assert wire["judgmentRefs"] == refs
+    assert json.loads(stored)["judgmentRefs"] == refs
+    assert view.manifest.model_dump_json() == stored
+    assert contracts.compute_manifest_digest(wire) == contracts.compute_manifest_digest(raw)
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        contracts.MaterialManifestView.model_validate_json(
+            json.dumps(view.model_dump() | {"manifest": wire | {"unknown": []}})
+        )
+
+
 def test_manifest_digest_is_order_independent_and_does_not_mutate_input():
     manifest = example("ResearchRunMaterialManifest")
     before = copy.deepcopy(manifest)

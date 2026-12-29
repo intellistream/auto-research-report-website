@@ -59,6 +59,11 @@ export function fileBytes(bytes: number): string {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MiB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${bytes} B`;
 }
 
+export function fileBoundTo(bindings: LocalFileBinding[], sessionId?: string | null, studyId?: string | null) {
+  return bindings.some(binding => binding.scope === "global"
+    || binding.scope === "session" && !!sessionId && binding.sessionId === sessionId
+    || binding.scope === "study" && !!studyId && binding.studyId === studyId);
+}
 export function fileHasPublishedContent(file: ComposerFile): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
 
 export function fileReference(file: ComposerFile): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }

@@ -12,6 +12,7 @@ from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedErro
 from ..local_files.policy import allowed
 from ..public_content_source import SourceResolutionError, parse_source_identity
 from ..research_contracts import EvidenceLocator, PaperIdentity, normalize_pr_key, parse_arxiv_id
+from .mod_observation import observation
 
 
 def fail(status, code):
@@ -44,6 +45,7 @@ class Projection:
     source_id: str
     limitations: tuple[str, ...] = ()
     display_name: str | None = None
+    mod_observation: dict | None = None
     metadata: dict | None = None
 
 
@@ -146,7 +148,15 @@ class EvidenceResolver:
         limitations = (source["reviewScope"],)
         if identity.prKey:
             limitations += ("PR 核查仅记录日期；checkedAt 使用当日 00:00 UTC 表示。",)
-        return Projection("topic", identity, locator, "mod", key, limitations)
+        return Projection(
+            "topic",
+            identity,
+            locator,
+            "mod",
+            key,
+            limitations,
+            mod_observation=observation(identity, source["version"]) if identity.prKey else None,
+        )
 
     @staticmethod
     def _arxiv(key, revision, locator):

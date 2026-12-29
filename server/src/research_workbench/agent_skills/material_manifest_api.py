@@ -15,6 +15,7 @@ from ..research_contracts import (
     ResumeSkillRun,
 )
 from ..service_router import ServiceRouter
+from .artifact_store import ArtifactStore
 from .library_preview import PreviewRequest, preview_library
 from .material_manifest import MaterialManifestStore
 
@@ -38,7 +39,7 @@ def build_material_manifest_router(
     member_dependency,
     packet_config=None,
 ) -> ServiceRouter[MaterialManifestStore]:
-    service = MaterialManifestStore(access, resolver)
+    service: MaterialManifestStore = ArtifactStore(access, resolver)
     service.packet_config = packet_config
     router = ServiceRouter(service, prefix="/api/agent", route_class=EvidenceRoute)
 
@@ -47,7 +48,9 @@ def build_material_manifest_router(
         actor = await run_in_threadpool(service.authenticate, request, member, write=True)
         parameters(request, set())
         fields = set(PreviewRequest.model_fields)
-        body = PreviewRequest.model_validate(await strict_body(request, fields, fields))
+        body = PreviewRequest.model_validate(
+            await strict_body(request, fields, fields - {"judgmentRefs"})
+        )
         return await run_in_threadpool(preview_library, service, actor, sessionId, body)
 
     @router.post(
@@ -61,7 +64,7 @@ def build_material_manifest_router(
         raw = await strict_body(
             request,
             set(CreateMaterialManifest.model_fields),
-            set(CreateMaterialManifest.model_fields),
+            set(CreateMaterialManifest.model_fields) - {"judgmentRefs"},
         )
         body = CreateMaterialManifest.model_validate(raw)
         return await run_in_threadpool(service.create, actor, sessionId, body)

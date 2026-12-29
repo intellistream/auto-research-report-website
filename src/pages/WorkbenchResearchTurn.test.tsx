@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { judgmentFixture, judgmentEvidenceFixture } from "./workbench-project-judgments-fixtures";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { clearPendingTurns, readTurn, reserveTurn, turnSlot } from "./workbench-turn-recovery";
+import { webcrypto } from "node:crypto";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { AgentApiError } from "./workbench-agent-contracts";
 import { WorkbenchVerificationPanel } from "./WorkbenchVerificationPanel";
 import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
@@ -8,7 +11,8 @@ import { useResearchTurns, mergeTurns, type ResearchItem, type ResearchFeed, typ
 import { WorkbenchSkillRunsApi, type StageVerification } from "./workbench-skill-runs-api";
 import { skillRunPartialFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+beforeEach(()=>vi.stubGlobal("crypto",webcrypto));
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const ref = { runId:"r", artifactId:"a", revision:2, blockId:"b3" };
 const item: ResearchItem = { ...skillRunPartialFixture, ref, runId:"r", summary:"实验限制", stage:null, state:"completed",
   createdAt:1, artifactRefs:[], nextAction:"read" };
@@ -16,7 +20,7 @@ const api = new WorkbenchSkillRunsApi({getCsrfToken: () => "csrf"});
 function setup() {
   const feed = { writable:true, target:ref, options:{ signal:new AbortController().signal }, reload:vi.fn(),
     select:vi.fn(), focus:vi.fn(), record:vi.fn(), accepted:vi.fn() } as unknown as ResearchFeed;
-  return { api, feed, open:vi.fn(), canWrite:true, item };
+  return { owner:"owner", api, feed, open:vi.fn(), canWrite:true, item };
 }
 
 it("merges duplicate frames and never rolls a revision back", () => {
@@ -50,7 +54,8 @@ it.each(["ask", "challenge", "revise", "append_ablation"] as const)("submits %s 
   render(<WorkbenchResearchTurn {...props}/>);
   fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
   fireEvent.change(screen.getByLabelText("针对引用段落提问"), {target:{value:"检验反证"}});
-  fireEvent.click(screen.getByRole("button", {name:/提交.+（可能计费）/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
   await waitFor(() => expect(submit).toHaveBeenCalledWith("s1",{ref,query:"检验反证",intent,expectedRevision:2,requestKey:expect.any(String)},props.feed.options));
 });
 it("preserves the diff on 409, then clears it on revocation", async () => {
@@ -441,4 +446,309 @@ it.each(["skillKey","projectId","sessionId"] as const)("never copies fields acro
   expect(foreign.intent).toBeUndefined();
   expect(foreign.ref).toBeUndefined();
   expect(foreign.spanIds).toBeUndefined();
+});
+
+const judgmentRefs = [{ judgmentId:"j1", revision:1 }];
+const scopeDigest = "a".repeat(64);
+const pinned = { ...item, judgmentRefs, scopeDigest };
+const review = { cards:[judgmentFixture], labels:new Map<string,string>() };
+const submitButton = () => screen.getByRole("button", {name:/提交.+（可能计费）/}) as HTMLButtonElement;
+const question = (value = "验证边界") => fireEvent.change(screen.getByLabelText("针对引用段落提问"), {target:{value}});
+
+it.each(["ask","challenge","revise","append_ablation"])("confirms only the displayed revision for %s through the history and submit APIs", async intent => {
+  const props = setup();
+  const bodies:unknown[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    const url = String(path);
+    if (url.includes("/judgments?")) return Response.json({items:[{...judgmentFixture,counterEvidenceIds:["counter"],
+      experiment:{...judgmentFixture.experiment,executionEvidenceIds:[]}}],nextCursor:null});
+    if (url.includes("/evidence?")) return Response.json({items:[judgmentEvidenceFixture,{...judgmentEvidenceFixture,id:"counter",displayName:"反例材料"}],nextCursor:null});
+    if (init?.method === "POST") {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({...skillRunPartialFixture,id:"child",workflowVersion:"research-v2",judgmentRefs,
+        state:"queued",completedStages:[],artifacts:[],receipts:[]},{status:202});
+    }
+    return Response.json({items:[pinned],cursor:null,writable:true});
+  });
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  const page = await client.researchTurns("s1",null,{projectId:"p1"});
+  const view = render(<WorkbenchResearchTurn {...props} api={client} item={page.items[0]}/>);
+  fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:intent}});
+  question();
+  const box = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  expect(view.container.textContent).toContain(judgmentFixture.claim);
+  expect(view.container.textContent).toContain("v1 · 假设");
+  expect(view.container.textContent).toContain("反例材料");
+  expect(view.container.innerHTML).not.toContain(scopeDigest);
+  expect(submitButton().disabled).toBe(true);
+  expect(bodies).toEqual([]);
+  fireEvent.click(box);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(props.feed.focus).toHaveBeenCalledWith("child"));
+  expect(bodies).toEqual([{ref,query:"验证边界",intent,expectedRevision:2,requestKey:expect.any(String),judgmentRefs,expectedDigest:scopeDigest}]);
+});
+
+it.each([{...item,scopeDigest},{...item,judgmentRefs},{...pinned,provisional:true}])("blocks incomplete or provisional judgment history", row => {
+  const load = vi.spyOn(api,"focusedJudgments");
+  render(<WorkbenchResearchTurn {...setup()} item={row}/>);
+  question();
+  expect(submitButton().disabled).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+});
+
+it("requires fresh confirmation after edits, reconnect, changed history and revocation", async () => {
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const props = setup();
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  question("修改问题");
+  expect(submitButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.change(screen.getByLabelText("研究操作"), {target:{value:"challenge"}});
+  expect(submitButton().disabled).toBe(true);
+  for (const event of ["offline","online"]) {
+    fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+    fireEvent(window,new Event(event));
+    expect(submitButton().disabled).toBe(true);
+  }
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,scopeDigest:"b".repeat(64)}}/>);
+  expect(submitButton().disabled).toBe(true);
+  await screen.findByRole("checkbox",{name:/本轮/});
+  view.rerender(<WorkbenchResearchTurn {...props} item={{...pinned,judgmentsNeedReview:true}}/>);
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+});
+
+it("reuses the key only on explicit retry and reloads history on a confirmation conflict", async () => {
+  const props = setup();
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const submit = vi.spyOn(api,"submitResearchTurn")
+    .mockRejectedValueOnce(new AgentApiError("offline","network_error",0))
+    .mockRejectedValueOnce(new AgentApiError("conflict","judgment_confirmation_required",409));
+  render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  for (let n=1;n<=2;n++) {
+    fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+    await waitFor(()=>expect(submitButton().disabled).toBe(false));
+    fireEvent.click(submitButton());
+    await screen.findByRole("alert");
+    if (n === 1) expect(submitButton().disabled).toBe(true);
+    else expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(n);
+  }
+  expect(submit.mock.calls[0][1]).toEqual(submit.mock.calls[1][1]);
+  expect(props.feed.reload).toHaveBeenCalledOnce();
+  expect(props.feed.record).not.toHaveBeenCalled();
+});
+
+it("rejects superseded judgment revisions before showing their content", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({items:[{...judgmentFixture,revision:2}],nextCursor:null}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  const view = render(<WorkbenchResearchTurn {...setup()} api={client} item={pinned}/>);
+  await screen.findByText(/无法核对原判断/);
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
+});
+
+it("clears a rejected selection and never replays after access loss", async () => {
+  const props = setup();
+  const invalidate = vi.fn();
+  props.feed.options.onInvalidated = invalidate;
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({detail:{code:"source_revoked"}},{status:403}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  vi.spyOn(client,"focusedJudgments").mockResolvedValue(review);
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned} api={client}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByText("原判断或材料已不可用。");
+  expect(invalidate).toHaveBeenCalled();
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  fireEvent(window,new Event("online"));
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it("ignores a late judgment read after the parent authorization scope ends", async () => {
+  const props = setup(), controller = new AbortController();
+  props.feed.options.signal = controller.signal;
+  let resolve!: (value:typeof review)=>void;
+  vi.spyOn(api,"focusedJudgments").mockImplementation(()=>new Promise(done=>{resolve=done;}));
+  const view = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  await act(async()=>{ controller.abort(); resolve(review); });
+  expect(view.container.textContent).not.toContain(judgmentFixture.claim);
+  expect(screen.queryByRole("checkbox",{name:/本轮/})).toBeNull();
+});
+
+it("preserves the wire confirmation error for a history refresh", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async()=>Response.json({detail:{code:"judgment_confirmation_required"}},{status:409}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  await expect(client.submitResearchTurn("s1",{query:"核对",intent:"ask",ref,expectedRevision:2,requestKey:"key"},{}))
+    .rejects.toMatchObject({code:"judgment_confirmation_required",status:409});
+});
+
+it("recovers a received POST after unmount and re-entry without another execution", async () => {
+  const props = setup();
+  vi.spyOn(api,"focusedJudgments").mockResolvedValue(review);
+  const executed = new Set<string>();
+  const submit = vi.spyOn(api,"submitResearchTurn").mockImplementation(async (_,body) => {
+    executed.add(body.requestKey);
+    if (submit.mock.calls.length === 1) throw new AgentApiError("lost","network_error",0);
+    return {...skillRunPartialFixture,judgmentRefs,state:"completed"};
+  });
+  const first = render(<WorkbenchResearchTurn {...props} item={pinned}/>);
+  question();
+  fireEvent.click(await screen.findByRole("checkbox",{name:/本轮/}));
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByRole("alert");
+  first.unmount();
+  render(<WorkbenchResearchTurn {...setup()} item={{...pinned}}/>);
+  const box = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  expect(submit).toHaveBeenCalledOnce();
+  question();
+  fireEvent.click(box);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(submit).toHaveBeenCalledTimes(2));
+  expect(executed.size).toBe(1);
+});
+
+it("isolates pending keys by owner, project, session and parent and clears only this feature on logout", async () => {
+  const slot = await turnSlot("user","project","session","parent");
+  const key = reserveTurn(slot,null,false);
+  expect(Object.keys(sessionStorage)).toEqual([expect.stringMatching(/^wb:turn:v1:[0-9a-f]{64}$/)]);
+  expect(sessionStorage.getItem(slot)).toBe(key);
+  for (const args of [["other","project","session","parent"],["user","other","session","parent"],
+    ["user","project","other","parent"],["user","project","session","other"]] as const)
+    expect(readTurn(await turnSlot(args[0],args[1],args[2],args[3]))).toBeNull();
+  sessionStorage.setItem("other-feature","keep");
+  clearPendingTurns();
+  expect(readTurn(slot)).toBeNull();
+  expect(sessionStorage.getItem("other-feature")).toBe("keep");
+  expect(()=>reserveTurn(slot,key,false)).toThrow();
+});
+
+it.each(["revoked","changed"])("drops the pending key for a %s parent", async reason => {
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  reserveTurn(slot,null,false);
+  render(<WorkbenchResearchTurn {...setup()} item={{...pinned,state:reason==="revoked"?"revoked":"completed",judgmentsNeedReview:reason==="changed"}}/>);
+  await waitFor(()=>expect(readTurn(slot)).toBeNull());
+  expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
+});
+
+it("retains the old key on a conflict until the user explicitly starts a new unpinned turn", async () => {
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  const key = reserveTurn(slot,null,false);
+  const submit = vi.spyOn(api,"submitResearchTurn")
+    .mockRejectedValueOnce(new AgentApiError("conflict","request_key_conflict",409))
+    .mockResolvedValue(skillRunPartialFixture);
+  render(<WorkbenchResearchTurn {...setup()}/>);
+  question("另一种验证");
+  const fresh = await screen.findByLabelText(/放弃恢复/);
+  fireEvent.click(submitButton());
+  await screen.findByText(/与未决提交不一致/);
+  expect(readTurn(slot)).toBe(key);
+  expect(submit.mock.calls[0][1].requestKey).toBe(key);
+  fireEvent.click(fresh);
+  expect(submit).toHaveBeenCalledOnce();
+  fireEvent.click(submitButton());
+  await waitFor(()=>expect(readTurn(slot)).toBeNull());
+  expect(submit.mock.calls[1][1].requestKey).not.toBe(key);
+  expect(submit.mock.calls[1][1]).not.toHaveProperty("judgmentRefs");
+  expect(submit.mock.calls[1][1]).not.toHaveProperty("expectedDigest");
+});
+
+it("blocks duplicate recovery while a prior child awaits charge reconciliation", async () => {
+  const props = setup();
+  props.feed.items = [{...item, state:"failed",runId:"child",errorCode:"billing_unknown"}];
+  const slot = await turnSlot("owner",item.projectId,item.sessionId,item.runId);
+  const key = reserveTurn(slot,null,false);
+  const submit = vi.spyOn(api,"submitResearchTurn");
+  render(<WorkbenchResearchTurn {...props}/>);
+  question();
+  await screen.findByLabelText(/放弃恢复/);
+  expect(submitButton().disabled).toBe(true);
+  expect(readTurn(slot)).toBe(key);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("never dispatches a write if the tab cannot save its recovery key", async () => {
+  const submit = vi.spyOn(api,"submitResearchTurn");
+  vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("quota");});
+  render(<WorkbenchResearchTurn {...setup()}/>);
+  question();
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByText(/无法安全保存/);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each([false,true])("offers the authorized server match before any independent repeat (repeat=%s)", async repeat => {
+  const props = setup();
+  props.feed.items = [{...pinned, runId:"original", intent:"ask"}];
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({detail:{code:"matching_turn",runId:"original"}},{status:409}))
+    .mockResolvedValueOnce(Response.json({...skillRunPartialFixture,id:"second",judgmentRefs},{status:202}));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  vi.spyOn(client,"focusedJudgments").mockResolvedValue(review);
+  render(<WorkbenchResearchTurn {...props} api={client} item={pinned}/>);
+  question();
+  const consent = await screen.findByRole("checkbox",{name:/本轮/}) as HTMLInputElement;
+  fireEvent.click(consent);
+  await waitFor(()=>expect(submitButton().disabled).toBe(false));
+  fireEvent.click(submitButton());
+  await screen.findByText(/找到相同追问/);
+  expect(consent.checked).toBe(false);
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  if (!repeat) {
+    fireEvent.click(screen.getByRole("button",{name:"查看原运行"}));
+    expect(props.feed.focus).toHaveBeenCalledWith("original");
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  } else {
+    fireEvent.click(screen.getByLabelText(/放弃恢复/));
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(consent);
+    fireEvent.click(submitButton());
+    await waitFor(()=>expect(props.feed.focus).toHaveBeenCalledWith("second"));
+    expect(fetchImpl.mock.calls[1][0]).toBe("/api/agent/sessions/s1/research-turns?after=original");
+    const bodies = fetchImpl.mock.calls.map(([,init])=>JSON.parse(String(init?.body)));
+    expect(bodies[1].requestKey).not.toBe(bodies[0].requestKey);
+    expect(bodies[1]).toEqual({...bodies[0],requestKey:bodies[1].requestKey});
+  }
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("prunes only disappeared parents after complete authorized session history", async () => {
+  const missing = await turnSlot("owner","p1","s1","missing");
+  const live = await turnSlot("owner","p1","s1",item.runId);
+  const other = await turnSlot("owner","p2","s2","other");
+  for (const slot of [missing, live, other]) reserveTurn(slot,null,false);
+  vi.spyOn(api,"researchTurns").mockResolvedValueOnce({items:[],cursor:"more",writable:true})
+    .mockResolvedValueOnce({items:[item],cursor:null,writable:true});
+  const invalidate = vi.fn();
+  renderHook(()=>useResearchTurns(api,"scope","p1","s1",true,invalidate,false,"owner"));
+  await waitFor(()=>expect(readTurn(missing)).toBeNull());
+  expect(readTurn(live)).toBeTruthy();
+  expect(readTurn(other)).toBeTruthy();
+});
+
+it.each(["supportingEvidenceIds","counterEvidenceIds"] as const)("blocks confirmation when %s contains an unlocated pin", async side => {
+  const card = {...judgmentFixture,[side]:[...judgmentFixture[side],"unlocated"]};
+  const bad = {...judgmentEvidenceFixture,id:"unlocated",locator:{page:null,section:null,locationId:null,parseVersion:null}};
+  const fetchImpl = vi.fn<typeof fetch>(async path => Response.json({
+    items:String(path).includes("/judgments?") ? [card] : [judgmentEvidenceFixture,bad], nextCursor:null,
+  }));
+  const client = new WorkbenchSkillRunsApi({getCsrfToken:()=>"csrf"},{fetchImpl});
+  render(<WorkbenchResearchTurn {...setup()} api={client} item={pinned}/>);
+  question();
+  await screen.findByText(/请检查支持和反证定位/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(submitButton().disabled).toBe(true);
+  expect(fetchImpl.mock.calls.some(([,init])=>init?.method==="POST")).toBe(false);
 });

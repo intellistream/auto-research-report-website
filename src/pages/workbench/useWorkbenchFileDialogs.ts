@@ -4,7 +4,7 @@ import { AgentApiError, type StructuredReferenceChip } from "../workbench-agent-
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 import type { WorkbenchLocalFilesApi } from "../workbench-local-files-api";
 import type { useScopedLocalFiles } from "./useScopedLocalFiles";
-import { fileReference } from "../workbench-local-files-types";
+import { fileBoundTo, fileReference } from "../workbench-local-files-types";
 
 type FileContext = {
   current: RefObject<AgentWorkspaceState>;
@@ -30,7 +30,7 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   const [filesMode, setFilesMode] = useState<"session" | "study" | "manage" | null>(null);
   const [fileListOpened, setFileListOpened] = useState(false);
   const [fileUpload, setFileUpload] = useState<{ target: LocalFileUploadTarget; returnMode: "session" | "study" | "manage" | null; batchId: string }>();
-  const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; visible?: boolean; fromAnswer?: boolean }>();
+  const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; managedBindings?: LocalFileRecord["bindings"]; anchor?: LocalFileAnchor; visible?: boolean; fromAnswer?: boolean }>();
   const [filesRevision, setFilesRevision] = useState(0);
   function chooseUpload(file: LocalFileRecord, checked: boolean) {
     if (!contextCurrent() || !canWrite()) return;
@@ -96,6 +96,7 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined);
   }
   function selectLocalFileReference(reference: StructuredReferenceChip) {
+    if (!contextCurrent() || !canWrite()) return;
     dispatch({ type: "COMPOSER", patch: { excludedFileIds: current.current.composer.excludedFileIds?.filter(id => id !== reference.fileId) } });
     dispatch({ type: "ADD_REFERENCE", reference });
     setFilesMode(null); focusComposer();
@@ -144,10 +145,12 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   function openManagedFile(file: LocalFileRecord, context: LocalFileContext) {
     if (context.manage) {
       const active = current.current, id = active.activeSessionId;
-      const currentAllowed = id && file.bindings.some(binding => binding.scope === "global" || binding.sessionId === id || binding.studyId && binding.studyId === active.activeProjectId);
+      const currentAllowed = fileBoundTo(file.bindings, id, active.activeProjectId);
       const other = file.bindings.find(binding => binding.sessionId && active.sessions.some(item => item.sessionId === binding.sessionId));
       const sessionId = currentAllowed ? id : other?.sessionId;
-      if (sessionId) { setFileReader({ fileId: file.fileId, context: { sessionId } }); return; }
+      setFileReader(sessionId ? { fileId: file.fileId, context: { sessionId } }
+        : { fileId: file.fileId, context, managedBindings: file.bindings });
+      return;
     }
     if (context.studyId) {
       const active = current.current;
@@ -157,7 +160,16 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   }
   const readingFile = !!fileReader && fileReader.visible !== false;
 
-  return { resetDialogs, sourcesOpen, setSourcesOpen, openFiles, openLocalFile, openFileUpload, filesChanged,
+  // A management or note link can open a different conversation for reading.
+  // Recheck the live draft when the user actually chooses a paragraph.
+  function canReferenceSegment(context: LocalFileContext) {
+    if (!readingFile || !contextCurrent() || !canWrite()) return false;
+    const { activeSessionId, activeProjectId } = current.current;
+    if (context.manage) return fileBoundTo(fileReader?.managedBindings ?? [], activeSessionId, activeProjectId);
+    return context.sessionId ? context.sessionId === activeSessionId : !!context.studyId && context.studyId === activeProjectId;
+  }
+
+  return { canReferenceSegment, resetDialogs, sourcesOpen, setSourcesOpen, openFiles, openLocalFile, openFileUpload, filesChanged,
     filesMode, setFilesMode, fileListOpened, setFileListOpened, fileUpload, fileReader, setFileReader,
     readingFile, filesRevision, returnFromUpload, uploadTargetReady, uploadScope, uploadFiles, uploadsChanged,
     chooseUpload, referenceUploadedFile, openManagedFile, selectLocalFileReference };

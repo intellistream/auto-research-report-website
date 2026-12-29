@@ -329,8 +329,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
       await history.getByRole("button", { name: /阶段草稿 v1/ }).click();
       await body.getByText(stages[0]).waitFor();
       await detailsToggle.click();
-      await page.getByRole("button", { name: /最终报告/ }).click();
+      const latestLabel = kind === "experiment_plan" ? "方法设计" : reading ? "精读最终报告" : "最终报告";
+      const latest = page.getByRole("group", { name: "研究产物" })
+        .getByRole("button", { name: `${latestLabel} v${revision}`, exact: true });
+      await latest.click();
       await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      expect(await latest.getAttribute("aria-pressed")).toBe("true");
       if (reading) {
         await detailsToggle.focus(); await page.keyboard.press("Enter");
         expect(await detailsToggle.getAttribute("aria-expanded")).toBe("true");

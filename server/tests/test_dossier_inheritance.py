@@ -57,11 +57,16 @@ def mock(go):
         span = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]
         claim = dict(role="fact", statement="We evaluate throughput", spanIds=[span["sid"]])
         hypothesis = claim | dict(role="hypothesis", statement="test prediction")
+        text = reading_body(go, key, nature.body(key))
+        if key == "route_card_drafting":
+            # This fixture exercises a complete, reusable four-skill chain.
+            text += (
+                "\n\n- 基线：同预算独立调优的现有分配器\n- 干预变量：只改变分配粒度"
+                "\n- 指标：相同显存下的有效容量及等待时间\n- 决策规则：容量无改善即停止"
+                "\n- 研究决定：继续"
+            )
         return nature.response(
-            reading_body(go, key, nature.body(key))
-            + "\n```research\n"
-            + json.dumps(dict(claims=[claim, hypothesis]))
-            + "\n```"
+            text + "\n```research\n" + json.dumps(dict(claims=[claim, hypothesis])) + "\n```"
         )
 
     go.failure = respond

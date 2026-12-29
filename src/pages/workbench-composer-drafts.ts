@@ -30,6 +30,8 @@ export type ComposerDraftSnapshot = {
 /** Private, tab-memory-only storage. Revocation fences writes from old mounts. */
 export function createComposerDraftStore() {
   let epoch = 0;
+  // A parked composer is the only key. No card, authorization or send intent.
+  let judgmentRequirements = new WeakMap<AgentWorkspaceState["composer"], string>();
   let snapshot: ComposerDraftSnapshot | undefined;
   const meaningful = (next: ComposerDraftSnapshot): ComposerDraftSnapshot => {
     const parkedDrafts = next.parkedDrafts.filter(item => {
@@ -41,6 +43,7 @@ export function createComposerDraftStore() {
   };
   return {
     epoch: () => epoch,
+    get judgmentRequirements() { return judgmentRequirements; },
     // Only claim() can transfer quarantined records to a workspace for a new
     // detail check. A normal read must never publish their text or replay keys.
     read: (lease: number): ComposerDraftSnapshot | undefined => {
@@ -67,7 +70,7 @@ export function createComposerDraftStore() {
     save: (lease: number, next: ComposerDraftSnapshot) => {
       if (lease === epoch) snapshot = meaningful(next);
     },
-    clear: () => { epoch++; snapshot = undefined; },
+    clear: () => { epoch++; snapshot = undefined; judgmentRequirements = new WeakMap(); },
   };
 }
 export type ComposerDraftStore = ReturnType<typeof createComposerDraftStore>;

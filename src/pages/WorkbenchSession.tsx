@@ -1,3 +1,4 @@
+import { clearPendingTurns } from "./workbench-turn-recovery";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
@@ -129,6 +130,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, []);
   const clearMemory = useCallback(() => {
     discardEarlyReads();
+    clearPendingTurns();
     composerDraftStore.clear();
     for (const listener of [...clearListeners.current]) {
       try { listener(); } catch { /* One consumer cannot prevent the others from clearing. */ }

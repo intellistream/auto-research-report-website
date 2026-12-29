@@ -4,7 +4,7 @@ import { AgentApiError, type StructuredReferenceChip as Chip } from "../workbenc
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
 type Choice = "merge" | "server" | "replace";
-type Intent = { kind: "edit" | "switch" | "seed" | Choice; references: Chip[]; expectedServerRefs?: Chip[] };
+type Intent = { kind: "edit" | "switch" | "seed" | Choice; references: Chip[]; expectedServerRefs?: Chip[]; resolves?: number; previewIntent?: symbol };
 const signature = (items: Chip[]) => JSON.stringify(items.map(chip => Object.entries(chip)
   .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 // Presentation metadata may be normalized by the server. Ownership, locators,
@@ -20,6 +20,7 @@ type Options = {
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
   create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
   seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
+  previewIntent?: symbol;
   onError?: (error: unknown, context: { projectMaterial: boolean; current: boolean }) => boolean;
 };
 
@@ -38,9 +39,9 @@ export function useConversationMaterials(options: Options) {
   const [restoringSelection, setRestoringSelection] = useState(false);
   const scope = useMemo(() => ({}), [api, auth, id, studyId, enabled, writeReady]);
   const syncEpoch = useRef(0);
-  const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string } | undefined>(undefined);
+  const receipt = useRef<{ scope: object; epoch: number; references: string; revision: string; resolves?: number; previewIntent?: symbol } | undefined>(undefined);
   const [, renderReceipt] = useState(0);
-  const conflict = useRef<{ scope: object; references: Chip[]; requiresChoice?: boolean } | undefined>(undefined);
+  const conflict = useRef<{ scope: object; epoch: number; references: Chip[]; requiresChoice?: boolean } | undefined>(undefined);
   const baseline = useRef<{ scope: object; references: Chip[] } | undefined>(undefined);
   const writable = () => latest.current.enabled && latest.current.writeReady !== false && (latest.current.canWrite?.() ?? true);
   const isReady = () => {
@@ -59,6 +60,7 @@ export function useConversationMaterials(options: Options) {
   // A receipt to verify, never a command that a read may replay.
   const unverified = useRef<{ scope: object; source: Chip[]; desired: Chip[] } | undefined>(undefined);
   const sync = useRef<(intent?: Intent) => void>(() => {});
+  const pendingChoice = useRef<{ conflict: object; kind: Intent["kind"]; references: Chip[] } | undefined>(undefined);
   const deferredFocus = useRef(false);
   const queues = useRef(new Map<string, Promise<void>>());
   useLayoutEffect(() => {
@@ -73,11 +75,19 @@ export function useConversationMaterials(options: Options) {
     let timer: ReturnType<typeof setTimeout> | undefined, serial = 0;
     const authLifetime = authorization.current;
     observed.current = latest.current.workspace.current.composer.references;
+    pendingChoice.current = undefined;
     receipt.current = undefined; conflict.current = undefined; baseline.current = undefined; unverified.current = undefined;
     setPending(false); setError(""); setLoading(false); setRestoringSelection(false); sync.current = () => {};
     if (!enabled || !id || !api.materials) return;
+    // Local to this account/project/session lifetime. A duplicate must not
+    // advance the ticket while the original GET, PATCH or reread is in flight.
     function schedule(next?: Intent) {
       if (!id || controller.signal.aborted) return;
+      const explicitChoice = next && ["merge", "server", "replace"].includes(next.kind);
+      const displayed = explicitChoice && conflict.current;
+      if (displayed && pendingChoice.current?.conflict === displayed && pendingChoice.current.kind === next.kind
+        && signature(pendingChoice.current.references) === signature(next.references)) return;
+      pendingChoice.current = displayed ? { conflict: displayed, kind: next.kind, references: next.references } : undefined;
       // Capture and consume this click's grant before any network request.
       // An omitted grant always means a strictly read-only refresh.
       const selection = next && { ...next, expectedServerRefs: next.expectedServerRefs
@@ -103,7 +113,7 @@ export function useConversationMaterials(options: Options) {
         unverified.current = undefined;
         if (sameMaterialSelection(references, desired)) return true;
         receipt.current = undefined;
-        conflict.current = { scope, references, requiresChoice: true };
+        conflict.current = { scope, epoch, references, requiresChoice: true };
         renderReceipt(value => value + 1);
         return false;
       };
@@ -130,7 +140,6 @@ export function useConversationMaterials(options: Options) {
           const same = signature(current) === signature(result.references);
           const expected = selection?.expectedServerRefs;
           const staleChoice = expected && signature(expected) !== signature(result.references);
-          const explicitChoice = selection && ["merge", "server", "replace"].includes(selection.kind);
           const requiresChoice = conflict.current?.scope === scope && conflict.current.requiresChoice;
           // No PATCH or receipt for local-only references. Deep research still
           // requires an exact server receipt, and any remote delta wins.
@@ -148,7 +157,7 @@ export function useConversationMaterials(options: Options) {
             || latest.current.preserveDraft || current.length > 0)
             || selection && !explicitChoice && !acceptsUpload && selection.kind !== "seed" && !same && (changedElsewhere
               || conflict.current?.scope === scope || !previous && selection?.kind === "switch")) {
-            conflict.current = { scope, references: result.references, requiresChoice };
+            conflict.current = { scope, epoch, references: result.references, requiresChoice };
             renderReceipt(value => value + 1); return;
           }
           if (same) { conflict.current = undefined; unverified.current = undefined; }
@@ -177,7 +186,8 @@ export function useConversationMaterials(options: Options) {
             if (signature(result.references) !== signature(current)) publish(result.references);
           } else if (current === observed.current && signature(result.references) !== signature(current)) publish(result.references);
           setError("");
-          receipt.current = { scope, epoch, revision: latest.current.revision, references: signature(result.references) };
+          receipt.current = { scope, epoch, resolves: selection?.resolves, previewIntent: selection?.previewIntent,
+            revision: latest.current.revision, references: signature(result.references) };
           renderReceipt(value => value + 1);
         } catch (cause) {
           // Revocation belongs to the authorization generation, not the latest
@@ -191,7 +201,7 @@ export function useConversationMaterials(options: Options) {
             ? cause.code === "public_source_disabled" ? "本项目已关闭公开资料，请取消选择相关材料后继续。草稿已保留。"
               : "资料权限核验未通过，请取消选择或刷新后核对项目权限。草稿已保留。"
             : selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
-        } finally { if (live()) { setLoading(false); setPending(timer !== undefined); } }
+        } finally { if (live()) { pendingChoice.current = undefined; setLoading(false); setPending(timer !== undefined); } }
       };
       const queued = (queues.current.get(id) ?? Promise.resolve()).then(work);
       queues.current.set(id, queued);
@@ -241,6 +251,7 @@ export function useConversationMaterials(options: Options) {
     }
     if (revision !== previousRevision.current) { previousRevision.current = revision; sync.current(); }
   }, [refs, enabled, api, revision, id, studyId]);
+  const displayedConflict = conflict.current?.scope === scope ? conflict.current : undefined;
   return { loading, pending, restoringSelection, error, ready: isReady(), isReady,
     verifiedUpload: (ref: Chip) => {
       const selected = latest.current.workspace.current.composer.references.find(item => item.id === ref.id);
@@ -250,11 +261,21 @@ export function useConversationMaterials(options: Options) {
       const local = localReports.current.get(references);
       if (local?.sessionId === sessionId) local.moved = true;
     },
-    conflict: conflict.current?.scope === scope,
-    serverReferences: conflict.current?.scope === scope ? conflict.current.references : [],
+    conflict: !!displayedConflict,
+    conflictEpoch: displayedConflict?.epoch,
+    isResolving: () => !!pendingChoice.current,
+    resolvedPreviewIntent: receipt.current?.scope === scope ? receipt.current.previewIntent : undefined,
+    resolvedConflictEpoch: receipt.current?.scope === scope ? receipt.current.resolves : undefined,
+    serverReferences: displayedConflict?.references ?? [],
     canResolve: writable() && !loading && !pending && !!baseline.current && !error,
-    resolve: (kind: Choice) => { if (writable()) sync.current({ kind, references: latest.current.workspace.current.composer.references,
-      expectedServerRefs: conflict.current?.scope === scope ? conflict.current.references : baseline.current?.references }); },
+    resolve: (kind: Choice) => {
+      // A callback retained from an earlier render cannot resolve a newer conflict.
+      if (!displayedConflict || conflict.current !== displayedConflict || !writable()) return;
+      if (options.previewIntent !== latest.current.previewIntent || state.composer !== latest.current.workspace.current.composer) return;
+      sync.current({ kind, references: refs, previewIntent: options.previewIntent,
+        resolves: displayedConflict.epoch === syncEpoch.current ? displayedConflict.epoch : undefined,
+        expectedServerRefs: displayedConflict.references });
+    },
     switchDraft: (update: () => void) => {
       update(); observed.current = latest.current.workspace.current.composer.references;
       sync.current({ kind: "switch", references: observed.current });

@@ -535,7 +535,16 @@ def _supplement(claims, spans):
 
 
 def extract(
-    raw, spans, skill, revision, single, warnings=None, *, allow_supplement=False, verification=None
+    raw,
+    spans,
+    skill,
+    revision,
+    single,
+    warnings=None,
+    *,
+    allow_supplement=False,
+    verification=None,
+    require_budget=True,
 ):
     """Only strictly decoded, individually rechecked proposals enter the dossier."""
     body, data, codes, recovery = research_block(raw)
@@ -559,7 +568,7 @@ def extract(
         warnings.append("condition_mismatch")
     if any(c["status"] == "insufficient" for c in claims):
         warnings.append("interval_insufficient")
-    if skill == "method_design":
+    if skill == "method_design" and (require_budget or data.get("budget") is not None):
         result = experiment_budget(data.get("budget"))
         if verification is not None:
             verification["experimentBudget"] = result

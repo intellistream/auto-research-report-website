@@ -15,7 +15,21 @@ def installed(db):
 def erase_judgment(store, db, owner, identity, now):
     if not installed(db):
         return
+    from ..agent_skills.material_manifest import revoke_manifest_records
     from ..agent_storage.memory_records import erase_memory, suppress_memory
+
+    # Include drafts, partial runs, every revision and focused descendants.
+    # No copied claims or new material grants are needed to locate this edge.
+    manifests = [
+        row[0]
+        for row in db.execute(
+            """SELECT DISTINCT m.manifest_id FROM agent_material_manifests m,
+           json_each(m.body_json, '$.judgmentRefs') j
+           WHERE m.state!='revoked' AND json_extract(j.value,'$.judgmentId')=?""",
+            (identity,),
+        )
+    ]
+    revoke_manifest_records(db, manifests, reason="judgment_unavailable", now=now)
 
     memories = {
         row[0]

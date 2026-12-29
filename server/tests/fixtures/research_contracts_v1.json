@@ -2,6 +2,15 @@
   "schemaVersion": 1,
   "cases": [
     {
+      "name": "JudgmentRef valid",
+      "model": "JudgmentRef",
+      "valid": true,
+      "value": {
+        "judgmentId": "j1",
+        "revision": 1
+      }
+    },
+    {
       "name": "ResearchReference valid",
       "model": "ResearchReference",
       "valid": true,

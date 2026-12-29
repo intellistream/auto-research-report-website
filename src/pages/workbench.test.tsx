@@ -234,8 +234,11 @@ describe("member workbench interactions using controlled fixtures", () => {
     fireEvent.click(await screen.findByRole("button", { name: /B的研究/ })); await screen.findByPlaceholderText("请输入你想生成的报告内容"); expect((screen.getByRole("textbox", { name: "报告内容" }) as HTMLTextAreaElement).value).toBe("");
   });
   it("revokes the selected device session and clears private UI on logout", async () => {
-    show(); await screen.findByText("第二份报告问题"); fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: "退出所有设备" }));
+    show(); await screen.findByText("第二份报告问题");
+    sessionStorage.setItem("wb:turn:v1:opaque", "pending");
+    fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: "退出所有设备" }));
     await screen.findByRole("link", { name: "使用 GitHub 账号登录" }); expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(fetcher.mock.calls.some(([path, o]) => path === "/api/session/logout-all" && o.headers["X-CSRF-Token"] === "controlled-csrf")).toBe(true);
+    expect(sessionStorage.getItem("wb:turn:v1:opaque")).toBeNull();
   });
   it("deletes one terminal report only after confirming its scope", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { StrictMode } from "react";
+import * as materialHooks from "./workbench/useConversationMaterials";
+import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -3152,18 +3153,110 @@ it("does not treat an arbitrary null-to-session navigation as request-owned crea
   expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 
-it.each(["project", "session", "auth"] as const)("discards a created-session preview arriving after a real workspace %s boundary", async boundary => {
+it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", "viewer", "logout", "account", "error", "conflict", "wrong project"] as const)(
+  "waits for the loading commit after a verified material receipt: %s", async outcome => {
+    // The receipt ref can be visible to a route render before setLoading(false) commits.
+    // Keep the real GET/PATCH/GET and isReady check, and control only that last render.
+    const real = materialHooks.useConversationMaterials;
+    let edit!: (text: string) => void;
+    let release: (() => void) | undefined;
+    vi.spyOn(materialHooks, "useConversationMaterials").mockImplementation(function useHeldLoading(options) {
+      const materials = real(options);
+      const [held, setHeld] = useState(true);
+      if (held && options.state.activeSessionId === "s1" && materials.ready && !materials.loading) {
+        edit = text => options.dispatch({ type: "COMPOSER", patch: { text } });
+        release = () => setHeld(false);
+        return { ...materials, loading: true };
+      }
+      return materials;
+    });
+    let denied = false, refresh = false, switched = false;
+    interceptor = (path, init) => {
+      if (path === "/api/session" && switched) return json({ ...login, member: { ...login.member, user_id: "owner-B" } });
+      if (path === "/api/session" && denied) {
+        if (outcome === "viewer") return json({ ...login, member: { ...login.member, role: "viewer" } });
+        if (outcome === "disabled") return json({ detail: { code: "member_disabled" } }, 403);
+        return json({ detail: { code: "session_revoked" } }, 401);
+      }
+      if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+      if (refresh && path.endsWith("/s1/materials")) return outcome === "error"
+        ? json({ detail: { code: "unavailable" } }, 500)
+        : json({ studyId: outcome === "wrong project" ? "p2" : "p1", references: [], pending: false });
+      if (path.endsWith("/research-materials/preview")) return previewResponse(JSON.parse(String(init.body)));
+    };
+    await checkedWorkspace("/research?project=p1");
+    await readyRecoveryButton("移除引用：paper.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+    fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
+    fireEvent.click(await readyRecoveryButton("发送"));
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(posts("/research-materials/preview")).toHaveLength(0);
+    if (outcome === "edit" || outcome === "clear") {
+      act(() => edit(outcome === "edit" ? "另一个问题" : ""));
+      act(() => edit("分析这篇论文的机制与实验"));
+    } else if (outcome === "project" || outcome === "session" || outcome === "logout") {
+      fireEvent.click(screen.getByRole("button", { name: outcome === "project" ? "项目 p2" : outcome === "session" ? "会话 p2" : "退出登录" }));
+    } else if (outcome !== "ready") {
+      denied = outcome === "revoked" || outcome === "disabled" || outcome === "viewer";
+      switched = outcome === "account";
+      refresh = !denied && !switched;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      if (refresh) {
+        await screen.findByText(outcome === "error" ? /无法恢复已选资料/ : outcome === "wrong project" ? /会话归属尚未确认/ : /检测到会话资料/);
+        refresh = false;
+      }
+    }
+    await act(async () => { release!(); });
+    if (outcome === "ready") {
+      await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(1));
+      await screen.findByRole("region", { name: "材料确认清单" });
+    }
+    if (outcome === "error" || outcome === "conflict" || outcome === "wrong project") {
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await readyRecoveryButton("发送");
+    }
+    expect(posts("/api/agent/sessions")).toHaveLength(1);
+    expect(posts("/research-materials/preview")).toHaveLength(outcome === "ready" ? 1 : 0);
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+
+const previewBoundaries = ["project", "session", "auth"] as const;
+it.each(previewBoundaries)("discards a created-session preview arriving after a real workspace %s boundary",
+  boundary => checkCreatedSessionPreview(boundary, "immediate"));
+it.each(previewBoundaries)("discards a created-session preview after crossing the %s boundary when the route precedes the material reread",
+  boundary => checkCreatedSessionPreview(boundary, "route-first"));
+
+async function checkCreatedSessionPreview(boundary: typeof previewBoundaries[number], order: "immediate" | "route-first") {
+  let releaseReread: (() => void) | undefined;
   let finish!: (value: Response) => void, previewSignal: AbortSignal | null | undefined, deny = false;
   interceptor = (path, init) => {
     if (path === "/api/session" && deny) return json({ detail: { code: "session_revoked" } }, 401);
     if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+    // Let the normal fixture persist the PATCH. Hold only its first verification GET.
+    if (order === "route-first" && path === "/api/agent/sessions/s1/materials" && (init.method ?? "GET") === "GET"
+      && savedMaterials.s1?.length && !releaseReread) {
+      const response = json({ studyId: "p1", references: savedMaterials.s1, pending: false });
+      return new Promise<Response>(resolve => { releaseReread = () => resolve(response); });
+    }
     if (path.endsWith("/research-materials/preview")) return new Promise(resolve => { finish = resolve; previewSignal = init.signal; });
   };
   await checkedWorkspace("/research?project=p1");
+  // The editor can be enabled before the initial PDF reaches the draft.
+  await readyRecoveryButton("移除引用：paper.pdf");
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
   fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
   fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
   fireEvent.click(await readyRecoveryButton("发送"));
+  if (order === "route-first") {
+    await waitFor(() => {
+      expect(screen.getByTestId("nature-location").textContent).toContain("session=s1");
+      expect(releaseReread).toBeTypeOf("function");
+    });
+    expect(posts("/research-materials/preview")).toHaveLength(0);
+    await act(async () => { releaseReread!(); });
+  }
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(previewSignal?.aborted).toBe(false);
   if (boundary === "auth") {
@@ -3177,7 +3270,8 @@ it.each(["project", "session", "auth"] as const)("discards a created-session pre
   expect(posts("/api/agent/sessions")).toHaveLength(1);
   expect(posts("/research-materials/preview")).toHaveLength(1);
   expect(posts("/confirm-and-start")).toHaveLength(0);
-});
+}
+
 it.each([401, 403, 503])("does not recover initial history under a rejected or unknown validation result (%s)", async status => {
   directCitationHistory(3); const history = interceptor;
   let finish!: (value: Response) => void, reads = 0, checking = false;
@@ -3229,6 +3323,430 @@ it("restores readable labels without losing authorized page links on historical 
   expect(within(body as HTMLElement).getByRole("button", { name: "实验记录.pdf · 第 3 页，查看来源" })).toBeTruthy();
   expect(body.textContent).toContain("各来源已扫描页码");
   expect(body.textContent).not.toMatch(/local_file:|directoryTruncated|evidenceCoverage/);
+});
+
+async function selectSkillJudgment() {
+  fireEvent.click(await screen.findByRole("button", { name: /项目判断 · 已选 0/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Pinned buffers/ }));
+  expect(screen.getByRole("button", { name: /项目判断 · 已选 1/ })).toBeTruthy();
+}
+const selectedRefs = [{ judgmentId: "j1", revision: 1 }];
+function echoSkillSelection() {
+  interceptor = (path, init) => {
+    if (path.endsWith("/preview")) {
+      const body = JSON.parse(String(init.body));
+      return previewResponse(body).json().then(data => {
+        data.view.manifest.judgmentRefs = body.judgmentRefs;
+        return json(data, 201);
+      });
+    }
+    if (path.includes("/artifacts/")) return json({ ...skillRunArtifactFixture, judgmentIds: ["j1"], judgmentRefs: selectedRefs });
+  };
+  run = { ...run, judgmentRefs: selectedRefs };
+}
+
+it.each(["reselect", "clear"] as const)("guards the parked judgment draft across a route remount: %s", async mode => {
+  await mountNatureRoute();
+  const question = "@精读论文 保留原问题";
+  fireEvent.change(input(), { target: { value: question } });
+  await selectSkillJudgment(); echoSkillSelection();
+  fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回工作台" }));
+  await waitFor(() => expect(input().value).toBe(question));
+  await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+  await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+  expect(posts("/preview")).toHaveLength(0);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  if (mode === "clear") {
+    fireEvent.change(input(), { target: { value: "" } });
+    fireEvent.change(input(), { target: { value: question } });
+  } else await selectSkillJudgment();
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  expect(posts("/preview")).toHaveLength(1);
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body)).judgmentRefs)
+    .toEqual(mode === "clear" ? undefined : [{ judgmentId: "j1", revision: 1 }]);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("discards the private judgment and its requirement on logout", async () => {
+  await checkedWorkspace();
+  fireEvent.change(input(), { target: { value: "@精读论文 退出前问题" } });
+  await selectSkillJudgment();
+  fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+  await screen.findByText("未登录");
+  expect(document.body.textContent).not.toMatch(/Pinned buffers|退出前问题|请重新选择项目判断/);
+  expect(posts("/preview")).toHaveLength(0); expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(["pause", "revision", "denied", "clear", "account", "new login"] as const)(
+  "keeps a judgment requirement only for the retained workspace draft: %s", async mode => {
+    const view = await mount();
+    const renderSession = (available: boolean, session = login, loginGeneration?: number) => {
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+        <Harness available={available} overrides={{ session, initialSelection: selected,
+          sessionValidation: loginGeneration ? { loginGeneration, checkGeneration: 1, confirmedGeneration: 1 } : undefined }} />
+      </MemoryRouter>);
+    };
+    const question = "@精读论文 保留原问题";
+    fireEvent.change(input(), { target: { value: question } });
+    await selectSkillJudgment(); echoSkillSelection();
+    const echo = interceptor;
+    if (mode === "revision" || mode === "denied") {
+      fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+      interceptor = (path, init) => path.endsWith("/mechanism-matrix")
+        ? json({ detail: { code: "forbidden" } }, mode === "denied" ? 403 : 503) : echo?.(path, init);
+      fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+      if (mode === "revision") {
+        const retry = await within(screen.getByRole("region", { name: "项目证据篮子" })).findByRole("button", { name: "重新读取" });
+        judgments = [{ ...judgments[0], revision: 2 }];
+        interceptor = echo; fireEvent.click(retry);
+        await screen.findByText(/项目判断已变更/);
+      } else {
+        await screen.findByText(/暂时无法核对材料权限/);
+        interceptor = echo;
+      }
+    }
+    if (mode !== "denied") {
+      renderSession(false);
+      expect(input().disabled).toBe(true);
+      renderSession(true);
+    }
+    await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+    expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+    expect(input().value).toBe(question);
+    await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+    expect(posts("/preview")).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    const fresh = mode === "account" || mode === "new login" || mode === "clear";
+    if (fresh) {
+      if (mode === "account") renderSession(true, { ...login, member: { ...login.member, user_id: "owner-B" } });
+      if (mode === "new login") renderSession(true, login, 2);
+      await waitFor(() => expect(input().disabled).toBe(false));
+      if (mode === "clear") fireEvent.change(input(), { target: { value: "" } });
+      fireEvent.change(input(), { target: { value: "@精读论文 新问题" } });
+    } else await selectSkillJudgment();
+    fireEvent.click(await readyRecoveryButton("发送"));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(posts("/preview")).toHaveLength(1);
+    const body = JSON.parse(String(posts("/preview")[0][1]?.body));
+    expect(body.judgmentRefs).toEqual(fresh ? undefined : [{ judgmentId: "j1", revision: mode === "revision" ? 2 : 1 }]);
+    expect(posts("/confirm-and-start")).toHaveLength(0); expect(posts("/turns")).toHaveLength(0);
+  },
+);
+
+it.each(["project first", "session first", "already queued", "revision", "same text", "denied", "switch", "judgment only", "no judgment"] as const)(
+  "guards overlapping project and session material reads: %s", async mode => {
+    const mixed = mode === "revision" || mode === "already queued" || mode === "session first";
+    evidence[2].displayName = "selected-basket.pdf";
+    await mount(false, { initialSelection: mixed || mode === "judgment only" ? undefined : selected });
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    if (mixed) {
+      fireEvent.click(await screen.findByRole("checkbox", { name: /selected-basket.pdf/ }));
+      await waitFor(() => expect(savedMaterials.s1).toHaveLength(1));
+    }
+    const question = "@精读论文 原问题";
+    fireEvent.change(input(), { target: { value: question } });
+    if (mode !== "no judgment") await selectSkillJudgment();
+    echoSkillSelection();
+    const echo = interceptor;
+    let session!: (response: Response) => void, project!: (response: Response) => void;
+    let failed = false;
+    interceptor = (path, init) => {
+      if (path.endsWith("/s1/materials") && init.method !== "PATCH") return new Promise(resolve => { session = resolve; });
+      if (path.endsWith("/mechanism-matrix")) {
+        if (!failed) { failed = true; return json({}, 503); }
+        return new Promise(resolve => { project = resolve; });
+      }
+      return echo?.(path, init);
+    };
+    const refreshSession = async () => {
+      fireEvent.focus(window);
+      await waitFor(() => expect(session).toBeTypeOf("function"));
+    };
+    if (mode === "already queued") { await refreshSession(); click("发送"); }
+    fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+    const retry = await within(screen.getByRole("region", { name: "项目证据篮子" })).findByRole("button", { name: "重新读取" });
+    if (mode !== "already queued") { await refreshSession(); click("发送"); }
+    expect(posts("/preview")).toHaveLength(0);
+    if (mode === "revision") judgments = [{ ...judgments[0], revision: 2, claim: "Updated claim" }];
+    fireEvent.click(retry);
+    await waitFor(() => expect(project).toBeTypeOf("function"));
+    if (mode === "same text") {
+      fireEvent.change(input(), { target: { value: "@精读论文 修改" } });
+      fireEvent.change(input(), { target: { value: question } });
+    }
+    const releaseSession = () => act(async () => session(json({ studyId: "p1", references: savedMaterials.s1 ?? [], pending: false })));
+    if (mode === "session first") await releaseSession();
+    if (mode === "switch") click("项目 p2");
+    const matrix = researchArtifactsFixture.matrix;
+    if (!matrix) throw new Error("Expected the project matrix fixture");
+    await act(async () => project(mode === "denied" ? json({ detail: { code: "forbidden" } }, 403)
+      : json({ ...matrix, items: matrix.items.map(item => mode === "revision" && item.judgmentId === "j1"
+        ? { ...item, judgmentRevision: 2 } : item) })));
+    if (mode !== "session first") await releaseSession();
+    expect(posts("/preview")).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/turns")).toHaveLength(0); expect(posts("/confirm-and-start")).toHaveLength(0);
+    if (mode === "denied" || mode === "switch") return;
+    expect(input().value).toBe(question);
+    if (mode === "revision") {
+      await act(async () => { click("发送"); });
+      expect(posts("/preview")).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: /Updated claim/ }));
+    }
+    click("发送");
+    if (mode === "judgment only") {
+      await screen.findByText(/当前技能需要可读/);
+      expect(posts("/preview")).toHaveLength(0); return;
+    }
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(posts("/preview")).toHaveLength(1);
+    const body = JSON.parse(String(posts("/preview")[0][1]?.body));
+    expect(body.judgmentRefs).toEqual(mode === "no judgment" ? undefined : [{ judgmentId: "j1", revision: mode === "revision" ? 2 : 1 }]);
+    expect(posts("/turns")).toHaveLength(0); expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+
+it("retires a hidden manifest until the author explicitly previews again", async () => {
+  await mount(); echoSkillSelection();
+  fireEvent.change(input(), { target: { value: "@精读论文 保留这份草稿" } });
+  await selectSkillJudgment();
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  const echo = interceptor;
+  interceptor = (path, init) => path.endsWith("/mechanism-matrix") ? json({}, 503) : echo?.(path, init);
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+  const retry = await within(screen.getByRole("region", { name: "项目证据篮子" })).findByRole("button", { name: "重新读取" });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  interceptor = echo;
+  fireEvent.click(retry);
+  await screen.findByRole("button", { name: /项目判断 · 已选 1/ });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts("/preview")).toHaveLength(1);
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  expect(posts("/preview")).toHaveLength(2);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it("does not transfer a queued send to a new choice of the same judgment revision", async () => {
+  await mount(); echoSkillSelection();
+  fireEvent.change(input(), { target: { value: "@精读论文 保留原文" } });
+  await selectSkillJudgment();
+  const echo = interceptor;
+  let release!: (response: Response) => void;
+  interceptor = (path, init) => path.endsWith("/s1/materials") ? new Promise(resolve => { release = resolve; }) : echo?.(path, init);
+  fireEvent.focus(window);
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  fireEvent.click(await readyRecoveryButton("发送"));
+  const checkbox = await screen.findByRole("checkbox", { name: /Pinned buffers/ });
+  fireEvent.click(checkbox); fireEvent.click(checkbox);
+  expect(screen.getByRole("button", { name: /项目判断 · 已选 1/ })).toBeTruthy();
+  await act(async () => release(json({ studyId: "p1", references: savedMaterials.s1, pending: false })));
+  expect(posts("/preview")).toHaveLength(0);
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  expect(posts("/preview")).toHaveLength(1); expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(Object.values(NATURE_SKILLS))("skill judgments: explicit selection for $label binds only refs to the preview", async ({ label }) => {
+  await mount(false, {}, false);
+  expect(screen.queryByRole("region", { name: "本次项目判断" })).toBeNull();
+  fireEvent.change(input(), { target: { value: `@${label} 分析机制` } });
+  expect(collectionReads()).toHaveLength(0);
+  echoSkillSelection(); await selectSkillJudgment();
+  expect(String(collectionReads()[0][0])).toContain("lifecycle=active");
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  const preview = JSON.parse(String(posts("/preview")[0][1]?.body));
+  expect(preview.judgmentRefs).toEqual(selectedRefs);
+  expect(preview.evidenceIds).toEqual([]);
+  expect(JSON.stringify(preview)).not.toContain("Pinned buffers");
+  const summary = document.querySelector(".wb-confirmed-judgments")!.textContent;
+  expect(summary).toContain("Pinned buffers"); expect(summary).toContain("v1"); expect(summary).toContain("A100");
+  await confirm();
+  const payload = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body));
+  expect(payload.judgmentRefs).toBeUndefined();
+  expect(payload.expectedDigest).toBe(readableManifestFixture.manifest!.digest);
+  expect(posts("/judgments")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: /项目判断 · 已选 1/ })).toBeNull();
+});
+it.each(["removed", "revision", "review", "locator", "valid"])("reconciles a collapsed skill preview on the first project read: %s", async change => {
+  const hook = materialHook();
+  echoSkillSelection();
+  await selectSkillJudgment();
+  await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  if (change === "removed") judgments = [];
+  if (change === "revision") judgments[0].revision++;
+  if (change === "review") judgments[0].needsReview = true;
+  if (change === "locator") evidence = [];
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.judgments).toHaveLength(judgments.length));
+  const valid = change === "valid";
+  await waitFor(() => expect(!!screen.queryByRole("region", { name: "材料确认清单" })).toBe(valid));
+  expect(screen.getByRole("button", { name: valid ? /项目判断 · 已选 1/ : /项目判断 · 已选 0/ })).toBeTruthy();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each([403, 410])("drops selected judgments on reconnect denial %s", async status => {
+  const hook = materialHook();
+  await selectSkillJudgment();
+  interceptor = path => path.endsWith("/judgments") ? json({ detail: { code: "forbidden" } }, status) : undefined;
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(hook.initial.onInvalidated).toHaveBeenCalled());
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+});
+
+it("discards a late picker list after the project read removes its only judgment", async () => {
+  const hook = materialHook();
+  await selectSkillJudgment();
+  const old = structuredClone(judgments);
+  let release!: (response: Response) => void;
+  interceptor = path => path.endsWith("/judgments") ? new Promise(resolve => { release = resolve; }) : undefined;
+  fireEvent.focus(window);
+  await waitFor(() => expect(release).toBeDefined());
+  interceptor = undefined;
+  judgments = [];
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+  await act(async () => release(json({ items: old, nextCursor: null })));
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /Pinned buffers/ })).toBeNull();
+});
+
+it("skill judgments: invalidates preview on removal and leaves the next preview unchanged", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  fireEvent.click(screen.getByRole("button", { name: "清空选择" }));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[1][1]?.body))).not.toHaveProperty("judgmentRefs");
+});
+it.each(["project", "session", "owner", "skill", "denied"])("skill judgments: clears private choices across %s changes", async change => {
+  const hook = materialHook(); await selectSkillJudgment();
+  const next = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+  if (change === "project") next.projectId = "p2";
+  if (change === "session") next.sessionId = "s2";
+  if (change === "owner") next.authzEpoch = "other";
+  if (change === "skill") next.draft.selectedSkill = "method_design";
+  if (change === "denied") next.available = false;
+  hook.rerender(next); hook.rerender(hook.initial);
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body))).not.toHaveProperty("judgmentRefs");
+});
+it("skill judgments: rejects a missing preview binding without silently starting", async () => {
+  const hook = materialHook(); await selectSkillJudgment(); await hook.prepare();
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: change after preview settles a rejected start and drops the old card", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? json({ detail: { code: "judgment_changed" } }, 409) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "确认并开始分析" }));
+  await waitFor(() => expect(hook.initial.onSettled).toHaveBeenCalledWith(expect.anything(), false));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(hook.nature.notice).toContain("重新选择");
+});
+it("skill judgments: loads the original revision on demand and handles stale status without a run revision bump", async () => {
+  await mount(false, {}, false); echoSkillSelection();
+  fireEvent.change(input(), { target: { value: "@精读论文 分析机制" } });
+  await selectSkillJudgment(); fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" }); await confirm();
+  const old = judgments[0];
+  judgments = [{ ...old, lifecycle: "superseded" }, { ...old, revision: 2, claim: "changed claim" }];
+  run = { ...run, judgmentsNeedReview: true };
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull());
+  const history = within(await screen.findByRole("region", { name: "产物引用判断" }));
+  fireEvent.click(history.getByRole("button", { name: /引用判断/ }));
+  expect(await history.findByText(/Pinned buffers/)).toBeTruthy();
+  expect(history.queryByText("changed claim")).toBeNull();
+  expect(history.getByRole("status").textContent).toContain("追溯");
+  expect(collectionReads().some(([url]) => String(url).includes("includeHistory=true"))).toBe(true);
+  run = { ...run, state: "revoked", sourceRedacted: true };
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByText(/Pinned buffers/)).toBeNull());
+});
+it("skill judgments: refresh clears the entire selection and pending preview instead of upgrading", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  judgments = [{ ...judgments[0], revision: 2, claim: "replacement" }];
+  await act(async () => { fireEvent.focus(window); });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull());
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(screen.getByRole("button", { name: /项目判断 · 已选 0/ })).toBeTruthy();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: filters invalid cards and pages eligible revisions", async () => {
+  const hook = materialHook();
+  const card = judgments[0]; let reads = 0;
+  interceptor = path => path.endsWith("/judgments") ? ++reads <= 2 ? json({ items: [
+    { ...card, needsReview: true }, { ...card, id: "old", lifecycle: "superseded" },
+    { ...card, id: "gone", lifecycle: "retracted" }, { ...card, id: "missing", dependencyIssues: ["evidence_unlinked"] },
+  ], nextCursor: "page2" }) : json({ items: [card], nextCursor: null }) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  const more = await screen.findByRole("button", { name: "加载更多判断" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(more); fireEvent.click(await screen.findByRole("checkbox", { name: /Pinned buffers/ }));
+  expect(collectionReads().some(([url]) => String(url).includes("cursor=page2"))).toBe(true);
+  await hook.prepare();
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body)).judgmentRefs).toEqual(selectedRefs);
+});
+it("skill judgments: enforces eight distinct revisions and the UTF-8 projection bound", async () => {
+  materialHook();
+  judgments = Array.from({length: 10}, (_, i) => ({ ...judgments[0], id: "j" + i, claim: i === 9 ? "论".repeat(5500) : "观点" + i }));
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  const boxes = await screen.findAllByRole("checkbox");
+  fireEvent.click(boxes[9]);
+  expect(screen.getByRole("alert").textContent).toContain("16 KiB");
+  for (const box of boxes.slice(0, 9)) fireEvent.click(box);
+  expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(8);
+  expect(screen.getByRole("alert").textContent).toContain("最多");
+});
+it("skill judgments: removes a selected preview after permission loss", async () => {
+  const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  interceptor = path => path.endsWith("/judgments") ? json({ detail: { code: "forbidden" } }, 403) : undefined;
+  fireEvent.focus(window);
+  await waitFor(() => expect(hook.initial.onInvalidated).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("skill judgments: ignores a late list after switching sessions", async () => {
+  const hook = materialHook(); let release!: (response: Response) => void;
+  interceptor = path => path.endsWith("/judgments") ? new Promise(resolve => { release = resolve; }) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: /项目判断 · 已选 0/ }));
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  hook.rerender({ ...hook.initial, sessionId: "s2" });
+  await act(async () => { release(json({ items: judgments, nextCursor: null })); });
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+});
+
+it.each(["supportingEvidenceIds", "counterEvidenceIds"] as const)("skill judgments: rejects a missing locator in %s and explains the repair", async side => {
+  materialHook();
+  const card = judgments[0];
+  evidence = [...evidence, {...evidence[0], id:"unlocated",locator:{page:null,section:null,locationId:null,parseVersion:null}}];
+  judgments = [{...card, [side]:[...card[side],"unlocated"]}];
+  fireEvent.click(screen.getByRole("button", {name:/项目判断 · 已选 0/}));
+  await screen.findByText(/缺少有效的支持或反证定位/);
+  expect(screen.queryByRole("checkbox",{name:/Pinned buffers/})).toBeNull();
+  expect(posts("/preview")).toHaveLength(0);
+});
+
+it.each(["refuted","inconclusive"] as const)("skill judgments: allows located counter-only %s", async epistemicStatus => {
+  materialHook();
+  judgments = [{...judgments[0],epistemicStatus,supportingEvidenceIds:[],counterEvidenceIds:["paper"]}];
+  await selectSkillJudgment();
+  expect(screen.getByRole("button",{name:/项目判断 · 已选 1/})).toBeTruthy();
 });
 
 it("reconciles the basket, count and composer after a silent revocation without dropping a surviving pin", async () => {

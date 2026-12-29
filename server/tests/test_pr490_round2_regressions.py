@@ -366,7 +366,12 @@ def _fix2_execute(monkeypatch, current, raw, *, plan=None, cap=16384, reason="st
 
     store = NS(
         fenced=lambda *_: nullcontext(
-            (None, None, dict(checkpoint_json=json.dumps(dict(paper=plan))), None)
+            (
+                None,
+                None,
+                dict(skill_key=current.skillKey, checkpoint_json=json.dumps(dict(paper=plan))),
+                None,
+            )
         ),
         ledger=NS(mark_call_sent_unknown=lambda *_: None),
         admit_model_request=lambda *_: (),
@@ -634,7 +639,13 @@ def test_fix2_review3_common_preview_is_not_bound_to_paper_budget(monkeypatch):
         return NS(fetchone=lambda: None)
 
     db.execute = query
-    manifest = NS(query="q", digest="d", materials=[budget.material()], model_dump=lambda **kw: {})
+    manifest = NS(
+        query="q",
+        digest="d",
+        materials=[budget.material()],
+        _mod_pr_observations={},
+        model_dump=lambda **kw: {},
+    )
     monkeypatch.setattr(
         library,
         "ProjectEvidenceItem",

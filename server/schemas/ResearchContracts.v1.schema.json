@@ -197,6 +197,14 @@
           "title": "Days",
           "type": "integer"
         },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
+          "type": "array"
+        },
         "mode": {
           "enum": [
             "deep_research",
@@ -631,6 +639,30 @@
         "relation"
       ],
       "title": "JudgmentEvidenceRelation",
+      "type": "object"
+    },
+    "JudgmentRef": {
+      "additionalProperties": false,
+      "properties": {
+        "judgmentId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Judgmentid",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "judgmentId",
+        "revision"
+      ],
+      "title": "JudgmentRef",
       "type": "object"
     },
     "JudgmentValidationError": {
@@ -1544,6 +1576,14 @@
           "title": "Id",
           "type": "string"
         },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
+          "type": "array"
+        },
         "materials": {
           "items": {
             "$ref": "#/$defs/MaterialSelection"
@@ -1634,6 +1674,21 @@
     "ResearchTurnInput": {
       "additionalProperties": false,
       "properties": {
+        "expectedDigest": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expecteddigest"
+        },
         "expectedRevision": {
           "maximum": 2147483647,
           "minimum": 1,
@@ -1649,6 +1704,14 @@
           ],
           "title": "Intent",
           "type": "string"
+        },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
+          "type": "array"
         },
         "query": {
           "maxLength": 4000,
@@ -1858,6 +1921,14 @@
           },
           "maxItems": 1000,
           "title": "Judgmentids",
+          "type": "array"
+        },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
           "type": "array"
         },
         "kind": {
@@ -2213,6 +2284,19 @@
           "pattern": "^\\S+$",
           "title": "Id",
           "type": "string"
+        },
+        "judgmentRefs": {
+          "items": {
+            "$ref": "#/$defs/JudgmentRef"
+          },
+          "maxItems": 8,
+          "title": "Judgmentrefs",
+          "type": "array"
+        },
+        "judgmentsNeedReview": {
+          "default": false,
+          "title": "Judgmentsneedreview",
+          "type": "boolean"
         },
         "manifestId": {
           "maxLength": 200,

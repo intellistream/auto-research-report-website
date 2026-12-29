@@ -112,6 +112,14 @@ describe("PR-5 SkillRun HTTP contract", () => {
     expect(failure).toMatchObject({ status, code }); expect(classifySkillRunError(failure)).toBe(kind);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+  it("guides reselection without retrying a stale parent or clearing the draft", async () => {
+    const { api, fetchImpl } = setup(json({ detail: { code: "draft_not_accepted" } }, 409));
+    const onInvalidated = vi.fn();
+    const error = await api.resumeSkillRun("run-A", { expectedRevision: 5, requestKey: "retry" }, { onInvalidated }).catch(e => e);
+    expect(skillRunErrorMessage(error)).toContain("重新选择");
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
   it.each(["unknown_pending", "billing_reconciliation_required"])("honestly blocks billing state %s", code => {
     expect(isSkillRunBillingPending(code)).toBe(true);
     expect(skillRunErrorMessage(new AgentApiError("private diagnostic", code, 409))).toContain("费用待核销，已禁止自动重跑");
@@ -299,4 +307,19 @@ it("distinguishes legacy null from a failed verification and preserves artifact 
   await expect(api.getVerification(partial.id, artifact.id, options)).rejects.toMatchObject({ status: 503 });
   expect(onInvalidated).not.toHaveBeenCalled();
   await expect(api.getSkillRun(partial.id, options)).rejects.toMatchObject({ code: "invalid_response" });
+});
+
+it("loads only the requested judgment revision across history pages", async () => {
+  const { judgmentFixture: first } = await import("./workbench-project-judgments-fixtures");
+  const second = { ...first, revision: 2, claim: "revised" };
+  const { api, fetchImpl } = setup(json({ items: [first], nextCursor: "next" }), json({ items: [second], nextCursor: null }));
+  const result = await api.judgmentHistory(first.projectId, [{ judgmentId: first.id, revision: 2 }], new AbortController().signal);
+  expect(result).toEqual([second]);
+  expect(String(fetchImpl.mock.calls[1][0])).toContain("cursor=next");
+});
+it.each(["foreign", "missing", "wrong id"])("fails closed for %s judgment history", async reason => {
+  const { judgmentFixture: card } = await import("./workbench-project-judgments-fixtures");
+  const other = { ...card, ...(reason === "foreign" ? { projectId: "p2" } : reason === "missing" ? { revision: 2 } : { id: "j2" }) };
+  const { api } = setup(json({ items: [other], nextCursor: null }));
+  await expect(api.judgmentHistory(card.projectId, [{ judgmentId: card.id, revision: card.revision }], new AbortController().signal)).rejects.toThrow();
 });
