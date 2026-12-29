@@ -5020,6 +5020,7 @@ describe("separate upload and management routes", () => {
   it("keeps focus in the upload dialog, skips the hidden file input, and closes with Escape", async () => {
     localFileFixtures = [sample]; show(); await ready();
     const trigger = screen.getByRole("button", { name: "上传文献" }); trigger.focus(); fireEvent.click(trigger);
+    await act(async () => { await import("./WorkbenchLocalFileUploadPanel"); });
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
     await within(dialog).findByText(/TXT 2.0 MiB/);
     expect(dialog.contains(document.activeElement)).toBe(true); expect(document.activeElement).not.toBe(within(dialog).getByLabelText("选择本地文献文件"));
