@@ -282,3 +282,45 @@ def test_issued_cards_backup_verify_restore_preserves_denials_and_unknown_fees(i
             ) == (1, 0)
     finally:
         kb.pool.close_all()
+
+
+@pytest.mark.parametrize("verifier", ["private", "candidate"])
+@pytest.mark.parametrize("variant", ["formatting", "literal-case", "literal-space"])
+def test_private_revoke_trigger_literals_are_exact(issued, tmp_path, variant, verifier):
+    e = issued.e
+    authority = tmp_path / "authority"
+    revocation_log.write_recovery_layout(e.root, revocation_dir=authority)
+    e.kb.pool.close_all()
+    assert revocation_log.replay_revocations(e.root, revocation_dir=authority)["ready"]
+    with recovery.isolated_snapshot(e.root, revocation_dir=authority) as image:
+        data, logs, artifacts = image
+        path = data / "private-agents" / OWNER / "agent_kb.sqlite3"
+        with recovery._open_control(path) as db, db:
+            original = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='private_queries_revoke'"
+            ).fetchone()[0]
+            if variant == "formatting":
+                ddl = (
+                    original.replace("AFTER UPDATE OF", "after   update   of")
+                    .replace(
+                        " ON agent_material_manifests WHEN ",
+                        " on   agent_material_manifests\nwhen   ",
+                    )
+                    .replace("BEGIN", "begin")
+                    .replace("END", "end")
+                )
+            else:
+                literal = "Revoked" if variant == "literal-case" else "revoked "
+                ddl = original.replace("WHEN NEW.state='revoked'", f"WHEN NEW.state='{literal}'", 1)
+            assert ddl != original
+            db.execute("DROP TRIGGER private_queries_revoke")
+            db.execute(ddl)
+            actual = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='private_queries_revoke'"
+            ).fetchone()[0]
+            assert actual != original
+        if variant == "formatting":
+            verify_image(data, logs, artifacts, verifier)
+        else:
+            with pytest.raises(recovery.OperationError, match="^private_schema_invalid$"):
+                verify_image(data, logs, artifacts, verifier)

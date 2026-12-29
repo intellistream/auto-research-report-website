@@ -1054,11 +1054,11 @@ def _verify_private(db, owner):
             ).fetchone()
             if actual is None:
                 raise OperationError("private_schema_invalid", 4)
-            # JSON path literals in the read views are case-sensitive. Keep the
-            # pre-existing trigger comparison and tokenize only the new views.
+            # Literal case and whitespace matter in read views and the private
+            # revocation trigger. Keep the legacy comparison for other triggers.
             matches = (
                 _sql_tokens(actual[0]) == _sql_tokens(sql)
-                if kind == "view"
+                if kind == "view" or name == "private_queries_revoke"
                 else re.sub(r"\s+", "", actual[0]).lower() == re.sub(r"\s+", "", sql).lower()
             )
             if not matches:
