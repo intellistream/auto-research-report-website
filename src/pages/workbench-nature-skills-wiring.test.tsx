@@ -2591,18 +2591,41 @@ it("does not treat an arbitrary null-to-session navigation as request-owned crea
   expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 
-it.each(["project", "session", "auth"] as const)("discards a created-session preview arriving after a real workspace %s boundary", async boundary => {
+const previewBoundaries = ["project", "session", "auth"] as const;
+it.each(previewBoundaries)("discards a created-session preview arriving after a real workspace %s boundary",
+  boundary => checkCreatedSessionPreview(boundary, "immediate"));
+it.each(previewBoundaries)("discards a created-session preview after crossing the %s boundary when the route precedes the material reread",
+  boundary => checkCreatedSessionPreview(boundary, "route-first"));
+
+async function checkCreatedSessionPreview(boundary: typeof previewBoundaries[number], order: "immediate" | "route-first") {
+  let releaseReread: (() => void) | undefined;
   let finish!: (value: Response) => void, previewSignal: AbortSignal | null | undefined, deny = false;
   interceptor = (path, init) => {
     if (path === "/api/session" && deny) return json({ detail: { code: "session_revoked" } }, 401);
     if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+    // Let the normal fixture persist the PATCH. Hold only its first verification GET.
+    if (order === "route-first" && path === "/api/agent/sessions/s1/materials" && (init.method ?? "GET") === "GET"
+      && savedMaterials.s1?.length && !releaseReread) {
+      const response = json({ studyId: "p1", references: savedMaterials.s1, pending: false });
+      return new Promise<Response>(resolve => { releaseReread = () => resolve(response); });
+    }
     if (path.endsWith("/research-materials/preview")) return new Promise(resolve => { finish = resolve; previewSignal = init.signal; });
   };
   await checkedWorkspace("/research?project=p1");
+  // The editor can be enabled before the initial PDF reaches the draft.
+  await readyRecoveryButton("移除引用：paper.pdf");
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
   fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
   fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
   fireEvent.click(await readyRecoveryButton("发送"));
+  if (order === "route-first") {
+    await waitFor(() => {
+      expect(screen.getByTestId("nature-location").textContent).toContain("session=s1");
+      expect(releaseReread).toBeTypeOf("function");
+    });
+    expect(posts("/research-materials/preview")).toHaveLength(0);
+    await act(async () => { releaseReread!(); });
+  }
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(previewSignal?.aborted).toBe(false);
   if (boundary === "auth") {
@@ -2616,7 +2639,8 @@ it.each(["project", "session", "auth"] as const)("discards a created-session pre
   expect(posts("/api/agent/sessions")).toHaveLength(1);
   expect(posts("/research-materials/preview")).toHaveLength(1);
   expect(posts("/confirm-and-start")).toHaveLength(0);
-});
+}
+
 it.each([401, 403, 503])("does not recover initial history under a rejected or unknown validation result (%s)", async status => {
   directCitationHistory(3); const history = interceptor;
   let finish!: (value: Response) => void, reads = 0, checking = false;
