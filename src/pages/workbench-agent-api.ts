@@ -208,8 +208,10 @@ export class WorkbenchAgentApi extends WorkspaceClient {
     const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports";
     const body = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
       ? { ...input, arguments: {} } : input;
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/turns`, { method: "POST", body, ...options,
-      headers: options.receiptOnly ? { "X-Turn-Receipt-Only": "1" } : undefined, parse: value => normalizeAgentTurn(value, sessionId) });
+    const { receiptOnly, ...write } = options;
+    const route = receiptOnly ? "turn-receipt" : "turns";
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/${route}`, { method: "POST", body, ...write,
+      parse: value => normalizeAgentTurn(value, sessionId) });
   }
   getTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });

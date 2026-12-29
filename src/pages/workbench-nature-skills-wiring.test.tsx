@@ -108,7 +108,7 @@ beforeEach(() => {
     if (path.endsWith("/resume")) { run = { ...run, revision: run.revision + 1, state: "completed", nextStage: null, errorCode: null }; return json(run, 202); }
     if (path.endsWith("/cancel")) { run = { ...run, revision: run.revision + 1, state: "cancelled" }; return json(run); }
     if (path.includes("/skill-runs/")) return json(run);
-    if (path.endsWith("/turns") && method === "POST") return json({ turnId: "chat-t1", sessionId: "s1", state: "completed", errorCode: null, retryable: false,
+    if ((path.endsWith("/turns") || path.endsWith("/turn-receipt")) && method === "POST") return json({ turnId: "chat-t1", sessionId: path.split("/")[4], state: "completed", errorCode: null, retryable: false,
       settlementState: "settled", lastEventId: null, eventsUrl: "/api/agent/turns/chat-t1/events", createdAt: stamp, completedAt: stamp, requestedSkill: null });
     throw new Error(`Unexpected offline request: ${method} ${path}`);
   });
@@ -560,6 +560,7 @@ it("keeps an uncertain turn's original receipt while blocking its disabled publi
   fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "核实原请求" })));
   expect(posts("/turns")).toHaveLength(1);
+  expect(posts("/turn-receipt")).toHaveLength(0);
   expect(document.querySelector('[data-category="status_unknown"]')).toBeTruthy();
   expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/events"))).toHaveLength(0);
   view.unmount();
@@ -1236,6 +1237,7 @@ it.each(["verify", "refresh", "takeover", "retry", "gone", "initial-error"] as c
     const refresh = screen.getByRole("button", { name: "刷新状态" }) as HTMLButtonElement;
     expect(verify.disabled && refresh.disabled).toBe(true);
     fireEvent.click(refresh); fireEvent.click(verify);
+    expect(posts("/turn-receipt")).toHaveLength(0);
     expect(reads).toBe(1);
     expect(posts("/turns")).toHaveLength(1);
     if (order === "takeover" || order === "retry" || order === "gone") {
@@ -1268,7 +1270,8 @@ it.each(["verify", "refresh", "takeover", "retry", "gone", "initial-error"] as c
     await waitFor(() => expect(input().disabled).toBe(false));
     expect(rendered.mock.calls.at(-1)![0].state.sessionLoading).toBe(false);
     expect(input().value).toBe("");
-    const requests = posts("/turns").map(([, init]) => [init?.body, new Headers(init?.headers).get("Idempotency-Key")]);
+    expect(posts("/turns")).toHaveLength(1); expect(posts("/turn-receipt")).toHaveLength(1);
+    const requests = [...posts("/turns"), ...posts("/turn-receipt")].map(([, init]) => [init?.body, new Headers(init?.headers).get("Idempotency-Key")]);
     expect(requests[0][1]).toBeTruthy();
     expect(requests).toEqual([requests[0], requests[0]]);
   });
@@ -1801,9 +1804,10 @@ it("does not discard a newer session draft or pending turn when an older index a
   expect(input().value).toBe("新会话未决消息");
   expect(input().disabled).toBe(true);
   fireEvent.click(await readyRecoveryButton("核实原请求"));
-  await waitFor(() => expect(posts("/turns")).toHaveLength(2));
-  expect(new Headers(posts("/turns")[1][1]?.headers).get("Idempotency-Key")).toBe(key);
-  expect(posts("/turns")[1][1]?.body).toBe(posts("/turns")[0][1]?.body);
+  await waitFor(() => expect(posts("/sessions/s2/turn-receipt")).toHaveLength(1));
+  expect(posts("/turns")).toHaveLength(1);
+  expect(new Headers(posts("/sessions/s2/turn-receipt")[0][1]?.headers).get("Idempotency-Key")).toBe(key);
+  expect(posts("/sessions/s2/turn-receipt")[0][1]?.body).toBe(posts("/turns")[0][1]?.body);
 });
 async function leaveAndReturn(offRoute?: () => void) {
   fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
@@ -2134,11 +2138,12 @@ it.each([false, true])("keeps an unrelated project's ordinary turn key and lock 
   expect(input().disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(posts("/turns")).toHaveLength(1);
-  interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("still offline")) : undefined;
+  interceptor = path => path.endsWith("/sessions/s2/turn-receipt") ? Promise.reject(new TypeError("still offline")) : undefined;
   await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(retry);
-  await waitFor(() => expect(posts("/turns")).toHaveLength(2));
-  const replay = posts("/turns")[1][1]!;
+  await waitFor(() => expect(posts("/sessions/s2/turn-receipt")).toHaveLength(1));
+  expect(posts("/turns")).toHaveLength(1);
+  const replay = posts("/sessions/s2/turn-receipt")[0][1]!;
   expect(new Headers(replay.headers).get("Idempotency-Key")).toBe(key);
   expect(replay.body).toBe(original.body);
 });

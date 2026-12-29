@@ -1151,7 +1151,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "CLEAR_SESSION_MOVE", sessionId: detail.sessionId });
     if (selected.quarantinedSessions.has(detail.sessionId)) finishSessionCheck(detail);
     dispatch({ type: "SESSION_DETAIL", detail });
-    const active = current.current.sessionDetail?.turns?.find(turn => ["prepared", "running"].includes(turn.state));
+    const active = current.current.sessionDetail?.turns?.find(turn => turn.state === "running");
     if (!active) {
       if (current.current.activeTurn?.terminalStatus) { streamQueue.current?.discard(); streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; }
       return;
@@ -1318,7 +1318,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               try {
                 const turn = await request(signal => agentApi.getTurn(id, signal));
                 if (turn.sessionId !== detail.sessionId || turn.turnId !== id) continue;
-                if (resume && ["prepared", "running"].includes(turn.state)) {
+                if (turn.state === "prepared") dispatch({ type: "TURN_STATUS", turn });
+                else if (resume && turn.state === "running") {
                   if (!activeHandle.current) { dispatch({ type: "TURN_START", turn }); connectTurn(turn); }
                 } else if (["completed", "cancelled", "failed"].includes(turn.state)) operation.checkedTerminalTurnIds.add(id);
               } catch (error) { if (cleared.current || context !== contextEpoch.current) throw error; }
@@ -1440,7 +1441,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     void poll().catch(() => { /* cancelled by navigation or manual reconciliation */ });
   }
-  function connectTurn(turn: AgentTurn, lastEventId: string | null = null) {
+  function connectTurn(turn: AgentTurn, lastEventId: string | null = null, allowStart = false) {
+    // Opening events for a prepared turn executes it. Passive recovery must not.
+    if (turn.state === "prepared" && !allowStart) return;
     if (!canWrite() || !propsRef.current.session.authenticated || current.current.activeSessionId !== turn.sessionId
       || !["prepared", "running"].includes(turn.state)) return;
     verification.current?.abort();
@@ -1677,12 +1680,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const failure = Object.values(unresolvedBySessionRef.current.get(id) ?? {}).find(item => item.projectId !== undefined && item.projectId !== selected.activeProjectId);
     return failure?.projectId;
   }
-  async function acceptTurn(turn: AgentTurn, input: CreateAgentTurnInput) {
+  async function acceptTurn(turn: AgentTurn, input: CreateAgentTurnInput, allowStart = false) {
     const sessionId = turn.sessionId;
     dispatch({ type: "TURN_START", turn, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
       ? undefined : { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
         role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
-    connectTurn(turn);
+    connectTurn(turn, null, allowStart);
     if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
   }
   async function submitFirstTurn(operation: PendingFirstTurn) {
@@ -1702,7 +1705,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "PATCH", patch: { composer: { ...current.current.composer, pendingStart: undefined } } });
       dispatch({ type: "CLEAR_FAILURE", key: operation.failure.key });
       clearAcknowledgedInput(operation);
-      await acceptTurn(turn, input);
+      await acceptTurn(turn, input, true);
     }, error => {
       const composer = current.current.composer;
       if (composer.pendingStart !== operation) return;
@@ -1784,7 +1787,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (!retryInput && current.current.composer.text === selected.composer.text)
         dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, excludedFileIds: [] } });
       else if (!retryInput && props.floating) clearAcknowledgedInput(operation);
-      await acceptTurn(turn, input);
+      await acceptTurn(turn, input, true);
     }, error => {
       const sessionId = current.current.activeSessionId, operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : undefined;
       const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId: sessionId || undefined, ...(operation ? {
@@ -1816,15 +1819,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     await perform(async signal => {
       readVersions.current.detail++;
       const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, receiptOnly: true, signal: next }), signal);
+      if (turn.sessionId !== sessionId || !["running", "completed", "failed", "cancelled"].includes(turn.state)) throw new AgentApiError("原请求尚未启动。", "state_conflict", 409);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       clearAcknowledgedInput(operation);
       await acceptTurn(turn, operation.input);
     }, error => {
-      const failure = replayFailure(operation.failure, error);
-      if (failure.category === "status_unknown") operation.failure = failure;
-      else pendingTurnOpRef.current.delete(sessionId);
-      dispatch({ type: "SET_FAILURE", failure });
+      // A failed lookup says nothing about whether the original write arrived.
+      operation.failure = { ...operation.failure, inspected: false, canResendDraft: false,
+        message: error instanceof AgentApiError && error.code === "state_conflict"
+          ? "原请求尚未启动。核实不会开始执行，请稍后刷新状态。"
+          : "尚未查到原请求的结果。草稿已保留，请稍后再次核实。" };
+      dispatch({ type: "SET_FAILURE", failure: operation.failure });
     });
   }
   function turnUncertain() {

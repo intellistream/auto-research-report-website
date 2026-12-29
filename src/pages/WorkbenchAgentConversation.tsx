@@ -102,6 +102,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
     {active ? <>
       {cancellation ? <span role="status">{cancellation.message}</span>
+        : turn.state === "prepared" && !connected ? <span role="status">请求尚未启动，可刷新状态或停止。</span>
         : connected ? <AnswerProgress turn={live} startedAt={turn.createdAt} />
         : !live?.failure && !live?.resumeUnavailable && <span role="status">等待回答</span>}
       {turn.turnId !== props.composerTurnId && <button disabled={blocked} onClick={() => props.onStopTurn?.(turn.turnId)}>停止</button>}

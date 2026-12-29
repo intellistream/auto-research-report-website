@@ -479,7 +479,11 @@ def build_agent_runtime_router(
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member)
 
-    async def submit_turn(session_id, request, member):
+    @router.post("/sessions/{session_id}/turn-receipt")
+    async def turn_receipt(session_id: str, request: Request, member=Depends(member_dependency)):
+        return await submit_turn(session_id, request, member, receipt_only=True)
+
+    async def submit_turn(session_id, request, member, *, receipt_only=False):
         owner, epoch, login = await authenticate_async(
             request, member, session_id=session_id, write=session_id is None
         )
@@ -487,9 +491,12 @@ def build_agent_runtime_router(
         if len(keys) != 1:
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
-        receipt_only = request.headers.getlist("x-turn-receipt-only")
-        if receipt_only and (receipt_only != ["1"] or session_id is None):
+        # Legacy clients can still request a lookup. No header can turn the
+        # dedicated receipt route into a submission.
+        legacy = request.headers.getlist("x-turn-receipt-only")
+        if legacy and (legacy != ["1"] or session_id is None):
             raise fail("invalid_request")
+        receipt_only = receipt_only or bool(legacy)
         fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
         if session_id is None:
             fields.add("studyId")

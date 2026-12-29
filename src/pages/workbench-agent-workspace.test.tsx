@@ -222,6 +222,10 @@ beforeEach(async () => {
       return json({ ...details[id], composerFiles: localFileFixtures });
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
+    if (url.pathname === "/api/agent/sessions/s1/turn-receipt") {
+      turns.t1 = recoveryTurn({ references: body.references || [] });
+      return json(turns.t1);
+    }
     const started = url.pathname === "/api/agent/turns" && method === "POST" ? createConversation() : null;
     if (started || match) {
       const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: started?.sessionId ?? match![1], userMessageId: `t${nextTurn}:user`, references: body.references || [], requestedSkill: body.tool === "auto_retrieval" && body.arguments?.automatic === true ? null : body.tool ?? null });
@@ -286,6 +290,7 @@ function calls(path: string | RegExp, method?: string) {
   });
 }
 const turnPosts = () => calls(/\/agent(?:\/sessions\/[^/]+)?\/turns$/, "POST");
+const receiptPosts = () => calls(/\/sessions\/[^/]+\/turn-receipt$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
 const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;
@@ -777,11 +782,41 @@ describe("issue 273 cross-route drafts", () => {
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
     await screen.findByRole("heading", { name: "已提交，正在确认" });
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
-    intercept = path => path.endsWith("/turns") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
-    await waitFor(() => expect(turnPosts()).toHaveLength(2));
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
+    await waitFor(() => expect(receiptPosts()).toHaveLength(1)); expect(turnPosts()).toHaveLength(1);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+  });
+  it.each(["prepared", "unknown", "missing", "unsupported", "remount", "running", "completed"])("observes original receipts without creating or starting a turn: %s", async mode => {
+    intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "保留原请求" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("button", { name: "核实原请求" });
+    const turn = recoveryTurn({ state: mode === "running" || mode === "completed" ? mode : "prepared" });
+    turns.t1 = turn;
+    if (mode === "remount") {
+      fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+      details.s1.turns = [turn];
+      fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+      await screen.findByRole("button", { name: "核实原请求" });
+    } else {
+      intercept = path => path.endsWith("/turn-receipt") ? mode === "unsupported" ? json({}, 404)
+        : mode === "missing" ? json({ detail: { code: "idempotency_conflict" } }, 409)
+        : json(mode === "unknown" ? { ...turn, state: "unknown" } : turn) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+    }
+    await flush();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls("/api/agent/sessions/s1/turn-receipt", "POST")).toHaveLength(mode === "remount" ? 0 : 1);
+    expect(calls(/\/events$/).map(([, init]) => init?.method)).toEqual(mode === "running" ? ["POST"] : []);
+    if (mode !== "running" && mode !== "completed") {
+      expect(composer().value).toBe("保留原请求");
+      expect(composer().disabled).toBe(true);
+      expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
+    }
   });
   it("checks only the original receipt during material loading and keeps a missing receipt locked", async () => {
     const loading = deferred<Response>();
@@ -796,21 +831,22 @@ describe("issue 273 cross-route drafts", () => {
     expect(new Headers(first?.headers).has("X-Turn-Receipt-Only")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
     intercept = path => path.endsWith("/s1/materials") ? loading.promise
-      : path.endsWith("/turns") ? json({ detail: { code: "idempotency_conflict" } }, 409) : undefined;
+      : path.endsWith("/turn-receipt") ? json({ detail: { code: "idempotency_conflict" } }, 409) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
     const verify = await screen.findByRole("button", { name: "核实原请求" });
     await screen.findByText("正在加载资料清单…");
     fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
     expect(turnPosts()).toHaveLength(1);
     fireEvent.click(verify); await flush();
-    expect(turnPosts()).toHaveLength(2);
-    expect(turnPosts()[1][0]).toBe(url);
-    expect(turnPosts()[1][1]).toMatchObject({ method: "POST", credentials: "include", body: first?.body,
-      headers: { "Idempotency-Key": key, "X-CSRF-Token": "fixture-csrf", "X-Turn-Receipt-Only": "1" } });
+    expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()[0][0]).toBe(String(url).replace(/\/turns$/, "/turn-receipt"));
+    expect(new Headers(receiptPosts()[0][1]?.headers).has("X-Turn-Receipt-Only")).toBe(false);
+    expect(receiptPosts()[0][1]).toMatchObject({ method: "POST", credentials: "include", body: first?.body,
+      headers: { "Idempotency-Key": key, "X-CSRF-Token": "fixture-csrf" } });
     await act(async () => loading.resolve(json({ studyId: "p1", references: [], pending: false })));
     expect(composer().disabled).toBe(true);
     expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
-    expect(turnPosts()).toHaveLength(2);
+    expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
     expect(channels).toHaveLength(0);
   });
   it("blocks a fresh text-only turn when material ownership differs from session detail", async () => {
@@ -1874,8 +1910,8 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       expect(composer().value).toBe("");
     }
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
-    expect(turnPosts()).toHaveLength(scenario === "switch" ? 1 : 2);
-    for (const [, init] of turnPosts()) {
+    expect(turnPosts()).toHaveLength(1); expect(receiptPosts()).toHaveLength(scenario === "switch" ? 0 : 1);
+    for (const [, init] of [...turnPosts(), ...receiptPosts()]) {
       expect(init?.body).toBe(original.body);
       expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
     }
@@ -3397,12 +3433,12 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     turns.recovered = recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull(); expect(composer().disabled).toBe(true);
-    intercept = path => path.endsWith("/turns") ? json(turns.recovered) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(turns.recovered) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(channels).toHaveLength(0); // The idempotent receipt is already terminal.
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(2);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
   });
   it("keeps explicit SSE internal_error failures terminal rather than uncertain HTTP writes", async () => {
     show(); const channel = await send();
@@ -3542,7 +3578,11 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(composer().value).toBe("保留我的未确认草稿"); expect(calls("/api/agent/turns/other-turn")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
-    if (status !== "completed" && status !== "unavailable") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0); }
+    if (status === "prepared" || status === "reserved") {
+      expect(calls(/\/events$/)).toHaveLength(0);
+      expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
+    }
+    if (status === "running") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0); }
     expect(turnPosts()).toHaveLength(1);
   });
   it.each(["turn", "research"])("publishes recovery UI for an unexpected transport AbortError on %s", async kind => {
@@ -3691,8 +3731,8 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(original[2]?.idempotencyKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().value).toBe("");
     expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
   });
@@ -3716,8 +3756,8 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(originalKey);
-    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
-    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
+    expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
@@ -3735,9 +3775,9 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(originalKey).toBeTruthy(); expect(original[1].references).toEqual([sectionRef]); expect(original[1].tool).toBe("note_lookup");
     expect(new Headers(originalPost?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(composer().disabled).toBe(true);
-    intercept = path => path.endsWith("/turns") ? json({ detail: { code } }, status) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
-    expect(create).toHaveBeenCalledTimes(2); expect(turnPosts()).toHaveLength(2); expect(channels).toHaveLength(0);
+    expect(create).toHaveBeenCalledTimes(2); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("原始请求");
@@ -3751,12 +3791,12 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     const turn: AgentTurn = recoveryTurn({ turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" });
     turns.t1 = turn;
-    intercept = path => path.endsWith("/turns") ? json(turn, 201) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json(turn, 201) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
-    expect(create).toHaveBeenCalledTimes(3); expect(turnPosts()).toHaveLength(3);
+    expect(create).toHaveBeenCalledTimes(3); expect(receiptPosts()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(originalKey); }
-    for (const [, init] of turnPosts()) {
+    for (const [, init] of [...turnPosts(), ...receiptPosts()]) {
       expect(init?.body).toBe(originalPost?.body); expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(originalKey);
     }
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
@@ -3767,11 +3807,11 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     await emit(channels[0], "message.delta", { messageId: "recovered-message", text: "原请求已恢复执行" });
     expect(screen.getByText("原请求已恢复执行")).toBeTruthy();
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(3);
+    expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
   });
   it.each(["server", "network", "abort"])("keeps the original key after another uncertain retry: %s", async kind => {
     const create = await uncertainRequest(), original = create.mock.calls[0];
-    intercept = path => path.endsWith("/turns") ? kind === "server" ? json({ detail: { code: "internal_error" } }, 500)
+    intercept = path => path.endsWith("/turn-receipt") ? kind === "server" ? json({ detail: { code: "internal_error" } }, 500)
       : Promise.reject(kind === "abort" ? new DOMException("transport aborted", "AbortError") : new TypeError("network lost")) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(composer().disabled).toBe(true);
@@ -3781,23 +3821,20 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(create).toHaveBeenCalledTimes(3);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(original[2]?.idempotencyKey); }
   });
-  it.each([400, 404, 422, 429])("clears the uncertain operation after an authoritative retry rejection %s", async status => {
+  it.each([400, 404, 422, 429])("keeps the uncertain operation after a receipt lookup error %s", async status => {
     const create = await uncertainRequest();
-    intercept = path => path.endsWith("/turns") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
+    intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
-    expect(screen.getByRole("heading", { name: status === 429 ? "达到使用上限" : "未提交，可重试" })).toBeTruthy();
-    expect(composer().disabled).toBe(false); expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+    expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(create.mock.calls[0][2]?.idempotencyKey);
-    expect(screen.getByRole("alert").getAttribute("data-category")).toBe(status === 429 ? "quota_exceeded" : "not_sent");
+    expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     expect(composer().value).toBe("原始请求"); expect(channels).toHaveLength(0);
-    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await waitFor(() => expect(channels).toHaveLength(1));
-    expect(create).toHaveBeenCalledTimes(3); expect(create.mock.calls[2][1]).toEqual(create.mock.calls[0][1]);
-    expect(create.mock.calls[2][2]?.idempotencyKey).not.toBe(create.mock.calls[0][2]?.idempotencyKey);
-    expect(new Headers(turnPosts()[2][1]?.headers).get("Idempotency-Key")).toBe(create.mock.calls[2][2]?.idempotencyKey);
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(create).toHaveBeenCalledTimes(2); expect(turnPosts()).toHaveLength(1);
+    expect(receiptPosts()).toHaveLength(1);
   });
   it.each(["completed", "failed", "cancelled"] as const)("keeps an uncertain request locked after a terminal turn with matching content: %s", async state => {
     await uncertainRequest(); details.s1.messages.push(persisted("matched"));
@@ -4392,7 +4429,11 @@ describe("F2 durable per-request recovery and safe retries", () => {
         missingRequirements: [], reasonCodes: [], nextActions: [] })];
       const view = show(); await flush(); await screen.findByText("恢复原问题");
       expect(turnPosts()).toHaveLength(0);
-      if (state === "prepared" || state === "running") {
+      if (state === "prepared") {
+        expect(calls(/\/events$/)).toHaveLength(0);
+        expect(within(statusCard()).getByText(/尚未启动/)).toBeTruthy();
+        expect(statusCard().dataset.state).toBe(state); expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+      } else if (state === "running") {
         await waitFor(() => expect(channels.at(-1)?.turnId).toBe("durable"));
         const request = calls("/api/agent/turns/durable/events").at(-1)![1]!;
         expect(request.method).toBe("POST"); expect(new Headers(request.headers).has("Last-Event-ID")).toBe(false);
@@ -4531,7 +4572,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
   });
 
   it("refreshes a known active turn after a connection failure without creating a request", async () => {
-    const turn = seed({ state: "prepared" }); let rejectConnection = true;
+    const turn = seed({ state: "running" }); let rejectConnection = true;
     intercept = path => path === turn.eventsUrl && rejectConnection ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
     show(); await screen.findByRole("heading", { name: "已提交，正在确认" });
     fireEvent.change(composer(), { target: { value: "不得另建请求" } }); expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
@@ -5897,7 +5938,8 @@ describe("cancel acknowledgement recovery", () => {
   it.each(["prepared", "running"] as const)("retains the %s cancel acknowledgement when every verification read times out", async state => {
     const seeded = recoveryTurn({ state });
     turns.t1 = seeded; details.s1.turns = [seeded];
-    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    show(); await waitFor(() => expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy()); await flush();
+    expect(channels).toHaveLength(state === "running" ? 1 : 0);
     const never = deferred<Response>();
     intercept = path => path === cancelPath ? json(turns.t1, 202) : path === turnPath ? never.promise : undefined;
     vi.useFakeTimers(); stop(); await flush();
@@ -5905,7 +5947,7 @@ describe("cancel acknowledgement recovery", () => {
     expect(calls(turnPath, "GET")).toHaveLength(4);
     expect(calls(turnPath, "GET").every(([, init]) => init?.signal?.aborted)).toBe(true);
     expect(screen.getByText(state === "running" ? /最近一次核实显示任务仍在运行/ : /最近一次核实显示任务仍在等待执行/)).toBeTruthy();
-    expect(channels).toHaveLength(2);
+    expect(channels).toHaveLength(state === "running" ? 2 : 0);
     await act(async () => never.resolve(json({ ...seeded, state: "cancelled" })));
     expect(screen.queryByText("已取消")).toBeNull();
     expect(calls(cancelPath, "POST")).toHaveLength(1);
@@ -6043,7 +6085,7 @@ describe("cancel acknowledgement recovery", () => {
   });
   it("follows prepared to running to terminal despite one older prepared observation in between", async () => {
     const seeded = recoveryTurn({ state: "prepared" }); turns.t1 = seeded; details.s1.turns = [seeded];
-    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    show(); await waitFor(() => expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy()); await flush(); expect(channels).toHaveLength(0);
     let reads = 0;
     intercept = path => {
       if (path === cancelPath) return json(seeded, 202);
