@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationInfo,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -270,6 +271,14 @@ class MaterialManifestView(StrictContract):
     unsupported: Annotated[list[MaterialReceipt], Field(max_length=1000)]
     canConfirm: bool
     invalidationReason: ShortText | None
+
+    @field_serializer("manifest", mode="wrap", when_used="json-unless-none")
+    def _manifest_response(self, manifest, handler):
+        # Preserve the original deep-research wire shape without changing stored manifests.
+        data = handler(manifest)
+        if manifest.mode == "deep_research" and not manifest.judgmentRefs:
+            data.pop("judgmentRefs", None)
+        return data
 
 
 def _canonical_json(value: Any) -> str:
