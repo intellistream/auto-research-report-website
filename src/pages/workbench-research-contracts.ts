@@ -18,7 +18,7 @@ export type FalsifiableJudgmentCard = { "mechanismKey": string; "claim": string;
 
 export type JudgmentEvidenceRelation = { "evidenceId": string; "relation": "supports" | "refutes" | "unknown"; "unknownReason"?: (string | null); };
 
-export type JudgmentValidationError = { "field": string; "code": "required" | "support_locator_required"; "message": string; };
+export type JudgmentValidationError = { "field": string; "code": "required" | "support_locator_required" | "counter_locator_required" | "evidence_locator_required"; "message": string; };
 
 export type ManifestSelectionInput = { "kind"?: ("project_note" | "author_fact" | null); "selected"?: boolean; "confirmAuthor"?: boolean; "evidenceId": string; "pinnedRevision": string; "expectedUse": "public_lookup" | "private_context"; };
 
@@ -64,7 +64,7 @@ export type SnapshotRequiredData = { "snapshotPath": string; };
 
 export type SourceRevokedData = { "sourceKey": string; "reason": string; };
 
-export type WriteJudgment = { "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "readiness"?: "draft" | "ready"; "mechanismEntries"?: Array<JudgmentEvidenceRelation>; "confirmed"?: boolean; "memoryId"?: (string | null); "expectedRevision"?: (number | null); };
+export type WriteJudgment = { "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "readiness"?: "draft" | "ready"; "noteId"?: (string | null); "expectedNoteVersion"?: (number | null); "mechanismEntries"?: Array<JudgmentEvidenceRelation>; "confirmed"?: boolean; "memoryId"?: (string | null); "expectedRevision"?: (number | null); };
 
 export const skillFieldLabels = {
   "evidenceCoverage": "证据覆盖范围",

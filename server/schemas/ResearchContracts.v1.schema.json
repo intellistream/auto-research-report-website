@@ -639,7 +639,9 @@
         "code": {
           "enum": [
             "required",
-            "support_locator_required"
+            "support_locator_required",
+            "counter_locator_required",
+            "evidence_locator_required"
           ],
           "title": "Code",
           "type": "string"
@@ -2572,6 +2574,20 @@
           "title": "Epistemicstatus",
           "type": "string"
         },
+        "expectedNoteVersion": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expectednoteversion"
+        },
         "expectedRevision": {
           "anyOf": [
             {
@@ -2634,6 +2650,21 @@
           ],
           "default": null,
           "title": "Memoryid"
+        },
+        "noteId": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Noteid"
         },
         "readiness": {
           "default": "draft",

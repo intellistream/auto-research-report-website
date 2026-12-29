@@ -751,7 +751,6 @@ describe("independent rendering and narrow screens", () => {
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     fireEvent.click(await screen.findByRole("button", { name: "对照矩阵" }));
     const unknown = data.matrix!.items.find(row => row.relation === "unknown")!;
-    fireEvent.click(document.querySelector('[data-relation="unknown"]')!.closest("tr")!.querySelector("summary")!);
     expect(await screen.findByText(unknown.unknownReason!)).toBeTruthy();
     const matrixRegion = screen.getByRole("region", { name: "矩阵横向滚动区域" }); expect(within(matrixRegion).getByRole("table")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "对照矩阵" })); expect(screen.getByText(data.judgments[0].claim, { selector: ".wb-claim" })).toBeTruthy();

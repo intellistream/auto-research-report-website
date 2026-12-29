@@ -17,6 +17,7 @@ from ..research_contracts import (
     WriteJudgment,
     validate_ready_judgment,
 )
+from .notes import note_sources
 from .reader import Lineage, condition_mismatch
 from .revocation import erase_judgment
 
@@ -41,6 +42,8 @@ class ProjectJudgmentsStore(ProjectStore):
         return Lineage(self, owner, project, db, control).read(card.id, card.revision)
 
     def _check_visible(self, owner, project, db, control, card):
+        if card.noteId is not None:
+            note_sources(self, owner, project, db, control, card.noteId)
         # Check all original dependencies, including sources whose pin was unlinked.
         # Missing pins never sever privacy provenance.
         for item in card.unlinkedEvidence:
@@ -130,8 +133,16 @@ class ProjectJudgmentsStore(ProjectStore):
             key: self._evidence(owner, project, db, control, key) for key in ids - invalidated
         }
         content = body.model_dump(
-            exclude={"mechanismEntries", "confirmed", "memoryId", "expectedRevision"}
+            exclude={
+                "mechanismEntries",
+                "confirmed",
+                "memoryId",
+                "expectedRevision",
+                "expectedNoteVersion",
+            }
         )
+        if previous and "noteId" not in body.model_fields_set:
+            content["noteId"] = previous.noteId
         card = FalsifiableJudgmentCard(
             **content,
             id=identity,
@@ -139,7 +150,6 @@ class ProjectJudgmentsStore(ProjectStore):
             revision=revision,
             supersedesRevision=previous.revision if previous else None,
             memoryId=body.memoryId,
-            noteId=None,
         )
         if (
             body.readiness == "ready"
@@ -267,6 +277,14 @@ class ProjectJudgmentsStore(ProjectStore):
                     ),
                 )
             sources = {item.sourceKey for item, _ in evidence.values()}
+            if card.noteId is not None:
+                sources.update(
+                    note_sources(
+                        self, owner, project, db, control, card.noteId, body.expectedNoteVersion
+                    )
+                )
+            elif body.expectedNoteVersion is not None:
+                raise fail(422, "invalid_revision")
             # Carry invalidated/unlinked provenance forward until an explicit revision
             # replaces its contents. It must remain subject to future privacy erasure.
             if previous and previous.needsReview:

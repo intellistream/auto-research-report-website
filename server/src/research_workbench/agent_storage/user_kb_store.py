@@ -1925,6 +1925,9 @@ class UserKBStore:
         return memory_id
 
     def _undo_memory(self, db, memory_id, now):
+        from ..project_judgments.revocation import erase_memory_judgments
+
+        erase_memory_judgments(self, db, memory_id, now)
         db.execute(
             "DELETE FROM note_sync_cursors WHERE source_app=?", (f"@memory-v1:meta:{memory_id}",)
         )
@@ -2313,6 +2316,16 @@ class UserKBStore:
                 "INSERT INTO kb_tombstones VALUES('note',?,?,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET version=max(version,excluded.version),permanently_blocked=1",
                 (tombstone_id, version, now),
             )
+            if (
+                old
+                and db.execute(
+                    "SELECT 1 FROM kb_sources WHERE source_key=? AND source_type='note' AND source_id=?",
+                    (old["source_id"], note_id),
+                ).fetchone()
+            ):
+                from ..project_judgments.revocation import revoke_sources
+
+                revoke_sources(self, db, {old["source_id"]}, now)
             # Also block a caller attempting to reuse a known internal note UUID.
             db.execute(
                 "INSERT INTO kb_tombstones VALUES('note',?,?,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET version=max(version,excluded.version),permanently_blocked=1",
