@@ -419,6 +419,7 @@ def build_agent_runtime_router(
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
         from ..local_files.catalog import composer_files
+        from .answer_policy import pending_session_usage
 
         first_page = "turns_cursor" not in request.query_params
 
@@ -442,6 +443,11 @@ def build_agent_runtime_router(
                 # Resolve the initial page's grants on live handles, not an archive.
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
                     result["composerFiles"] = composer_files(db, ctl, owner, session_id)
+                    # A session-wide admission snapshot, independent of the visible turn page.
+                    result["usageBlocked"] = (
+                        worker.answer_generator is not None
+                        and pending_session_usage(ctl, owner, session_id)
+                    )
 
         return await private_query(
             request, member, read, verify=verify, lane="history", bind_login=first_page

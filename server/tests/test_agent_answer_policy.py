@@ -1955,6 +1955,55 @@ def assert_paused(site, session, prompt):
     assert counts() == before and site.order == models
 
 
+@pytest.mark.parametrize("optional_only", [False, True])
+def test_session_usage_blocked_is_independent_of_visible_settlement(offline, optional_only, mode):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site, world = offline, offline.world
+    query = CALCULATION[0]
+    if optional_only:
+        site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    site.result = lambda _: (_ for _ in ()).throw(httpx.ReadTimeout("offline"))
+    assert site.send(query, key="first") == "failed"
+    original = site.turn["turnId"]
+    url = f"/api/agent/sessions/{world.session}"
+    assert world.request("GET", url).json()["usageBlocked"] is True
+    if optional_only:
+        call = world.rows(
+            "SELECT call_id FROM wb_agent_calls WHERE turn_id=? ORDER BY rowid", (original,)
+        )[-1]
+        world.ledger.reconcile_call_usage(
+            call["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000
+        )
+    detail = world.request("GET", url).json()
+    turn = detail["turns"][0]
+    assert (turn["state"], turn["settlementState"], turn["errorCode"]) == (
+        "failed",
+        "pending",
+        "provider_unavailable" if mode == "unified" else "answer_timeout",
+    )
+    assert not turn["retryable"] and not turn.get("retryInput")
+    assert detail["usageBlocked"] is not optional_only
+    assert world.request("GET", url, owner=matrix.OTHER).status_code == 404
+    other = world.new_session()
+    assert world.request("GET", f"/api/agent/sessions/{other}").json()["usageBlocked"] is False
+    body = dict(message=query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
+    receipt = world.request(
+        "POST", url + "/turn-receipt", json=body, headers={"Idempotency-Key": "first"}
+    )
+    assert receipt.json()["turnId"] == world.turn(**body, key="first").json()["turnId"] == original
+    if optional_only:
+        assert world.turn(**body).status_code == 201
+    else:
+        assert_paused(site, world.session, query)
+    # A pinned active turn occupies the whole first page. The old call still counts.
+    if not optional_only:
+        world.reserve("manual")
+    page = world.request("GET", url, params={"turns_limit": 1}).json()
+    assert page["turnsNextCursor"] and original not in [t["turnId"] for t in page["turns"]]
+    assert page["usageBlocked"] is not optional_only
+
+
 def test_pending_after_reservation_still_fails_on_stream(offline):
     site = offline
     world = site.world

@@ -1326,6 +1326,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       }
       if (selected.activeSessionId) {
         if (version !== readVersions.current.detail || context !== contextEpoch.current) return;
+        const previousPause = current.current.pendingFailures[`turn:${selected.activeSessionId}`];
         const detail = await readExpandedSession(selected.activeSessionId);
         if (version !== readVersions.current.detail || current.current.activeTurn?.turnId !== selected.activeTurn?.turnId) return;
         const projectId = parseAgentResearchParams(propsRef.current.researchSearch).projectId;
@@ -1340,7 +1341,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
         }
         applySessionDetail(detail, resume);
         const paused = current.current.pendingFailures[`turn:${detail.sessionId}`];
-        if (paused?.code === "usage_pending" && detail.turns?.length && detail.turns.every(turn => turn.settlementState === "settled"))
+        if (paused?.code === "usage_pending" && paused === previousPause && (detail.usageBlocked === false
+          || (detail.usageBlocked === undefined && !detail.turnsNextCursor && detail.turns?.length
+            && detail.turns.every(turn => turn.settlementState === "settled"))))
           resolveFailure(paused);
         dispatch({ type: "PATCH", patch: { sessionLoading: false, sessionFailure: undefined,
           sessionError: missingCompletedAnswer(detail) ? answerReadError : "" } });
@@ -1786,12 +1789,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (issue === "unverified") void nature.panelProps.onCitationEvidenceNeeded?.(references.flatMap(ref => ref.evidenceId ? [ref.evidenceId] : []));
     return true;
   }
-  function usagePaused(selected: AgentWorkspaceState) {
+  function usagePaused(selected: AgentWorkspaceState, input?: CreateAgentTurnInput) {
+    if (input && (input.tool !== "auto_retrieval" || input.arguments?.automatic !== true)) return false;
     const id = selected.activeSessionId;
     if (!id) return false;
     const live = selected.activeTurn;
-    return selected.pendingFailures[`turn:${id}`]?.code === "usage_pending"
-      || !!selected.sessionDetail?.turns?.some(turn => turn.sessionId === id && turn.settlementState === "pending"
+    if (selected.pendingFailures[`turn:${id}`]?.code === "usage_pending") return true;
+    const detail = selected.sessionDetail;
+    // Only a verified first page can distinguish an optional classifier hold.
+    if (detail?.sessionId === id && typeof detail.usageBlocked === "boolean") return detail.usageBlocked;
+    return !!selected.sessionDetail?.turns?.some(turn => turn.sessionId === id && turn.settlementState === "pending"
         && (turn.state === "failed" || turn.state === "cancelled"))
       || (live?.sessionId === id && live.settlementState === "pending"
         && (live.terminalStatus === "failed" || live.terminalStatus === "cancelled"));
@@ -1801,7 +1808,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || !(retryInput?.message ?? draft).trim()) return;
     const submitted = retryInput ?? composerInput(selected.composer, draft);
-    if (submitted.tool === "auto_retrieval" && submitted.arguments?.automatic === true && usagePaused(selected)) return;
+    if (usagePaused(selected, submitted)) return;
     if (blockDisabledSources(submitted.references ?? [])) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
@@ -2382,7 +2389,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     onCopy: () => { if (reportContextCurrent()) void navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}#${pathForReader({})}`).catch(() => undefined); }, agent: reportAgent,
   };
   const { reports, exampleReports } = useReportReferences(slotProps.jobs, state);
-  const pauseSend = usagePaused(state) && composerInput(state.composer).arguments?.automatic === true;
+  const pauseSend = usagePaused(state, composerInput(state.composer));
   const pendingTurn = !!state.activeSessionId && pendingTurnOpRef.current.has(state.activeSessionId);
   const selectionBusy = prefillDisabled || localFiles.uploading ||
     isTurnStreaming(state.activeTurn) || hasActiveServerTurn();
@@ -2738,6 +2745,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => { if (sessionConfirmed(current.current)) void refreshStatus(failure.key); }}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
+          retryUsagePaused={input => usagePaused(state, input)}
           retryMaterials={materials.error || materials.conflict ? "blocked"
             : materials.loading || materials.pending || !materials.ready ? "syncing" : "ready"}
           composerTurnId={composerTurnId} onRetryTurn={turnId => void retryTerminalTurn(turnId)} onEditTurn={editTerminalTurn} onStopTurn={turnId => void cancelTurn(turnId)}

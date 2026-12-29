@@ -101,7 +101,7 @@ export interface AgentMessage {
   requestedSkill?: AgentSkillName | null;
 }
 // Older injected clients may omit recovery fields; HTTP responses normalize them.
-export type AgentSessionDetail = AgentSession & { composerFiles?: import("./workbench-local-files-types").ComposerFile[]; messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
+export type AgentSessionDetail = AgentSession & { usageBlocked?: boolean; composerFiles?: import("./workbench-local-files-types").ComposerFile[]; messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
 export type AgentTurnState = "prepared" | "running" | "completed" | "cancelled" | "failed";
 export type AgentSettlementState = "pending" | "settled";
 export type AgentRequestCategory = "ordinary" | "skill" | "unknown";

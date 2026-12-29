@@ -492,7 +492,11 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
   } };
   if (!state.sessionDetail) return state;
   const detail = state.sessionDetail;
-  receipt = mergeTurnStatus(detail.turns?.find(turn => turn.turnId === receipt.turnId), receipt);
+  const prior = detail.turns?.find(turn => turn.turnId === receipt.turnId);
+  receipt = mergeTurnStatus(prior, receipt);
+  // A new terminal failure can supersede a previously clear session snapshot.
+  const newFailure = (receipt.state === "failed" || receipt.state === "cancelled")
+    && (prior?.state !== receipt.state || prior.settlementState !== receipt.settlementState);
   const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
   const active = state.activeTurn;
   const terminal = ["completed", "failed", "cancelled"].includes(receipt.state) ? receipt.state as NonNullable<AgentLiveTurn["terminalStatus"]> : undefined;
@@ -504,7 +508,10 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
       requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill };
   });
   return { ...state, cancellation: terminal && state.cancellation?.turnId === receipt.turnId ? undefined : state.cancellation,
-    sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
+    sessionDetail: { ...detail, messages, turns,
+      ...(newFailure && receipt.errorCode === "usage_pending" ? { usageBlocked: true }
+        : newFailure && receipt.settlementState === "pending" && detail.usageBlocked === false ? { usageBlocked: undefined } : {}),
+    }, activeTurn: active?.turnId !== receipt.turnId ? active : {
     ...(terminal ? endLiveProgress(active) : active),
     ...(terminal === "completed" && !active.terminalStatus && (active.streamingBody || active.citations.length)
       ? { bodyIncomplete: true } : {}),

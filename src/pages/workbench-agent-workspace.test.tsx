@@ -7845,6 +7845,218 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
     expect(screen.queryByText("正在加载资料清单…")).toBeNull();
     expect(calls(/\/materials$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
   });
+  const retryQuestion = "按原范围重试";
+  const originalInput = { message: retryQuestion, tool: "auto_retrieval" as const,
+    arguments: { query: retryQuestion, automatic: true }, references: [] };
+  const retryCard = () => within(document.querySelector('[data-turn-id="qa-recovery"]') as HTMLElement);
+  function seedRetry(usageBlocked?: boolean, paged = false) {
+    seedFailure({ settlementState: "settled", retryable: true, retryInput: originalInput });
+    const old = recoveryTurn({ turnId: "old", state: "failed", errorCode: "provider_unavailable", completedAt: stamp });
+    turns.old = old;
+    details.s1.usageBlocked = usageBlocked;
+    if (paged) details.s1.turnsNextCursor = "older";
+    else details.s1.turns!.push(old);
+    return old;
+  }
+
+  it.each([true, false, undefined])("checks session usage separately from individual retry grants (%s)", async blocked => {
+    const old = seedRetry(blocked);
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "保留本对话草稿" } });
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(blocked !== false);
+    expect(screen.getAllByRole("button", { name: "重试上次问题" })).toHaveLength(1);
+    if (blocked !== false) {
+      expect(retryCard().getByText(/本对话仍有费用待核/)).toBeTruthy();
+      fireEvent.click(retry()); fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+      expect(composer().value).toBe("保留本对话草稿");
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+      if (blocked === undefined) old.settlementState = "settled";
+      else details.s1.usageBlocked = false;
+      fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+      await waitFor(() => expect(retry().disabled).toBe(false));
+    }
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry()); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    expect(composer().value).toBe("保留本对话草稿");
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+  });
+
+  it("prioritizes pending usage while retry materials sync and rechecks both before sending", async () => {
+    seedRetry(true);
+    const hold = deferred<Response>();
+    intercept = path => path.endsWith("/s1/materials") ? hold.promise : undefined;
+    show();
+    await screen.findByText(/本对话仍有费用待核/);
+    expect(retryCard().queryByText(/正在同步本对话的资料/)).toBeNull();
+    expect(retryCard().queryByRole("button", { name: "重试上次问题" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    await act(async () => hold.resolve(json({ studyId: "p1", references: [], pending: false })));
+    const retry = await retryCard().findByRole("button", { name: "重试上次问题" });
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    details.s1.usageBlocked = false;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.click(retry); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    await waitFor(() => expect(channels).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("keeps a blocker outside the visible page local to its session", async () => {
+    seedRetry(true, true);
+    show(); await ready();
+    const retry = retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true); fireEvent.click(retry);
+    fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await ready();
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "另一个项目" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(calls("/api/agent/sessions/s3/turns", "POST")).toHaveLength(1));
+  });
+
+  it("does not let a late history page clear a newer session denial", async () => {
+    seedRetry(false, true);
+    const older = deferred<Response>();
+    intercept = path => path.includes("turns_cursor=") ? older.promise
+      : path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "等待核对" } });
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(fetcher.mock.calls.filter(([input]) => String(input).includes("turns_cursor="))).toHaveLength(1));
+    fireEvent.click(retryCard().getByRole("button", { name: "重试上次问题" }));
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    await act(async () => older.resolve(json({ ...details.s1, turns: [], messages: [], turnsNextCursor: null })));
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(true);
+    details.s1.usageBlocked = true;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" })); await flush();
+    fireEvent.click(retry()); fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(retry().disabled).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(composer().value).toBe("等待核对");
+    details.s1.usageBlocked = false;
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+  });
+
+  it("invalidates a clear usage snapshot when a new stream fails pending", async () => {
+    seedRetry(false, true);
+    show(); await ready();
+    const channel = await send("后续问题");
+    const refresh = deferred<Response>();
+    intercept = path => path.startsWith("/api/agent/sessions/s1?") || path === "/api/agent/sessions/s1"
+      ? refresh.promise : undefined;
+    Object.assign(turns[channel.turnId], { state: "failed", settlementState: "pending", errorCode: "provider_unavailable" });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry().disabled).toBe(true);
+    fireEvent.click(retry()); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    await act(async () => refresh.resolve(json({ ...details.s1, usageBlocked: true })));
+    await flush();
+    expect(retry().disabled).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+  });
+
+  it.each(["session", "account"])("ignores a late session blocker after changing %s", async change => {
+    seedRetry(true, true);
+    const snapshot = structuredClone(details.s1), late = deferred<Response>();
+    let started = false;
+    intercept = path => {
+      if (path.split("?")[0] !== "/api/agent/sessions/s1") return undefined;
+      started = true;
+      return late.promise;
+    };
+    const view = show(); await waitFor(() => expect(started).toBe(true));
+    intercept = undefined;
+    if (change === "session") fireEvent.click(await screen.findByRole("button", { name: "B 对话" }));
+    else {
+      details.s1 = { ...details.s1, usageBlocked: false, turns: [], messages: [], turnsNextCursor: null };
+      serverSession = login("owner-b"); api.adoptSession(serverSession);
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
+    }
+    await ready(); fireEvent.change(composer(), { target: { value: "新会话草稿" } });
+    await act(async () => late.resolve(json(snapshot))); await flush();
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试上次问题" })).toBeNull();
+    expect(composer().value).toBe("新会话草稿");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+  });
+
+  it.each([undefined, "false", null])("keeps a denial on incomplete legacy refresh (%s)", async value => {
+    seedRetry(undefined, true);
+    Object.assign(details.s1, { usageBlocked: value });
+    intercept = path => path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    fireEvent.click(retry()); await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" })); await flush();
+    expect(retry().disabled).toBe(true); fireEvent.click(retry()); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+  });
+
+  it.each([true, false])("keeps manual entry and retry consistent after paging (blocked=%s)", async blocked => {
+    const old = seedRetry(blocked, true);
+    intercept = path => path.includes("turns_cursor=")
+      ? json({ ...details.s1, usageBlocked: !blocked, turns: [old], messages: [], turnsNextCursor: null }) : undefined;
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelector('[data-turn-id="old"]')).toBeTruthy());
+    const retry = retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(blocked);
+    expect(screen.getAllByRole("button", { name: "重试上次问题" })).toHaveLength(1);
+    expect(channels).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "分页后手动发送" } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    if (blocked) {
+      expect(composer().value).toBe("分页后手动发送");
+      expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    } else {
+      await waitFor(() => expect(channels).toHaveLength(1));
+      expect(turnPosts()).toHaveLength(1);
+      expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("分页后手动发送");
+    }
+  });
+
+  it("permits exactly one explicit retry only after a refreshed settled grant and keeps the original default range", async () => {
+    const first = seedRetry(true);
+    const latest = turns["qa-recovery"];
+    Object.assign(latest, { settlementState: "pending", retryable: false, retryInput: null });
+    show(); await ready();
+    const retry = () => retryCard().getByRole("button", { name: "重试上次问题" }) as HTMLButtonElement;
+    const refresh = () => fireEvent.click(retryCard().getByRole("button", { name: "刷新状态" }));
+    expect(retryCard().queryByRole("button", { name: /^重试/ })).toBeNull();
+    Object.assign(latest, { settlementState: "settled", retryable: true, retryInput: originalInput });
+    refresh();
+    const blocked = await retryCard().findByRole("button", { name: "重试上次问题" });
+    expect((blocked as HTMLButtonElement).disabled).toBe(true);
+    expect(retryCard().getByText(/本对话仍有费用待核/)).toBeTruthy();
+    fireEvent.click(blocked); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    first.settlementState = "settled";
+    details.s1.usageBlocked = false;
+    refresh();
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    expect(channels).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    const enabled = await retryCard().findByRole("button", { name: "重试上次问题" });
+    fireEvent.click(enabled); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(originalInput);
+    expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toBeTruthy();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+    expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
+    expect(screen.queryByText(/本对话仍有费用待核/)).toBeNull();
+    expect(screen.queryByRole("status", { name: "连续问答失败" })).toBeNull();
+  });
+
   it("keeps a completed answer and pending fees visible through refresh", async () => {
     const turn = seedFailure({ state: "completed", errorCode: null });
     details.s1.messages.push({ messageId: "qa-answer", turnId: turn.turnId, sessionId: "s1", role: "assistant", body: "已完成的实质回答", sourceRefs: [], createdAt: stamp });
@@ -8021,6 +8233,15 @@ describe("issue 494 consecutive ordinary QA failures", () => {
     fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" }));
     const retry = await within(latestCard()).findByRole("button", { name: "重试上次问题" });
     expect(turnPosts()).toHaveLength(0);
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    turns["qa-first"].settlementState = "settled";
+    details.s1.usageBlocked = false;
+    fireEvent.click(within(latestCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
     fireEvent.click(retry); await waitFor(() => expect(turnPosts()).toHaveLength(1));
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
     expect(settings.p1).toEqual(DEFAULT_PROJECT_SETTINGS);
