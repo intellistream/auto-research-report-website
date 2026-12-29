@@ -32,6 +32,7 @@ import {
 } from "./workbench-agent-state";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
 import { readableManifestFixture } from "./workbench-skill-runs-fixtures";
+import historyManifest from "./workbench-deep-material-history-fixture.json";
 import { materialManifestFixture } from "./workbench-material-manifest-fixtures";
 import * as workspaceState from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
@@ -7528,5 +7529,72 @@ describe("PR499 Fix1 HTTP 409 recovery and immutable retry denial", () => {
     expect(within(status).queryByRole("button", { name: /^重试/ })).toBeNull();
     expect(retry).toBeTypeOf("function"); await act(async () => retry!(turn.turnId)); await flush();
     expect(turnPosts()).toHaveLength(0);
+  });
+});
+
+
+// Reachable public-only history contract. JSON is checked against real ASGI GETs
+// in server/tests/test_deep_material_history.py, with synthetic ID normalization.
+describe("deep material history reopen through the workspace", () => {
+  function historyServer() {
+    const bound = historyManifest.confirmed;
+    cards = [researchCard({ status: "confirmed", privateContext: "not_sent",
+      manifestId: bound.id, manifestRevision: bound.revision, manifestDigest: bound.manifest.digest,
+      query: bound.manifest.query, days: bound.manifest.days as 30,
+      draft: { projectId: bound.projectId, query: bound.manifest.query, days: 30 } })];
+    let result: unknown = bound, status = 200;
+    intercept = path => path === "/api/agent/material-manifests/m1" ? json(result, status) : undefined;
+    return { revoke: () => { result = historyManifest.revoked; },
+      deny: (code: 401 | 403) => { result = { detail: { code: code === 401 ? "unauthenticated" : "forbidden" } }; status = code; } };
+  }
+  function noResearchWrites() {
+    expect(confirmations()).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+    // Workspace search uses the established read-only POST transport.
+    expect(fetcher.mock.calls.filter(([input, init]) => init?.method && init.method !== "GET"
+      && new URL(String(input), "https://fixture.test").pathname !== "/api/agent/workspace")).toHaveLength(0);
+  }
+  async function initialReceipt() {
+    await screen.findByRole("region", { name: "研究进度" });
+    const panel = screen.getByRole("region", { name: "深研材料回执" });
+    await within(panel).findByText(/selected-note.*未发送.*当前研究引擎不支持私有材料/);
+    expect(within(panel).getByText(/excluded-note.*未发送.*用户排除/)).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/已接收|已消费|消费尚未核实/);
+    return panel;
+  }
+  it("reopens confirmed history into progress and refreshes only the real initial GET shape", async () => {
+    historyServer();
+    const first = show(); await ready();
+    let panel = await initialReceipt();
+    expect(calls("/api/agent/sessions/s1/research-cards")).toHaveLength(1);
+    expect(calls("/api/agent/material-manifests/m1")).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole("button", { name: "刷新材料回执" }));
+    await waitFor(() => expect(calls("/api/agent/material-manifests/m1")).toHaveLength(2));
+    await initialReceipt(); noResearchWrites();
+    first.unmount(); show(); await ready(); panel = await initialReceipt();
+    expect(calls("/api/agent/sessions/s1/research-cards")).toHaveLength(2);
+    expect(calls("/api/agent/material-manifests/m1")).toHaveLength(3);
+    expect(within(panel).queryByText(/已消费/)).toBeNull(); noResearchWrites();
+  });
+  it("clears the old material scope on source revocation and keeps it hidden on reopen", async () => {
+    const server = historyServer(), first = show(); await ready();
+    const panel = await initialReceipt(); server.revoke();
+    fireEvent.click(within(panel).getByRole("button", { name: "刷新材料回执" }));
+    await within(panel).findByText("材料已失效，无法显示当前回执。");
+    expect(panel.textContent).not.toMatch(/selected-note|excluded-note|已消费|清单版本/);
+    first.unmount(); show(); await ready();
+    const reopened = await screen.findByRole("region", { name: "深研材料回执" });
+    await within(reopened).findByText("材料已失效，无法显示当前回执。");
+    expect(reopened.textContent).not.toMatch(/selected-note|excluded-note|已消费|清单版本/); noResearchWrites();
+  });
+  it.each([401, 403] as const)("does not retain the old receipt after authorization denial %s", async code => {
+    const server = historyServer(); show(); await ready();
+    const panel = await initialReceipt(); server.deny(code);
+    fireEvent.click(within(panel).getByRole("button", { name: "刷新材料回执" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/selected-note/)).toBeNull();
+      expect(screen.queryByText(/excluded-note/)).toBeNull();
+    });
+    await flush(); noResearchWrites();
   });
 });
