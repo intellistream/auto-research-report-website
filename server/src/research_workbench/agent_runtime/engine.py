@@ -883,7 +883,7 @@ class AgentRuntimeService:
         except (AgentRuntimeError, ValueError, TypeError):
             return True
 
-    def revalidate_receipt(self, owner, payload, body, epoch):
+    def revalidate_receipt(self, owner, payload, body, epoch, *, first=None):
         """Require current access to the original private request, even for terminal turns."""
         turn, session_id = payload["turnId"], payload["sessionId"]
         self.revalidate_turn_payload(owner, payload)
@@ -895,6 +895,11 @@ class AgentRuntimeService:
         data = self._turn_data(owner, turn)
         meta, user = data["meta"], data["user"]
         session = self._recovery_session(owner, session_id)
+        # First requests bind the original project in the verified control digest.
+        # Follow-ups require the original private pin, including an explicit null.
+        if not first and "requestStudyId" not in meta:
+            raise fail("state_conflict")
+        study = first.study_id if first else meta["requestStudyId"]
         if (
             session["archived_at"] is not None
             or data["turn"]["session_id"] != session_id
@@ -902,8 +907,7 @@ class AgentRuntimeService:
             or user["session_id"] != session_id
             or user["message_id"] != turn + ":user"
             or user["body"] != body["message"]
-            or "requestStudyId" not in meta
-            or meta["requestStudyId"] != session["study_id"]
+            or study != session["study_id"]
             or json_line(meta.get("request")) != json_line(body)
         ):
             raise fail("state_conflict")
@@ -912,7 +916,7 @@ class AgentRuntimeService:
         context = SkillContext(self.skills, TurnRuntimeState(turn, owner, session_id, epoch))
         if self._retry_input(owner, session, data, payload["references"], context) is None:
             raise fail("state_conflict")
-        self.ledger.check_receipt_scope(owner, session_id, meta["requestStudyId"])
+        self.ledger.check_receipt_scope(owner, session_id, study)
 
     def revalidate_turn_payload(self, owner, payload):
         session = self._recovery_session(owner, payload["sessionId"])

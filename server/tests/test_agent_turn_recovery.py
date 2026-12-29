@@ -994,3 +994,44 @@ def test_cold_turn_pagination_remains_bounded_and_stable(env, runtime):
         not turn["retryable"] and turn["retryInput"] is None
         for turn in first["turns"] + second["turns"]
     )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_first_receipt_revalidates_original_report_after_republication(published_env, legacy):
+    env = published_env
+    identity, _, _ = glue.published(env)
+    study = env.runtime.references.report(OWNER, report_id=identity)["report"]["study_id"]
+    body = dict(
+        message="original", studyId=study, tool="decompose_report", arguments={"reportId": identity}
+    )
+
+    def post(route):
+        if legacy and route == "turn-receipt":
+            return env.request(
+                "POST",
+                "/api/agent/turns",
+                json=body,
+                headers={"Idempotency-Key": "first", "X-Turn-Receipt-Only": "1"},
+            )
+        return env.request(
+            "POST", "/api/agent/" + route, json=body, headers={"Idempotency-Key": "first"}
+        )
+
+    turn = post("turns").json()["turn"]
+    env.clock.value += 61
+    assert env.runtime.ledger.release_if_unstarted(turn["turnId"], expired_only=True)
+    receipt = post("turn-receipt")
+    assert receipt.status_code == (201 if legacy else 200), receipt.text
+    assert receipt.json()["turn"]["state"] == "cancelled"
+    with env.control.transaction() as db:
+        db.execute(
+            "UPDATE wb_research_reports SET report_version='replacement' WHERE report_id=?",
+            (identity,),
+        )
+    env.event(identity, "report_ready")
+    assert env.outbox.run_once()["failed"] == 0
+    current = env.runtime.references.report(OWNER, report_id=identity)
+    assert current["report"]["report_version"] == "replacement"
+    assert post("turn-receipt").status_code == 409
+    row = env.runtime.ledger.turn(turn["turnId"])
+    assert row["started"] == row["charged_turn"] == row["actual_tokens"] == 0

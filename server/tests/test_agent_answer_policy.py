@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -1670,7 +1671,11 @@ def test_classifier_cooldown_expires_and_retries_classification(offline):
     site.calls.clear()
     site.scores = AssertionError("classifier cooldown must skip SystemOne")
     site.result = general("cooldown answer")
+    # A marked optional classification is still unsettled, but the answer succeeded.
+    original = f"/api/agent/turns/{site.turn['turnId']}"
+    assert site.world.request("GET", original).json()["settlementState"] == "pending"
     assert site.send(CALCULATION[1], session=session) == "completed"
+    assert site.world.request("GET", original).json()["settlementState"] == "pending"
     assert site.order == ["answer"] and "cooldown answer" in site.body
     site.world.clock.value += 301
     site.calls.clear()
@@ -1925,6 +1930,141 @@ def test_local_kv_size_is_computed_before_any_provider(offline, monkeypatch, his
         assert site.events[-1]["payload"]["settlementState"] == "settled"
 
 
+def assert_paused(site, session, prompt):
+    world = site.world
+
+    def counts():
+        return [
+            len(world.rows("SELECT turn_id FROM " + table))
+            for table in ("wb_agent_usage_ledger", "wb_agent_calls", "wb_agent_stream_leases")
+        ]
+
+    before, models = counts(), site.order
+    with patch.object(world.ledger, "reserve_turn", wraps=world.ledger.reserve_turn) as reserve:
+        response = world.turn(
+            prompt,
+            session=session,
+            tool="auto_retrieval",
+            arguments=dict(query=prompt, automatic=True),
+        )
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "usage_pending" and not detail["retryable"]
+        assert "eventsUrl" not in response.text
+        reserve.assert_not_called()
+    assert counts() == before and site.order == models
+
+
+@pytest.mark.parametrize("optional_only", [False, True])
+def test_session_usage_blocked_is_independent_of_visible_settlement(offline, optional_only, mode):
+    from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+    site, world = offline, offline.world
+    query = CALCULATION[0]
+    if optional_only:
+        site.scores = SystemOneTransportError("timeout", delivery_state="sent_unknown")
+    site.result = lambda _: (_ for _ in ()).throw(httpx.ReadTimeout("offline"))
+    assert site.send(query, key="first") == "failed"
+    original = site.turn["turnId"]
+    url = f"/api/agent/sessions/{world.session}"
+    assert world.request("GET", url).json()["usageBlocked"] is True
+    if optional_only:
+        call = world.rows(
+            "SELECT call_id FROM wb_agent_calls WHERE turn_id=? ORDER BY rowid", (original,)
+        )[-1]
+        world.ledger.reconcile_call_usage(
+            call["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000
+        )
+    detail = world.request("GET", url).json()
+    turn = detail["turns"][0]
+    assert (turn["state"], turn["settlementState"], turn["errorCode"]) == (
+        "failed",
+        "pending",
+        "provider_unavailable" if mode == "unified" else "answer_timeout",
+    )
+    assert not turn["retryable"] and not turn.get("retryInput")
+    assert detail["usageBlocked"] is not optional_only
+    assert world.request("GET", url, owner=matrix.OTHER).status_code == 404
+    other = world.new_session()
+    assert world.request("GET", f"/api/agent/sessions/{other}").json()["usageBlocked"] is False
+    body = dict(message=query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
+    receipt = world.request(
+        "POST", url + "/turn-receipt", json=body, headers={"Idempotency-Key": "first"}
+    )
+    assert receipt.json()["turnId"] == world.turn(**body, key="first").json()["turnId"] == original
+    if optional_only:
+        assert world.turn(**body).status_code == 201
+    else:
+        assert_paused(site, world.session, query)
+    # A pinned active turn occupies the whole first page. The old call still counts.
+    if not optional_only:
+        world.reserve("manual")
+    page = world.request("GET", url, params={"turns_limit": 1}).json()
+    assert page["turnsNextCursor"] and original not in [t["turnId"] for t in page["turns"]]
+    assert page["usageBlocked"] is not optional_only
+
+
+def test_pending_after_reservation_still_fails_on_stream(offline):
+    site = offline
+    world = site.world
+    query = "already admitted"
+    held = world.reserve(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
+    site.result = lambda data: (_ for _ in ()).throw(httpx.ReadTimeout("offline answer timeout"))
+    assert site.send(CALCULATION[0], key="original") == "failed"
+    original = site.turn["turnId"]
+    body = dict(
+        message=CALCULATION[0],
+        tool="auto_retrieval",
+        arguments=dict(query=CALCULATION[0], automatic=True),
+    )
+    url = f"/api/agent/sessions/{world.session}/turn-receipt"
+    headers = {"Idempotency-Key": "original"}
+    before_lookup = world.ledger.turn(original)
+    with patch.object(world.ledger, "reserve_turn", wraps=world.ledger.reserve_turn) as reserve:
+        current = world.request("POST", url, json=body, headers=headers)
+        legacy = world.request(
+            "POST",
+            f"/api/agent/sessions/{world.session}/turns",
+            json=body,
+            headers=headers | {"X-Turn-Receipt-Only": "1"},
+        )
+        assert current.status_code == 200 and legacy.status_code == 201
+        assert current.json() == legacy.json()
+        assert current.json()["turnId"] == original
+        assert current.json()["settlementState"] == "pending"
+        assert world.turn(**body, key="original").json()["turnId"] == original
+        reserve.assert_not_called()
+    assert world.ledger.turn(original) == before_lookup
+    mismatch = world.turn(**body, key="original", references=[])
+    assert (
+        mismatch.status_code == 409 and mismatch.json()["detail"]["code"] == "idempotency_conflict"
+    )
+    assert world.turn(**body, owner=matrix.OTHER, session=world.session).status_code == 404
+    # An outstanding send can appear after the optimistic read. Let only
+    # that first read miss it, then use the real ledger inside the writer.
+    pending = policy.pending_session_usage
+    reads = []
+
+    def delayed(db, *args):
+        reads.append(db.in_transaction)
+        return len(reads) > 1 and pending(db, *args)
+
+    before = world.rows("SELECT turn_id FROM wb_agent_usage_ledger ORDER BY turn_id")
+    with patch.object(policy, "pending_session_usage", delayed):
+        raced = world.turn(**body)
+    assert raced.status_code == 409 and raced.json()["detail"]["code"] == "usage_pending"
+    assert len(reads) == 2 and reads[-1]
+    assert world.rows("SELECT turn_id FROM wb_agent_usage_ledger ORDER BY turn_id") == before
+    assert_paused(site, world.session, CALCULATION[0])
+    events = frames(world.request("GET", held["eventsUrl"]).content)
+    assert any(e["payload"].get("code") == "usage_pending" for e in events)
+    assert events[-1]["payload"]["status"] == "failed"
+    assert not any(e["payload"].get("text") for e in events)
+    assert not world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (held["turnId"],))
+    assert site.order == ["classify", "answer"]
+    assert world.turn(**body, session=world.new_session()).status_code == 201
+
+
 @pytest.mark.parametrize("history", [True, False])
 def test_pending_answer_continuations_and_explicit_retry_charge_once(offline, history):
     from dataclasses import replace
@@ -1950,10 +2090,8 @@ def test_pending_answer_continuations_and_explicit_retry_charge_once(offline, hi
     answer_call_id = rows[1]["call_id"]
     site.result = general("256 MiB。")
     for prompt in ("继续", CALCULATION[1]):
-        assert site.send(prompt, session=session) == "failed"
-        assert site.order == ["classify", "answer"] and not site.ledger
-        assert any(event["payload"].get("code") == "usage_pending" for event in site.events)
-        assert not site.body
+        assert_paused(site, session, prompt)
+        assert site.order == ["classify", "answer"]
         pending = site.world.request("GET", url).json()
         assert pending["settlementState"] == "pending" and not pending.get("retryInput")
     for _ in range(2):
@@ -2049,9 +2187,7 @@ def test_late_receipt_does_not_authorize_retry_of_revoked_selection(worlds, mode
             world.kb.data_dir, kind="report", owner_user_id=matrix.OWNER, target_id=chip["reportId"]
         )
         for prompt in ("继续", "请继续核对"):
-            assert site.send(prompt) == "failed"
-            assert not site.ledger and not site.body
-            assert any(event["payload"].get("code") == "usage_pending" for event in site.events)
+            assert_paused(site, world.session, prompt)
         for _ in range(2):
             world.ledger.reconcile_call_usage(
                 row["call_id"], input_tokens=30, output_tokens=20, cost_nusd=100000

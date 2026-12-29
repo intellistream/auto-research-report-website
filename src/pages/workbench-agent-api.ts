@@ -135,7 +135,8 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
   if (value.turns !== undefined && !Array.isArray(value.turns)) throw new Error("Invalid turns");
   const turns = (value.turns ?? []) as unknown[];
   if (value.turnsNextCursor != null && typeof value.turnsNextCursor !== "string") throw new Error("Invalid turns cursor");
-  return { ...value, messages, ...(value.composerFiles === undefined ? {} : { composerFiles: parseComposerFiles(value.composerFiles) }), turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
+  return { ...value, messages, usageBlocked: typeof value.usageBlocked === "boolean" ? value.usageBlocked : undefined,
+    ...(value.composerFiles === undefined ? {} : { composerFiles: parseComposerFiles(value.composerFiles) }), turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
 }
 
 export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
@@ -193,9 +194,10 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.deleteSessionRequest(sessionId, { signal });
   }
-  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<{ session: AgentSession; turn: AgentTurn }> {
-    return this.request("/api/agent/turns", {
-      method: "POST", body: { ...input, studyId }, ...options, parse: value => {
+  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<{ session: AgentSession; turn: AgentTurn }> {
+    const { receiptOnly, ...write } = options;
+    return this.request(receiptOnly ? "/api/agent/turn-receipt" : "/api/agent/turns", {
+      method: "POST", body: { ...input, studyId }, ...write, parse: value => {
         if (!agentObject(value)) throw new Error("Invalid conversation receipt");
         const session = parseSession(value.session);
         if (session.studyId !== studyId || session.archivedAt != null) throw new Error("Conversation scope changed");

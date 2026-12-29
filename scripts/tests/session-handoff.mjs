@@ -14,9 +14,9 @@ async function login(page, name) {
   await composer(page).waitFor();
 }
 
-async function checkExistingReceipt(page, fixture, question, verify, original, creation, counts) {
+async function checkReceipt(page, fixture, question, verify, original, creation, counts) {
   const { sessionId, turnId, key } = original;
-  const receipt = "/api/agent/sessions/" + sessionId + "/turn-receipt";
+  const receipt = fixture ? "/api/agent/sessions/" + sessionId + "/turn-receipt" : "/api/agent/turn-receipt";
   const turn = "/api/agent/turns/" + turnId;
   const draft = page.locator(".wb-agent-composer-scroll textarea").first();
   const auth = await page.request.get("/api/session");
@@ -51,13 +51,18 @@ async function checkExistingReceipt(page, fixture, question, verify, original, c
 
   // Cancel explicitly through the authenticated API client, independently of the page.
   const cancel = await page.request.post(turn + "/cancel", {
-    headers: { Origin: fixture.origin, "X-CSRF-Token": csrf },
+    headers: { Origin: fixture?.origin ?? new URL(page.url()).origin, "X-CSRF-Token": csrf },
   });
   assert.equal(cancel.status(), 202);
   const detail = await page.request.get(turn);
   assert.equal(detail.status(), 200);
   assert.equal((await detail.json()).state, "cancelled");
-  const result = await check(200);
+  const verified = await check(200);
+  if (!fixture) {
+    assert.equal(verified.session.sessionId, sessionId);
+    assert.equal(verified.session.studyId, JSON.parse(creation.postData()).studyId);
+  }
+  const result = fixture ? verified : verified.turn;
   assert.equal(result.turnId, turnId);
   assert.equal(result.sessionId, sessionId);
   assert.equal(result.state, "cancelled");
@@ -77,7 +82,7 @@ async function recoverTurn(page, question, fixture) {
     if (pathname.endsWith("/turn-receipt")) counts.checks++;
     if (pathname.endsWith("/events")) counts.streams++;
   };
-  if (fixture) page.on("request", count);
+  page.on("request", count);
   page.on("request", request => {
     if (request.method() === "POST" && new URL(request.url()).pathname === sessions) separate.push(request);
   });
@@ -87,12 +92,11 @@ async function recoverTurn(page, question, fixture) {
     if (request.method() !== "POST") return route.continue();
     const response = await route.fetch();
     const result = await response.json();
-    if (fixture) {
-      assert.equal(response.status(), 201);
-      assert.equal(result.state, "prepared");
-      creation ??= request;
-    }
-    const { turnId, sessionId } = fixture ? result : result.turn;
+    assert.equal(response.status(), 201);
+    const { turnId, sessionId, state } = fixture ? result : result.turn;
+    assert.equal(state, "prepared");
+    if (!fixture) assert.equal(result.session.sessionId, sessionId);
+    creation ??= request;
     receipts.push({ turnId, sessionId, key: request.headers()["idempotency-key"] });
     if (receipts.length === 1) await route.abort("connectionreset");
     else await route.fulfill({ response });
@@ -114,11 +118,10 @@ async function recoverTurn(page, question, fixture) {
   await verify.waitFor();
   assert.equal(receipts.length, 1);
   assert(receipts[0].key && receipts[0].turnId && receipts[0].sessionId);
-  if (fixture) await checkExistingReceipt(page, fixture, question, verify, receipts[0], creation, counts);
-  else await verify.click();
+  await checkReceipt(page, fixture, question, verify, receipts[0], creation, counts);
   await verify.waitFor({ state: "hidden" });
   await input.waitFor();
-  if (!fixture) assert.deepEqual(receipts, [receipts[0], receipts[0]]);
+  assert.deepEqual(receipts, [receipts[0]]);
   assert.equal(separate.length, 0);
   const { sessionId } = receipts[0];
   if (fixture) assert.equal(sessionId, fixture.sessionId);
@@ -128,15 +131,15 @@ async function recoverTurn(page, question, fixture) {
   const { turns, messages } = await detail.json();
   assert.deepEqual(turns.map(turn => turn.turnId), [receipts[0].turnId]);
   assert.deepEqual(messages.filter(message => message.role === "user").map(message => message.body), [question]);
+  assert.equal(messages.find(message => message.role === "user").turnId, receipts[0].turnId);
   if (fixture) {
-    assert.equal(messages.find(message => message.role === "user").turnId, receipts[0].turnId);
     const usage = await page.request.get("/api/agent/usage");
     assert.equal(usage.status(), 200);
     const { turns, tokens, costNusd, activeExecutions, activeStreams } = (await usage.json()).track2.used;
     assert.deepEqual([turns, tokens, costNusd, activeExecutions, activeStreams], [0, 0, 0, 0, 0]);
-    page.off("request", count);
-    assert.deepEqual(counts, { creates: 1, checks: 2, streams: 0 });
   }
+  page.off("request", count);
+  assert.deepEqual(counts, { creates: 1, checks: 2, streams: 0 });
   return sessionId;
 }
 
