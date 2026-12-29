@@ -1,5 +1,5 @@
 import { Check, LockKeyhole, Palette, Tags } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { AgentApiError, type NoteColor } from "./workbench-agent-contracts";
 import { codePointLength } from "./workbench-text-anchors";
 import { Notice } from "./workbench-ui";
@@ -49,25 +49,32 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const [noteMarkdown, setNoteMarkdown] = useState(initialNoteMarkdown);
   const [color, setColor] = useState(initialColor);
-  const [tagsText, setTagsText] = useState(props.initialTagsText ?? initialTags.join(", "));
+  const initialTagsText = props.initialTagsText ?? initialTags.join(", ");
+  const [tagsText, setTagsText] = useState(initialTagsText);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const generation = useRef(0);
   const latest = useRef({ busy, onCancel });
   latest.current = { busy, onCancel };
-  const initialTagsKey = JSON.stringify(initialTags);
+  const seed = useRef({ mode, initialNoteMarkdown, initialColor, initialTagsText });
 
-  useEffect(() => {
-    generation.current++;
-    setNoteMarkdown(initialNoteMarkdown);
-    setColor(initialColor);
-    setTagsText(props.initialTagsText ?? (JSON.parse(initialTagsKey) as string[]).join(", "));
-    setValidationError(null);
-    setSubmitting(false);
-    submittingRef.current = false;
+  // The parent keys each editing session. Never replay its initial values over
+  // the first input. A replacement within the same session must precede paint.
+  useLayoutEffect(() => {
+    const previous = seed.current;
+    if (previous.mode !== mode || previous.initialNoteMarkdown !== initialNoteMarkdown
+      || previous.initialColor !== initialColor || previous.initialTagsText !== initialTagsText) {
+      seed.current = { mode, initialNoteMarkdown, initialColor, initialTagsText };
+      setNoteMarkdown(initialNoteMarkdown);
+      setColor(initialColor);
+      setTagsText(initialTagsText);
+      setValidationError(null);
+      setSubmitting(false);
+      submittingRef.current = false;
+    }
     return () => { generation.current++; };
-  }, [mode, initialNoteMarkdown, initialColor, initialTagsKey, props.initialTagsText]);
+  }, [mode, initialNoteMarkdown, initialColor, initialTagsText]);
 
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
