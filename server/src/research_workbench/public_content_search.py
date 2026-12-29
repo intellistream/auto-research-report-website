@@ -12,6 +12,7 @@ from collections import Counter, defaultdict, deque
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import zip_longest
+from math import isqrt
 from urllib.parse import quote
 
 from .public_content_source import (
@@ -297,7 +298,16 @@ class PublicationIndex:
                     selected.add(source.path)
         return results, selected, self.scanned < self.total
 
-    def ranked(self, tokens, phrase, cancelled):
+    def _selective_terms(self, tokens):
+        # CJK unigrams/bigrams often cross word boundaries. Only promote whole
+        # longer terms with short posting lists, bounded by sqrt(block count).
+        limit = isqrt(len(self.blocks))
+        return sorted(
+            (t for t in tokens if len(t) > 2 and 0 < len(self.postings.get(t, ())) <= limit),
+            key=lambda t: len(self.postings[t]),
+        )
+
+    def ranked(self, tokens, phrase, cancelled, *, selective=()):
         counts = Counter()
         for token in tokens:
             _check(cancelled)
@@ -319,7 +329,31 @@ class PublicationIndex:
             seen[key] += 1
             return key[0], key[1], fragment, seen[key], block
 
-        yield from sorted(sorted(counts), key=order)
+        ranked = sorted(sorted(counts), key=order)
+        if not selective:
+            yield from ranked
+            return
+
+        # Keep most slots in the original order. Interleave the strongest
+        # passages per selective term, preferring blocks covering several.
+        matches = defaultdict(list)
+        for token in selective:
+            _check(cancelled)
+            for block in self.postings[token]:
+                matches[block].append(token)
+        shortlists = defaultdict(list)
+        for block in ranked:
+            for token in matches.get(block, ()):
+                shortlists[token].append(block)
+        for blocks in shortlists.values():
+            blocks.sort(key=lambda b: -len(matches[b]))
+        promoted = {}
+        for group in zip_longest(*(shortlists[t][:2] for t in selective)):
+            for block in group:
+                if block is not None and len(promoted) < MAX_RESULTS // 4:
+                    promoted[block] = None
+        yield from promoted
+        yield from (block for block in ranked if block not in promoted)
 
     def search(self, query, expansions, cancelled):
         constraints = Constraints.parse(query)
@@ -339,11 +373,18 @@ class PublicationIndex:
             else ""
             for q, tokens in zip(queries, groups, strict=True)
         )
+        # Only the literal query gets reserved slots. Anchor its bounded
+        # excerpt on the selective match even if a common term occurs earlier.
+        selective = self._selective_terms(groups[0]) if len(groups[0]) > 1 else []
+        if selective:
+            groups[0] = selective + [t for t in groups[0] if t not in selective]
         wanted = set().union(*groups)
         windows, results, selected = {}, [], set()
         excerpts, works = set(), set()
         for rank, tokens in enumerate(groups):
-            for index in self.ranked(tokens, phrases[rank], cancelled):
+            for index in self.ranked(
+                tokens, phrases[rank], cancelled, selective=selective if rank == 0 else ()
+            ):
                 _check(cancelled)
                 source, pointer, text = self.blocks[index]
                 if constraints.dates and source.identity not in allowed:
