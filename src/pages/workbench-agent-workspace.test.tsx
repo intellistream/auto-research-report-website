@@ -2669,6 +2669,8 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     fireEvent.change(composer(), { target: { value: "API_LOSS_PRIVATE_DRAFT" } });
     fireEvent.click(sourceSwitch("项目报告"));
     fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+    await waitFor(() => expect(calls("/api/agent/memories")).toHaveLength(1));
+    expect(calls("/api/agent/memories")[0][1]?.signal?.aborted).toBe(false);
     await act(async () => denial.resolve(json({ detail: { code, message: "访问被拒绝" } }, status)));
     await screen.findByText(/工作区.*清空/);
     expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(notify).toHaveBeenCalledTimes(1);

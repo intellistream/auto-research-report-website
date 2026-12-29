@@ -140,6 +140,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
+  const [blockedSourceAttempt, setBlockedSourceAttempt] = useState<{ projectId: string; sessionId: string | null; references: readonly StructuredReferenceChip[] }>();
+  useEffect(() => { setBlockedSourceAttempt(undefined); }, [state.activeProjectId, state.activeSessionId, state.composer.references, state.composer.text]);
   const [originStatus, setOriginStatus] = useState<{ key: number; state: "loading" | "missing" | "error" } | null>(null);
   const [originTarget, setOriginTarget] = useState<{ sessionId: string; callId: string } | null>(null);
   const sidebarWidth = useAgentSidebarWidth(), readerWidth = useAgentReaderWidth();
@@ -498,7 +500,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     activeHandle.current = null; streamGeneration.current++; writeLock.current = false; detailRefreshing.current = false;
     pendingTurnOpRef.current.clear(); pendingResearchConfirm.current = null; supersededCards.current.clear();
-    if (alive.current) setConfirmedSupersedes({});
+    if (alive.current) { setConfirmedSupersedes({}); setBlockedSourceAttempt(undefined); }
     unresolvedBySessionRef.current.clear(); deadMemoryIdsRef.current.clear(); memoryHydrationEpochRef.current.clear();
     routeConversation.current = undefined;
     readVersions.current = { usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 }; cardReads.current.clear();
@@ -570,7 +572,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "SET_FAILURE", failure: pending });
       pendingResearchConfirm.current = null;
     }
-    resetNature(); natureComposer.current = null; setComposerNotice("");
+    resetNature(); natureComposer.current = null; setComposerNotice(""); setBlockedSourceAttempt(undefined);
     inlineProjectFlight.current = null; inlineNewProject.current = null;
     setInlineProjectBusy(false); setInlineProjectError(""); setInlineProjectId(""); setInlineProjectName(""); setInlineCreate(false); setProjectContinuation(null);
     resetDialogs(false); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
@@ -1687,6 +1689,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current;
     if (selected.activeSessionId || selected.activeProjectId !== projectId || !sessionConfirmed(selected)
       || (selected.composer.pendingStart && selected.composer.pendingStart !== operation)) return;
+    if (blockDisabledSources(operation.input.references ?? [])) return;
     await perform(async signal => {
       readVersions.current.detail++;
       prepareConversation();
@@ -1709,10 +1712,34 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "TURN_FAILURE", failure });
     });
   }
+  function disabledSourceIssue(references: readonly StructuredReferenceChip[]) {
+    const selected = current.current, id = selected.activeProjectId;
+    if (!id || selected.projectSettingsById[id]?.use_public_daily !== false) return null;
+    const evidence = [...(nature.panelProps.data?.evidence ?? []), ...(nature.panelProps.citationEvidence ?? [])];
+    let unverified = false;
+    for (const ref of references) {
+      if (ref.kind === "public_selection" || ref.kind === "daily_report") return "public";
+      if (ref.kind !== "project") continue;
+      // Project pointers also name private files and reports. Classify only
+      // from the current authorized project's exact pin, never a chip label.
+      const pin = evidence.find(item => item.projectId === id && item.id === ref.evidenceId && item.pinnedRevision === ref.pinnedRevision);
+      if (!pin) { unverified = true; continue; }
+      if (pin.kind === "topic" || pin.kind === "daily" || /^(card|daily|topic|page|mod):/.test(pin.sourceKey)) return "public";
+    }
+    return unverified ? "unverified" : null;
+  }
+  function blockDisabledSources(references: readonly StructuredReferenceChip[]) {
+    const issue = disabledSourceIssue(references), projectId = current.current.activeProjectId;
+    if (!issue || !projectId) return false;
+    setBlockedSourceAttempt({ projectId, sessionId: current.current.activeSessionId, references });
+    if (issue === "unverified") void nature.panelProps.onCitationEvidenceNeeded?.(references.flatMap(ref => ref.evidenceId ? [ref.evidenceId] : []));
+    return true;
+  }
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
+    if (blockDisabledSources(retryInput ? retryInput.references ?? [] : composerInput(selected.composer, draft).references ?? [])) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
       queueNaturePreparation(); return;
@@ -1721,6 +1748,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!retryInput && selected.composer.references.some(item=>item.unavailable)) {
       setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
     }
+    if (!retryInput && materials.conflict) return;
     if (natureRequest) {
       if (!selected.activeProjectId) { focusComposer(); return; }
       natureComposer.current = selected.composer;
@@ -1776,6 +1804,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
     if (!sessionConfirmed(selected) || !operation || operation.projectId !== selected.activeProjectId
       || selected.activeSessionId !== sessionId || isTurnStreaming(selected.activeTurn)) return;
+    if (blockDisabledSources(operation.input.references ?? [])) return;
     await perform(async signal => {
       readVersions.current.detail++;
       const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
@@ -2338,6 +2367,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const foreignProject = foreignPendingProject();
   const uncertain = nature.uncertain || foreignProject !== undefined || turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
   const projectSettings = state.activeProjectId ? state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS : DEFAULT_PROJECT_SETTINGS;
+  const sourceIssue = disabledSourceIssue(state.composer.references) || (blockedSourceAttempt?.projectId === state.activeProjectId
+    && blockedSourceAttempt.sessionId === state.activeSessionId ? disabledSourceIssue(blockedSourceAttempt.references) : null);
   const exampleProject = state.projects.find(project => project.id === state.activeProjectId);
   function invalidateIndex(clearSummaries = false, checkProject: string | null = null) {
     readVersions.current.index++;
@@ -2605,7 +2636,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {materials.loading && <p className="wb-agent-composer-notice" role="status">{materials.restoringSelection ? "正在恢复已选资料…" : "正在加载资料清单…"}</p>}
           {materials.error && <p className="wb-agent-composer-notice" role="status">{materials.error}<button type="button" onClick={materials.retry}>重试恢复已选资料</button></p>}
           {materials.conflict && <div role="status" className="wb-agent-composer-notice">
-            检测到会话资料已在其他位置更新
+            检测到会话资料已在其他位置更新，请确认本次选择后再发送。
             <span>当前会话资料：{materials.serverReferences.map(ref => ref.label).join("、") || "未选择资料"}</span>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("merge")}>合并双方资料</button>
             <button type="button" disabled={!materials.canResolve} onClick={() => materials.resolve("server")}>使用服务端当前资料</button>
@@ -2613,6 +2644,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           </div>}
           {projectContinuation?.phase === "failed" && <p className="wb-agent-composer-notice" role="status">创建对话未确认，草稿已保留。
             <button type="button" disabled={busy || !canWrite()} onClick={() => setProjectContinuation(previous => previous && ({ ...previous, phase: undefined }))}>重试创建对话</button></p>}
+          {sourceIssue &&
+            <p role="status" className="wb-agent-composer-notice">{sourceIssue === "public"
+              ? "本项目已关闭公开资料。请取消已选公开资料，或在“使用范围”主动开启后再发送；重试原问题可先重新编辑。"
+              : "所选资料的当前来源尚未核实，请在“项目资料”刷新并核对后再发送，或取消该引用。草稿已保留。"}</p>}
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}
           {state.activeSessionId && state.retainedSessionDrafts[state.activeSessionId]?.projectId === state.activeProjectId
             && !!state.retainedSessionDrafts[state.activeSessionId]?.drafts.length && sessionReady && <p role="status" className="wb-agent-composer-notice">
