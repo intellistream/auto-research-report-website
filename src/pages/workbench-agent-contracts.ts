@@ -4,6 +4,7 @@ import type { LocalFileAnchor, LocalFileNoteTarget } from "./workbench-local-fil
 import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
 import type { ResearchQuality } from "./workbench-quality";
+import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 
 export type { MemberRole } from "./workbench-api";
 export type AgentRole = MemberRole;
@@ -128,6 +129,7 @@ export interface AgentTurn {
 export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   invalid_request: "请求内容无效，请重新编辑。", state_conflict: "请求状态已改变，请刷新状态。",
   version_conflict: "引用版本已改变，请重新选择资料。", unauthenticated: "请重新登录。",
+  public_source_disabled: "本项目已关闭公开资料，请取消选择相关材料后继续。",
   authz_stale: "权限已更新，请重新登录。", forbidden: "当前无权执行此操作。", not_found: "请求或资料已不可用。",
   idempotency_conflict: "原请求正在核对，请刷新状态。", stream_conflict: "当前连接较多，请刷新状态。",
   stream_resume_unavailable: "执行状态已恢复，部分过程无法回放", stream_start_timeout: "连接未能及时建立，请重新提交请求。",
@@ -229,6 +231,7 @@ export interface TurnEvidence {
   hits: RetrievalTraceHit[]; summary?: string; unavailableCount?: number; truncated?: boolean; callsTruncated?: boolean;
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
+  cardEvidence?: Pick<ProjectEvidenceItem, "readDepth" | "evidenceLevel" | "conditions" | "limitations">;
   citationSourceId?: string;
   sourceDeleted?: boolean;
   publicTarget?: { dailyReportId: string; anchor: string };

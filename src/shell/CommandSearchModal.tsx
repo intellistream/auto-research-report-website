@@ -5,6 +5,10 @@ import { matchTerms, type SearchCategory } from "../features/reader/command-term
 import { computeCommandSearchResults, type SearchResultItem } from "./command-results";
 import commands from "virtual:command-catalog";
 import previewTerms from "virtual:preview-terms";
+import previewPapers from "virtual:preview-papers";
+import { parseArxivId } from "../features/reader/paper-identity";
+import PublicProjectEvidenceEntry from "../pages/PublicProjectEvidenceEntry";
+import type { PublicEvidenceTarget } from "../pages/public-project-evidence";
 import directory from "virtual:topic-directory-index";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
@@ -87,7 +91,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topics?.topics, days: resolvedDays, catalog: resolvedCatalog,
     deduplicatedPRs, matched: !!reader, commands, hits,
-  }), [reader, resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topics, hits]);
+    dailyPapers: reader ? matches?.data?.papers : previewPapers,
+  }), [reader, resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topics, hits, matches?.data?.papers]);
 
   // Results may arrive while navigating the list. Keep the chosen destination
   // even when higher ranked hits move it to a new index.
@@ -97,6 +102,15 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   function selectResult(item: SearchResultItem) {
     onClose();
     navigate(item.to);
+  }
+  function evidenceTarget(item: SearchResultItem): PublicEvidenceTarget | undefined {
+    const [path, search] = item.to.split("?");
+    const params = new URLSearchParams(search);
+    if (/^\/reports\/\d{4}-\d{2}-\d{2}$/.test(path) && params.get("version") && params.get("section"))
+      return { kind: "daily", day: path.split("/")[2], version: params.get("version")!, number: params.get("section")! };
+    const topic = path.split("/")[2];
+    if (item.evidence && ["aclgraph", "pd-disaggregation"].includes(topic) && params.get("card") && params.get("problem"))
+      return { kind: "topic", card: { sourceKey: `card:${topic}:${params.get("problem")}:${params.get("card")}`, paperIdentity: item.evidence.paperIdentity, title: item.title } };
   }
 
   function handleKeyDown(event: ReactKeyboardEvent) {
@@ -203,7 +217,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
         <div className="cmd-results" ref={listRef} role="listbox" aria-label="搜索结果">
           {results.length === 0 && !incomplete.length ? (
             <div className="cmd-empty">
-              <p>未找到与 “{query}” 匹配的条目</p>
+              <p>{parseArxivId(query) ? `本站未收录 “${query}” 对应的论文或版本` : `未找到与 “${query}” 匹配的条目`}</p>
               <small>可尝试搜索 PR 编号（如 66324）、算子名称（如 FlashAttn / MoE / KV）或日期。</small>
             </div>
           ) : (
@@ -213,10 +227,11 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                   ? GitPullRequest
                   : item.kind === "report"
                     ? CalendarDays
-                    : item.kind === "topic"
+                    : item.kind === "topic" || item.kind === "paper"
                       ? BookOpen
                       : Compass;
-              return (
+              const target = evidenceTarget(item);
+              return <div className="cmd-result-row" key={item.id}>
                 <button
                   key={item.id}
                   type="button"
@@ -241,7 +256,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                   </span>
                   <ArrowRight size={15} className="cmd-item-arrow" aria-hidden />
                 </button>
-              );
+                {target && <PublicProjectEvidenceEntry target={target} />}
+              </div>;
             })
           )}
         </div>

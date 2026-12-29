@@ -5027,3 +5027,78 @@ def test_b2_production_logging_preserves_only_allowlisted_metadata(env, monkeypa
     }
     for value in (PRIVATE, env.tokens[OWNER], csrf_token(env.tokens[OWNER]), "Cookie", "Traceback"):
         assert value not in output.getvalue()
+
+
+def test_receipt_only_never_reserves_or_starts_a_turn(env, monkeypatch):
+    async def scenario():
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def blocked(**_):
+            entered.set()
+            await finish.wait()
+            return "offline answer"
+
+        answer = Mock(side_effect=blocked)
+        app, runtime = app_for(env, answer_generator=answer)
+        reserve = Mock(wraps=runtime.ledger.reserve_turn)
+        monkeypatch.setattr(runtime.ledger, "reserve_turn", reserve)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        path = f"/api/agent/sessions/{session}/turns"
+        key = {"Idempotency-Key": str(uuid4())}
+        verify = {**key, "X-Turn-Receipt-Only": "1"}
+        body = {"message": PRIVATE, "references": []}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+        ) as client:
+            assert (await client.post(path, json=body, headers=verify)).status_code == 409
+            receipt = f"/api/agent/sessions/{session}/turn-receipt"
+            assert (await client.post(receipt, json=body, headers=key)).status_code == 409
+            assert (await client.post(receipt, json=body)).status_code == 400
+            denied = await client.post(
+                receipt, json=body, headers={**key, "X-CSRF-Token": "invalid"}
+            )
+            assert denied.status_code == 403
+            reserve.assert_not_called()
+            turn = (await client.post(path, json=body, headers=key)).json()
+            assert (await client.post(path, json=body, headers=verify)).status_code == 409
+            assert (await client.post(receipt, json=body, headers=key)).status_code == 409
+            assert_unstarted_subscription(env, {"turn_id": turn["turnId"]})
+            answer.assert_not_called()
+            execution = asyncio.create_task(client.post(turn["eventsUrl"]))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                running = await client.post(receipt, json=body, headers=key)
+                assert running.status_code == 200
+                assert running.json()["state"] == "running"
+                assert running.json()["turnId"] == turn["turnId"]
+                answer.assert_called_once()
+                reserve.assert_called_once()
+            finally:
+                finish.set()
+                assert (await execution).status_code == 200
+            assert (
+                await client.post(path, json={"message": "other"}, headers=verify)
+            ).status_code == 409
+            other = env.kb.create_session(OWNER)
+            assert (
+                await client.post(path.replace(session, other), json=body, headers=verify)
+            ).status_code == 409
+            result = await client.post(path, json=body, headers=verify)
+            assert result.json()["turnId"] == turn["turnId"]
+            assert result.json()["state"] == "completed"
+            observed = await client.post(receipt, json=body, headers=key)
+            assert observed.status_code == 200 and observed.json() == result.json()
+            assert (
+                await client.post(receipt, json={"message": "other"}, headers=key)
+            ).status_code == 409
+            assert (
+                await client.post(receipt.replace(session, other), json=body, headers=key)
+            ).status_code == 409
+            reserve.assert_called_once()
+            answer.assert_called_once()
+            with env.control.connection() as db:
+                rows = db.execute("SELECT turn_id, charged_turn FROM wb_agent_usage_ledger")
+                assert list(map(tuple, rows)) == [(turn["turnId"], 1)]
+        await runtime.aclose()
+
+    asyncio.run(scenario())

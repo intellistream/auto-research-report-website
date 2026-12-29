@@ -179,6 +179,30 @@ class AgentLedgerManager:
             raise fail("not_found")
         return dict(row)
 
+    def turn_receipt(self, owner, session_id, body, key, epoch):
+        key_digest, body_digest = request_digests(session_id, body, key)
+        with self.control_store.connection() as db:
+            self.authorize(owner, epoch, write=True, db=db)
+            row = db.execute(
+                "SELECT turn_id, session_id, request_digest, authz_version FROM wb_agent_usage_ledger "
+                "WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner, key_digest),
+            ).fetchone()
+        if (
+            not row
+            or row["session_id"] != session_id
+            or row["request_digest"] != body_digest
+            or row["authz_version"] != epoch
+        ):
+            raise fail("idempotency_conflict")
+        return dict(row)
+
+    def check_receipt_scope(self, owner, session_id, study_id):
+        with self.kb_store.connection(owner) as db:
+            active = _writable_session(self.kb_store, db, session_id)
+            if active["study_id"] != study_id:
+                raise fail("state_conflict")
+
     def reserve_turn(
         self,
         owner_user_id,
@@ -255,6 +279,7 @@ class AgentLedgerManager:
                         normalized_body,
                         report_argument_versions if row["turn_id"] == candidate else None,
                         first,
+                        row["turn_id"] == candidate,
                     )
                 except AgentRuntimeError as exc:
                     if exc.code == "not_found" or (
@@ -270,7 +295,7 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body, report_argument_versions=None, first=None):
+    def _materialize(self, row, body, report_argument_versions=None, first=None, original=False):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
@@ -330,9 +355,12 @@ class AgentLedgerManager:
                     now=row["created_at"],
                 )
             # Store validated execution options only in the owner's private DB.
-            EventJournal(self.kb_store, clock=self.clock).update_metadata(
-                owner, turn, request=body, reportArgumentVersions=report_argument_versions
-            )
+            # A later handoff repair cannot attest to the original project.
+            # Explicit null proves an unassigned session. Absence proves nothing.
+            metadata = dict(request=body, reportArgumentVersions=report_argument_versions)
+            if original and first is None:
+                metadata["requestStudyId"] = active["study_id"]
+            EventJournal(self.kb_store, clock=self.clock).update_metadata(owner, turn, **metadata)
 
     def release_if_unstarted(
         self, turn_id, *, orphaned_only=False, min_age_seconds=None, expired_only=False

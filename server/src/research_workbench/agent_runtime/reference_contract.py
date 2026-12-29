@@ -306,6 +306,11 @@ class ReferenceResolver:
         except SourceResolutionError:
             raise fail("not_found") from None
 
+    def card_selection(self, chip, *, context):
+        from .card_evidence import selection
+
+        return selection(self.service, context, chip)
+
     def _catalog(self, owner, report_id):
         with self.service.control_store.connection() as db:
             row = db.execute(
@@ -611,6 +616,8 @@ class ReferenceResolver:
 
                 if not context:
                     raise fail("invalid_request")
+                if owner != context.owner_user_id:
+                    raise fail("not_found")
                 pinned = project_chip(self.service, context, chip)
                 if chip["kind"] == "local_file":
                     if any(
@@ -620,6 +627,8 @@ class ReferenceResolver:
                         raise fail("version_conflict")
                 else:
                     chip = pinned
+                if chip["kind"] == "project":
+                    self.card_selection(chip, context=context)
             if chip["kind"] == "public_selection":
                 self.public_selection(chip)
             elif chip["kind"] in {"report", "section"}:

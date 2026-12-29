@@ -37,6 +37,7 @@ export interface WorkbenchAgentConversationProps {
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
   onRetryUncertainTurn: (sessionId?: string) => void;
   composerTurnId?: string;
+  retryMaterials?: "syncing" | "blocked" | "ready";
   onRetryTurn?: (turnId: string) => void; onEditTurn?: (turnId: string) => void; onStopTurn?: (turnId: string) => void;
   onPrepareResearch: (draft: LocalResearchDraft, card?: ResearchCard) => void;
   onConfirmResearch: (card: ResearchCard, draft: LocalResearchDraft) => void; onRejectResearch: (card?: ResearchCard) => void;
@@ -132,6 +133,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
     {active ? <>
       {cancellation ? <span role="status">{cancellation.message}</span>
+        : turn.state === "prepared" && !connected ? <span role="status">请求尚未启动，可刷新状态或停止。</span>
         : connected ? <AnswerProgress turn={live} startedAt={turn.createdAt} />
         : !live?.failure && !live?.resumeUnavailable && <span role="status">等待回答</span>}
       {turn.turnId !== props.composerTurnId && <button disabled={blocked} onClick={() => props.onStopTurn?.(turn.turnId)}>停止</button>}
@@ -165,7 +167,11 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       onStartNewSession={!active ? props.onStartNewSession : undefined}
       onRefresh={(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") ? refresh : undefined}>
       {!active && !completedPending && <>
-        {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>{turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}</button>}
+        {retry && (props.retryMaterials === "syncing"
+          ? <small role="status">正在同步本对话的资料，完成后可手动重试。</small>
+          : <button disabled={blocked || props.retryMaterials === "blocked"} onClick={() => props.onRetryTurn?.(turn.turnId)}>
+            {turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}
+          </button>)}
         {settled && !retry && !question?.sourceRedacted && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
         {!retry && questionKnown && props.onRestoreTurnQuestion && <button type="button" disabled={blocked} onClick={() => props.onRestoreTurnQuestion?.(turn.turnId)}>恢复问题到输入框</button>}
       </>}

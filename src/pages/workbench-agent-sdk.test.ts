@@ -902,6 +902,18 @@ describe("SSE active cancellation", () => {
     expect(requestAt(fetcher).signal?.aborted).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["http", "sse"])("stops disabled-public %s without losing credentials or retrying", async transport => {
+    const { auth, onAuthLost } = authFixture(), onError = vi.fn(), onEvent = vi.fn();
+    const source = sse([sseFrame("error", 1, { code: "public_source_disabled", message: "公开资料已关闭", retryable: false }) + completed(2)]);
+    const fetcher = fetchMock().mockResolvedValue(transport === "http" ? errorResponse(403, "public_source_disabled") : source.response);
+    const { handle, clock } = openStream({ fetchImpl: fetcher, onError, onEvent, sleep: undefined }, auth);
+    const failure = await handle.done.catch(error => error);
+    expect(failure).toMatchObject({ status: 403, code: "public_source_disabled", authLost: false, retryable: false });
+    expect(onAuthLost).not.toHaveBeenCalled(); expect(onError).toHaveBeenCalledOnce();
+    expect(onEvent).not.toHaveBeenCalled(); expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).signal?.aborted).toBe(true); expect(clock.sleep).not.toHaveBeenCalled();
+  });
   it("aborts a pending injected reconnect sleep cleanly", async () => {
     const sleeping = deferred<void>(), fetcher = fetchMock().mockResolvedValue(sse([], true).response);
     const { handle } = openStream({ fetchImpl: fetcher, sleep: () => {

@@ -13,6 +13,8 @@ import re
 import unicodedata
 from collections import defaultdict
 
+from .paper_lookup import daily_paper_records, lookup_papers
+
 CONFLICT = "classification_conflict"
 UNKNOWN = "unclassified"
 ASCEND = "github:vllm-project/vllm-ascend"
@@ -103,15 +105,30 @@ def _searchable(entry):
 class ReaderIndex:
     """An immutable, release-scoped materialized view. Build before activation."""
 
-    def __init__(self, read, labels, related, built_topics=None, dedicated=(), terms=None):
+    def __init__(
+        self, read, labels, related, built_topics=None, dedicated=(), terms=None, paper_lookup=False
+    ):
         raw = [read(path) for path in (*REPORTS, PAGES)]
-        self.key = hashlib.sha256(
-            encode([labels, related, built_topics, dedicated, terms]) + b"\0".join(raw)
-        ).hexdigest()
+        config = [labels, related, built_topics, dedicated, terms]
+        if paper_lookup:
+            config.append(True)
+        self.key = hashlib.sha256(encode(config) + b"\0".join(raw)).hexdigest()
         catalog, flow, topics, self.pages = map(json.loads, raw)
         self.labels = labels
         stages = [*labels, UNKNOWN, CONFLICT]
         days = sorted(catalog["days"], reverse=True)
+        self.paper_lookup = paper_lookup
+        self.papers = []
+        if paper_lookup:
+            for day in days:
+                record = catalog["days"][day]
+                current = next(v for v in record["versions"] if v["sha256"] == record["current"])
+                if not current["counts"]["papers"]:
+                    continue
+                report = json.loads(read("word-reports/" + current["path"]))
+                if report["day"] != day or report["sha256"] != record["current"]:
+                    raise ValueError("paper_report_version_conflict")
+                self.papers.extend(daily_paper_records(report))
         self.entries = [
             e
             for e in flow["entries"]
@@ -205,8 +222,13 @@ class ReaderIndex:
             self.seed["directory"] = dict(schemaVersion=self.topic_schema, topics=directory)
 
     def command(self, query, limit, category="all"):
-        """Return IDs for website cards and a bounded projection of daily PRs."""
+        """Return website card IDs and bounded daily PR / paper projections."""
         full = normalize(query.strip())
+        papers = (
+            dict(papers=lookup_papers(self.papers, query)[:limit])
+            if self.paper_lookup and category in {"all", "topic"}
+            else {}
+        )
         if category == "directory":
             words = full.split()
             return dict(
@@ -228,7 +250,7 @@ class ReaderIndex:
                     key for key, text in self.terms.get(group, {}).items() if token in text
                 )
         if category not in ("pr", "all"):
-            return dict(matches=matches, entries=[])
+            return dict(matches=matches, entries=[], **papers)
         needle = command_text(query)
         entries = []
         for key, row in self.unique.items():
@@ -236,7 +258,7 @@ class ReaderIndex:
                 entries.append(_visible(row))
                 if len(entries) == limit:
                     break
-        return dict(entries=entries, matches=matches)
+        return dict(entries=entries, matches=matches, **papers)
 
     def evidence(self, *, start, end, day, source, stage, query, offset, limit):
         def selected(row):

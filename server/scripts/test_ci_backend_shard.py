@@ -27,6 +27,32 @@ def test_partition_is_deterministic_and_file_affine():
         partition(ids, 4)
 
 
+def test_expensive_request_corpus_is_not_packed_with_other_slow_modules():
+    # Request module sizes from Website run 52489239753, plus a synthetic
+    # large parser suite: only the real request corpus needs its measured cost.
+    counts = {
+        "test_agent_answer_policy.py": 363,
+        "test_phase2c_backend_glue.py": 178,
+        "test_p0_4_upgrade_rollback.py": 88,
+        "test_turn_loop_unified.py": 102,
+        "test_long_paper_synthesis.py": 85,
+        "test_conversation_materials.py": 23,
+        "test_fast_parser.py": 500,
+    }
+    ids = [
+        f"tests/{name}::test_case[{index}]"
+        for name, size in counts.items()
+        for index in range(size)
+    ]
+    shards = partition(ids, 4)
+    request_shard = next(
+        shard for shard in shards if "tests/test_agent_answer_policy.py::test_case[0]" in shard
+    )
+    assert {node.split("::", 1)[0] for node in request_shard} == {
+        "tests/test_agent_answer_policy.py"
+    }
+
+
 def test_verify_rejects_invalid_union_and_missing_workers(tmp_path):
     ids = ["tests/test_a.py::test_x", "tests/test_b.py::test_x"]
     for i, selected in enumerate(partition(ids, 2)):
@@ -60,7 +86,8 @@ def test_verify_rejects_invalid_union_and_missing_workers(tmp_path):
         verify_manifests(tmp_path, 2, 2)
 
 
-def test_real_xdist_workers_collect_disjoint_shards(tmp_path):
+@pytest.mark.parametrize("count", [2, 4])
+def test_real_xdist_workers_collect_disjoint_shards(tmp_path, count):
     suite = tmp_path / "tests"
     suite.mkdir()
     for i in range(4):
@@ -72,7 +99,7 @@ def test_real_xdist_workers_collect_disjoint_shards(tmp_path):
     env = dict(os.environ)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent)
     manifests = tmp_path / "manifests"
-    for index in range(2):
+    for index in range(count):
         result = subprocess.run(
             [
                 sys.executable,
@@ -87,7 +114,7 @@ def test_real_xdist_workers_collect_disjoint_shards(tmp_path):
                 "--ci-shard-index",
                 str(index),
                 "--ci-shard-count",
-                "2",
+                str(count),
                 "--ci-shard-manifest-dir",
                 str(manifests),
                 str(suite),
@@ -99,4 +126,4 @@ def test_real_xdist_workers_collect_disjoint_shards(tmp_path):
             timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-    assert verify_manifests(manifests, 2, 2) == (12, [6, 6])
+    assert verify_manifests(manifests, count, 2) == (12, [12 // count] * count)

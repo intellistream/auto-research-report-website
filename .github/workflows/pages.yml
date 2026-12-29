@@ -317,7 +317,7 @@ jobs:
           node-version: "22"
           cache: npm
       - name: Install website backend for full-stack workbench E2E tests
-        if: matrix.lane == 'package' || matrix.lane == 'all'
+        if: matrix.lane == 'unit' || matrix.lane == 'package' || matrix.lane == 'all'
         run: |
           python3 -c "import sys; assert sys.version_info >= (3, 11)"
           python3 -m venv "$RUNNER_TEMP/backend-venv"
@@ -329,6 +329,8 @@ jobs:
       - run: npm ci
       - run: npm test
         if: matrix.lane == 'unit' || matrix.lane == 'all'
+        env:
+          RESEARCH_WORKBENCH_PYTHON: ${{ runner.temp }}/backend-venv/bin/python
       - run: node scripts/prepare-catalog.mjs
         if: matrix.lane == 'package' || matrix.lane == 'reader'
       - name: Verify workbench against the real backend

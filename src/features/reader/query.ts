@@ -6,6 +6,7 @@ import type { CommandScope } from "./command-terms";
 import { useJson } from "../../pages/report-preview-data";
 import { publicResource, readyResource } from "./public-resource";
 import { publication, revalidateReader, usePublication } from "./snapshot";
+import type { PaperLookupRecord } from "./paper-lookup";
 
 export type Scope = { source?: string; start?: string; end?: string; stage?: string; day?: string };
 export type ReaderQuery = (
@@ -17,7 +18,7 @@ export type ReaderQuery = (
 );
 export type Evidence = { entries: IndexedPR[]; total: number; chapter?: Omit<IndexedChapter, "workIds"> };
 export type Archive = { entries: IndexedPR[]; total: number; totals: Record<string, number> };
-type Results = { evidence: Evidence; archive: Archive; command: { entries: IndexedPR[]; matches: string[] }; topic: TopicIndex; page: { version?: string } };
+type Results = { evidence: Evidence; archive: Archive; command: { entries: IndexedPR[]; matches: string[]; papers?: PaperLookupRecord[] }; topic: TopicIndex; page: { version?: string } };
 type Result<Q extends ReaderQuery> = Results[Q["kind"]];
 
 const resourceKey = (key: string, query: ReaderQuery) => "reader:" + key + JSON.stringify(query);

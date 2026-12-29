@@ -12,9 +12,14 @@ import pytest
 # Cap the raw case count and spread the I/O-heavy modules across runners first.
 # These relative weights come from the slowest calls in Website CI, not seconds.
 SLOW_MODULE_WEIGHT = {
+    # Run 52489239753: the capped 363-case HTTP/SQLite/SSE corpus shared
+    # shard 0 with backend glue and exceeded 30 minutes. Account for its
+    # aggregate cost, and the material-routing calls visible in CI durations.
+    "test_agent_answer_policy.py": 2300,
     "test_phase2c_backend_glue.py": 380,
     "test_p0_4_upgrade_rollback.py": 340,
     "test_turn_loop_unified.py": 300,
+    "test_conversation_materials.py": 300,
     "test_long_paper_synthesis.py": 240,
     "test_agent_runtime_and_sse.py": 180,
     "test_phase2b_fault_matrix_e2e.py": 160,

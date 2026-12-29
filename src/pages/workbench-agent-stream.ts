@@ -246,6 +246,9 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
       return;
     }
     if (completion || event.seq <= lastSeq) return;
+    if (event.event === "error" && event.payload.code === "public_source_disabled") {
+      throw new AgentApiError(event.payload.message, event.payload.code, 403, { authLost: false, retryable: false });
+    }
     if (event.event === "error" && ["unauthenticated", "authz_stale", "forbidden"].includes(event.payload.code)) {
       throw new AgentApiError(event.payload.message, event.payload.code, event.payload.code === "forbidden" ? 403 : 401, {
         authLost: true, traceId: event.payload.traceId, details: { ...event.payload },
@@ -295,7 +298,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
             }
             check();
             const error = parseAgentApiError(response, body, { dispatched: true });
-            if (response.status === 401 || response.status === 403) {
+            if (response.status === 401 || (response.status === 403 && error.code !== "public_source_disabled")) {
               throw new AgentApiError(error.message, error.code, error.status, { ...error, authLost: true });
             }
             throw error;

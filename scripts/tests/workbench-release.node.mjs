@@ -55,6 +55,18 @@ async function sealed(context, revision, assets, previous = []) {
   return { directory, sha256: sha256(bytes) };
 }
 
+test("fixed project card metadata survives successive releases while the discovery index stays current", async context => {
+  const oldBytes = JSON.stringify({ cards: [{ title: "FreeToken v1" }] });
+  const old = `card-evidence/${sha256(oldBytes)}.json`;
+  const prior = await sealed(context, "a", { [old]: oldBytes, "card-evidence/index.json": "old index" });
+  const middle = await sealed(context, "b", { "card-evidence/index.json": "new index" }, [prior]);
+  const next = await createBuild(context, { "card-evidence/index.json": "withdrawn index" });
+  const receipt = await sealBuild(next, "c".repeat(40), [middle]);
+  assert.equal(await readFile(path.join(next, old), "utf8"), oldBytes);
+  assert.equal(await readFile(path.join(next, "card-evidence/index.json"), "utf8"), "withdrawn index");
+  assert.equal(receipt.files[old], sha256(oldBytes));
+});
+
 test("an older tab can load its split modules but previous receipts never accumulate transitively", async context => {
   const worker = "assets/pdf.worker.min-W3x4Z1r2.mjs";
   const style = "assets/page-W8f1t9q3.css";

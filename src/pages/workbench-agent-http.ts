@@ -52,7 +52,7 @@ export function parseAgentApiError(response: Response, body: unknown, options: {
     if (Number.isFinite(seconds)) retryAfterSeconds = Math.max(0, Math.ceil(seconds));
   }
   if (retryAfterSeconds !== undefined && (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds < 0)) retryAfterSeconds = undefined;
-  return new AgentApiError(["local_file_context_too_large", "usage_pending"].includes(code) ? agentTurnErrorMessage(code) : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
+  return new AgentApiError(["local_file_context_too_large", "usage_pending", "public_source_disabled"].includes(code) ? agentTurnErrorMessage(code) : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
     ...options, retryAfterSeconds,
     retryable: typeof detail.retryable === "boolean" ? detail.retryable : undefined,
     requestId: typeof detail.requestId === "string" ? detail.requestId : response.headers.get("X-Request-ID") ?? undefined,

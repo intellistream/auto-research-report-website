@@ -279,6 +279,10 @@ class AgentRuntimeService:
         state.retained_source_ids.difference_update(state.excerpt_source_ids)
 
     def verify_public_source(self, source):
+        if source["source_type"] == "project_card":
+            from .card_evidence import verify_public
+
+            return verify_public(self.public_source_resolver, source)
         from .public_provenance import verify
 
         return verify(self.public_source_resolver, source)
@@ -331,6 +335,30 @@ class AgentRuntimeService:
 
         verify_selected_versions(db, control, state)
         for item in state.public_sources.values():
+            if item.get("card"):
+                target = item["target"]
+                current = self.references.card_selection(
+                    dict(
+                        id="card-check",
+                        kind="project",
+                        label="项目证据",
+                        evidenceId=target["evidenceId"],
+                        pinnedRevision=target["pinnedRevision"],
+                    ),
+                    context=SkillContext(self.skills, state),
+                )
+                if (
+                    current is None
+                    or current["excerpt"] != item["text"]
+                    or current["target"] != target
+                ):
+                    raise fail("not_found")
+                if "cardEvidence" in item:
+                    from .card_evidence import citation_scope
+
+                    if item["cardEvidence"] != citation_scope(current):
+                        raise fail("not_found")
+                continue
             try:
                 if self.public_source_resolver is None:
                     raise SourceResolutionError("source_unavailable")
@@ -342,6 +370,8 @@ class AgentRuntimeService:
         for chip in state.references:
             if chip["kind"] == "public_selection":
                 self.references.public_selection(chip)
+            elif chip["kind"] == "project":
+                self.references.card_selection(chip, context=SkillContext(self.skills, state))
             elif chip["kind"] == "section" and "anchor" in chip:
                 self.references.private_selection(
                     state.owner_user_id, chip, context=SkillContext(self.skills, state)
@@ -853,6 +883,37 @@ class AgentRuntimeService:
         except (AgentRuntimeError, ValueError, TypeError):
             return True
 
+    def revalidate_receipt(self, owner, payload, body, epoch):
+        """Require current access to the original private request, even for terminal turns."""
+        turn, session_id = payload["turnId"], payload["sessionId"]
+        self.revalidate_turn_payload(owner, payload)
+        state = payload["state"]
+        if payload["referencesUnavailable"] or state not in TERMINAL_STATES | {"running"}:
+            raise fail("state_conflict")
+        if state == "running" and not self.ledger.turn(turn, owner_user_id=owner)["started"]:
+            raise fail("state_conflict")
+        data = self._turn_data(owner, turn)
+        meta, user = data["meta"], data["user"]
+        session = self._recovery_session(owner, session_id)
+        if (
+            session["archived_at"] is not None
+            or data["turn"]["session_id"] != session_id
+            or not user
+            or user["session_id"] != session_id
+            or user["message_id"] != turn + ":user"
+            or user["body"] != body["message"]
+            or "requestStudyId" not in meta
+            or meta["requestStudyId"] != session["study_id"]
+            or json_line(meta.get("request")) != json_line(body)
+        ):
+            raise fail("state_conflict")
+        # Reuse the read-only source and pinned argument checks for every state,
+        # not just failures that offer an editable retry.
+        context = SkillContext(self.skills, TurnRuntimeState(turn, owner, session_id, epoch))
+        if self._retry_input(owner, session, data, payload["references"], context) is None:
+            raise fail("state_conflict")
+        self.ledger.check_receipt_scope(owner, session_id, meta["requestStudyId"])
+
     def revalidate_turn_payload(self, owner, payload):
         session = self._recovery_session(owner, payload["sessionId"])
         row = self._recovery_ledger(
@@ -1344,6 +1405,17 @@ class AgentRuntimeService:
         published = state.public_sources.get(citation["resourceId"])
         if published is not None:
             checks.append(({published["sourceKey"]}, True))
+            if published.get("card"):
+                return dict(
+                    resourceId=citation["resourceId"],
+                    url=public_url(published["url"]),
+                    title=published["title"],
+                    **(
+                        {"cardEvidence": published["cardEvidence"]}
+                        if "cardEvidence" in published
+                        else {}
+                    ),
+                ), (published["sourceKey"],)
             return {
                 "resourceId": citation["resourceId"],
                 "publicTarget": published["target"],
