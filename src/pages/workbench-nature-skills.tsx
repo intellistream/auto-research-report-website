@@ -128,6 +128,9 @@ export function useWorkbenchNatureSkills(options: Options) {
   const activeSkill = natureSkillRequest(options.draft.text, options.draft.selectedSkill)?.skill;
   const [selectedCards, selectCards] = useState<FalsifiableJudgmentCard[]>([]);
   const judgmentRefs = refsFor(selectedCards);
+  const [reselectJudgment, setReselectJudgment] = useState(false);
+  // Selecting the same revision again is still a new user choice.
+  const judgmentSelection = useMemo(() => selectedCards.length ? Symbol() : undefined, [selectedCards]);
   const baseDraft = composerSnapshot(options.draft, evidenceIds);
   const draftSnapshot = judgmentRefs.length ? JSON.stringify([baseDraft, judgmentRefs]) : baseDraft;
   const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
@@ -144,10 +147,10 @@ export function useWorkbenchNatureSkills(options: Options) {
   const sessionBoundary = sessionGeneration.current;
   const pickerScope = JSON.stringify([scope, sessionBoundary, authIdentity, activeSkill, viewAvailable, options.canWrite]);
   const [pickerVersion, resetPicker] = useState(0);
-  useLayoutEffect(() => { selectCards([]); }, [pickerScope]);
-  function clearJudgments(message = "") {
-    selectCards([]); resetPicker(n => n + 1); setPending(undefined); setRepair(undefined);
-    setError(message);
+  useLayoutEffect(() => { selectCards([]); setReselectJudgment(false); }, [pickerScope]);
+  function clearJudgments(reason?: "stale") {
+    setReselectJudgment(reason === "stale"); selectCards([]); resetPicker(n => n + 1); setPending(undefined); setRepair(undefined);
+    setError(reason === "stale" ? judgmentChanged : "");
   }
   const clients = useMemo(() => {
     const runs = new WorkbenchSkillRunsApi(auth);
@@ -166,7 +169,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [auth]);
 
   const reset = useCallback((all = false) => {
-    selectCards([]); confirmationGuard.advance(); confirming.current = false; setUnknownConfirmation(false);
+    setReselectJudgment(false); selectCards([]); confirmationGuard.advance(); confirming.current = false; setUnknownConfirmation(false);
     createdSession.current = undefined; focusReport(false);
     guard.advance(); busy.current = false;
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
@@ -252,7 +255,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     });
     if (stale) {
       setComparison(undefined);
-      clearJudgments(judgmentChanged);
+      clearJudgments("stale");
     }
   }, [pages.current]);
   const { current: data, loading, unverified } = pages;
@@ -387,15 +390,24 @@ export function useWorkbenchNatureSkills(options: Options) {
   }
   const unverifiedPins = new Set(options.draft.references.filter(unverifiedPin).map(ref => ref.id));
   const selectionUnverified = unverifiedPins.size > 0;
+  const previewInvalid = unverified || selectionUnverified || reselectJudgment
+    || options.draft.references.some(ref => ref.unavailable);
+  const previewBlocked = previewInvalid || (loading && !!(judgmentRefs.length || evidenceIds.length));
+  const previewLease = useMemo(() => Symbol(), [previewBlocked, judgmentSelection]);
+  const livePreview = useRef(previewLease); livePreview.current = previewLease;
+  useLayoutEffect(() => {
+    if (!previewInvalid || confirming.current || options.pendingOperation) return;
+    setPending(undefined); setRepair(undefined);
+  }, [previewInvalid, options.pendingOperation]);
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
-    if (selectionUnverified) return;
+    if (previewBlocked || livePreview.current !== previewLease) return;
     if (busy.current || latest.current.pendingOperation || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("选择项目保存本次成果"); return; }
     if (latest.current.materials && !latest.current.materials.isReady()) { latest.current.onMaterialsStale?.(); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     if (judgmentRefs.length && skill !== activeSkill) {
-      clearJudgments(judgmentChanged); return;
+      clearJudgments("stale"); return;
     }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);
@@ -421,10 +433,10 @@ export function useWorkbenchNatureSkills(options: Options) {
         });
         targetSession = attempt.session = id;
         if (bindId) await clients.files.bind(bindId, { scope: "study", studyId: projectId }, signal);
-        if (signal.aborted || currentScope.current !== scope || currentDraft.current !== attempt.draft || !latest.current.canWrite) throw aborted();
+        if (signal.aborted || livePreview.current !== previewLease || currentScope.current !== scope || currentDraft.current !== attempt.draft || !latest.current.canWrite) throw aborted();
         return clients.library.preview(id, { projectId, query, files, evidenceIds, ...(judgmentRefs.length ? { judgmentRefs } : {}), requestKey: crypto.randomUUID() }, signal);
       });
-      if (scope !== currentScope.current || (latest.current.sessionId && latest.current.sessionId !== targetSession)
+      if (livePreview.current !== previewLease || scope !== currentScope.current || (latest.current.sessionId && latest.current.sessionId !== targetSession)
         || currentDraft.current !== attempt.draft || !latest.current.canWrite) return;
       if (latest.current.materials && (!latest.current.materials.isReady() || latest.current.materials.version !== materialsVersion)) {
         latest.current.onMaterialsStale?.(); return;
@@ -436,7 +448,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (reason) { invalidate({ reason }); return; }
       if (failure instanceof AgentApiError) {
         if (failure.code === "judgment_changed" || failure.code === "invalid_judgment_selection") {
-          clearJudgments(judgmentChanged); return;
+          clearJudgments("stale"); return;
         }
         if (failure.code === "judgment_context_too_large") {
           setError("所选判断合计超过 16 KiB，请减少选择。"); return;
@@ -468,7 +480,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     if (!latest.current.canWrite) throw aborted();
     try {
       const result = await scopedRequest(work);
-      if (selectedCards.length) clearJudgments(judgmentChanged);
+      if (selectedCards.length) clearJudgments("stale");
       else { setPending(undefined); resetPicker(n => n + 1); }
       const id = result && typeof result === "object" && "id" in result && typeof result.id === "string" ? result.id : undefined;
       await pages.load(undefined, "all", target && id ? { [target]: id } : {});
@@ -567,6 +579,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
     const recovering = !!latest.current.pendingOperation || !!retry;
+    if (!recovering && (previewBlocked || livePreview.current !== previewLease)) return;
     if (!recovering && latest.current.materials && (!latest.current.materials.isReady()
       || pending?.materialsVersion !== latest.current.materials.version)) return;
     if (recovering && !latest.current.recoveryReady) return;
@@ -643,7 +656,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (error instanceof AgentApiError && error.code === "judgment_changed") {
         if (recovering) latest.current.onSubmitting({ ...input, resolveOnly: true });
         else latest.current.onSettled(input, false);
-        setRetry(undefined); clearJudgments(judgmentChanged); return;
+        setRetry(undefined); clearJudgments("stale"); return;
       }
       if (recovering && needsStartResolution(error)) {
         latest.current.onSubmitting({ ...input, resolveOnly: true });
@@ -737,12 +750,12 @@ export function useWorkbenchNatureSkills(options: Options) {
   const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&
     <SkillJudgmentPicker key={pickerScope + pickerVersion} api={clients.judgments} evidence={clients.evidence} project={projectId}
       collection={data} selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
-      onStale={() => clearJudgments(judgmentChanged)}
+      onStale={() => clearJudgments("stale")}
       onDenied={failure => { invalidate({ reason: accessLoss(failure) ?? "not_found" }); setError("无法访问项目判断。"); }}
-      onChange={cards => { selectCards(cards); setPending(undefined); setRepair(undefined); setError(""); }} />;
+      onChange={cards => { setReselectJudgment(false); selectCards(cards); setPending(undefined); setRepair(undefined); setError(""); }} />;
   // A failed read is not evidence of deletion. Redact the view until retry
   // without persisting a removal to the conversation's saved selection.
-  return { unverifiedPin, unverifiedPins, onMemoryRemoved, onReaderDenied, selectionUnverified, researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{!unverified && !selectionUnverified && <>{picker}{manifestCard || (previous && <ScopeComparison previous={previous} />)}</>}{recoveryCard}</>,
+  return { previewBlocked, judgmentSelection, unverifiedPin, unverifiedPins, onMemoryRemoved, onReaderDenied, selectionUnverified, researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{!unverified && !selectionUnverified && <>{picker}{manifestCard || (previous && <ScopeComparison previous={previous} />)}</>}{recoveryCard}</>,
     preparing, uncertain: !!outstanding, retryMatches,
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }

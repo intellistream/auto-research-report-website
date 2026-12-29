@@ -143,7 +143,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
   const [projectContinuation, setProjectContinuation] = useState<{
     projectId: string; sessionId: string | null; context: number; generation: number; draft: string; phase?: "creating" | "failed";
-    loginGeneration?: number; allowMaterialRepair?: boolean; conflictEpoch?: number; previewIntent?: symbol;
+    loginGeneration?: number; allowMaterialRepair?: boolean; conflictEpoch?: number; previewIntent?: symbol; judgmentSelection?: symbol;
   } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
@@ -1824,6 +1824,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     }
     if (composerNotice === resendAfterChoice) setComposerNotice("");
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
+    if (retryInput ? retryInput.references?.some(ref => ref.evidenceId && (ref.unavailable || nature.unverifiedPin(ref))) : nature.selectionUnverified) {
+      setComposerNotice("请重新读取项目资料，核实已选引用后再发送。"); return;
+    }
+    if ((retryInput ? retryInput.references ?? [] : selected.composer.references).some(item => item.unavailable)) {
+      setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
+    }
+    if (natureRequest && nature.previewBlocked) { setProjectContinuation(null); return; }
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
       // Only the composer submit supplies text. Automatic preparations cannot
       // authorize a preview through an already visible material conflict.
@@ -1831,12 +1838,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     }
     if (materials.error) return;
     if (materials.loading || materials.pending) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
-    if (retryInput ? retryInput.references?.some(ref => ref.evidenceId && (ref.unavailable || nature.unverifiedPin(ref))) : nature.selectionUnverified) {
-      setComposerNotice("请重新读取项目资料，核实已选引用后再发送。"); return;
-    }
-    if ((retryInput ? retryInput.references ?? [] : selected.composer.references).some(item => item.unavailable)) {
-      setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
-    }
     if (materials.conflict) return;
     if (natureRequest) {
       if (!selected.activeProjectId) { focusComposer(); return; }
@@ -2464,8 +2465,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   function queueNaturePreparation(conflictEpoch?: number) {
     const selected = current.current;
     if (!canWrite() || !selected.activeProjectId || !natureSkillRequest(selected.composer.text, selected.composer.selectedSkill)?.query) return;
+    if (nature.previewBlocked) { setProjectContinuation(null); return; }
     // The same conflict can outlive multiple submissions, even of identical text.
-    setProjectContinuation({ conflictEpoch, previewIntent: conflictEpoch === undefined ? undefined : Symbol(), projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
+    setProjectContinuation({ conflictEpoch, judgmentSelection: nature.judgmentSelection, previewIntent: conflictEpoch === undefined ? undefined : Symbol(), projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
       generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, draft: JSON.stringify(selected.composer) });
   }
   useEffect(() => {
@@ -2475,6 +2477,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       || projectContinuation.loginGeneration !== props.sessionValidation?.loginGeneration
       || selected.activeProjectId !== projectContinuation.projectId || projectContinuation.sessionId !== null && selected.activeSessionId !== projectContinuation.sessionId
       || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
+    // Judgment picks live outside the composer. Recovery must never revive
+    // a send made before a failed collection read or a changed selection.
+    if (nature.previewBlocked || projectContinuation.judgmentSelection !== nature.judgmentSelection) {
+      setProjectContinuation(null); return;
+    }
     const waitingFor = projectContinuation.conflictEpoch;
     if (waitingFor !== undefined) {
       if (!materials.error && materials.conflictEpoch === waitingFor) return;
@@ -2509,7 +2516,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     }
     setProjectContinuation(null);
     void sendTurn();
-  }, [projectContinuation, props.available, props.sessionValidation?.loginGeneration, session.member.role, state.activeProjectId, sessionReady, materials.loading,
+  }, [projectContinuation, nature.previewBlocked, nature.judgmentSelection, props.available, props.sessionValidation?.loginGeneration, session.member.role, state.activeProjectId, sessionReady, materials.loading,
     materials.ready, materials.version, materials.error, materials.conflict, materials.conflictEpoch, materials.resolvedConflictEpoch, materials.resolvedPreviewIntent,
     busy, state.composer, state.activeSessionId, state.pendingSessionMoves]);
   const composerTurnId = isTurnStreaming(state.activeTurn) ? state.activeTurn?.turnId
@@ -2658,8 +2665,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       }
       const next = current.current;
       if (next.activeSessionId && next.retainedSessionDrafts[next.activeSessionId]?.drafts.length) { focusComposer(); return; }
-      if (natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
-        setProjectContinuation({ projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
+      if (!nature.previewBlocked && natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
+        setProjectContinuation({ judgmentSelection: nature.judgmentSelection, projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
           generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, allowMaterialRepair: true, draft: JSON.stringify(next.composer) });
       }
       focusComposer();
