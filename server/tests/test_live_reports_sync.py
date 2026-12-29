@@ -1024,6 +1024,173 @@ def test_incompatible_or_damaged_new_snapshot_waits_without_touching_active(repo
     assert status["last_error_code"] == code and status["pending_app_release"]
 
 
+@pytest.mark.parametrize(
+    "counts,code",
+    [
+        pytest.param(
+            {"total": 1, "byRepository": {}}, "snapshot_topic_counts_mismatch", id="astra"
+        ),
+        pytest.param(
+            {"total": 5, "byRepository": {"vllm": 2, "ascend": 2}},
+            "snapshot_topic_counts_mismatch",
+            id="nonempty-mismatch",
+        ),
+        *(
+            pytest.param(value, "schema", id=f"counts-{label}")
+            for label, value in (
+                ("null", None),
+                ("list", []),
+                ("bool", True),
+                ("int", 0),
+                ("str", "counts"),
+            )
+        ),
+        *(
+            pytest.param({"total": value, "byRepository": {}}, "schema", id=f"total-{label}")
+            for label, value in (
+                ("bool", True),
+                ("null", None),
+                ("float", 1.0),
+                ("str", "1"),
+                ("negative", -1),
+            )
+        ),
+        *(
+            pytest.param({"total": 0, "byRepository": value}, "schema", id=f"repositories-{label}")
+            for label, value in (
+                ("null", None),
+                ("list", []),
+                ("bool", True),
+                ("int", 0),
+                ("str", "vllm"),
+            )
+        ),
+        *(
+            pytest.param(
+                {"total": 1, "byRepository": {"vllm": value}},
+                "schema",
+                id=f"repository-count-{label}",
+            )
+            for label, value in (
+                ("bool", True),
+                ("null", None),
+                ("float", 1.0),
+                ("str", "1"),
+                ("negative", -1),
+            )
+        ),
+        pytest.param({"byRepository": {}}, "schema", id="missing-total"),
+        pytest.param({"total": 0}, "schema", id="missing-repositories"),
+    ],
+)
+def test_topic_counts_are_fail_closed_and_repairable(repository, monkeypatch, capsys, counts, code):
+    r = repository
+    initial = r.once()
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    path = "public/word-reports/topics.json"
+    document = json.loads((r.repo / path).read_bytes())
+    assert document["topics"][0]["counts"] == {"total": 0, "byRepository": {}}
+    document["topics"][0]["counts"] = counts
+    r.write(path, json_bytes(document))
+    commit = r.commit()
+    monkeypatch.setattr(sync, "Publisher", lambda *_: r.publisher)
+    assert sync.main(["--once"]) == 0
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["status"] == "waiting_app_release"
+    assert blocked["pending_app_release"] and blocked["blocking_reason"] == "snapshot_incompatible"
+    assert blocked["last_error_code"] == code
+    assert blocked["upstream_commit"] == commit
+    assert blocked["active_snapshot_id"] == initial["active_snapshot_id"]
+    assert blocked["active_source_commit"] == initial["active_source_commit"]
+    assert blocked["last_accepted_commit"] == initial["last_accepted_commit"]
+    assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+    assert not list(r.publisher.staging.iterdir())
+    document["topics"][0]["counts"] = {"total": 1, "byRepository": {"vllm": 1}}
+    r.write(path, json_bytes(document))
+    repaired_commit = r.commit()
+    repaired = r.once()
+    assert repaired["status"] == "published" and not repaired["pending_app_release"]
+    assert repaired["active_source_commit"] == repaired["last_accepted_commit"] == repaired_commit
+    assert repaired["blocking_reason"] is repaired["last_error_code"] is None
+    assert r.once()["status"] == "noop"
+
+
+def test_topic_summary_counts_allow_selected_entries_and_independent_coverage(repository):
+    r = repository
+    r.once()
+    path = "public/word-reports/topics.json"
+    document = json.loads((r.repo / path).read_bytes())
+    topic = document["topics"][0]
+    topic["counts"] = {"total": 3, "byRepository": {"vllm": 2, "ascend": 1}}
+    topic["entries"] = [
+        dict(
+            day=DAY,
+            version=VERSION,
+            workId="github:vllm-project/vllm#1",
+            title="Selected entry",
+            repository="vllm",
+            url="https://github.com/vllm-project/vllm/pull/1",
+            number="V1",
+            label="Selected",
+            reason="Example",
+            method="manual",
+            summary="Example",
+        )
+    ]
+    topic["coverage"]["prs"] = 23
+    assert topic["counts"]["total"] != len(topic["entries"]) != topic["coverage"]["prs"]
+    r.write(path, json_bytes(document))
+    commit = r.commit()
+    published = r.once()
+    assert published["status"] == "published" and not published["pending_app_release"]
+    assert published["active_source_commit"] == published["last_accepted_commit"] == commit
+    with r.publisher.active() as snapshot:
+        assert json.loads(snapshot.root.read("word-reports/topics.json")) == document
+
+
+@pytest.mark.parametrize("schema_version", [3, None, "2"], ids=["next-future", "null", "string"])
+@pytest.mark.parametrize("name", ["catalog", "flow-index", "topics", "report"])
+def test_exact_schema_boundaries_preserve_active(repository, name, schema_version):
+    r = repository
+    initial = r.once()
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    report_path = r.daily()
+    path = report_path if name == "report" else f"public/word-reports/{name}.json"
+    document = json.loads((r.repo / path).read_bytes())
+    document["schemaVersion"] = schema_version
+    r.write(path, json_bytes(document))
+    r.commit()
+    blocked = r.once()
+    assert blocked["status"] == "waiting_app_release" and blocked["pending_app_release"]
+    assert blocked["blocking_reason"] == "snapshot_incompatible"
+    assert blocked["last_error_code"] == f"snapshot_{name.replace('-', '_')}_schema_unsupported"
+    assert blocked["active_source_commit"] == initial["active_source_commit"]
+    assert blocked["last_accepted_commit"] == initial["last_accepted_commit"]
+    assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+
+
+@pytest.mark.parametrize("field", sync.VIEW_FIELDS)
+@pytest.mark.parametrize(
+    "schema_version,view", [(1, "pipeline-report-view/5"), (2, "pipeline-report-view/4")]
+)
+def test_all_view_aliases_reject_cross_schema_contracts(repository, field, schema_version, view):
+    r = repository
+    initial = r.once()
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    path = r.daily()
+    document = json.loads((r.repo / path).read_bytes())
+    document.update(schemaVersion=schema_version, **{field: view})
+    r.write(path, json_bytes(document))
+    r.commit()
+    blocked = r.once()
+    assert blocked["status"] == "waiting_app_release" and blocked["pending_app_release"]
+    assert blocked["blocking_reason"] == "snapshot_incompatible"
+    assert blocked["last_error_code"] == "snapshot_view_unsupported"
+    assert blocked["active_source_commit"] == initial["active_source_commit"]
+    assert blocked["last_accepted_commit"] == initial["last_accepted_commit"]
+    assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+
+
 @pytest.mark.parametrize("field", [None, *sync.VIEW_FIELDS])
 def test_supported_or_implicit_view_contract_keeps_pure_report_sync_compatible(repository, field):
     r = repository

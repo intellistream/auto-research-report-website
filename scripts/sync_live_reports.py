@@ -1248,6 +1248,17 @@ def validate_public_contract(directory, files):
                 "snapshot_" + name.replace("-", "_") + "_schema_unsupported",
             )
             view(document, tuple(REPORT_VIEWS.values()))
+            if name == "topics":
+                # The installed schema requires dicts and exact non-negative
+                # integers (including repository values), rejecting bools.
+                validate_schema(document, schema)
+                for topic in document["topics"]:
+                    counts = topic["counts"]
+                    # entries is a selection; coverage.prs has its own scope.
+                    if counts["total"] != sum(counts["byRepository"].values()):
+                        raise SnapshotCompatibilityError(
+                            "snapshot_topic_counts_mismatch"
+                        )
         reports = {}
         for name in sorted(files):
             parts = name.split("/")

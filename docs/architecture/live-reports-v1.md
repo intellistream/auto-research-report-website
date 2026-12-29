@@ -446,6 +446,13 @@ Index-level markers must name one of those supported views; a catalog version's
 optional schema/view declarations must agree with its referenced report. Unknown
 versions, booleans/nulls or mismatched declarations fail closed.
 
+专题摘要在结构校验后、写分片和切换 ACTIVE 前，还必须满足
+`counts.total == sum(counts.byRepository.values())`。`counts` 与
+`counts.byRepository` 必须是对象，total 及每个仓库分项必须是非负精确整数，
+拒绝布尔、null、浮点、字符串和负数。`entries` 是节选列表，`coverage.prs`
+是独立统计口径，两者均不要求等于 total；不一致的仓库分项求和返回
+`waiting_app_release` 与 `snapshot_topic_counts_mismatch`，保留原指针和提交。
+
 The existing complete snapshot validator then checks required metadata, identity,
 dates, counts, catalog/current references, deterministic flow projection, topic
 shards, feedback release/index/documents/media, hashes, budgets and immutable URL
@@ -469,6 +476,13 @@ newer ordinary business/report commits, rejects newer contract changes, and
 clears the pending flag and all five diagnostics. It cannot bypass snapshot
 validation on the next publication. Application baseline evidence never advances
 implicitly with a report publication or noop.
+
+回退旧版同步器脚本时须单独核对状态兼容性：旧版严格验证 state.json 的
+31 键精确集合，新版写回 36 键后，旧程序不能直接读取该活动状态文件。
+先保留当前 ACTIVE 指针和完整 state.json（尤其 pending_publication journal），
+在隔离副本中验证或转换供目标旧版读取的状态，确认原字段和未完成 journal
+均可正确恢复，再安排受控回退。禁止直接覆盖活动状态、原地删除诊断字段，
+或用空状态绕过校验；仅回退脚本不等于已完成状态兼容转换。
 
 State v1 migrates idempotently to v2, preserving pause, failures, accepted commit,
 legacy pending_app_release and any publication journal. The deployment fields record
