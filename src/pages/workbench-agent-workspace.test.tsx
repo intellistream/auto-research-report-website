@@ -6,7 +6,7 @@ import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import CommandSearchModal from "../shell/CommandSearchModal";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchWorkbench from "./ResearchWorkbench";
 import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
 import { useAgentSelection } from "./AgentSelectionContext";
@@ -7109,5 +7109,126 @@ describe("PR499 Fix1 HTTP 409 recovery and immutable retry denial", () => {
     expect(within(status).queryByRole("button", { name: /^重试/ })).toBeNull();
     expect(retry).toBeTypeOf("function"); await act(async () => retry!(turn.turnId)); await flush();
     expect(turnPosts()).toHaveLength(0);
+  });
+});
+
+describe("managed document citation scope", () => {
+  // Only the canvas is stubbed. The reader loads parsed content through the real file client.
+  beforeAll(() => { vi.doMock("./WorkbenchLocalPdfPage", () => ({ default: () => null })); });
+  afterAll(() => { vi.doUnmock("./WorkbenchLocalPdfPage"); });
+  const file = { ...inlinePaper, filename: "scope.pdf", format: "pdf", totalPages: 1,
+    coverage: { totalPages: 1, usablePages: [1], missing: [], issues: [] } };
+  const page = { fileId: file.fileId, parseVersion: "v1", page: 1, total: 1, offset: 0, limit: 100,
+    segments: [{ fileId: file.fileId, parseVersion: "v1", locationId: "loc", representation: "native",
+      text: "SCOPED_PARAGRAPH", location: { kind: "pdf", page: 1 } }] };
+  async function read(binding: LocalFileRecord["bindings"][number], { floating = false, pending, revoke = false }:
+    { floating?: boolean; pending?: Promise<Response>; revoke?: boolean } = {}) {
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test");
+      if (url.pathname === "/api/agent/local-files" && !url.searchParams.has("sessionId") && !url.searchParams.has("studyId"))
+        return json({ files: [{ ...file, bindings: [binding] }], total: 1, offset: 0, limit: 20 });
+      if (url.pathname === "/api/notes/v1/items") return json({ items: [], hasMore: false, nextCursor: null });
+      if (url.pathname.endsWith("/inline-paper/reader")) return json({ file });
+      if (url.pathname.endsWith("/inline-paper/content")) return pending ?? json(page);
+      if (revoke && url.pathname.endsWith("/materials") && init.method === "PATCH")
+        return json({ detail: { code: "file_scope_unavailable" } }, 403);
+      if (url.pathname.endsWith("/research-materials/preview")) return inlinePreview(path, init)!.json().then(result => {
+        result.view.manifest.materials[0].locator = { page: 1, locationId: "loc", section: null, parseVersion: "v1" };
+        Object.assign(result.files[0], { filename: file.filename, locationId: "loc", totalPages: 1, textPages: 1 });
+        return json(result, 201);
+      });
+    };
+    if (pending || revoke) showResearch("/research?project=p1&session=s1");
+    else show(undefined, { floating });
+    if (floating) await chatReady(); else await ready();
+    fireEvent.change(composer(), { target: { value: "保留我的问题" } });
+    openSources();
+    fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    const manager = await screen.findByRole("dialog", { name: "文件管理" });
+    const card = await within(manager).findByRole("article", { name: file.filename });
+    const whole = within(card).getByRole("button", { name: "引用本文件" }) as HTMLButtonElement;
+    if (whole.disabled) fireEvent.click(whole);
+    fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "阅读原文与笔记" }));
+    fireEvent.click(await screen.findByText("查看解析内容"));
+    await waitFor(() => expect(calls(/inline-paper\/content$/)).toHaveLength(1));
+    const [url, init] = calls(/inline-paper\/content$/)[0];
+    const readingSession = new URL(String(url), "https://fixture.test").searchParams.get("sessionId");
+    expect(readingSession).toBe(binding.studyId === "p2" ? null : binding.sessionId ?? "s1");
+    return { whole, signal: init?.signal };
+  }
+  function noSubmission() {
+    expect(calls(/\/materials$/, "PATCH")).toHaveLength(0);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  }
+  it.each(["s2", "s3"])("keeps a document bound only to %s readable without attaching it to s1", async sessionId => {
+    const { whole } = await read({ bindingId: "b", scope: "session", sessionId });
+    expect(whole.disabled).toBe(true);
+    await screen.findByText("SCOPED_PARAGRAPH");
+    fireEvent.click(screen.getByRole("button", { name: "笔记" }));
+    await waitFor(() => expect(calls("/api/notes/v1/items", "GET").some(([input]) => {
+      const query = new URL(String(input), "https://fixture.test").searchParams;
+      return query.get("fileId") === file.fileId && query.get("sessionId") === sessionId;
+    })).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "关闭笔记面板" }));
+    expect(screen.queryByRole("button", { name: "引用此段" })).toBeNull();
+    expect(screen.getByText(/切回.*对话/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    fireEvent.keyDown(document, { key: "Escape" }); await flush();
+    expect(composer().value).toBe("保留我的问题");
+    expect(screen.queryByRole("button", { name: /移除引用：scope/ })).toBeNull();
+    noSubmission();
+  });
+  it("keeps management-only access separate from the active project", async () => {
+    const { whole } = await read({ bindingId: "b", scope: "study", studyId: "p2" });
+    expect(whole.disabled).toBe(true);
+    await screen.findByText("SCOPED_PARAGRAPH");
+    expect(screen.queryByRole("button", { name: "引用此段" })).toBeNull();
+    noSubmission();
+  });
+  it.each(["session", "study", "global"] as const)("keeps the %s grant usable from s1", async scope => {
+    const { whole } = await read({ bindingId: "b", scope, ...(scope === "session" ? { sessionId: "s1" } : scope === "study" ? { studyId: "p1" } : {}) });
+    expect(whole.disabled).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "引用此段" }));
+    await waitFor(() => expect(calls(/s1\/materials$/, "PATCH")).toHaveLength(1));
+    await chatReady();
+    expect(composer().value).toBe("保留我的问题");
+    expect(savedMaterials.s1).toMatchObject([{ fileId: file.fileId, page: 1, locationId: "loc", parseVersion: "v1" }]);
+    chooseNatureSkill();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(calls(/s1\/research-materials\/preview$/, "POST")).toHaveLength(1));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    const [, request] = calls(/s1\/research-materials\/preview$/, "POST")[0];
+    expect(JSON.parse(String(request?.body))).toMatchObject({ projectId: "p1", files: [{ fileId: file.fileId, locationId: "loc", parseVersion: "v1" }] });
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+  });
+  it("still clears the workspace when an allowed file loses its grant on PATCH", async () => {
+    await read({ bindingId: "b", scope: "session", sessionId: "s1" }, { revoke: true });
+    fireEvent.click(await screen.findByRole("button", { name: "引用此段" }));
+    await waitFor(() => expect(calls(/s1\/materials$/, "PATCH")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull());
+    expect(document.body.textContent).not.toContain("保留我的问题");
+    expect(document.body.textContent).not.toContain(file.filename);
+    expect(calls(/research-materials\/preview$/, "POST")).toHaveLength(0);
+  });
+  it("keeps the floating reader free of segment actions", async () => {
+    await read({ bindingId: "b", scope: "session", sessionId: "s1" }, { floating: true });
+    await screen.findByText("SCOPED_PARAGRAPH");
+    expect(screen.queryByRole("button", { name: "引用此段" })).toBeNull();
+    noSubmission();
+  });
+  it.each(["session", "project", "account"])("discards a late paragraph on %s change", async boundary => {
+    const pending = deferred<Response>();
+    const { signal } = await read({ bindingId: "b", scope: "session", sessionId: "s1" }, { pending: pending.promise });
+    if (boundary === "account") {
+      serverSession = login("owner-b"); act(() => sessionState!.acceptSession(serverSession!));
+    } else act(() => sessionState!.openResearch(boundary === "session" ? "/research?project=p1&session=s2" : "/research?project=p2&session=s3"));
+    await flush();
+    await act(async () => pending.resolve(json(page)));
+    expect(signal?.aborted).toBe(true);
+    expect(document.body.textContent).not.toContain(file.filename);
+    expect(document.body.textContent).not.toContain("SCOPED_PARAGRAPH");
+    noSubmission();
   });
 });

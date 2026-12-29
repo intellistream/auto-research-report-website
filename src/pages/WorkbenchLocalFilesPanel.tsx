@@ -2,7 +2,7 @@ import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileContext, LocalFileQuota, LocalFileRecord, NewFileBinding } from "./workbench-local-files-types";
-import { fileBytes, fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
+import { fileBoundTo, fileBytes, fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
 import type { StructuredReferenceChip } from "./workbench-agent-contracts";
 export default function WorkbenchLocalFilesPanel({ api, context, projects, sessions, canWrite, onChanged, onOpen, onSelect, onUnselect, selectionScope, onUpload, uploadDisabled = false, selectedIds = [], refreshKey }: {
@@ -43,6 +43,7 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
   }, [api, scope, revision, offset, refreshKey]);
   async function mutate(work: (signal: AbortSignal) => Promise<unknown>) { if (busy) return; const controller = lifetime.current; setBusy(true); setError(""); try { await work(controller.signal); if (!controller.signal.aborted) changed(); } catch (cause) { if (!controller.signal.aborted) setError(localFileError(cause)); } finally { if (!controller.signal.aborted) setBusy(false); } }
   const bind = (file: LocalFileRecord, binding: NewFileBinding) => void mutate(signal => api.bind(file.fileId, binding, signal));
+  const canReference = (file: LocalFileRecord) => !context.manage || fileBoundTo(file.bindings, selectionScope?.sessionId, selectionScope?.studyId);
   return <section className="wb-local-files" aria-label={context.manage ? "文件管理" : "本地文献资料"}>
     <p>{context.manage ? "管理已上传的文献。撤销关联只影响对应范围；删除文件会清除所有关联并释放额度。" : context.studyId ? "这里上传的文件默认加入当前项目。全局文件也可在本项目使用。" : "已选资料会保留在当前对话。"}</p>
     {context.manage && quota && <p className="wb-file-quota">已用 {fileBytes(quota.usage.bytes)} / {quota.usage.files} 件；剩余 {fileBytes(quota.remaining.bytes)} / {quota.remaining.files} 件。<br />未关联或处理失败的文件也占用额度。</p>}
@@ -57,7 +58,10 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
         <WorkbenchLocalFileStatus file={file} compact />
         {file.state === "failed" && file.error && <span role="alert">{file.error.message}</span>}
         {file.state === "ready" && (file.coverage.missing.length > 0 || file.coverage.issues.length > 0) && <span>部分可读</span>}
-        {onSelect && <button type="button" disabled={!canWrite || busy || (context.manage && !file.bindings.some(b => b.scope === "global" || !!b.sessionId && b.sessionId === selectionScope?.sessionId || !!b.studyId && b.studyId === selectionScope?.studyId)) || !fileHasPublishedContent(file) || (!onUnselect && selectedIds.includes(file.fileId))} onClick={() => selectedIds.includes(file.fileId) ? onUnselect?.(file) : onSelect(fileReference(file))}>{selectedIds.includes(file.fileId) ? (onUnselect ? "取消优先使用" : "已选中") : "引用本文件"}</button>}
+        {onSelect && <button type="button" disabled={!canWrite || busy || !canReference(file) || !fileHasPublishedContent(file) || (!onUnselect && selectedIds.includes(file.fileId))} onClick={() => {
+          if (!canReference(file)) return;
+          if (selectedIds.includes(file.fileId)) onUnselect?.(file); else onSelect(fileReference(file));
+        }}>{selectedIds.includes(file.fileId) ? (onUnselect ? "取消优先使用" : "已选中") : "引用本文件"}</button>}
         <button type="button" className="wb-file-expand" aria-expanded={expanded.has(file.fileId)} aria-controls={`${detailId}-${file.fileId}`} aria-label={`${expanded.has(file.fileId) ? "收起" : "展开"} ${file.filename} 详情`} onClick={() => setExpanded(previous => { const next = new Set(previous); if (next.has(file.fileId)) next.delete(file.fileId); else next.add(file.fileId); return next; })}>{expanded.has(file.fileId) ? "收起" : "展开"}</button>
       </div>
       {expanded.has(file.fileId) && <div id={`${detailId}-${file.fileId}`} className="wb-file-details">
