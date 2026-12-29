@@ -674,6 +674,9 @@ def restore_v4(
             {"requiresEngineReconciliation": True},
             replace=True,
         )
+        from .agent_storage.private_query_fence import quarantine
+
+        quarantine(stage, current_copy, original)
         # Merging may route events into a different retained stream. Remove only
         # applied evidence from the staged databases; never remove denial facts.
         for owner, path in ops.databases(stage):

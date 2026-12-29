@@ -819,6 +819,77 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             )
         return " ".join(query.split())
 
+    @staticmethod
+    def _active_count(conn, owner):
+        where, args = (" AND owner_user_id=?", (owner,)) if owner is not None else ("", ())
+        return (
+            conn.execute(
+                "SELECT COUNT(*) FROM wb_research_jobs WHERE status IN ('queued','running')"
+                + where,
+                args,
+            ).fetchone()[0]
+            + conn.execute(
+                "SELECT COUNT(*) FROM wb_research_usage WHERE outcome='private_reserved'" + where,
+                args,
+            ).fetchone()[0]
+        )
+
+    @staticmethod
+    def _private_scope(owner, study, query, days):
+        return "@private-query-v1:scope:" + _hash([owner, study, query.casefold(), days])
+
+    def _exclude_private(self, conn, owner, study, query, days, key):
+        # Some legacy research databases have no v4 control metadata.
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='wb_runtime_meta'").fetchone():
+            return
+        if conn.execute(
+            "SELECT 1 FROM wb_runtime_meta WHERE key IN (?,?)",
+            (self._private_scope(owner, study, query, days), self._private_request(owner, key)),
+        ).fetchone():
+            raise ResearchError("idempotency_conflict", "当前请求已绑定私有研究。")
+
+    @staticmethod
+    def _private_request(owner, key):
+        return "@private-query-v1:request:" + _hash([owner, key])
+
+    def _check_capacity(self, conn, member, owner):
+        wallet = getattr(self, "site_budget", None)
+        if wallet is not None:
+            from ..site_budget import MESSAGE, SiteBudgetError
+
+            try:
+                wallet.ensure_available(conn)
+            except SiteBudgetError as exc:
+                raise ResearchError(exc.code, MESSAGE, 429) from None
+        now = self.clock()
+        day = _day(now)
+        used = conn.execute(
+            "SELECT COALESCE(SUM(charged),0) FROM wb_research_usage WHERE owner_user_id=? AND day=?",
+            (owner, day),
+        ).fetchone()[0]
+        daily, active_limit = (
+            _field(member, "daily_generation_limit"),
+            _field(member, "active_job_limit"),
+        )
+        if type(daily) is not int or daily < 0 or type(active_limit) is not int or active_limit < 1:
+            raise ResearchError("policy_unavailable", "成员额度尚未配置，请联系管理员。", 503)
+        if used >= daily:
+            raise ResearchError(
+                "daily_limit",
+                "今日生成额度已用完，仍可查看已有研究与报告。",
+                429,
+                retry_after=_reset(now) - now,
+            )
+        active = self._active_count(conn, owner)
+        if active >= active_limit:
+            raise ResearchError(
+                "active_limit", "你有生成尚未结束，请稍后再试。", 429, retry_after=30
+            )
+        total = self._active_count(conn, None)
+        if total >= self.config.max_active_jobs:
+            raise ResearchError("queue_full", "生成队列已满，请稍后重试。", 429, retry_after=30)
+        return now, day
+
     def enqueue(
         self,
         user,
@@ -869,6 +940,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                     raise ResearchError("not_retryable", "仅可重试允许重试的失败记录。")
                 if (failed["query"], failed["days"]) != (query, days):
                     raise ResearchError("idempotency_conflict", "重试需保留原问题和检索时间。")
+            self._exclude_private(conn, owner, study_id, query, days, idempotency_key)
             scope_key = dict(query=query.casefold(), days=days)
             if manifest_digest is not None:
                 scope_key["manifestDigest"] = manifest_digest
@@ -893,51 +965,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 return self._job_payload(existing), True
             if not ready:
                 raise ResearchError("not_ready", "生成服务暂未就绪，请稍后重试。", 503)
-            wallet = getattr(self, "site_budget", None)
-            if wallet is not None:
-                from ..site_budget import MESSAGE, SiteBudgetError
-
-                try:
-                    wallet.ensure_available(conn)
-                except SiteBudgetError as exc:
-                    raise ResearchError(exc.code, MESSAGE, 429) from None
-            now = self.clock()
-            day = _day(now)
-            used = conn.execute(
-                "SELECT COALESCE(SUM(charged),0) FROM wb_research_usage WHERE owner_user_id=? AND day=?",
-                (owner, day),
-            ).fetchone()[0]
-            daily, active_limit = (
-                _field(member, "daily_generation_limit"),
-                _field(member, "active_job_limit"),
-            )
-            if (
-                type(daily) is not int
-                or daily < 0
-                or type(active_limit) is not int
-                or active_limit < 1
-            ):
-                raise ResearchError("policy_unavailable", "成员额度尚未配置，请联系管理员。", 503)
-            if used >= daily:
-                raise ResearchError(
-                    "daily_limit",
-                    "今日生成额度已用完，仍可查看已有研究与报告。",
-                    429,
-                    retry_after=_reset(now) - now,
-                )
-            active = conn.execute(
-                "SELECT COUNT(*) FROM wb_research_jobs WHERE owner_user_id=? AND status IN ('queued','running')",
-                (owner,),
-            ).fetchone()[0]
-            if active >= active_limit:
-                raise ResearchError(
-                    "active_limit", "你有生成尚未结束，请稍后再试。", 429, retry_after=30
-                )
-            total = conn.execute(
-                "SELECT COUNT(*) FROM wb_research_jobs WHERE status IN ('queued','running')"
-            ).fetchone()[0]
-            if total >= self.config.max_active_jobs:
-                raise ResearchError("queue_full", "生成队列已满，请稍后重试。", 429, retry_after=30)
+            now, day = self._check_capacity(conn, member, owner)
             study = self._study(conn, owner, study_id)
             job_id = str(uuid4())
             conn.execute(
@@ -1064,10 +1092,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             FROM wb_research_usage WHERE owner_user_id=? AND day=?""",
             (owner, day),
         ).fetchone()
-        active = conn.execute(
-            "SELECT COUNT(*) FROM wb_research_jobs WHERE owner_user_id=? AND status IN ('queued','running')",
-            (owner,),
-        ).fetchone()[0]
+        active = self._active_count(conn, owner)
         return dict(
             userId=owner,
             day=day,

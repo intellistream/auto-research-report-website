@@ -6,8 +6,9 @@ explicit proxy, redirects disabled and no implicit retries.
 
 import json
 import math
+import re
 from contextlib import ExitStack, contextmanager
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from time import monotonic
 
 import httpx
@@ -25,6 +26,116 @@ RESERVATION_NUSD_PER_TOKEN = {
 # Keep a finite envelope without clipping that context. Every encoded byte is
 # still pre-reserved below at the same conservative rate before provider I/O.
 MAX_MODEL_REQUEST_BYTES = 1024 * 1024
+
+
+# The wallet accepts integer amounts in [0, 10**15]. Do not round the
+# provider's JSON number through float or Decimal's ambient precision.
+_MAX_AMOUNT = 10**15
+
+
+class UnverifiedUsage(ValueError):
+    """An attempted request whose response cannot support settlement."""
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise UnverifiedUsage()
+    return result
+
+
+def _invalid_constant(_):
+    raise UnverifiedUsage()
+
+
+def _cost_nusd(raw):
+    if isinstance(raw, str):
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.][0-9]+)?(?:[Ee][+-]?[0-9]+)?", raw):
+            raise UnverifiedUsage()
+    elif type(raw) not in (int, Decimal):
+        raise UnverifiedUsage()
+    cost = Decimal(raw)
+    if not cost.is_finite() or cost < 0:
+        raise UnverifiedUsage()
+    if cost.is_zero():
+        return 0
+    # Inspect the coefficient directly. Even a distant nonzero fractional
+    # digit invalidates the fee, and extreme exponents never allocate powers.
+    _, digits, exponent = cost.as_tuple()
+    split = len(digits) + exponent + 9
+    if not 1 <= split <= 16 or any(digits[split:]):
+        raise UnverifiedUsage()
+    amount = 0
+    for digit in digits[:split]:
+        amount = amount * 10 + digit
+    amount *= 10 ** max(0, split - len(digits))
+    if amount > _MAX_AMOUNT:
+        raise UnverifiedUsage()
+    return amount
+
+
+class _Number(str):
+    """Preserve the exact JSON numeric token, including any fractional tail."""
+
+
+def _source(data):
+    """Only retain the fee fields, after strict validation of the entire response."""
+    try:
+        body = json.loads(
+            data.decode("utf-8"),
+            parse_float=_Number,
+            parse_constant=_invalid_constant,
+            object_pairs_hook=_unique,
+        )
+        usage = body["usage"]
+        return _usage_source(usage)
+    except (DecimalException, ValueError, TypeError, KeyError, RecursionError):
+        raise UnverifiedUsage("definitive model usage and cost required") from None
+
+
+def _usage_source(usage):
+    try:
+        inp, out = usage["prompt_tokens"], usage["completion_tokens"]
+        billing = usage["opencode"]
+        raw = billing["list_cost"]
+        token = str(raw) if type(raw) in (int, _Number) else json.dumps(raw)
+        source = dict(
+            parser="strict-json-nusd-v1",
+            prompt_tokens=inp,
+            completion_tokens=out,
+            billing_source=billing["billing_source"],
+            list_cost_token=token,
+        )
+        tokens, cost = verify_source(source)
+        return tokens, cost, source
+    except (DecimalException, ValueError, TypeError, KeyError, RecursionError):
+        raise UnverifiedUsage("definitive model usage and cost required") from None
+
+
+def verify_source(source):
+    if (
+        type(source) is not dict
+        or set(source)
+        != {"parser", "prompt_tokens", "completion_tokens", "billing_source", "list_cost_token"}
+        or source["parser"] != "strict-json-nusd-v1"
+        or source["billing_source"] not in ("go", "go-plus", "go-teams")
+        or type(source["list_cost_token"]) is not str
+    ):
+        raise UnverifiedUsage()
+    inp, out = source["prompt_tokens"], source["completion_tokens"]
+    if any(type(n) is not int or n < 0 for n in (inp, out)) or inp + out > _MAX_AMOUNT:
+        raise UnverifiedUsage()
+    try:
+        value = json.loads(
+            source["list_cost_token"], parse_float=Decimal, parse_constant=_invalid_constant
+        )
+        return inp + out, _cost_nusd(value)
+    except (DecimalException, ValueError, TypeError, RecursionError):
+        raise UnverifiedUsage() from None
+
+
+def _measured(data):
+    return _source(data)[:2]
 
 
 class ModelRequestRejected(httpx.LocalProtocolError):
@@ -106,9 +217,11 @@ class BudgetTransport(httpx.BaseTransport):
     def _budget(self, action, **value):
         self.callback.send(action, **value)
 
-    def _receipt(self, identity, *, tokens, cost_nusd, not_sent):
+    def _receipt(self, identity, *, tokens, cost_nusd, not_sent, source=None):
         # Save authoritative amounts before attempting an unreliable callback.
-        self.journal.receipt(identity, tokens=tokens, cost_nusd=cost_nusd, not_sent=not_sent)
+        self.journal.receipt(
+            identity, tokens=tokens, cost_nusd=cost_nusd, not_sent=not_sent, source=source
+        )
         self.callback.replay(self.journal, identity)
 
     def handle_request(self, request):
@@ -172,25 +285,19 @@ class BudgetTransport(httpx.BaseTransport):
                     from sage_vllm_daily.agents.harness import _chat_sse
 
                     usage = (
-                        _chat_sse([bytes(data)], {}, monotonic(), parse_float=Decimal).get("usage")
+                        _chat_sse([bytes(data)], {}, monotonic(), parse_float=_Number).get("usage")
                         or {}
                     )
                 else:
                     usage = json.loads(data).get("usage", {})
                 from sage_vllm_daily.agents.harness import _valid_usage
 
-                inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
-                billing = usage.get("opencode", {})
-                if not _valid_usage(usage) or billing.get("billing_source") not in {
-                    "go",
-                    "go-plus",
-                    "go-teams",
-                }:
-                    raise ValueError("definitive model usage required")
-                cost = Decimal(str(billing.get("list_cost"))) * 1_000_000_000
-                if not cost.is_finite() or cost < 0 or cost != cost.to_integral_value():
-                    raise ValueError("definitive model cost required")
-                self._receipt(identity, tokens=inp + out, cost_nusd=int(cost), not_sent=False)
+                if not _valid_usage(usage):
+                    raise UnverifiedUsage("definitive model usage required")
+                tokens, cost, source = _usage_source(usage) if streaming else _source(bytes(data))
+                self._receipt(
+                    identity, tokens=tokens, cost_nusd=cost, not_sent=False, source=source
+                )
             headers = {
                 key: value
                 for key, value in response.headers.items()
