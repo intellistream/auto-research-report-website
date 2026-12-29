@@ -225,6 +225,213 @@ it("preserves draft and login when public access closes between material save an
   expect(input().disabled).toBe(false); expect((await api.session()).authenticated).toBe(true);
   expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/events"))).toHaveLength(0);
 });
+function stalePublicCard() {
+  evidence = [{ ...evidence[0], id: "stale-public", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 跨页夹具" }, ...evidence.slice(1)];
+}
+async function chooseStalePublicCard() {
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /FreeToken 跨页夹具/ }));
+}
+const materialWrites = () => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/materials") && init?.method === "PATCH");
+it.each(["materials", "turn"])("rereads settings after a public denial from %s without changing draft or attachments", async boundary => {
+  stalePublicCard(); let publicEnabled = true, denied = false;
+  const rejected = vi.fn();
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings")) return json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: publicEnabled });
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (boundary === "materials" && path.endsWith("/materials") && init.method === "PATCH" && body.add.some((item: Material) => item.kind === "project")
+      || boundary === "turn" && path.endsWith("/turns") && init.method === "POST") {
+      denied = true; publicEnabled = false;
+      return json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+  };
+  await mount(false, { notifyAuthRejected: rejected });
+  fireEvent.change(input(), { target: { value: "KEEP_CROSS_PAGE_DRAFT" } });
+  await chooseStalePublicCard();
+  if (boundary === "turn") {
+    await waitFor(() => expect(savedMaterials.s1?.some(item => item.evidenceId === "stale-public")).toBe(true));
+    fireEvent.click(await readyRecoveryButton("发送"));
+  }
+  await waitFor(() => expect(denied).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "公开日报" }).getAttribute("aria-checked")).toBe("false"));
+  expect(input().value).toBe("KEEP_CROSS_PAGE_DRAFT");
+  expect(screen.getByRole("button", { name: "移除引用：paper.pdf" })).toBeTruthy();
+  expect(rejected).not.toHaveBeenCalled();
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(0);
+  expect(posts("/turns")).toHaveLength(boundary === "turn" ? 1 : 0);
+});
+
+it("clears only the resolved public-source turn notice after cancellation conflict is confirmed", async () => {
+  stalePublicCard(); let enabled = true;
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings")) return json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: enabled });
+    if (path.endsWith("/turns") && init.method === "POST") {
+      enabled = false;
+      savedMaterials.s1 = savedMaterials.s1.map(item => item.kind === "project" ? { id: item.id, kind: item.kind, label: "资料已失效", unavailable: true } : item);
+      return json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+  };
+  await mount(); fireEvent.change(input(), { target: { value: "KEEP_RESOLVED_DRAFT" } });
+  await chooseStalePublicCard();
+  await waitFor(() => expect(savedMaterials.s1?.some(item => item.evidenceId === "stale-public")).toBe(true));
+  fireEvent.click(await readyRecoveryButton("发送")); await screen.findByText(/本项目已关闭公开资料/);
+  const remove = screen.getByRole("button", { name: /移除引用：.*FreeToken 跨页夹具/ });
+  fireEvent.click(remove);
+  const confirm = await screen.findByRole("button", { name: "替换为本草稿所选资料" }); fireEvent.click(confirm);
+  await waitFor(() => expect(savedMaterials.s1).toEqual([selected.reference]));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(input().value).toBe("KEEP_RESOLVED_DRAFT");
+  expect(screen.getByRole("button", { name: "移除引用：paper.pdf" })).toBeTruthy();
+  expect(materialWrites().map(([, init]) => JSON.parse(String(init?.body))).at(-1)).toMatchObject({ add: [], remove: ["project:stale-public"] });
+  expect(posts("/turns")).toHaveLength(1);
+});
+
+it.each(["material", "settings"])("discards a late disabled-public %s response after changing projects", async boundary => {
+  stalePublicCard(); let denied = false;
+  let finish: ((response: Response) => void) | undefined;
+  interceptor = (path, init) => {
+    if (path.endsWith("/materials") && init.method === "PATCH" && JSON.parse(String(init.body)).add.some((item: Material) => item.kind === "project")) {
+      denied = true;
+      return boundary === "material" ? new Promise(resolve => { finish = resolve; }) : json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+    if (path === "/api/agent/projects/p1/settings" && denied) return new Promise(resolve => { finish = resolve; });
+  };
+  await mount(); await chooseStalePublicCard(); await waitFor(() => expect(finish).toBeTypeOf("function"));
+  fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  fireEvent.change(input(), { target: { value: "P2_DRAFT" } });
+  await act(async () => finish!(boundary === "material" ? json({ detail: { code: "public_source_disabled" } }, 403)
+    : json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false })));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "公开日报" }).getAttribute("aria-checked")).toBe("true"));
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/projects/p2/settings"))).toHaveLength(1);
+  expect(input().value).toBe("P2_DRAFT"); expect(posts("/turns")).toHaveLength(0);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(0);
+});
+
+it("does not restore a canceled card when a delayed settings refresh arrives", async () => {
+  stalePublicCard(); let denied = false;
+  let finish: ((response: Response) => void) | undefined;
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings") && denied) return new Promise(resolve => { finish = resolve; });
+    if (path.endsWith("/materials") && init.method === "PATCH" && JSON.parse(String(init.body)).add.some((item: Material) => item.kind === "project")) {
+      denied = true; return json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+  };
+  await mount(); fireEvent.change(input(), { target: { value: "CANCELED_DRAFT" } });
+  await chooseStalePublicCard(); await waitFor(() => expect(finish).toBeTypeOf("function"));
+  fireEvent.click(screen.getByRole("button", { name: /移除引用：.*FreeToken 跨页夹具/ }));
+  await act(async () => finish!(json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false })));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  const card = screen.getByRole("checkbox", { name: /FreeToken 跨页夹具/ }) as HTMLInputElement;
+  expect(card.checked).toBe(false); expect(card.disabled).toBe(true);
+  expect(savedMaterials.s1).toEqual([selected.reference]); expect(input().value).toBe("CANCELED_DRAFT");
+  expect(screen.getByRole("button", { name: "移除引用：paper.pdf" })).toBeTruthy();
+  expect(materialWrites().filter(([, init]) => JSON.parse(String(init?.body)).add.some((item: Material) => item.kind === "project"))).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it.each(["success", "failure"])("keeps the explicit settings write authoritative when a material denial arrives during it (%s)", async outcome => {
+  stalePublicCard(); let finishSettings: ((response: Response) => void) | undefined, finishMaterial: ((response: Response) => void) | undefined;
+  let enabled = true;
+  const rejected = vi.fn();
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings") && init.method === "PATCH") return new Promise(resolve => { finishSettings = resolve; });
+    if (path.endsWith("/settings")) return json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: enabled });
+    if (path.endsWith("/materials") && init.method === "PATCH" && JSON.parse(String(init.body)).add.some((item: Material) => item.kind === "project"))
+      return new Promise(resolve => { finishMaterial = resolve; });
+  };
+  await mount(false, { notifyAuthRejected: rejected });
+  fireEvent.change(input(), { target: { value: "SETTINGS_DRAFT" } });
+  await chooseStalePublicCard(); await waitFor(() => expect(finishMaterial).toBeTypeOf("function"));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  fireEvent.click(screen.getByRole("switch", { name: "公开日报" }));
+  await waitFor(() => expect(finishSettings).toBeTypeOf("function"));
+  fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
+  await act(async () => finishMaterial!(json({ detail: { code: "public_source_disabled" } }, 403)));
+  await screen.findByText(/本项目已关闭公开资料/);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "GET")).toHaveLength(1);
+  enabled = false;
+  await act(async () => finishSettings!(outcome === "success" ? json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false })
+    : json({ detail: { code: "internal_error" } }, 500)));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "公开日报" }).getAttribute("aria-checked")).toBe("false"));
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "GET")).toHaveLength(2);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(1);
+  expect(rejected).not.toHaveBeenCalled(); expect(input().value).toBe("SETTINGS_DRAFT"); expect(posts("/turns")).toHaveLength(0);
+});
+
+it.each([[401, "unauthenticated"], [403, "membership_revoked"]] as const)("does not swallow real %s %s from the policy recheck", async (status, code) => {
+  stalePublicCard(); let denied = false;
+  const rejected = vi.fn();
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings") && denied) return json({ detail: { code } }, status);
+    if (path.endsWith("/materials") && init.method === "PATCH" && JSON.parse(String(init.body)).add.some((item: Material) => item.kind === "project")) {
+      denied = true; return json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+  };
+  await mount(false, { notifyAuthRejected: rejected }); fireEvent.change(input(), { target: { value: "RECHECK_PRIVATE_DRAFT" } });
+  await chooseStalePublicCard(); await waitFor(() => expect(rejected).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+  expect(document.body.textContent).not.toContain("RECHECK_PRIVATE_DRAFT"); expect(posts("/turns")).toHaveLength(0);
+});
+
+it("fences the old account's delayed policy recheck without retaining its draft", async () => {
+  stalePublicCard(); let denied = false;
+  let finish: ((response: Response) => void) | undefined;
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings") && denied) return new Promise(resolve => { finish = resolve; });
+    if (path.endsWith("/materials") && init.method === "PATCH" && JSON.parse(String(init.body)).add.some((item: Material) => item.kind === "project")) {
+      denied = true; return json({ detail: { code: "public_source_disabled" } }, 403);
+    }
+  };
+  const view = await mount(); fireEvent.change(input(), { target: { value: "OLD_ACCOUNT_POLICY_DRAFT" } });
+  await chooseStalePublicCard(); await waitFor(() => expect(finish).toBeTypeOf("function"));
+  interceptor = undefined; savedMaterials.s1 = [];
+  const nextLogin = { ...login, member: { ...login.member, user_id: "owner-B", username: "owner-B" } };
+  api.adoptSession(nextLogin);
+  view.rerender(<MemoryRouter><Harness overrides={{ session: nextLogin }} /></MemoryRouter>);
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await act(async () => finish!(json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false })));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "公开日报" }).getAttribute("aria-checked")).toBe("true"));
+  expect(document.body.textContent).not.toContain("OLD_ACCOUNT_POLICY_DRAFT");
+  expect(screen.queryByRole("button", { name: /移除引用：.*FreeToken 跨页夹具/ })).toBeNull();
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it.each(["http", "sse"])("refreshes public policy after an accepted turn's %s refusal without clearing recovery or resending", async transport => {
+  stalePublicCard(); let enabled = true, accepted = false;
+  const rejected = vi.fn();
+  const turn = { turnId: "chat-t1", sessionId: "s1", state: "running", errorCode: null, retryable: false,
+    settlementState: "pending", lastEventId: null, eventsUrl: "/api/agent/turns/chat-t1/events", createdAt: stamp, completedAt: null, requestedSkill: null };
+  interceptor = (path, init) => {
+    if (path.endsWith("/settings")) return json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: enabled });
+    if (path.endsWith("/turns") && init.method === "POST") { accepted = true; return json(turn, 201); }
+    if (path === "/api/agent/sessions/s1" && accepted) return json({ ...sessions[0], messages: [],
+      turns: [{ ...turn, state: "failed", errorCode: "public_source_disabled", settlementState: "settled", completedAt: stamp }] });
+    if (path.endsWith("/events")) {
+      enabled = false;
+      return transport === "http" ? json({ detail: { code: "public_source_disabled" } }, 403)
+        : new Response(`id: chat-t1:1\nevent: error\ndata: ${JSON.stringify({ v: 1, turnId: "chat-t1", seq: 1, at: stamp,
+          payload: { code: "public_source_disabled", message: "公开资料已关闭", retryable: false } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    }
+    if (path === "/api/agent/turns/chat-t1") return json({ ...turn, state: "failed", errorCode: "public_source_disabled", settlementState: "settled", completedAt: stamp });
+  };
+  await mount(false, { notifyAuthRejected: rejected }); fireEvent.change(input(), { target: { value: "ACCEPTED_TURN_DRAFT" } });
+  await chooseStalePublicCard();
+  await waitFor(() => expect(savedMaterials.s1?.some(item => item.evidenceId === "stale-public")).toBe(true));
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/events"))).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "使用范围" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "公开日报" }).getAttribute("aria-checked")).toBe("false"));
+  expect(rejected).not.toHaveBeenCalled(); expect(posts("/turns")).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/events"))).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(0);
+  await waitFor(() => expect(screen.getByRole("region", { name: "请求状态" }).textContent).toContain("公开资料"));
+});
+
 function directCitationHistory(citationCount = 3) {
   run = { ...run, workflowVersion: "research-v2", state: "failed" };
   const pages = [1, 3, 12];

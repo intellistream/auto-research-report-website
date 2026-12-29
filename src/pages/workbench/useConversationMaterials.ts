@@ -20,7 +20,7 @@ type Options = {
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
   create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
   seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
-  onError?: (error: unknown, context: { projectMaterial: boolean }) => boolean;
+  onError?: (error: unknown, context: { projectMaterial: boolean; current: boolean }) => boolean;
 };
 
 // Reads never replay a restored selection. Only explicit selection intents may
@@ -157,7 +157,7 @@ export function useConversationMaterials(options: Options) {
         } catch (cause) {
           // Revocation belongs to the authorization generation, not the latest
           // read ticket. A queued focus must not hide a real 401/403.
-          if (authCurrent() && latest.current.onError?.(cause, { projectMaterial })) {
+          if (authCurrent() && latest.current.onError?.(cause, { projectMaterial, current: inScope() })) {
             authLifetime.abort(); controller.abort(); queues.current.clear();
             receipt.current = undefined; conflict.current = undefined; unverified.current = undefined;
             sync.current = () => {}; return;

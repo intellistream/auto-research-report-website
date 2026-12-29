@@ -100,6 +100,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const authLostRef = useRef<(error: AgentApiError | WorkbenchError) => void>(() => undefined);
   const authNotified = useRef(false), routeConversation = useRef<string | undefined>(undefined);
   const writeLock = useRef(false), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
+  const [publicSettingsRevision, requestPublicSettings] = useReducer((value: number) => value + 1, 0);
+  const publicSettingsPending = useRef(false);
+  const refreshPublicSettings = () => { publicSettingsPending.current = true; requestPublicSettings(); };
+  const settingsVersion = useRef(0);
+  const publicFailureReceipts = useRef(new WeakMap<AgentFailureRecord, number>());
   const readVersions = useRef({ usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 });
   const detailRefreshing = useRef(false);
   const projectJobsRequest = useRef<AbortController | null>(null);
@@ -293,6 +298,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (authLoss(error) && !materialDenied) {
         authLostRef.current(error); return true;
       }
+      if (context.current && error instanceof AgentApiError && !error.authLost && error.status === 403 && error.code === "public_source_disabled") refreshPublicSettings();
       return false;
     },
     deferCreate: !!params.overview || overviewDismissed || !!state.reader.jobId || !!props.initialSelection || !!projectContinuation,
@@ -300,6 +306,25 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   });
   const natureMaterials = { ...materials, ready: materials.ready && moveConfirmed(),
     isReady: () => materials.isReady() && moveConfirmed() };
+  useEffect(() => {
+    const live = current.current;
+    if (!contextCurrent()) return;
+    const failures = Object.values(live.pendingFailures).filter(failure => failure.operationKind === "turn"
+      && failure.category === "not_sent" && failure.code === "public_source_disabled"
+      && failure.projectId === live.activeProjectId && failure.sessionId === live.activeSessionId);
+    for (const failure of failures) {
+      if (!publicFailureReceipts.current.has(failure)) publicFailureReceipts.current.set(failure, materials.syncEpoch);
+    }
+    if (!materials.isReady() || live.composer.references.some(ref => ref.unavailable)) return;
+    const settings = live.activeProjectId ? live.projectSettingsById[live.activeProjectId] : undefined;
+    if (!settings || !settings.use_public_daily && live.composer.references.some(ref => ["project", "public_selection", "daily_report"].includes(ref.kind))) return;
+    // Only a refused, never-created turn can be dismissed by a verified
+    // selection change. Accepted/uncertain turns retain their recovery state.
+    for (const failure of failures) {
+      if (materials.syncEpoch > publicFailureReceipts.current.get(failure)!)
+        dispatch({ type: "CLEAR_FAILURE", key: failure.key });
+    }
+  }, [materials.ready, materials.syncEpoch, state.composer.references, state.projectSettingsById, state.pendingFailures, contextCurrent, dispatch]);
   const nature = useWorkbenchNatureSkills({
     publicSourcesEnabled: !state.activeProjectId || (state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS).use_public_daily,
     materials: natureMaterials,
@@ -863,10 +888,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   useEffect(() => {
     const id = state.activeProjectId;
     // A route effect earlier in this commit may already have changed the context.
-    if (!id || !props.available || cleared.current || renderedContext !== contextEpoch.current || current.current.activeProjectId !== id) return;
+    if (!id || !props.available || cleared.current || renderedContext !== contextEpoch.current || current.current.activeProjectId !== id || current.current.settingsSaving) return;
+    publicSettingsPending.current = false;
     const controller = new AbortController();
+    const version = ++settingsVersion.current;
     const scopeCurrent = () => !controller.signal.aborted && !cleared.current
-      && renderedContext === contextEpoch.current && current.current.activeProjectId === id;
+      && renderedContext === contextEpoch.current && current.current.activeProjectId === id
+      && version === settingsVersion.current && !current.current.settingsSaving;
     dispatch({ type: "PATCH", patch: { settingsLoading: true, settingsError: "" } });
     void request(signal => agentApi.getProjectSettings(id, signal), controller.signal).then(settings => {
       if (scopeCurrent()) dispatch({ type: "PATCH", patch: {
@@ -877,7 +905,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         settingsError: localizedRequestMessage(error, "知识配置读取中断，请刷新后重试。") } });
     });
     return () => controller.abort();
-  }, [state.activeProjectId, renderedContext, props.available, agentApi, request, dispatch, revision, sessionScopeRevision]);
+  }, [state.activeProjectId, renderedContext, props.available, agentApi, request, dispatch, revision, sessionScopeRevision, publicSettingsRevision]);
 
   const refreshProjectJobs = useCallback(() => {
     const id = state.activeProjectId;
@@ -1013,6 +1041,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     catch (error) {
       if (!operationSignal?.aborted && !cleared.current && epoch === generation.current && context === contextEpoch.current) {
         if (isAgentAbortError(error)) error = new AgentApiError("请求在传输过程中意外中断，状态未知，请刷新会话状态确认。", "network_aborted", 0, { write: true, failureCategory: "status_unknown" });
+        if (error instanceof AgentApiError && !error.authLost && error.status === 403 && error.code === "public_source_disabled") refreshPublicSettings();
         if (onError) onError(error); else dispatch({ type: "SET_FAILURE", failure: { ...agentFailure(error), key: `general:${crypto.randomUUID()}`, canResendDraft: false } });
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
@@ -1072,11 +1101,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function updateSettings(patch: Partial<ProjectKnowledgeSettings>) {
     const id = current.current.activeProjectId;
     if (!id || !canWrite() || writeLock.current) return;
+    // A read started before or during an explicit setting write cannot replace
+    // that write's receipt, even when its transport ignores cancellation.
+    settingsVersion.current++;
     dispatch({ type: "PATCH", patch: { settingsSaving: true, settingsError: "" } });
     await perform(async signal => {
       const settings = await request(next => agentApi.updateProjectSettings(id, patch, next), signal);
-      dispatch({ type: "PATCH", patch: { projectSettingsById: { ...current.current.projectSettingsById, [id]: settings }, settingsSaving: false } });
-    }, error => dispatch({ type: "PATCH", patch: { settingsSaving: false, settingsError: errorMessage(error) } }));
+      settingsVersion.current++;
+      dispatch({ type: "PATCH", patch: { projectSettingsById: { ...current.current.projectSettingsById, [id]: settings }, settingsSaving: false, settingsLoading: false } });
+      if (publicSettingsPending.current) requestPublicSettings();
+    }, error => {
+      settingsVersion.current++;
+      dispatch({ type: "PATCH", patch: { settingsSaving: false, settingsLoading: false, settingsError: errorMessage(error) } });
+      if (publicSettingsPending.current) requestPublicSettings();
+    });
   }
   async function refreshResearch(callId: string) {
     if (writeLock.current || supersededCards.current.has(callId)) return;
@@ -1456,7 +1494,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       verifyDisconnected(turn.turnId, turn.sessionId, verify);
     };
     const onError = (error: AgentApiError) => {
-      if (sameTurn() && error.code === "public_source_disabled") skip("public_source_disabled");
+      if (sameTurn() && error.code === "public_source_disabled") {
+        if (!authLoss(error)) refreshPublicSettings();
+        skip("public_source_disabled");
+      }
       else if (sameTurn() && !authLoss(error) && (awaitingCheck !== null || queue.length)) skip("stream_failed");
       finish("error", error);
     };
