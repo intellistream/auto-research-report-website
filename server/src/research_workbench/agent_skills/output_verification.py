@@ -12,6 +12,7 @@ from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
     _H3,
+    METHOD_HEADINGS,
     PAPER_PARTS,
     PAPER_SUBHEADINGS,
     _material_ids,
@@ -1018,6 +1019,7 @@ def verify(
     chars=None,
     citation_issues=(),
     citations=None,
+    method_decision=None,
 ):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []
@@ -1210,6 +1212,8 @@ def verify(
     contracts = heading_contracts(
         stage.stage.stageKey, getattr(stage, "reportContractVersion", None)
     )
+    if method_decision in METHOD_HEADINGS:
+        contracts = (METHOD_HEADINGS[method_decision],)
     required = set().union(*contracts)
     titles = [normalize_heading(heading[1] or heading[2] or "") for heading in sections]
     turn = getattr(stage.stage, "turn", "")
@@ -1231,6 +1235,15 @@ def verify(
             tuple(title for title in titles if title in contract) == contract
             for contract in contracts
         )
+    if method_decision == "plan":
+        for title, code in (
+            ("控制项", "method_controls_missing"),
+            ("资源上限", "method_resources_missing"),
+            ("撤回判据", "method_stop_missing"),
+            ("决策规则", "method_rule_missing"),
+        ):
+            if title not in titles:
+                issue(code)
     seen = []
     bodies = set()
     for i, heading in enumerate(sections):

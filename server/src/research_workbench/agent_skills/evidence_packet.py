@@ -1397,6 +1397,9 @@ def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
     checkpoint_route(store, db, row, manifest, spec=spec)
+    from .paper_dossier import require_method_parents
+
+    require_method_parents(store, db, row, cp)
     spec = frozen_spec(spec, plan, limits=getattr(store, "nature_skill_output_tokens", None))
     route = stage_final_draft_route(store, plan, spec)
     spans, issues = index(store, db, manifest, plan["ranges"])

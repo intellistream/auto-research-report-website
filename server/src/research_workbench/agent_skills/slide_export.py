@@ -1,6 +1,7 @@
 """No filesystem output, no network, no images. Only the isolated child renders OOXML."""
 
 import io
+import json
 import os
 import re
 import subprocess
@@ -8,7 +9,7 @@ import sys
 import threading
 import unicodedata
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape
 
 MAX_PAGES = 16
@@ -22,12 +23,31 @@ FONT = "Microsoft YaHei" if os.name == "nt" else "Noto Sans CJK SC"
 PENDING = "仅核对文字层，图像未视觉复核，请回原页查图。"
 
 
-def generate(text):
+def generate(
+    text, *, method_notice="", reading=(), review_notice="", provenance=(), review_refs=None
+):
+    if sum(map(bool, (method_notice, reading, review_notice))) > 1:
+        raise ValueError("mixed_slide_metadata")
     if not SLOTS.acquire(timeout=5):
         raise RuntimeError("export_busy")
     try:
+        args = [sys.executable, "-I", "-B", "-S", __file__]
+        if method_notice:
+            args.append("--method")
+            text = method_notice + "\n" + text
+        elif review_notice:
+            args.append("--review")
+            text = (
+                json.dumps([review_notice, provenance, review_refs or {}], ensure_ascii=False)
+                + "\n"
+                + text
+            )
+        elif reading:
+            # Keep trusted metadata separate from headings and source line numbers.
+            args.append("--reading")
+            text = json.dumps(reading, ensure_ascii=False) + "\n" + text
         result = subprocess.run(
-            [sys.executable, "-I", "-B", "-S", __file__],
+            args,
             input=text.encode(),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -192,6 +212,8 @@ class SlideSpec:
     citations: tuple[Citation, ...]
     notes: str
     figureRef: str | None = None
+    method_excerpt: bool = False
+    method_items: tuple[str, ...] = ()
 
     def speaker_notes(self):
         sources = {ref.alias: ref.source for ref in self.citations if ref.source}
@@ -243,7 +265,255 @@ def paper_sections(parts, outline):
             yield label, entries, len(group) == 1
 
 
-def plan(text):
+METHOD_SCOPE = "本页所有摘录均为原文，系统未执行实验，结果待核实。"
+
+
+METHOD_BLOCK_LIMIT = 160
+METHOD_NOTE_LIMIT = 850
+METHOD_NOTE = "完整原文及出处见本页演讲者备注。"
+METHOD_MD = "原文较长，请下载同一修订的 Markdown，按原文件行号查阅全文及出处。"
+
+
+def method_prefix(notice):
+    """Count exactly the lines prepended by the authorized Markdown download."""
+    return f"{notice}\n\n" if notice else ""
+
+
+@dataclass
+class MethodEntry:
+    ordinal: int
+    first: int
+    last: int
+    text: str
+    refs: list[Citation]
+    raw: list[str]
+    grouped: bool = False
+
+    @property
+    def span(self):
+        return f"第{self.first}行" if self.first == self.last else f"第{self.first}–{self.last}行"
+
+
+METHOD_MARKER = re.compile(r"^(?:[-*+]\s|\d+[.)、]\s)")
+
+
+def method_groups(entries):
+    """Open delimiters survive paragraph and list boundaries within a section."""
+    pairs = dict(zip("“‘「『（(【[《〈«{", "”’」』）)】]》〉»}", strict=True))
+    stack = []
+    groups = []
+    start = 0
+    for i, entry in enumerate(entries):
+        # Read delimiters before presentation cleanup. Keep each source line
+        # (including inline attribution) when a group spans multiple items.
+        raw = REFERENCE.sub("", METHOD_MARKER.sub("", "\n".join(entry.raw).lstrip()))
+        for pos, char in enumerate(raw):
+            if char in "'’" and pos and raw[pos - 1].isalnum() and raw[pos + 1 : pos + 2].isalnum():
+                continue
+            if stack and char == stack[-1]:
+                stack.pop()
+            elif char in pairs:
+                stack.append(pairs[char])
+            elif char in "\"'":
+                stack.append(char)
+            elif char in pairs.values():
+                # An unmatched closer cannot establish a trustworthy boundary.
+                return [merge_method_entries(entries)]
+        next_quote = i + 1 < len(entries) and entries[i + 1].text.startswith(
+            ("“", "‘", "「", "『", '"', "'")
+        )
+        if stack or next_quote or entry.text.endswith(("：", ":")):
+            continue
+        groups.append(merge_method_entries(entries[start : i + 1]))
+        start = i + 1
+    if start < len(entries):
+        groups.append(merge_method_entries(entries[start:]))
+    return groups
+
+
+def merge_method_entries(entries):
+    if len(entries) == 1:
+        return entries[0]
+    raw = [line for entry in entries for line in entry.raw]
+    return MethodEntry(
+        entries[0].ordinal,
+        entries[0].first,
+        entries[-1].last,
+        "\n".join(raw),
+        [ref for e in entries for ref in e.refs],
+        raw,
+        True,
+    )
+
+
+def method_sections(text, notice, content):
+    """Assign physical line spans and item IDs before any presentation filtering."""
+    sections = []
+    label = "研究概览"
+    entries = []
+    fenced = ""
+    lines = text.split("\n")
+    offset = method_prefix(notice).count("\n")
+    pending = []
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        lineno = offset + i + 1
+        if fenced:
+            if re.fullmatch(re.escape(fenced[0]) + "{" + str(len(fenced)) + r",}\s*", line):
+                fenced = ""
+            continue
+        fence = re.match(r"^(`{3,}|~{3,})", line)
+        if fence:
+            fenced = fence[1]
+            continue
+        if not line:
+            continue
+        heading = re.match(r"^#{1,6}\s+(.+)", line)
+        if heading:
+            if entries:
+                sections.append((label, method_groups(entries)))
+                entries = []
+            label, pending = content(heading[1])
+            continue
+        value, refs = content(line)
+        marker = METHOD_MARKER.match(line)
+        if entries and not marker and (lines[i - 1].strip() or (not value and refs)):
+            entry = entries[-1]
+            entry.text += (" " + value) if value else ""
+            entry.raw.append(raw)
+            entry.last = lineno
+            entry.refs.extend(refs)
+        elif value or marker:
+            entries.append(
+                MethodEntry(len(entries) + 1, lineno, lineno, value, pending + refs, [raw])
+            )
+            pending = []
+        else:
+            pending.extend(refs)
+    if entries:
+        sections.append((label, method_groups(entries)))
+    if not sections:
+        raise ValueError("empty_slides")
+    return sections
+
+
+def method_blocks(value):
+    """Treat a quotation and its attribution as one unit, even if unbalanced."""
+    limit = METHOD_BLOCK_LIMIT
+    if len(value) > limit and any(
+        unicodedata.category(c) in {"Ps", "Pe", "Pi", "Pf"} or c in """`"'<>""" for c in value
+    ):
+        return [METHOD_NOTE]
+    blocks = []
+    start = 0
+    while len(value) - start > limit:
+        end = value.rfind("。", start, start + limit) + 1
+        if end <= start:
+            return [METHOD_NOTE]
+        blocks.append(value[start:end])
+        start = end
+    blocks.append(value[start:])
+    return blocks
+
+
+def method_pages(sections, notice):
+    """Keep item identities stable across continuations and speaker notes."""
+    pages = [SlideSpec("方法设计 · 待复核", notice, None, [], (), notice)]
+    anchors = []
+    overflow = []
+    extra_refs = []
+    for chapter, (label, entries) in enumerate(sections, 1):
+        title = f"方法稿摘录 · 第 {chapter} 节"
+        points, citations, notes, numbers = [], [], [], []
+        used = 0
+
+        def flush_page():
+            anchors.append((first_entry, label))
+            pages.append(
+                SlideSpec(
+                    title,
+                    points[0],
+                    None,
+                    points[1:],
+                    tuple(dict.fromkeys(citations)),
+                    "\n".join([*notes, PENDING, f"章节：{label}"]),
+                    method_excerpt=True,
+                    method_items=tuple(numbers),
+                )
+            )
+            points.clear()
+            citations.clear()
+            notes.clear()
+            numbers.clear()
+
+        overflow_heading = True
+        for entry in entries:
+            item, value, refs = entry.ordinal, entry.text, entry.refs
+            number = f"〔{chapter}.{item}〕"
+            sources = "、".join(dict.fromkeys(ref.label for ref in refs)) or "页码待核对"
+            location = f"{number} 第{item}条 · {sources} · Markdown {entry.span}"
+            long_entry = entry.grouped or len(value) > METHOD_BLOCK_LIMIT
+            redirect = len(value) > METHOD_NOTE_LIMIT or value.count("\n") > 12 or not value
+            if redirect:
+                pieces = [f"{entry.span} · {METHOD_MD}"]
+            else:
+                pieces = [METHOD_NOTE] if entry.grouped else method_blocks(value)
+            for piece in pieces:
+                cost = 2 * (len(piece) + len(number)) + 40
+                if points and (long_entry or len(points) == 4 or used + cost > BODY_WIDTH):
+                    flush_page()
+                    title = f"方法稿摘录 · 第 {chapter} 节（续）"
+                    used = 0
+                if len(pages) == MAX_PAGES:
+                    if overflow_heading:
+                        overflow.append(f"章节：{label}")
+                        overflow_heading = False
+                    overflow.extend([location, METHOD_MD if redirect else value])
+                    extra_refs.extend(refs)
+                    break
+                if not points:
+                    first_entry = entry
+                numbers.append(number)
+                points.append(piece)
+                citations.extend(refs)
+                notes.extend([location, METHOD_MD if redirect else value])
+                # Reserve an entire notes page for each long entry.
+                used += BODY_WIDTH if long_entry else cost
+        if points:
+            flush_page()
+    if overflow:
+        last = pages[-1]
+        pages[-1] = replace(
+            last,
+            title="方法稿摘录 · 后续内容",
+            claim="从本条起，余下原文及出处见本页演讲者备注。",
+            bullets=[],
+            method_items=last.method_items[:1],
+            notes="\n".join([last.notes, *overflow]),
+            citations=tuple(dict.fromkeys([*last.citations, *extra_refs])),
+        )
+    # Bound the final notes page too, including accumulated references and headings.
+    for i, page in enumerate(pages[1:], 1):
+        if sum(map(len, page.speaker_notes())) > 1200:
+            start = page.method_items[0]
+            anchor, label = anchors[i - 1]
+            guide = f"备注容量不足，请下载同一修订的 Markdown，从原文件第{anchor.first}行起查阅完整原文及出处。"
+            sources = tuple(dict.fromkeys(anchor.refs))
+            if sum(len(ref.source) + len(ref.label) for ref in sources) > 300:
+                sources = ()
+            heading = f"章节：{label}" if len(label) < 160 else "章节名见原文件"
+            pages[i] = replace(
+                page,
+                claim=guide,
+                bullets=[],
+                method_items=(start,),
+                citations=sources,
+                notes=f"{start}{guide}\n{heading}",
+            )
+    return pages
+
+
+def plan(text, *, method_notice="", review_refs=None):
     """Extractive, deterministic chapter planning. No model or third-party parser."""
     if len(text.encode()) > MAX_BYTES:
         raise ValueError("input_limit")
@@ -262,14 +532,25 @@ def plan(text):
     def content(line):
         refs = []
         for m in REFERENCE.finditer(line):
-            alias = sources.setdefault(m[1], len(sources) + 1)
-            refs.append(Citation(f"p.{m[2]}", m[1], alias))
+            if review_refs is not None:
+                bound = review_refs.get(m[1])
+                if not bound:
+                    refs.append(Citation(f"来源待核 p.{m[2]}"))
+                    continue
+                alias, source = bound
+            else:
+                source = m[1]
+                alias = sources.setdefault(source, len(sources) + 1)
+            refs.append(Citation(f"p.{m[2]}", source, alias))
         plain = clean(REFERENCE.sub("", line))
-        if part and plain and line.endswith(("，", "；", "、")):
+        if (part or method_notice) and plain and line.endswith(("，", "；", "、")):
             plain += line[-1]
         plain = re.sub(r"(?:[；;]?\s*依据[：:]\s*)$", "", plain)
         plain = re.sub(r"[、](?:\s*[、])*\s*(?=[；;，,。]|$)", "", plain)
         return plain, refs
+
+    if method_notice:
+        return method_pages(method_sections(text, method_notice, content), method_notice)
 
     def flush():
         nonlocal current
@@ -530,11 +811,21 @@ def box(i, x, y, w, h, lines, size, color="173152", notes=False):
     return f'<p:sp><p:nvSpPr><p:cNvPr id="{i}" name="文本 {i}"/><p:cNvSpPr txBox="1"/><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/>{body}</p:txBody></p:sp>'
 
 
-def table(page):
+def table(page, reading=()):
     cells = ""
     # Keep the source column at its original position when it stands alone.
     columns = [("原页", page_cell(page.citations), 3600000)]
-    if page.conditions is not None:
+    if reading:
+        label = reading[0] if reading[0].startswith("阅读范围") else "阅读范围 · " + reading[0]
+        detail = "；".join(reading[1:])
+        if width(label) > 70:
+            # Use the wider, wrapping value row for the entire bounded
+            # summary. The original lines remain in the first slide's notes.
+            label, detail = "阅读范围 · 详情见本页备注", reading[0]
+        elif width(detail) > 180:
+            detail = "各材料范围及限制见本页备注"
+        columns.insert(0, (label, detail, 7300000))
+    elif page.conditions is not None:
         columns.insert(0, ("比较条件", page.conditions, 7300000))
     total = sum(size for _, _, size in columns)
     grid = "".join(f'<a:gridCol w="{size}"/>' for _, _, size in columns)
@@ -542,7 +833,7 @@ def table(page):
         cells += (
             "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>"
             + paragraph(label, 1200, "00786A")
-            + paragraph(value, 1200)
+            + (paragraph(value, 1200) if value else "")
             + '</a:txBody><a:tcPr><a:solidFill><a:srgbClr val="E9F4F2"/></a:solidFill></a:tcPr></a:tc>'
         )
     return f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="证据核对"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{11520000 - total}" y="4820000"/><a:ext cx="{total}" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid><a:tr h="1000000">{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
@@ -575,9 +866,19 @@ def theme():
     return f'<a:theme {NS} name="Research"><a:themeElements><a:clrScheme name="Research">{scheme}</a:clrScheme><a:fontScheme name="Research">{fonts}</a:fontScheme><a:fmtScheme name="Research"><a:fillStyleLst>{fill * 3}</a:fillStyleLst><a:lnStyleLst>{line * 3}</a:lnStyleLst><a:effectStyleLst>{fx * 3}</a:effectStyleLst><a:bgFillStyleLst>{fill * 3}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>'
 
 
-def render(pages):
+def render(pages, *, reading=(), review_notice="", provenance=()):
     if not 1 <= len(pages) <= MAX_PAGES:
         raise ValueError("page_limit")
+    # Keep unrelated review slides free of implied links to individual PRs.
+    appendix = bool(provenance and len(pages) < MAX_PAGES)
+    if appendix:
+        headings = [title for title, _ in provenance]
+        if len(headings) > 4 or sum(len(h) for h in headings) > 220:
+            headings = [f"共 {len(headings)} 条固定观察，逐项状态与版本见本页备注。"]
+        pages = [
+            *pages,
+            SlideSpec("PR 查证清单 · 固定快照", headings[0], None, headings[1:], (), ""),
+        ]
     stream = io.BytesIO()
     overrides = []
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
@@ -645,24 +946,55 @@ def render(pages):
         rels("ppt/notesMasters/_rels/notesMaster1.xml", ("theme", "../theme/theme2"))
         for i, page in enumerate(pages, 1):
             title = box(2, 540000, 350000, 11000000, 750000, [page.title], 2500, "00786A")
-            body = box(3, 540000, 1360000, 11000000, 3300000, [page.claim, *page.bullets], 1800)
+            banner = ""
+            if review_notice and i == 1:
+                banner = box(6, 540000, 1130000, 11000000, 540000, [review_notice], 1400, "974400")
+            elif page.method_excerpt:
+                banner = box(6, 540000, 1130000, 11000000, 540000, [METHOD_SCOPE], 1600, "974400")
+            top = 1770000 if banner else 1360000
+            lines = [page.claim, *page.bullets]
+            if page.method_items:
+                lines = [
+                    number + line for number, line in zip(page.method_items, lines, strict=True)
+                ]
+            body = box(3, 540000, top, 11000000, 4660000 - top, lines, 1800)
+            is_appendix = appendix and i == len(pages)
+            scope = reading if i == 1 else ()
+            evidence_table = "" if is_appendix else table(page, scope)
+            note_lines = [] if is_appendix else page.speaker_notes()
+            note_lines.extend(scope)
+            footer_text = PENDING
+            if review_notice:
+                footer_text = "审稿待复核 · 部署与实测未核 · 图像未复核"
+                notice = "审稿待复核 · 部署与实测未核"
+                if provenance:
+                    notice = "审稿待复核 · PR 观察未送模型，未读差异，部署与实测未核"
+                    footer_text = notice + " · 图像未复核"
+                note_lines.insert(0, notice)
+                if i == 1:
+                    footer_text = PENDING
+                    if provenance:
+                        footer_text = "图像未复核 · PR 查证清单见" + (
+                            "末页及备注" if appendix else "本页备注"
+                        )
+                if is_appendix or (not appendix and i == 1):
+                    for heading, detail in provenance:
+                        note_lines.extend([heading, detail])
             footer = box(
                 5,
                 540000,
                 6160000,
                 11000000,
                 480000,
-                [f"{PENDING}                 {i} / {len(pages)}"],
+                [f"{footer_text}                 {i} / {len(pages)}"],
                 1300,
                 "49637A",
             )
-            notes = box(
-                2, 400000, 1100000, 6000000, 7400000, page.speaker_notes(), 1400, notes=True
-            )
+            notes = box(2, 400000, 1100000, 6000000, 7400000, note_lines, 1400, notes=True)
             part(
                 f"slides/slide{i}",
                 "slide",
-                f"<p:sld {NS}>{tree(title + body + table(page) + footer)}</p:sld>",
+                f"<p:sld {NS}>{tree(title + banner + body + evidence_table + footer)}</p:sld>",
             )
             part(
                 f"notesSlides/notesSlide{i}", "notesSlide", f"<p:notes {NS}>{tree(notes)}</p:notes>"
@@ -689,7 +1021,25 @@ def render(pages):
 
 
 if __name__ == "__main__":
+    notice = ""
+    review = sys.argv[1:] == ["--review"]
+    provenance = ()
+    review_refs = None
+    if review:
+        notice, provenance, review_refs = json.loads(sys.stdin.buffer.readline(MAX_BYTES + 1))
+    elif sys.argv[1:] == ["--method"]:
+        notice = sys.stdin.buffer.readline(1024).decode().strip()
+        if not notice:
+            raise ValueError("missing_notice")
+    reading = ()
+    if sys.argv[1:] == ["--reading"]:
+        reading = json.loads(sys.stdin.buffer.readline(8192))
     source = sys.stdin.buffer.read(MAX_BYTES + 1)
     if len(source) > MAX_BYTES:
         raise ValueError("input_limit")
-    sys.stdout.buffer.write(render(plan(source.decode())))
+    pages = plan(source.decode(), method_notice="" if review else notice, review_refs=review_refs)
+    sys.stdout.buffer.write(
+        render(
+            pages, reading=reading, review_notice=notice if review else "", provenance=provenance
+        )
+    )

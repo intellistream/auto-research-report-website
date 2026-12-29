@@ -226,6 +226,7 @@ class ResearchRunMaterialManifest(StrictContract):
     digest: Digest
     judgmentRefs: JudgmentRefs = Field(default_factory=list)
     # Authorized projection only lives for the duration of this transaction.
+    _mod_pr_observations: dict[str, dict | None] = PrivateAttr(default_factory=dict)
     _judgments: tuple[dict, ...] = PrivateAttr(default=())
     _judgments_stale: bool = PrivateAttr(default=False)
     _judgment_expiries: list[float] = PrivateAttr(default_factory=list)

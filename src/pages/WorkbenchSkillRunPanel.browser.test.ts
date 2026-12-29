@@ -654,9 +654,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("structured diagnosti
       const details = page.locator(".wb-run-details:visible"), text = await details.locator(".wb-verification").textContent();
       expect(text).not.toMatch(/never-render-this|local_file:|\/tmp\//);
       if (status !== "within_budget" && status !== "single_source_scope") { expect(text).toContain("来源 1 · p.7 · Table 3"); expect(text).toContain("部分定位"); }
-      if (status === "exceeded") { expect(text).toContain("预计 16 / 8 GPU·h · 暂不可直接执行"); expect(text).toContain("建议优先缩减第 1 行"); }
+      if (status === "exceeded") { expect(text).toContain("预计 16 / 8 GPU·h"); expect(text).toContain("建议优先缩减第 1 行"); }
       if (status === "unknown") { expect(text).toContain("预算未知（待核算）"); expect(text).not.toContain("0 GPU"); }
-      if (status === "within_budget") expect(text).toContain("预算内 · 预计 3.0 / 8 GPU·h · 可执行");
+      if (status === "within_budget") expect(text).toContain("预算内 · 预计 3.0 / 8 GPU·h");
       const overflow = await page.evaluate(() => ({ document: document.documentElement.scrollWidth - innerWidth,
         panels: [...document.querySelectorAll<HTMLElement>(".wb-agent-reader, .wb-run-details:not([hidden]), .wb-skill-artifact:not([hidden])")].map(node => node.scrollWidth - node.clientWidth) }));
       expect(overflow.document).toBe(0); expect(overflow.panels.every(value => value === 0)).toBe(true);

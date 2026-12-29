@@ -10,10 +10,10 @@ export function WorkbenchVerificationPanel({ check }: { check: StageVerification
     <p>{check.codes.map(c => (verificationMessages.get(c.code) ?? "待复核") + " × " + c.count).join(" · ")}</p>
     {explanations.map(text => <p key={text} className="wb-verification-explanation">{text}</p>)}
     {budget && <section className="wb-experiment-budget" data-status={budget.status} aria-label="实验预算核验">
-      <h5>实验预算核验</h5>
+      <h5>GPU 时用量估算</h5>
       <p>{budget.status === "within_budget" ? "预算内" : budget.status === "exceeded" ? "超出预算" : "预算未知（待核算）"}
-        {" · "}{budget.gpuHours && budget.maxGpuHours ? `预计 ${budget.gpuHours} / ${budget.maxGpuHours} GPU·h` : "预算明细未知"}
-        {" · "}{budget.executable ? "可执行" : "暂不可直接执行"}</p>
+        {" · "}{budget.gpuHours && budget.maxGpuHours ? `预计 ${budget.gpuHours} / ${budget.maxGpuHours} GPU·h` : "预算明细未知"}</p>
+      <p>仅核算所填 GPU 时预算，未验证实验可行性。</p>
       {!!budget.reduceRows.length && <p>建议优先缩减{budget.reduceRows.map(row => "第 " + row + " 行").join("、")}</p>}
     </section>}
     <ol>{check.issues.map((issue, index) => <li key={index}>{/^b[1-9]\d*$/.test(issue.blockId) ? "第 " + issue.blockId.slice(1) + " 行" : "全稿"}

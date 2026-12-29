@@ -38,7 +38,7 @@ from .evidence_packet import (
     selected_route_context,
     stage_final_draft_route,
 )
-from .nature_skill_prompts import build_prompt, normalize_output
+from .nature_skill_prompts import METHOD_HEADINGS, build_prompt, normalize_output
 from .output_verification import (
     LIMIT,
     complete_reading,
@@ -79,6 +79,34 @@ def _empty_read_failure(planned_read, body, diagnostic):
         diagnostic.update(finish="empty_output", nextAction="retry")
         diagnostic["codes"].append(dict(code="empty_output", count=1))
         diagnostic["flagged"] += 1
+
+
+def _method_decision(appendix, claims, cited, warnings, details):
+    """Only project an explicit choice and facts cited in this authorized packet."""
+    value = appendix.get("methodDecision")
+    decision = value if isinstance(value, str) and value in METHOD_HEADINGS else None
+    if decision is None:
+        warnings.append("method_decision_missing")
+    else:
+        details["methodDecision"] = decision
+    # A located citation alone, a hypothesis or an uncited fact is not support.
+    facts = [c for c in claims if c["role"] == "fact"]
+    details["supported"] = sum(
+        c["status"] == "supported" and cited.issuperset(c["spanIds"]) for c in facts
+    )
+    proposed = appendix.get("claims")
+    if decision == "insufficient":
+        warnings.append("method_insufficient")
+    elif (
+        not facts
+        or details["supported"] != len(facts)
+        or not isinstance(proposed, list)
+        or len(proposed) != len(claims)
+    ):
+        warnings.append("method_evidence_missing")
+    if decision in ("existing", "insufficient") and appendix.get("budget") is not None:
+        warnings.append("method_budget_conflict")
+    return decision
 
 
 class NatureSkillExecutor:
@@ -446,6 +474,15 @@ class NatureSkillExecutor:
                                     raise StageExecutionError("judgment_changed", cost_units=0)
                             if stage.workflowVersion != "research-v2":
                                 return
+                            if stage.skillKey == "method_design":
+                                from .paper_dossier import require_method_parents
+
+                                require_method_parents(
+                                    self.store,
+                                    values[0],
+                                    values[2],
+                                    json.loads(values[2]["checkpoint_json"]),
+                                )
                             _, current = checkpoint_route(
                                 self.store,
                                 values[0],
@@ -649,6 +686,17 @@ class NatureSkillExecutor:
                         "stage_timeout", partial=True, billing_unknown=True
                     ) from None
                 raise BillingUnknownError() from None
+            # A replacement may commit between resume and transport admission.
+            # Only expose the parent failure after settling the unsent request.
+            if (
+                not_sent
+                and stage.skillKey == "method_design"
+                and isinstance(send_error, HTTPException)
+                and send_error.status_code == 409
+                and isinstance(send_error.detail, dict)
+                and send_error.detail.get("code") == "draft_not_accepted"
+            ):
+                raise StageExecutionError("draft_not_accepted", cost_units=cost) from None
             code = (
                 "stage_timeout"
                 if error.code == "timeout"
@@ -691,9 +739,11 @@ class NatureSkillExecutor:
             claim_diagnostic = {}
             recovery = None
             citations = None
+            method = stage.skillKey == "method_design" and not getattr(stage.stage, "turn", "")
+            decision = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
-                original_body, _, _, recovery = research_block(raw)
+                original_body, appendix, _, recovery = research_block(raw)
                 raw, claims = extract(
                     raw,
                     spans,
@@ -704,6 +754,11 @@ class NatureSkillExecutor:
                     allow_supplement=planned_read
                     and getattr(receipt, "finish_reason", None) == "stop",
                     verification=claim_diagnostic,
+                    require_budget=not method
+                    or (
+                        stage.stage.stageKey == "minimal_experiment_plan"
+                        and appendix.get("methodDecision") == "plan"
+                    ),
                 )
                 if recovery and recovery["retryRequired"] and (raw.strip() or not planned_read):
                     finish = "stage_output_invalid"
@@ -715,6 +770,8 @@ class NatureSkillExecutor:
                 citations = parse_research_citations(raw, spans, materials=context.materials)
                 raw = citations.markdown
                 cited.update(citations.cited)
+                if method and stage.stage.stageKey == "minimal_experiment_plan":
+                    decision = _method_decision(appendix, claims, cited, warnings, claim_diagnostic)
                 if (
                     require_reading
                     and finish == "stop"
@@ -734,6 +791,7 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
                 citations=citations,
+                method_decision=decision,
             )
             _empty_read_failure(planned_read, markdown, diag)
             if (
@@ -754,6 +812,9 @@ class NatureSkillExecutor:
                 diag.update(finish="stage_output_invalid", nextAction="retry")
             # Share verify's bounded, per-code representative retention policy.
             merge_claim_diagnostics(diag, warnings, claim_diagnostic)
+            if method and diag["finish"] == "stop":
+                # A structurally complete design still needs scientific review.
+                diag["nextAction"] = "review"
             if recovery:
                 diag["recovery"] = recovery
             if diag["finish"] != "stop":

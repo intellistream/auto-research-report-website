@@ -140,13 +140,22 @@ def _visible_matches(text):
                 yield start, match
 
 
-def readable_markdown(text, names):
+def readable_markdown(text, names, *, review_refs=None, slides=False):
     if not _TOKEN.search(text):
         return text
 
     def render(match):
         token, identity, page = match.group(), match[1], match[2]
         if identity:
+            if page and review_refs is not None:
+                # Only an exact authorized evidence ID can label a review page.
+                # Keep that ID private until the child resolves the slide citation.
+                ref = review_refs.get(identity)
+                label = "来源待核"
+                if ref:
+                    number, filename = ref
+                    label = identity if slides else f"材料 {number} · {filename}"
+                return f"[材料:{label}{page}]" if slides else f"[{label}{page}]"
             if identity not in names and not re.fullmatch(r"[\da-fA-F-]{24,}", identity):
                 return token
             return "[材料:" + names.get(identity, "未命名") + (page or "") + "]"
@@ -194,3 +203,19 @@ def markdown_name(name):
     safe = re.sub(r"^(?:[-=]\s*)+$", lambda m: m[0].replace("-", "－").replace("=", "＝"), safe)
     safe = re.sub(r"^([-+=])(?=\s|$)", lambda m: {"-": "－", "+": "＋", "=": "＝"}[m[0]], safe)
     return re.sub(r"^([0-9]{1,9})\.(?=\s|$)", r"\1．", safe)
+
+
+def review_references(manifest, artifact, names):
+    """Positions in the whole confirmed manifest, never filtered or citation order."""
+    ids = [m.evidenceId for m in manifest.materials]
+    if len(set(ids)) != len(ids) or artifact.evidenceIds != ids:
+        return {}
+    return {
+        m.evidenceId: (position, names[m.evidenceId])
+        for position, m in enumerate(manifest.materials, 1)
+        if m.selected
+        and m.sourceKey.startswith("local_file:")
+        and m.pinnedRevision
+        and m.locator.parseVersion == m.pinnedRevision
+        and m.evidenceId in names
+    }

@@ -228,14 +228,15 @@ it("projects complete and partial recheck coordinates without leaking arbitrary 
 });
 
 it.each([
-  { status: "within_budget", executable: true, gpuHours: "3.0", maxGpuHours: "8", expected: "预算内 · 预计 3.0 / 8 GPU·h · 可执行" },
-  { status: "exceeded", executable: false, gpuHours: "16", maxGpuHours: "8", expected: "超出预算 · 预计 16 / 8 GPU·h · 暂不可直接执行" },
-  { status: "unknown", executable: false, expected: "预算未知（待核算）· 预算明细未知 · 暂不可直接执行" },
+  { status: "within_budget", executable: true, gpuHours: "3.0", maxGpuHours: "8", expected: "预算内 · 预计 3.0 / 8 GPU·h" },
+  { status: "exceeded", executable: false, gpuHours: "16", maxGpuHours: "8", expected: "超出预算 · 预计 16 / 8 GPU·h" },
+  { status: "unknown", executable: false, expected: "预算未知（待核算）· 预算明细未知" },
 ] as const)("renders the $status experiment budget separately from billing", ({ expected, ...experimentBudget }) => {
   const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection, experimentBudget:
     { ...experimentBudget, reduceRows: experimentBudget.status === "exceeded" ? [1, 3] : [] } } }));
   expect(view.container.querySelector(".wb-experiment-budget")?.textContent?.replace("） ·", "）·")).toContain(expected);
   expect(view.container.querySelector(".wb-experiment-budget")?.getAttribute("data-status")).toBe(experimentBudget.status);
+  expect(view.container.querySelector(".wb-experiment-budget")?.textContent).not.toContain("可执行");
   if (experimentBudget.status === "exceeded") expect(view.container.textContent).toContain("建议优先缩减第 1 行、第 3 行");
   if (experimentBudget.status === "unknown") expect(view.container.textContent).not.toContain("0 GPU");
   expect(view.container.querySelector('[role="alert"]')).toBeNull();
@@ -245,7 +246,7 @@ it.each(["budget_exceeded", "budget_unknown"])("retains the legacy %s warning wi
   const view = render(createElement(WorkbenchVerificationPanel, { check: { ...projection, codes: [{ code, count: 1 }] } }));
   expect(view.container.textContent).toContain(verificationMessages.get(code));
   expect(view.container.textContent).toContain("预算明细未知");
-  expect(view.container.textContent).toContain("暂不可直接执行");
+  expect(view.container.textContent).not.toContain("可执行");
   expect(view.container.textContent).not.toContain("0 GPU");
 });
 
@@ -255,7 +256,7 @@ it("omits absent legacy budgets and rejects invalid budget values and unsafe row
   view.rerender(createElement(WorkbenchVerificationPanel, { check: { ...projection,
     experimentBudget: { status: "exceeded", executable: true, gpuHours: "local_file:secret", maxGpuHours: "-8",
       reduceRows: [1, 1, 0, -1, 1.5, "2", null] as never } } }));
-  expect(view.container.textContent).toContain("预算明细未知 · 暂不可直接执行");
+  expect(view.container.textContent).toContain("预算明细未知");
   expect(view.container.textContent).toContain("建议优先缩减第 1 行");
   expect(view.container.textContent).not.toMatch(/secret|第 0 行|第 2 行|第 -1 行/);
 });
@@ -324,4 +325,23 @@ it("bounds scanning and rendering for 100000 diagnostic entries, coordinates and
   expect(view.container.querySelectorAll(".wb-recheck-locations > span")).toHaveLength(128 * 12);
   expect(view.container.textContent?.length).toBeLessThan(50000);
   expect(performance.now() - start).toBeLessThan(2000);
+});
+
+it("shows only the artifact scope summary until the reader opens details", async () => {
+  const summary = "阅读范围受限", detail = "材料 1 · 未选第 2–4 页";
+  const run = { ...skillRunPartialFixture, workflowVersion: "research-v2", errorCode: null };
+  const api = {
+    getSkillRun: async () => run,
+    getSkillArtifact: async () => ({ ...skillRunArtifactFixture, readLimitations: [summary, detail, "视觉未核查"] }),
+    getVerification: async () => null,
+  } as unknown as WorkbenchSkillRunsApi;
+  const view = render(createElement(WorkbenchSkillRunPanel, {
+    api, projectId: "p1", runIds: [run.id], authzEpoch: 1,
+  }));
+  await screen.findByText(detail);
+  expect(screen.getByText(detail).closest("[hidden]")).toBeTruthy();
+  expect(screen.getAllByText(summary).filter(node => !node.closest("[hidden]"))).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "溯源与详情" }));
+  expect(screen.getByRole("region", { name: "来源与阅读范围" }).textContent).toContain(detail);
+  expect(view.container.querySelector(".wb-skill-artifact")?.textContent).not.toContain(detail);
 });

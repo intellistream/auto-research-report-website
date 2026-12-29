@@ -55,12 +55,20 @@ def populate(env, paper, pages, lines):
             )
 
 
-def answer(go, key):
+def answer(go, key, *, full_chain=False):
     excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
     sid = excerpts[0]["sid"]
+    if full_chain and key == "minimal_experiment_plan":
+        from test_method_decision import existing_response
+
+        return existing_response(sid)
     claim = dict(role="fact", statement="We evaluate throughput", spanIds=[sid])
     if "_read_" in key:
         text = f"### 新增证据\n{key} 这一包补充固定负载下的测试证据。"
+    elif full_chain and key == "route_card_drafting":
+        from test_route_gate import card
+
+        text = card()
     elif key == "causal_chain_reading":
         text = fx.nature.body(key).replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
     elif key == "ppt_outline_synthesis":
@@ -121,7 +129,7 @@ def checkpoint_for(env, run):
 
 def test_dense_reading(runs, env, paper, go, enabled):
     populate(env, paper, 19, 88)
-    go.failure = lambda key: answer(go, key)
+    go.failure = lambda key: answer(go, key, full_chain=True)
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert run["state"] == "completed", (run, go.calls)
     assert maximum == len(go.calls) > 5

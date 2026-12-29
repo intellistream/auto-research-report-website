@@ -112,6 +112,14 @@ describe("PR-5 SkillRun HTTP contract", () => {
     expect(failure).toMatchObject({ status, code }); expect(classifySkillRunError(failure)).toBe(kind);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+  it("guides reselection without retrying a stale parent or clearing the draft", async () => {
+    const { api, fetchImpl } = setup(json({ detail: { code: "draft_not_accepted" } }, 409));
+    const onInvalidated = vi.fn();
+    const error = await api.resumeSkillRun("run-A", { expectedRevision: 5, requestKey: "retry" }, { onInvalidated }).catch(e => e);
+    expect(skillRunErrorMessage(error)).toContain("重新选择");
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
   it.each(["unknown_pending", "billing_reconciliation_required"])("honestly blocks billing state %s", code => {
     expect(isSkillRunBillingPending(code)).toBe(true);
     expect(skillRunErrorMessage(new AgentApiError("private diagnostic", code, 409))).toContain("费用待核销，已禁止自动重跑");

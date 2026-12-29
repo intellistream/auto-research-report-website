@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from ..project_evidence.resolver import fail
 from ..research_contracts import SkillArtifact
 from . import evidence_packet as packets
-from . import stage_record
+from . import route_gate, stage_record
 from .artifact_store import iso
 from .judgment_context import require_current
 from .output_verification import CAPACITY, LIMIT
@@ -38,6 +38,7 @@ def document(db, row, aid, rev, now):
     if not record:
         raise fail(404, "not_found")
     a = SkillArtifact.model_validate_json(record[0])
+    route_gate.project(a, cp)
     text = a.markdown
     if len(text) >= CAPACITY:
         text += (stage_record.read(db, row, now, aid, None, None, True) or {}).get("markdown", "")
@@ -299,20 +300,23 @@ def accept(store, actor, rid, body):
         until = stage_record.cutoff(db, manifest, now, rid)
         aid = str(uuid4())
         rev = base.revision + 1
+        restricted = route_gate.limitations(text) if base.kind == "route_card" else []
+        if base.kind == "experiment_plan":
+            restricted = ["修改后须重新核实方法依据和研究决定。本次未执行实验。"]
         new = base.model_copy(
             update=dict(
                 id=aid,
                 runId=rid,
                 revision=rev,
-                state="ready",
+                state="partial" if restricted else "ready",
                 markdown=text[:CAPACITY],
                 readableUntil=iso(until),
-                readLimitations=["全稿数字、引文及幻灯片待重新核验"],
+                readLimitations=restricted + ["全稿数字、引文及幻灯片待重新核验"],
             )
         )
         db.execute(
-            "INSERT INTO agent_skill_artifacts VALUES(?,?,?,?,?,'source_excerpt',?,'ready')",
-            (aid, rid, rev, new.kind, new.model_dump_json(), until),
+            "INSERT INTO agent_skill_artifacts VALUES(?,?,?,?,?,'source_excerpt',?,?)",
+            (aid, rid, rev, new.kind, new.model_dump_json(), until, new.state),
         )
         store._dependencies(db, manifest, "artifact", aid, rev)
         original = db.execute(
@@ -362,6 +366,8 @@ def accept(store, actor, rid, body):
         stage_record.save(db, rid, diagnostic, text, until, aid)
         result = dict(runId=rid, artifactId=aid, revision=rev)
         previous.setdefault("successors", {})[base.id] = result
+        if new.kind == "route_card" and not restricted:
+            cp["readyRoute"] = aid
         cp.update(accepted=aid, acceptKey=body.requestKey)
         cp.setdefault("artifactChars", {})[aid] = len(text)
         # Reports and outlines derived from this version also lose their verification.
@@ -381,7 +387,7 @@ def accept(store, actor, rid, body):
             db,
             rid,
             "artifact.updated",
-            dict(artifactId=aid, artifactRevision=rev, state="ready"),
+            dict(artifactId=aid, artifactRevision=rev, state=new.state),
             now,
         )
         return result

@@ -107,7 +107,8 @@ def test_export(runs, draft, env, go, monkeypatch):
         else:
             assert response.headers["Content-Type"] == "text/markdown; charset=utf-8"
 
-    def revoke(text):
+    def revoke(text, *, reading):
+        assert reading
         with env.kb.transaction(fx.OWNER) as db:
             revoke_runs(db, [ref["runId"]], reason="source_deleted")
         return b"private"
@@ -149,7 +150,8 @@ def test_export_errors_are_distinct(runs, draft, monkeypatch, error, status, cod
 
     ref = draft[1]["ref"]
 
-    def fail_export(text):
+    def fail_export(text, *, reading):
+        assert reading
         raise error
 
     monkeypatch.setattr(slide_export, "generate", fail_export)
@@ -220,7 +222,7 @@ def test_midstream_revocation(runs, draft, env, monkeypatch):
     _, payload = draft
     ref = payload["ref"]
     path = f"/api/agent/skill-runs/{ref['runId']}/artifacts/{ref['artifactId']}/export?revision={ref['revision']}&format=pptx"
-    monkeypatch.setattr(slide_export, "generate", lambda text: b"x" * 130000)
+    monkeypatch.setattr(slide_export, "generate", lambda text, *, reading: b"x" * 130000)
     real = skill_run_api.StreamingResponse
     sent = []
 
@@ -396,3 +398,27 @@ def test_export_reader_labels(runs, paper, enabled, go, monkeypatch, skill):
             word in text for word in ("证据覆盖范围", "各来源已扫描页码", "目录已截断", "本地文件")
         )
     assert go.model_calls == 0
+
+
+def test_reading_scope_revalidated_before_pptx_delivery(runs, draft, monkeypatch):
+    from research_workbench.agent_skills import slide_export
+    from research_workbench.agent_skills.artifact_store import ArtifactStore
+
+    ref = draft[1]["ref"]
+    path = (
+        f"/api/agent/skill-runs/{ref['runId']}/artifacts/{ref['artifactId']}/export"
+        f"?revision={ref['revision']}&format=pptx"
+    )
+
+    def render(text, *, reading):
+        assert reading
+        monkeypatch.setattr(
+            ArtifactStore, "artifact_scope", lambda *args: ["阅读范围受限", "未选第 99 页"]
+        )
+        return b"private"
+
+    monkeypatch.setattr(slide_export, "generate", render)
+    response = call(runs, "GET", path)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "revision_conflict"
+    assert "private" not in response.text

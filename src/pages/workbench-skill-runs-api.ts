@@ -58,6 +58,9 @@ export function isSkillRunBillingPending(code: string | null | undefined): boole
   return code === "billing_unknown" || code === "unknown_pending" || code === "billing_reconciliation_required";
 }
 export function skillRunErrorMessage(error: unknown): string {
+  if (error instanceof AgentApiError && error.code === "draft_not_accepted") {
+    return verificationMessages.get("draft_not_accepted")!;
+  }
   if (error instanceof AgentApiError && error.code === "judgment_changed") return judgmentChanged;
   if (error instanceof AgentApiError && isSkillRunBillingPending(error.code)) return "费用待核销，已禁止自动重跑。请等待费用核销。";
   if (error instanceof AgentApiError && error.status === 422 && error.code === "no_readable_material") return noReadableMaterial;
@@ -110,6 +113,7 @@ export interface StageVerification {
   elapsedMs: number; groups: number; atoms: number; located: number; supported: number; flagged: number;
   codes: { code: string; count: number }[];
   issues: StageVerificationIssue[];
+  methodDecision?: "plan" | "existing" | "insufficient";
   experimentBudget?: { status: "within_budget" | "exceeded" | "unknown"; executable: boolean;
     gpuHours?: string | null; maxGpuHours?: string | null; reduceRows?: number[] };
   nextAction: string;
@@ -117,7 +121,12 @@ export interface StageVerification {
 
 export const verificationMessages = new Map(Object.entries({
   judgment_changed: judgmentChanged,
+  draft_not_accepted: "原成果已更新或需复核。请重新选择可用的问题卡或原稿后再继续。",
   numbers_pending: "全稿数字待重检", citations_pending: "全部引文待重检", ppt_pending: "已有幻灯片已失效",
+  method_decision_missing: "待确认是否需要实验", method_insufficient: "依据不足，请补充材料",
+  method_evidence_missing: "关键依据待对照原文", method_budget_conflict: "研究决定与新增预算冲突",
+  method_controls_missing: "缺少控制项", method_resources_missing: "缺少资源上限",
+  method_stop_missing: "缺少撤回判据", method_rule_missing: "缺少决策规则",
   condition_mismatch: "比较条件不一致", budget_exceeded: "超出实验预算", budget_unknown: "实验预算信息不足",
   interval_insufficient: "区间跨零/证据不足", single_source_scope: "仅基于当前单篇材料",
   review_requires_confirmation: "审稿结论建议人工核认", unverified_absence: "缺失判断待对照原文",
@@ -226,7 +235,9 @@ export function verificationNotice(check: StageVerification) {
 export function verificationSummary(v: StageVerification) {
   if (v.finish !== "stop") return verificationMessages.get(v.finish) ?? "本阶段未完成";
   const pending = v.atoms - v.located;
-  return "正文已保存 · " + (v.atoms ? "引文核验 " + v.located + "/" + v.atoms : "无引文")
+  const label = v.stage === "minimal_experiment_plan" || v.stage === "falsification_hypothesis"
+    || v.stage === "claim_evidence_audit" || v.stage === "weakness_and_rebuttal_diagnosis" ? "引文定位 " : "引文核验 ";
+  return "正文已保存 · " + (v.atoms ? label + v.located + "/" + v.atoms : "无引文")
     + (pending ? " · " + pending + " 处页码待对照原文" : "");
 }
 
@@ -413,6 +424,39 @@ export class WorkbenchSkillRunsApi {
       return part;
     }, runId);
   }
+  getMethodMarkdown(artifact: SkillArtifact, options: SkillRunRequestOptions) {
+    return this.authorizedMarkdown(artifact.runId, artifact.id, artifact.revision, options, { invalidateConflict: true });
+  }
+  exportReadingMarkdown(runId: string, artifactId: string, revision: number, options: SkillRunRequestOptions) {
+    return this.authorizedMarkdown(runId, artifactId, revision, options);
+  }
+  authorizedMarkdown(runId: string, artifactId: string, revision: number, options: SkillRunRequestOptions, { invalidateConflict = false, requireLengthHeader = false } = {}): Promise<string> {
+    const path = `${root(runId)}/artifacts/${agentPathId(artifactId)}/export?revision=${revision}&format=md`;
+    return this.scoped(options, async (signal, check) => {
+      const response = await abortable(this.fetchImpl(path, { method: "GET", signal, credentials: "include", cache: "no-store", redirect: "error" }), signal);
+      check();
+      this.invalidate(response, options, check, runId);
+      if (response.status === 409 && !invalidateConflict) {
+        const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
+        const error = parseAgentApiError(response, body);
+        if (error.code === "source_revoked" || error.code === "access_lost")
+          options.onInvalidated?.({ reason: "source_revoked", runId });
+        throw error;
+      }
+      if ([403, 409, 410].includes(response.status)) {
+        options.onInvalidated?.({ reason: "source_revoked", runId });
+        throw invalidResponse();
+      }
+      if (response.status !== 200 || response.headers.get("Content-Type")?.split(";")[0] !== "text/markdown") throw invalidResponse();
+      // The server stops streaming on revocation. Never transfer a partial document.
+      const expected = Number(response.headers.get("X-Markdown-Bytes") ?? (requireLengthHeader ? null : response.headers.get("Content-Length")));
+      const bytes = await abortable(response.arrayBuffer(), signal);
+      check();
+      if (!expected || bytes.byteLength !== expected) throw invalidResponse();
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    });
+  }
+
   getSkillArtifact(runId: string, artifactId: string, options: SkillRunRequestOptions = {}): Promise<SkillArtifact & { contentLength?: number }> {
     let contentLength: number | undefined;
     return this.http(`${root(runId)}/artifacts/${agentPathId(artifactId)}`, "GET", undefined, 200, options, value => {

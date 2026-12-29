@@ -189,6 +189,17 @@ def _projection(store, db, manifest, ranges=None):
     return files, excerpts
 
 
+def _snapshot_digest(projection, metadata):
+    snapshot = (
+        (*projection, {k: metadata[k] for k in packet.ROUTE_FIELDS})
+        if packet.ROUTE_FIELDS.intersection(metadata)
+        else projection
+    )
+    if "modPRv1" in metadata:
+        snapshot = (*snapshot, {"modPRv1": metadata["modPRv1"]})
+    return digest(snapshot)
+
+
 def verify_snapshot(store, db, manifest, metadata, *, expected=None, required=False):
     """Recheck a confirmed binding without applying the draft preview TTL."""
     packet.validate_route_record(metadata)
@@ -198,12 +209,7 @@ def verify_snapshot(store, db, manifest, metadata, *, expected=None, required=Fa
     if type(saved) is not str or len(saved) != 64 or (expected is not None and saved != expected):
         raise fail(409, "model_route_conflict")
     projection = _projection(store, db, manifest, metadata.get("ranges"))
-    snapshot = (
-        (*projection, {k: metadata[k] for k in packet.ROUTE_FIELDS})
-        if packet.ROUTE_FIELDS.intersection(metadata)
-        else projection
-    )
-    if digest(snapshot) != saved:
+    if _snapshot_digest(projection, metadata) != saved:
         raise fail(409, "version_conflict")
 
 
@@ -311,7 +317,14 @@ def preview_library(store, actor, session, body):
                     else None
                 )
                 view = store._create(
-                    db, control, *actor, session, create, identity=identity, ranges=ranges
+                    db,
+                    control,
+                    *actor,
+                    session,
+                    create,
+                    identity=identity,
+                    ranges=ranges,
+                    bind_mod_pr=True,
                 )
             except HTTPException as error:
                 if (
@@ -356,13 +369,11 @@ def preview_library(store, actor, session, body):
                 estimatedMaxCalls=calls,
                 **({"ranges": ranges} if ranges is not None else {}),
                 request=request_digest,
-                snapshot=digest((files, excerpts)),
                 expiresAt=min(expiry or deadline, deadline),
             )
-            if ranges is not None:
-                metadata["snapshot"] = digest(
-                    (files, excerpts, {k: metadata[k] for k in packet.ROUTE_FIELDS})
-                )
+            if manifest._mod_pr_observations:
+                metadata["modPRv1"] = manifest._mod_pr_observations
+            metadata["snapshot"] = _snapshot_digest((files, excerpts), metadata)
             db.execute(
                 "UPDATE agent_material_manifests SET body_json=? WHERE manifest_id=?",
                 (canonical(manifest.model_dump(mode="json") | {"_preview": metadata}), identity),

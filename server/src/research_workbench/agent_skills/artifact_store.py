@@ -25,10 +25,11 @@ from ..research_contracts import (
     SkillSseEnvelope,
 )
 from . import evidence_packet as packets
-from . import paper_dossier, stage_record
+from . import paper_dossier, route_gate, stage_record
 from .judgment_context import require_current
 from .material_manifest import MaterialManifestStore, revoke_manifest_records
 from .output_verification import CAPACITY, LIMIT
+from .reading_scope import reading_scope, review_observations
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
 from .stage_bridge import backend_name
@@ -335,7 +336,10 @@ class ArtifactStore(MaterialManifestStore):
             else checkpoint.get("errorCode"),
             artifacts=[
                 SkillArtifactIndex(
-                    id=r["artifact_id"], revision=r["revision"], kind=r["kind"], state=r["state"]
+                    id=r["artifact_id"],
+                    revision=r["revision"],
+                    kind=r["kind"],
+                    state=route_gate.state(r["kind"], r["artifact_id"], r["state"], checkpoint),
                 )
                 for r in db.execute(
                     "SELECT * FROM agent_skill_artifacts WHERE run_id=? ORDER BY kind,revision",
@@ -365,6 +369,60 @@ class ArtifactStore(MaterialManifestStore):
                 return None
             return stage_record.read(db, row, self.clock(), artifact, attempt, stage, content)
 
+    def artifact_scope(self, db, row, manifest, artifact, presentation=False, *, provenance=None):
+        if (
+            not manifest
+            or row["workflow_version"] != "research-v2"
+            or row["skill_key"] not in ("paper_reading", "review_diagnosis")
+            or artifact.state == "revoked"
+        ):
+            return []
+        checkpoint = json.loads(row["checkpoint_json"])
+        receipts = self._run_receipts(db, row, checkpoint, manifest)
+        now = self.clock()
+        scope = reading_scope(
+            db,
+            row,
+            artifact,
+            manifest,
+            checkpoint,
+            receipts,
+            now,
+            presentation=presentation,
+            review=row["skill_key"] == "review_diagnosis",
+        )
+        if row["skill_key"] != "review_diagnosis":
+            return scope
+
+        # A located quote or supported appendix claim never verifies the whole review.
+        check = stage_record.read(db, row, now, artifact.id, None, None, False)
+        labels = ["审稿意见待复核" if artifact.state == "ready" else "审稿草稿待复核"]
+        codes = {item["code"] for item in (check or {}).get("codes", [])}
+        if not check:
+            labels.append("核验记录缺失")
+        if "condition_mismatch" in codes:
+            labels.append("条件未匹配")
+        if "interval_insufficient" in codes:
+            labels.append("区间依据不足")
+        if "unverified_absence" in codes:
+            labels.append("缺失判断待查")
+        if checkpoint.get("recheck") or manifest._judgments_stale:
+            labels.append("原依据待重核")
+        labels.append(scope[0] if scope else "阅读范围未核实")
+        details = []
+        if manifest._mod_pr_observations:
+            if any(manifest._mod_pr_observations.values()) and not _output_route_valid(
+                self, db, row, manifest
+            ):
+                raise fail(409, "revision_conflict")
+            summary, entries = review_observations(db, row, artifact, manifest, now)
+            labels.append(summary)
+            if provenance is not None:
+                provenance.extend(entries)
+            else:
+                details = [" · ".join(filter(None, entry)) for entry in entries]
+        return [" · ".join(labels), *scope[1:], *details]
+
     def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
         with self.access(identity, run_id) as (db, _, row, manifest):
             if row["workflow_version"] == "research-v2" and row["state"] == "revoked":
@@ -377,10 +435,21 @@ class ArtifactStore(MaterialManifestStore):
             if artifact is None:
                 raise fail(404, "not_found")
             body = SkillArtifact.model_validate_json(artifact["body_json"])
+            if (
+                manifest
+                and manifest._mod_pr_observations
+                and row["skill_key"] == "review_diagnosis"
+                and (body.runId, body.id, body.revision)
+                != (run_id, artifact_id, artifact["revision"])
+            ):
+                raise fail(409, "revision_conflict")
+            body.readLimitations[:0] = self.artifact_scope(db, row, manifest, body)
             if manifest and manifest._judgments_stale:
                 body.readLimitations.append(
                     "引用的项目判断已变更或需复核，仅供追溯，请重新选择有效修订。"
                 )
+            if body.kind == "route_card":
+                route_gate.project(body, json.loads(row["checkpoint_json"]))
             if not with_length:
                 return body
             first = len(body.markdown)
@@ -747,6 +816,7 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "run_not_resumable")
             if row["lease_until"] and row["lease_until"] > self.clock():
                 raise fail(409, "run_lease_conflict")
+            paper_dossier.require_method_parents(self, db, row, checkpoint)
             self._quota(control, identity.owner, db, exclude=run_id)
             checkpoint.setdefault("resumeKeys", {})[body.requestKey] = body.expectedRevision
             checkpoint["errorCode"] = None
@@ -1240,6 +1310,23 @@ class ArtifactStore(MaterialManifestStore):
                         raise StageExecutionError("billing_unknown", billing_unknown=True)
                     stage_record.forget(db, lease.run_id, spec.stageKey, attempt)
                 cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
+            checkpoint = json.loads(row["checkpoint_json"])
+            restricted = []
+            if row["skill_key"] == "method_design" and next_stage is None:
+                check = result.verification or {}
+                if (
+                    "turn" in checkpoint
+                    or check.get("methodDecision") not in ("plan", "existing")
+                    or not check.get("supported")
+                    or check.get("flagged", 1)
+                ):
+                    restricted = ["方法草稿，须核实依据和研究决定。本次未执行实验。"]
+            if result.kind == "route_card" and next_stage is None:
+                restricted = (
+                    ["定点回复仅供查阅，须核对整张问题卡。"]
+                    if "turn" in checkpoint
+                    else route_gate.limitations(result.markdown)
+                )
             artifact = SkillArtifact(
                 id=str(uuid4()),
                 runId=lease.run_id,
@@ -1250,8 +1337,14 @@ class ArtifactStore(MaterialManifestStore):
                 evidenceIds=[m.evidenceId for m in manifest.materials],
                 judgmentIds=[ref.judgmentId for ref in manifest.judgmentRefs],
                 judgmentRefs=manifest.judgmentRefs,
-                state="ready" if next_stage is None and not research else "partial",
-                readLimitations=["视觉未核查"] if row["skill_key"] == "paper_reading" else [],
+                state="ready"
+                if next_stage is None and not research and not restricted
+                else "partial",
+                readLimitations=["视觉未核查"]
+                if row["skill_key"] == "paper_reading"
+                else ["本次仅设计方法，未执行实验。"]
+                if row["skill_key"] == "method_design" and not restricted
+                else restricted,
                 retentionClass="source_excerpt",
                 readableUntil=iso(min(cutoffs)) if cutoffs else None,
             )
@@ -1280,7 +1373,6 @@ class ArtifactStore(MaterialManifestStore):
                     artifact.id,
                 )
             self._dependencies(db, manifest, "artifact", artifact.id, revision)
-            checkpoint = json.loads(row["checkpoint_json"])
             if research:
                 packet["cited"] = sorted(set(result.cited) & set(packet["spanIds"]))
                 stats = paper_dossier.save(
@@ -1310,7 +1402,7 @@ class ArtifactStore(MaterialManifestStore):
                 ):
                     # No input pass remains. Do not charge for an incomplete synthesis.
                     next_stage = None
-                if next_stage is None and complete:
+                if next_stage is None and complete and not restricted:
                     artifact.state = "ready"
                     db.execute(
                         "UPDATE agent_skill_artifacts SET state='ready',body_json=? WHERE artifact_id=?",
@@ -1341,6 +1433,8 @@ class ArtifactStore(MaterialManifestStore):
                             dict(artifactId=note[0], artifactRevision=note[1], state="ready"),
                             self.clock(),
                         )
+            if artifact.kind == "route_card" and artifact.state == "ready":
+                checkpoint["readyRoute"] = artifact.id
             if len(result.markdown) >= CAPACITY:
                 checkpoint.setdefault("artifactChars", {})[artifact.id] = len(result.markdown)
             checkpoint["completedStages"].append(spec.stageKey)
@@ -1515,7 +1609,15 @@ class ArtifactStore(MaterialManifestStore):
                 "AND seq>? ORDER BY seq LIMIT ?",
                 (run_id, cutoff, cursor, 1 if next_only else -1),
             ).fetchall()
-            return [decode_event(r) for r in events], row["state"] not in {
+            decoded = [decode_event(r) for r in events]
+            if row["skill_key"] == "problem_definition":
+                cp = json.loads(row["checkpoint_json"])
+                for event in decoded:
+                    if event.type == "artifact.updated":
+                        event.data.state = route_gate.state(
+                            "route_card", event.data.artifactId, event.data.state, cp
+                        )
+            return decoded, row["state"] not in {
                 "queued",
                 "running",
             }

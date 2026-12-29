@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedError
+from ..project_evidence.mod_observation import describe_observation
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import ProjectEvidenceStore, canonical
 from ..research.errors import ResearchError
@@ -519,7 +520,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         if row["study_id"] != project:
             raise fail(404, "not_found")
 
-    def _material(self, owner, project, db, control, selection):
+    def _material(self, owner, project, db, control, selection, observations=None, *, bind=False):
         row = db.execute(
             "SELECT * FROM agent_project_evidence WHERE evidence_id=? AND study_id=?",
             (selection.evidenceId, project),
@@ -553,6 +554,14 @@ class MaterialManifestStore(ProjectEvidenceStore):
             "pin": item.model_dump(mode="json"),
             "sourceVersion": source["source_version"],
         }
+        if observations is not None and projection.mod_observation is not None:
+            # Old previews have no observation binding. Never backfill them.
+            observations[item.id] = None
+            if bind:
+                if projection.identity != item.paperIdentity:
+                    raise conflict("source_revision_changed")
+                observations[item.id] = projection.mod_observation
+                fingerprint["modPRv1"] = projection.mod_observation
         if item.kind == "local_file":
             file = db.execute(
                 "SELECT sha256,parse_version FROM local_files WHERE file_id=?",
@@ -602,6 +611,17 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 for r in receipts
             ]
             manifest = manifest.model_copy(update={"receipts": receipts})
+        # Only the authorized view gets the note. Never persist it as consumption.
+        if manifest and "_preview" in body:
+            records = manifest._mod_pr_observations
+            receipts = [
+                r.model_copy(update={"reason": describe_observation(records[r.evidenceId])})
+                if r.evidenceId in records
+                and r.status == "not_sent"
+                and r.reason == "public_lookup_pending"
+                else r
+                for r in receipts
+            ]
         return MaterialManifestView(
             id=row["manifest_id"],
             projectId=row["study_id"],
@@ -636,7 +656,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
         try:
             body = json.loads(row["body_json"])
             body.pop("_confirmation", None)
-            ranges = (body.pop("_preview", None) or {}).get("ranges")
+            preview = body.pop("_preview", None) or {}
+            ranges = preview.get("ranges")
+            bound = "modPRv1" in preview
             manifest = ResearchRunMaterialManifest.model_validate(body)
             if (
                 manifest.ownerId != owner
@@ -654,12 +676,25 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 raise conflict("manifest_changed")
             expected_sources = set()
             for material in manifest.materials:
-                current = self._material(owner, manifest.projectId, db, control, material)
+                current = self._material(
+                    owner,
+                    manifest.projectId,
+                    db,
+                    control,
+                    material,
+                    manifest._mod_pr_observations,
+                    bind=bound,
+                )
                 # Exclusion is an engine capability, not an authorization input.
                 current.exclusionReason = material.exclusionReason
                 if current != material:
                     raise conflict("source_revision_changed")
                 expected_sources.add(material.sourceKey)
+            observations = manifest._mod_pr_observations
+            if bound and (
+                not observations or canonical(observations) != canonical(preview["modPRv1"])
+            ):
+                raise conflict("source_revision_changed")
             dependencies = {
                 r[0]
                 for r in db.execute(
@@ -702,11 +737,25 @@ class MaterialManifestStore(ProjectEvidenceStore):
             return self._create(db, control, owner, epoch, session_hash, session, body)
 
     def _create(
-        self, db, control, owner, epoch, session_hash, session, body, *, identity=None, ranges=None
+        self,
+        db,
+        control,
+        owner,
+        epoch,
+        session_hash,
+        session,
+        body,
+        *,
+        identity=None,
+        ranges=None,
+        bind_mod_pr=False,
     ):
         materials, receipts = [], []
+        observations = {} if bind_mod_pr else None
         for selection in body.selections:
-            material = self._material(owner, body.projectId, db, control, selection)
+            material = self._material(
+                owner, body.projectId, db, control, selection, observations, bind=True
+            )
             reason = (
                 UNSUPPORTED
                 if body.mode == "deep_research" and material.expectedUse == "private_context"
@@ -763,6 +812,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
         judgment_context.resolve(self, db, control, manifest)
         judgment_context.require_current(manifest)
+        preview = {"ranges": ranges} if ranges is not None else {}
+        if observations:
+            preview["modPRv1"] = observations
         manifest.digest = packet.scope(compute_manifest_digest(manifest), ranges)
         db.execute(
             "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
@@ -774,8 +826,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 manifest.digest,
                 epoch,
                 manifest.model_dump_json()
-                if ranges is None
-                else canonical(manifest.model_dump() | {"_preview": {"ranges": ranges}}),
+                if not preview
+                else canonical(manifest.model_dump() | {"_preview": preview}),
                 self.clock(),
             ),
         )
