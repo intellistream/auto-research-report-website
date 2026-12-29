@@ -8,6 +8,7 @@ from .catalog import next_cursor, page_cursor
 from .common import _field, _iso
 from .conversation_index import conversation_page, conversation_summary
 from .errors import ResearchError, missing
+from .report_scope import SCOPE_COLUMNS, SCOPE_JOINS, report_scope
 from .schema import JOB_SELECT
 
 
@@ -274,11 +275,13 @@ class WorkspaceStoreMixin:
                 where += " AND (r.finished_at,r.report_id)<(?,?)"
                 args.extend(position)
             rows = conn.execute(
-                "SELECT r.*,j.created_at AS request_created_at,s.name AS project_name,c.id AS conversation_id,c.name AS conversation_name,c.project_id,"
+                "SELECT r.report_id,r.study_id,r.job_number,r.query_snapshot,r.days,r.finished_at,"
+                "r.user_readable_until,r.content_state,r.quality_summary_json,r.coverage_json,"
+                f"{SCOPE_COLUMNS},j.created_at AS request_created_at,s.name AS project_name,c.id AS conversation_id,c.name AS conversation_name,c.project_id,"
                 "(SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=r.study_id) AS independent "
                 "FROM wb_research_reports r LEFT JOIN wb_research_jobs j ON j.id=r.report_id AND j.owner_user_id=r.owner_user_id LEFT JOIN wb_research_studies s ON s.id=r.study_id "
                 "LEFT JOIN wb_research_conversation_jobs x ON x.job_id=r.report_id "
-                "LEFT JOIN wb_research_conversations c ON c.id=x.conversation_id AND c.owner_user_id=r.owner_user_id WHERE "
+                f"LEFT JOIN wb_research_conversations c ON c.id=x.conversation_id AND c.owner_user_id=r.owner_user_id {SCOPE_JOINS} WHERE "
                 + where
                 + " ORDER BY r.finished_at DESC,r.report_id DESC LIMIT ?",
                 (*args, limit + 1),
@@ -306,6 +309,7 @@ class WorkspaceStoreMixin:
                         userReadableUntil=_iso(row["user_readable_until"]),
                         reportId=row["report_id"],
                         report=formats,
+                        **report_scope(row, row["query_snapshot"], row["days"]),
                         reportExpired=False,
                         quality=json.loads(row["quality_summary_json"]),
                         coverage=json.loads(row["coverage_json"]),

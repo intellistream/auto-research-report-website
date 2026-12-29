@@ -3,7 +3,8 @@ import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
 import { SelectionExcerpts, selectionKey, selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode, useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from "@testing-library/react";
+import { createRequire } from "node:module";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import CommandSearchModal from "../shell/CommandSearchModal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -3316,6 +3317,222 @@ describe("independent adversarial audit regressions", () => {
     await act(async () => old.resolve(json(oldCard)));
     expect(screen.queryByRole("button", { name: "开始研究" })).toBeNull(); expect(confirmations()).toHaveLength(1);
   });
+  it.each(["project=p2&session=s3", "project=p2", "session=s3"])("isolates a foreign owner report under %s and returns to the local list", async query => {
+    jobs.push(report("j3", "p2", 3));
+    show("/research?" + query + "&job=j1");
+    await screen.findByRole("button", { name: "打开生成对话" });
+    const panel = within(screen.getByRole("complementary", { name: "报告阅读" }));
+    expect(panel.getByText("这份报告不属于当前项目。请从本人报告总览打开。")).toBeTruthy();
+    expect(panel.queryByText(/Project B/)).toBeNull();
+    expect(panel.queryByRole("option", { name: /报告 #1/ })).toBeNull();
+    expect(await panel.findByRole("option", { name: /报告 #3/ })).toBeTruthy();
+    expect(api.report).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: "返回项目报告" }));
+    await flush();
+    expect(screen.getByTestId("location").textContent).not.toContain("job=");
+    expect(screen.getByTestId("location").textContent).toContain(query.includes("session") ? "session=s3" : "project=p2");
+  });
+
+  it.each(["p1", "p2"])("checks the explicit project %s before reading while the session is pending", async projectId => {
+    const sessionId = projectId === "p1" ? "s1" : "s3";
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/" + sessionId ? pending.promise : undefined;
+    show(`/research?project=${projectId}&session=${sessionId}&job=j1`);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    if (projectId === "p1") {
+      await screen.findByTitle("当前报告预览");
+      expect(composer().disabled).toBe(true);
+      expect(vi.mocked(api.report).mock.calls[0].slice(0, 2)).toEqual(["p1", "j1"]);
+    } else {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(document.querySelector('option[value="j1"]')).toBeNull();
+    }
+    await act(async () => pending.resolve(json(details[sessionId])));
+    await ready();
+    if (projectId === "p2") {
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    } else expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("rejects a listed foreign session before reading an otherwise matching project report", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    show("/research?project=p1&session=s3&job=j1");
+    await screen.findByRole("button", { name: "B 对话" });
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(document.querySelector('option[value="j1"]')).toBeNull();
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(api.report).not.toHaveBeenCalled();
+    expect(composer().disabled).toBe(true);
+  });
+
+  it.each([false, true])("revokes an unknown session reader on conflicting detail (late file %s)", async late => {
+    const pending = deferred<Response>(), file = deferred<Blob>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    if (late) vi.mocked(api.report).mockReturnValue(file.promise);
+    show("/research?project=p1&session=s3&job=j1", {
+      renderReportPanel: props => { reportSlot = props; return <WorkbenchReportPanel {...props} />; },
+    });
+    await waitFor(() => expect(api.report).toHaveBeenCalled());
+    if (!late) await screen.findByTitle("当前报告预览");
+    const stale = reportSlot!;
+    expect(stale.agent.askDisabled).toBe(true);
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    expect(reportSlot!.job).toBeUndefined();
+    await act(async () => file.resolve(new Blob(["late private body"])));
+    act(() => {
+      stale.agent.onTabChange!("outline");
+      stale.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "blocked" });
+      stale.onSource!();
+    });
+    await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s3&job=j1");
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
+    expect(composer().value).toBe("");
+    expect(calls("/api/agent/projects/p1/jobs/j1/origin")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("retains two rejected report links across back, stale detail and failed reads until a verified move", async () => {
+    const first = "/research?project=p1&session=s3&job=j1", second = "/research?project=p2&session=s1&job=j3";
+    jobs.push(report("j3", "p2", 3));
+    let a = deferred<Response>(), b = deferred<Response>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? a.promise : path === "/api/agent/sessions/s1" ? b.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={[first]}><App /></MemoryRouter>);
+    const blocked = async () => {
+      await flush();
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+      expect(composer().disabled).toBe(true);
+    };
+    await screen.findByTitle("当前报告预览");
+    await act(async () => a.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    act(() => go(second));
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p2", "j3", "json", expect.any(AbortSignal)));
+    await act(async () => b.resolve(json(details.s1)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    vi.mocked(api.report).mockClear();
+    a = deferred<Response>(); b = deferred<Response>();
+    act(() => go(-1));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await blocked();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(2));
+    const moved = { ...details.s3, studyId: "p1" };
+    await act(async () => a.resolve(json(moved)));
+    await act(async () => b.resolve(json({}, 503)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    await blocked();
+    a = deferred<Response>();
+    act(() => go(first));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(3));
+    await blocked();
+    await act(async () => a.resolve(json(moved)));
+    await screen.findByTitle("当前报告预览");
+    expect(api.report).toHaveBeenCalledWith("p1", "j1", "json", expect.any(AbortSignal));
+    vi.mocked(api.report).mockClear();
+    b = deferred<Response>();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(3));
+    await blocked();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["account", "login", "logout", "authorization"])("isolates rejected report links on %s across route remounts", async change => {
+    const path = "/research?project=p1&session=s3&job=j1", composerDraftStore = createComposerDraftStore();
+    let pending = deferred<Response>(), clear!: () => void;
+    const overrides = {
+      composerDraftStore, sessionValidation: { loginGeneration: 1, checkGeneration: 1, confirmedGeneration: 1 },
+      onClearMemory: (listener: () => void) => { clear = listener; return () => {}; },
+    };
+    intercept = url => url.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : url === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    const view = show(path, overrides);
+    await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    view.unmount();
+    vi.mocked(api.report).mockClear();
+    pending = deferred<Response>();
+    const reopened = show(path, overrides);
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    if (change === "logout") act(() => clear());
+    if (change === "login") overrides.sessionValidation = { ...overrides.sessionValidation, loginGeneration: 2 };
+    if (change === "account" || change === "authorization") {
+      serverSession = change === "account" ? login("owner-b") : login("owner-a", 3);
+      api.adoptSession(serverSession);
+    }
+    if (change === "logout") {
+      reopened.unmount();
+      show(path, overrides);
+    } else {
+      reopened.rerender(<MemoryRouter initialEntries={[path]}><Harness overrides={overrides} /></MemoryRouter>);
+    }
+    await screen.findByTitle("当前报告预览");
+    expect(composer().disabled).toBe(true);
+  });
+
+  it("waits for the linked session before reading and ignores its late response after a switch", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?session=s3&job=j1"]}><App /></MemoryRouter>);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    act(() => go("/research?project=p1&session=s2&job=j1"));
+    await ready(); await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1");
+  });
+
+  it("unmounts an open owner report on a same-id project switch and reopens it from the overview", async () => {
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?project=p1&session=s1&job=j1"]}><App /></MemoryRouter>);
+    await screen.findByTitle("当前报告预览");
+    const reads = vi.mocked(api.report).mock.calls.length;
+    act(() => go("/research?project=p2&session=s3&job=j1"));
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).toHaveBeenCalledTimes(reads);
+    act(() => go("/research?view=reports&job=j1"));
+    await screen.findByTitle("当前报告预览");
+    expect(screen.queryByText(/这份报告不属于当前项目/)).toBeNull();
+  });
+
+  it.each([[403, /工作区.*清空/], [404, "找不到这条内容，可能已被删除"]] as const)("keeps owner report failure %s distinct from a project mismatch", async (status, message) => {
+    vi.mocked(api.ownerReport).mockRejectedValue(new WorkbenchError("denied", "unavailable", status));
+    show("/research?project=p2&session=s3&job=j1");
+    await screen.findByText(message);
+    expect(screen.queryByText(/这份报告不属于/)).toBeNull();
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
+  it("checks a legacy conversation's project before mounting the owner reader", async () => {
+    vi.mocked(api.conversation).mockResolvedValue({ ...project("p2"), id: "c2", projectId: "p2", storageStudyId: "p2", requestCount: 1, legacy: false });
+    show("/research?conversation=c2&job=j1");
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
   it("keeps the report URL coordinate when switching projects with the same job parameter", async () => {
     let navigate!: ReturnType<typeof useNavigate>;
     function RouteControl() { navigate = useNavigate(); return <Harness overrides={{ renderReportPanel: reportRenderer }} />; }
@@ -4914,6 +5131,22 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("149");
   });
 
+  function earlierPageButton() {
+    // Use the same name algorithm as Testing Library (0.5.16 lacks an ESM types export).
+    const { computeAccessibleName }: { computeAccessibleName(element: Element): string } = createRequire(import.meta.url)("dom-accessibility-api");
+    const name = "加载更早请求状态";
+    // Avoid computing styles for hundreds of unrelated plain-text card actions.
+    // Keep the whole document in scope, including controls named by other elements.
+    const matches = screen.getAllByRole("button", { hidden: true }).filter(button => {
+      if (button instanceof HTMLButtonElement && !button.childElementCount
+        && !button.matches("[id], [aria-label], [aria-labelledby], [aria-owns], [title], label *")
+        && button.textContent?.trim() !== name) return false;
+      return computeAccessibleName(button) === name && !isInaccessible(button);
+    });
+    expect(matches).toHaveLength(1);
+    return matches[0];
+  }
+
   it("caps refresh pages after a burst of new turns with missing timestamps and keeps the cursor usable", async () => {
     const history = Array.from({ length: 100 }, (_, index) => refreshHistoryTurn(100 - index));
     serveRefreshHistory(history, undefined, true);
@@ -4928,7 +5161,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
       .toEqual([null, "50", "100", "150"]);
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(200); expect(pageCard(100)).toBeNull();
-    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    const loadEarlier = earlierPageButton();
     expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
     await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(250));
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("200");

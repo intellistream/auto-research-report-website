@@ -12,12 +12,12 @@ export type ReportFileReader = (format: ReportFormat, signal?: AbortSignal) => P
 type ReportFilesProps = {
   id: string; formats: ReportFormat[]; readFile: ReportFileReader; readableUntil?: string;
   enforceDeadline?: boolean; readAllowed?: boolean; available: boolean; actions?: ReactNode;
-  previewEnabled?: boolean;
+  previewEnabled?: boolean; scopeNote?: ReactNode;
 };
 export default function WorkbenchReportFiles(props: ReportFilesProps) {
   return <ReportFiles key={`${props.id}:${props.enforceDeadline !== false}`} {...props} />;
 }
-function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available, actions, previewEnabled = true }: ReportFilesProps) {
+function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available, actions, scopeNote, previewEnabled = true }: ReportFilesProps) {
   const timedOut = useReportDeadline(readableUntil, enforceDeadline);
   const [serverArchived, setServerArchived] = useState(false), serverExpiry = useRef(false);
   const expired = timedOut || serverArchived;
@@ -63,6 +63,7 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
   if (expired) return <>{navigation}<WorkbenchContentState failure={contentFailure({ status: 410 })} /></>;
   if (!readAllowed || !formats.length) return <>{navigation}<Notice>报告文件不可用，请刷新记录或联系管理员。</Notice></>;
   return <>
+    {available && (!error || error.retryable) && scopeNote}
     <details className="wb-report-tools"><summary aria-label="更多报告操作" title="更多报告操作">更多报告操作</summary><div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}<div className="wb-report-downloads" role="group" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div></div></details>
     {previewEnabled && !formats.includes("pdf") && html && <p className="wb-muted">PDF 暂不可用，HTML 仍可阅读和下载。</p>}
     {previewEnabled && (preview ? <iframe title="当前报告预览" srcDoc={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <LoadingSkeleton layout="inline" label="正在读取报告正文…" />)}

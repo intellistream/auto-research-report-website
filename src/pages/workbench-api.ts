@@ -20,6 +20,7 @@ export type Study = WorkspaceProject & { evidenceCount?: number };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
 export type Job = Partial<ResearchQuality> & {
+  researchScope?: "public_only";
   id: string; status: "queued" | "running" | "complete" | "failed";
   query?: string; days?: number; error?: string;
   stage?: ResearchStage; stageHistory?: ResearchStage[];
@@ -207,6 +208,9 @@ export function parseJob(value: unknown, studyId: string): Job {
       report[format] = expected;
     }
     if (report.html) job.report = report as Job["report"];
+  }
+  if (job.status === "complete" && job.report && job.reportId === id && data.researchScope === "public_only") {
+    job.researchScope = data.researchScope;
   }
   return job;
 }

@@ -32,6 +32,7 @@ from .journal import (
     validate_fact,
 )
 from .quality import quality_projection, result_disclosure, short_title
+from .report_scope import report_scope
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
 from .workspace import WorkspaceStoreMixin
 
@@ -603,6 +604,8 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             error=FAILURES.get(row["error_code"]),
             retryable=bool(row["retryable"]),
         )
+        if readable and formats:
+            result.update(report_scope(row, row["query"], row["days"]))
         return result | result_disclosure(result)
 
     def _key(self, key):

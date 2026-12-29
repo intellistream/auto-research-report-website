@@ -4,6 +4,7 @@ import { ResearchProgress } from "./WorkbenchJobProgress";
 import type { WorkbenchApi, Job } from "./workbench-api";
 import { Notice, dateText, generationWait, pending } from "./workbench-ui";
 import { qualityLabels, reviewLabel, synthesisLabel } from "./workbench-quality";
+import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import WorkbenchReportFiles, { type ReportFileReader, type ReportFormat } from "./WorkbenchReportFiles";
 import { archivedReportNotice, purgePendingNotice, useReportDeadline } from "./workbench-retention";
 
@@ -39,9 +40,14 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
   const effectiveDeleted = !!dualView?.serverDeleted || job.deleteState === "pending" || job.deleteState === "complete";
   const readableUntilMs = readableUntil ? Date.parse(readableUntil) : NaN;
   const remainingHours = Number.isFinite(readableUntilMs) ? Math.max(0, Math.ceil((readableUntilMs - Date.now()) / 3600000)) : null;
+  const document = dualView?.structuredReport;
+  const matching = job.reportId === job.id && (!document || (document.reportId === job.id
+    && (!document.version || !job.reportVersion || job.reportVersion === document.version)));
+  const scopeNote = enforceDeadline && job.status === "complete" && <WorkbenchResearchScope
+    scope={matching && !dualView?.structuredError ? job.researchScope : undefined} download />;
   const structured = dualView && <>
     {effectiveArchived || effectiveDeleted ? actions && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}</div>
-      : <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={readableUntil} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} previewEnabled={false} />}
+      : <WorkbenchReportFiles scopeNote={scopeNote} key={job.reportVersion} id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={readableUntil} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} previewEnabled={false} />}
     {effectiveDeleted ? <Notice>报告已删除，内容不可再读。</Notice>
       : effectiveArchived ? <Notice>{archivedReportNotice}</Notice>
       : dualView.structuredLoading ? <LoadingSkeleton layout="section" label="正在按需加载结构化报告正文…" />
@@ -78,7 +84,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
     {!hasFiles && actions && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}</div>}
     {job.deleteState === "pending" ? <Notice>{purgePendingNotice}</Notice> : job.deleteState === "complete" ? <Notice>报告已删除。</Notice>
       : enforceDeadline && job.reportExpired ? <Notice>{archivedReportNotice}</Notice>
-      : fileFormats.length ? <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={job.userReadableUntil ?? job.reportExpiresAt} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} />
+      : fileFormats.length ? <WorkbenchReportFiles scopeNote={scopeNote} key={job.reportVersion} id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={job.userReadableUntil ?? job.reportExpiresAt} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} />
       : <Notice>{pending(job) ? generationWait : job.status === "failed" ? "本次生成失败，请返回本研究查看重试操作。" : "尚无可用报告文件，请刷新记录或联系管理员。"}</Notice>}
     </>}
     <details className="wb-report-tools"><summary>报告信息</summary><section className="wb-report-details" aria-label="报告信息"><p>{job.query}</p><dl className="wb-metadata"><div><dt>资料检索范围</dt><dd>本次选择：最近 {job.days} 天
