@@ -432,6 +432,8 @@ test("real current site corpus retains the known PR sources and prerequisite wit
   const built = await buildCommunityCorpus({ root, generatedAt: clock });
   for (const path of [
     "server/src/research_workbench/comment_emoji.json",
+    "server/schemas/ResearchContracts.v1.schema.json",
+    "server/src/research_workbench/daily_text_rules.json",
     "data/group-research/research-atlas.v1.json",
     "src/inference-stages.json",
     "data/group-research/inference-stage-mapping.v1.json",

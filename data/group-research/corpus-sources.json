@@ -25,6 +25,8 @@
     "indexRequest": "topics.json",
     "staticJson": [
       "server/src/research_workbench/comment_emoji.json",
+      "server/schemas/ResearchContracts.v1.schema.json",
+      "server/src/research_workbench/daily_text_rules.json",
       "src/inference-stages.json",
       "data/group-research/inference-stage-mapping.v1.json",
       "data/group-research/research-atlas.v1.json",
@@ -41,6 +43,20 @@
     "globs": []
   },
   "topicSources": [
+    {
+      "id": "research-contract-validation",
+      "path": "server/schemas/ResearchContracts.v1.schema.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "The project evidence entry uses this schema to validate API contracts. Contract definitions contribute no community PR observations."
+    },
+    {
+      "id": "daily-text-rules",
+      "path": "server/src/research_workbench/daily_text_rules.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "The project evidence entry uses these daily report text rules for parsing and normalization. Rules contribute no community PR observations."
+    },
     {
       "id": "comment-reactions",
       "path": "server/src/research_workbench/comment_emoji.json",
