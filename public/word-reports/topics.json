@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-27",
-        "days": 67,
-        "prs": 1762,
-        "distinctPrs": 1725,
-        "calendarDays": 67,
+        "lastDay": "2026-12-28",
+        "days": 68,
+        "prs": 1788,
+        "distinctPrs": 1751,
+        "calendarDays": 68,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-27",
+        "dailyThrough": "2026-12-28",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,54 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 107,
-          "verification": 54,
-          "runtime": 39
+          "methods": 108,
+          "runtime": 40,
+          "verification": 54
         },
         "byRepository": {
-          "vllm": 123,
-          "vllm-ascend": 77
+          "vllm-ascend": 79,
+          "vllm": 123
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 200
+        "total": 202
       },
       "coverage": {
-        "days": 67,
+        "days": 68,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-27",
-        "prs": 1762
+        "lastDay": "2026-12-28",
+        "prs": 1788
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-28",
+          "label": "methods",
+          "method": "rule",
+          "number": "A13",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "为 GLM MLA 草稿补齐独立 KV 投影的加载钩子，将非量化 FlashMLA 的单次查询头范围扩展为 1–128；运行器在 GLM 目标、复制索引器和已初始化的 FlashMLA 草稿同时符合条件时跳过长度快照与等待，并保留并行、卸载和自适应验证限制。",
+          "title": "跳过草稿长度快照以减少 DCP 同步",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/27832",
+          "version": "695417fd4df1493172213db0b49f331bd233138cd73b068cc87149ace8470afc",
+          "workId": "github:vllm-project/vllm-ascend#27832"
+        },
+        {
+          "day": "2026-12-28",
+          "label": "runtime",
+          "method": "rule",
+          "number": "A14",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "把位置编码进排序标签以减少基数轮次，在 K=2048 时将 BF16 从三轮减为两轮、FP32 从四轮减为三轮；合并阶段缓存已排序分段端点，只扫描每个对端的边界段，并轮转完整组的行以均衡搜索负载，保持集合通信布局不变。",
+          "title": "加速 DCP 全局 Top-K 候选排序与合并",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/28695",
+          "version": "695417fd4df1493172213db0b49f331bd233138cd73b068cc87149ace8470afc",
+          "workId": "github:vllm-project/vllm-ascend#28695"
+        },
         {
           "day": "2026-12-24",
           "label": "methods",

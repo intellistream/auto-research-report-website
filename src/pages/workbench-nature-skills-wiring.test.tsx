@@ -91,15 +91,20 @@ beforeEach(() => {
     }
     if (path.endsWith("/evidence") && method === "POST") { const item = { ...evidence[0], ...body, id: "new-evidence", kind: "local_file", projectId: "p1", revision: 1, displayName: "新资料.pdf" }; evidence = [...evidence, item]; return json(item, 201); }
     if (path.includes("/evidence/") && method === "DELETE") { evidence = evidence.filter(item => !path.endsWith(item.id)); return new Response(null, { status: 204 }); }
-    if (path.endsWith("/judgments") && method === "GET") return json({ items: path.includes("/p1/") ? judgments : [], nextCursor: null });
+    if (path.endsWith("/judgments") && method === "GET") return json({ items: path.includes("/p1/")
+      ? url.searchParams.get("includeHistory") === "true" ? judgments : [...new Map(judgments.map(card => [card.id, card])).values()] : [], nextCursor: null });
     if (path.includes("/judgments/") && method === "PATCH") {
       const previous = judgments.at(-1)!;
-      const { expectedRevision: _revision, ...changes } = body;
+      const { expectedRevision: _revision, mechanismEntries: _relations, expectedNoteVersion: _noteVersion, ...changes } = body;
       const revised = { ...previous, ...changes, revision: previous.revision + 1, supersedesRevision: previous.revision };
       judgments = [...judgments.map(item => ({ ...item, lifecycle: "superseded" as const })), revised]; return json(revised);
     }
     if (path.includes("/judgments/") && method === "DELETE") { judgments = []; return new Response(null, { status: 204 }); }
-    if (path.endsWith("/mechanism-matrix")) return json(path.includes("/p1/") ? researchArtifactsFixture.matrix : { projectId: "p2", items: [], nextCursor: null, evidenceSections: {} });
+    if (path.endsWith("/mechanism-matrix")) return json(path.includes("/p1/") ? { ...researchArtifactsFixture.matrix,
+      items: researchArtifactsFixture.matrix!.items.flatMap(entry => {
+        const head = judgments.filter(card => card.id === entry.judgmentId).at(-1);
+        return head ? [{ ...entry, judgmentRevision: head.revision, judgmentLifecycle: head.lifecycle }] : [];
+      }) } : { projectId: "p2", items: [], nextCursor: null, evidenceSections: {} });
     if (path.endsWith("/research-materials/preview")) return previewResponse(body);
     if (path.endsWith("/confirm-and-start") && method === "POST") { run = { ...run, skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(run, 202); }
     if (path.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
@@ -731,11 +736,11 @@ function materialHook() {
     onInvalidated: vi.fn(), onChooseFiles: vi.fn(), onRemoveFile: vi.fn(), onOpenHistory: vi.fn(), onSubmitting: () => true, onSettled: vi.fn() };
   let nature!: ReturnType<typeof useWorkbenchNatureSkills>;
   function Card({ options }: { options: Parameters<typeof useWorkbenchNatureSkills>[0] }) {
-    nature = useWorkbenchNatureSkills({ ...options, onSelection: (reference, checked) => {
+    nature = useWorkbenchNatureSkills({ ...options, onSelection: options.onSelection ?? ((reference, checked) => {
       const references = options.draft.references.filter(item => item.id !== reference.id);
       if (checked) references.push(reference);
       view.rerender(<Card options={{ ...options, draft: { ...options.draft, references } }} />);
-    }}); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
+    })}); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
   const view = render(<Card options={initial} />);
   return { initial, get nature() { return nature; }, rerender: (options: Parameters<typeof useWorkbenchNatureSkills>[0]) => view.rerender(<Card options={options} />),
     async prepare() { await act(async () => { await nature.prepare("paper_reading", initial.draft.text, initial.draft.references, initial.draft.excludedFileIds); }); } };
@@ -1424,8 +1429,8 @@ it("previews only the selected file without fetching project collections", async
   expect(collectionReads()).toHaveLength(0);
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
-  fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
-  await waitFor(() => expect(collectionReads()).toHaveLength(3));
+  fireEvent.click(await screen.findByRole("button", { name: "对照矩阵" }));
+  await waitFor(() => expect(collectionReads()).toHaveLength(5));
 });
 it("keeps default reports and ordinary project navigation free of research collection requests", async () => {
   await mount(true, {}, false);
@@ -1444,10 +1449,10 @@ it.each([false, true])("loads the matrix only when requested (%s) and reuses sco
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
   expect(collectionReads()).toHaveLength(2);
   expect(collectionReads().some(([url]) => String(url).includes("mechanism-matrix"))).toBe(false);
-  if (compare) fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
-  await waitFor(() => expect(collectionReads()).toHaveLength(compare ? 3 : 2));
+  if (compare) fireEvent.click(await screen.findByRole("button", { name: "对照矩阵" }));
+  await waitFor(() => expect(collectionReads()).toHaveLength(compare ? 5 : 2));
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" })); visit();
-  expect(collectionReads()).toHaveLength(compare ? 3 : 2);
+  expect(collectionReads()).toHaveLength(compare ? 5 : 2);
 });
 it("prepares a Nature Skill directly from the default report tab and updates the evidence count on demand", async () => {
   await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
@@ -1727,11 +1732,14 @@ it("pins an explicitly referenced local PDF before preparing the material card",
 });
 it("saves scientific revisions while showing one current editor and its history", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+  await waitFor(() => expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "修订" }));
   fireEvent.change(screen.getByRole("textbox", { name: "判断内容" }), { target: { value: "经过证据核查的新科学判断" } });
   fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
   await waitFor(() => expect(judgments).toHaveLength(2));
   await screen.findByText("经过证据核查的新科学判断", { selector: ".wb-claim" });
+  await waitFor(() => expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "修订" }));
   await waitFor(() => expect(screen.getAllByRole("textbox", { name: "判断内容" })).toHaveLength(1));
   const update = fetcher.mock.calls.find(([path, init]) => String(path).includes("/judgments/") && init?.method === "PATCH");
@@ -1739,11 +1747,43 @@ it("saves scientific revisions while showing one current editor and its history"
 });
 it("privacy-deletes a judgment and clears dependent workspace caches", async () => {
   await mount(); await prepare(); await confirm(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+  await waitFor(() => expect((screen.getByRole("button", { name: "隐私彻底删除" }) as HTMLButtonElement).disabled).toBe(false));
    fireEvent.click(screen.getByRole("button", { name: "隐私彻底删除" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "确认隐私删除" })).getByRole("button", { name: "永久删除" }));
   await waitFor(() => expect(judgments).toHaveLength(0));
   await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(screen.queryByRole("textbox", { name: "判断内容" })).toBeNull(); expect(input().value).toBe("");
+});
+
+it("selects, preserves and detaches a project note through real workspace clients", async () => {
+  interceptor = path => path === "/api/notes/v1/items" ? json({ items: [{ noteId: "linked-note", externalNoteId: "external-note", sourceApp: "workbench",
+    version: 2, projectId: "p1", operation: "upsert", visibility: "private", indexState: "indexed", createdAt: stamp, updatedAt: stamp,
+    noteMarkdown: "作者的现有项目笔记", highlightText: "", color: "none", tags: [], target: { fileId: "private-pdf", parseVersion: "parse-v1", locationId: "private-location-3" } }], hasMore: false, nextCursor: null }) : undefined;
+  await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+  const edit = async () => {
+    await waitFor(() => expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "修订" }));
+  };
+  await edit(); fireEvent.click(screen.getByRole("button", { name: "读取项目笔记" }));
+  await screen.findByRole("option", { name: "作者的现有项目笔记 · v2" });
+  fireEvent.change(screen.getByLabelText("笔记关系"), { target: { value: JSON.stringify(["linked-note", 2]) } });
+  fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+  await waitFor(() => expect(judgments.at(-1)?.noteId).toBe("linked-note"));
+  await screen.findByText(researchArtifactsFixture.judgments[0].claim, { selector: ".wb-claim" });
+  await edit(); fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+  await waitFor(() => expect(judgments).toHaveLength(3));
+  expect(judgments.at(-1)?.noteId).toBe("linked-note");
+  await screen.findByText(researchArtifactsFixture.judgments[0].claim, { selector: ".wb-claim" });
+  await edit(); fireEvent.change(screen.getByLabelText("笔记关系"), { target: { value: "clear" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+  await waitFor(() => expect(judgments.at(-1)?.noteId).toBeNull());
+  const bodies = fetcher.mock.calls.filter(([path, init]) => String(path).includes("/judgments/") && init?.method === "PATCH").map(([, init]) => JSON.parse(String(init?.body)));
+  expect(bodies[0]).toMatchObject({ noteId: "linked-note", expectedNoteVersion: 2 });
+  expect(bodies[1]).not.toHaveProperty("noteId"); expect(bodies[1]).not.toHaveProperty("expectedNoteVersion");
+  expect(bodies[2].noteId).toBeNull(); expect(bodies[2]).not.toHaveProperty("expectedNoteVersion");
+  expect(fetcher.mock.calls.some(([path, init]) => String(path).includes("/notes/") && init?.method && init.method !== "GET")).toBe(false);
 });
 it("drops a delayed manifest after the user switches project", async () => {
   await mount(); let finish!: (response: Response) => void;
@@ -2305,7 +2345,8 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
   } else {
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     if (surface === "judgment") {
-
+      fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+      await waitFor(() => expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
     } else {
@@ -2315,7 +2356,8 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
     }
   }
   const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "当前成果" : "项目资料" });
-  expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img,a")).toHaveLength(0);
+  expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img")).toHaveLength(0);
+  expect([...panel.querySelectorAll("a")].every(link => /^https:\/\/arxiv\.org\/pdf\//.test(link.href))).toBe(true);
   expect(fetcher.mock.calls.some(([url]) => String(url).includes("assets.invalid"))).toBe(false);
 });
 it.each(["project-switch", "source.revoked"])("fences ignored AbortSignals on late evidence and artifacts after %s, including return to the original session", async boundary => {
@@ -3153,4 +3195,186 @@ it("restores readable labels without losing authorized page links on historical 
   expect(within(body as HTMLElement).getByRole("button", { name: "实验记录.pdf · 第 3 页，查看来源" })).toBeTruthy();
   expect(body.textContent).toContain("各来源已扫描页码");
   expect(body.textContent).not.toMatch(/local_file:|directoryTruncated|evidenceCoverage/);
+});
+
+it("reconciles the basket, count and composer after a silent revocation without dropping a surviving pin", async () => {
+  evidence[2].displayName = "revoked.pdf";
+  await mount(false, { initialSelection: undefined });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
+  await screen.findByRole("button", { name: "刷新判断关系" });
+  const boxes = screen.getAllByRole("checkbox").filter(box => box.closest(".wb-originals"));
+  expect(boxes).toHaveLength(3);
+  for (const [index, box] of boxes.entries()) {
+    fireEvent.click(box);
+    await waitFor(() => expect(savedMaterials.s1).toHaveLength(index + 1));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
+  judgments = [];
+  evidence = evidence.slice(0, 1);
+  fireEvent.click(screen.getByRole("button", { name: "刷新判断关系" }));
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("1"));
+  fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
+  await waitFor(() => expect(savedMaterials.s1.map(item => item.evidenceId)).toEqual(["paper"]));
+  expect(document.body.textContent).not.toContain("revoked.pdf");
+  expect((boxes[0] as HTMLInputElement).checked).toBe(true);
+  expect(boxes[2].isConnected).toBe(false);
+  expect(screen.getByText(/相关结论待复核。这不代表论文被反驳/)).toBeTruthy();
+});
+
+it("redacts a failed complete read, retains saved selections and restores only after retry", async () => {
+  evidence[2].displayName = "sensitive.pdf";
+  await mount(false, { initialSelection: undefined });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /sensitive.pdf/ }));
+  await waitFor(() => expect(savedMaterials.s1).toHaveLength(1));
+  interceptor = path => path.endsWith("/mechanism-matrix") ? json({}, 503) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "读取判断关系" }));
+  const basket = screen.getByRole("region", { name: "项目证据篮子" });
+  const retry = await within(basket).findByRole("button", { name: "重新读取" });
+  expect(document.body.textContent).not.toContain("sensitive.pdf");
+  expect(screen.queryByText(/相关结论待复核/)).toBeNull();
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("—");
+  expect(savedMaterials.s1).toHaveLength(1);
+  interceptor = undefined;
+  fireEvent.click(retry);
+  await waitFor(() => expect((screen.getByRole("checkbox", { name: /sensitive.pdf/ }) as HTMLInputElement).checked).toBe(true));
+  await screen.findByRole("button", { name: "刷新判断关系" });
+  expect(savedMaterials.s1).toHaveLength(1);
+});
+
+it.each(["session", "project", "login", "revocation"])("rejects captured basket controls after a %s change", async boundary => {
+  const hook = materialHook(), onSelection = vi.fn();
+  hook.rerender({ ...hook.initial, onSelection });
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await screen.findAllByRole("checkbox");
+  const old = hook.nature.panelProps.renderEvidenceTools?.();
+  if (boundary === "revocation") act(() => hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }));
+  else hook.rerender({ ...hook.initial, onSelection, ...(
+    boundary === "session" ? { sessionId: "other" } : boundary === "project" ? { projectId: "p2" } : { loginGeneration: 2 }) });
+  const stale = render(<>{old}</>);
+  fireEvent.click(within(stale.container).getAllByRole("checkbox")[0]);
+  expect(onSelection).not.toHaveBeenCalled();
+  expect(hook.nature.panelProps.data?.evidence).toEqual([]);
+});
+
+it.each(["keep", "remove", "unrelated", "switch"])("scopes reader invalidation to its exact project pin: %s", async change => {
+  const hook = materialHook();
+  const anchor = { fileId: change === "unrelated" ? "other" : "private-pdf", parseVersion: "parse-v1", locationId: "private-location-3" };
+  const close = vi.fn();
+  const options = { ...hook.initial, projectReader: { anchor, close } };
+  hook.rerender(options);
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.evidence).toHaveLength(3));
+  const denied = hook.nature.onReaderDenied;
+  if (change === "switch") hook.rerender({ ...options, projectId: "p2", sessionId: "s2" });
+  else {
+    if (change !== "keep") evidence = evidence.slice(0, 2);
+    await act(async () => { await hook.nature.panelProps.judgmentActions!.loadProjection!(); });
+  }
+  expect(close).toHaveBeenCalledTimes(change === "remove" ? 1 : 0);
+  act(() => denied());
+  expect(hook.initial.onInvalidated).toHaveBeenCalledTimes(change === "keep" ? 1 : 0);
+});
+
+it.each(["empty", "retracted", "lost"])("only signals confirmed judgment loss within the current project: %s", async change => {
+  if (change === "empty") judgments = [];
+  const hook = materialHook();
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.evidence).toHaveLength(3));
+  if (change === "retracted") judgments = judgments.map(card => ({ ...card, lifecycle: "retracted", revision: 2, supersedesRevision: 1 }));
+  if (change === "lost") judgments = [];
+  await act(async () => { await hook.nature.panelProps.judgmentActions!.loadProjection!(); });
+  expect(hook.nature.panelProps.judgmentActions?.unavailable).toBe(change === "lost");
+  if (change === "retracted") expect(hook.nature.panelProps.data?.judgments[0].lifecycle).toBe("retracted");
+  hook.rerender({ ...hook.initial, projectId: "p2", sessionId: "s2" });
+  expect(hook.nature.panelProps.judgmentActions?.unavailable).toBe(false);
+});
+
+it("signals confirmed judgment loss on a hidden history", async () => {
+  const hook = materialHook();
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.evidence).toHaveLength(3));
+  const id = judgments[0].id;
+  judgments = [];
+  await act(async () => { await expect(hook.nature.panelProps.judgmentActions!.history!(id)).rejects.toMatchObject({ status: 404 }); });
+  expect(hook.nature.panelProps.judgmentActions?.unavailable).toBe(true);
+});
+
+it("clears a linked judgment immediately on memory deletion and ignores unrelated deletions", async () => {
+  judgments = [{ ...judgments[0], memoryId: "linked" }];
+  const hook = materialHook();
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.judgments).toHaveLength(1));
+  act(() => hook.nature.onMemoryRemoved("other"));
+  expect(hook.nature.panelProps.judgmentActions?.unavailable).toBe(false);
+  expect(hook.nature.panelProps.data?.judgments).toHaveLength(1);
+  act(() => hook.nature.onMemoryRemoved("linked"));
+  expect(hook.nature.panelProps.judgmentActions?.unavailable).toBe(true);
+  expect(hook.nature.panelProps.data?.judgments).toHaveLength(0);
+});
+
+it.each([false, true])("keeps a restored fixed pin blocked until explicit cancellation or reselection (loaded=%s)", async loaded => {
+  const pin = evidence[0], store = createComposerDraftStore();
+  const ref: Material = { id: "project:" + pin.id, kind: "project", evidenceId: pin.id,
+    pinnedRevision: "old-fixed-version", label: "PRIVATE_RESTORED_LABEL" };
+  savedMaterials.s1 = [ref];
+  store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1",
+    composer: { text: "KEEP_RESTORED_DRAFT", selectedSkill: null, references: [ref] } }],
+    pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
+  await mount(false, { initialSelection: undefined, composerDraftStore: store }, loaded);
+  await screen.findByRole("button", { name: "移除引用：待核实的项目资料" });
+  expect(document.body.innerHTML).not.toContain(ref.label);
+  await act(async () => fireEvent.keyDown(input(), { key: "Enter" }));
+  expect(posts("/turns")).toHaveLength(0);
+  expect(input().value).toBe("KEEP_RESTORED_DRAFT");
+  fireEvent.click(await readyRecoveryButton("发送"));
+  expect(input().value).toBe("KEEP_RESTORED_DRAFT");
+  expect(posts("/turns")).toHaveLength(0);
+  expect(savedMaterials.s1).toEqual([ref]);
+  if (loaded) {
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const box = (await screen.findAllByRole("checkbox")).find(el => el.closest(".wb-originals")) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(savedMaterials.s1[0]?.pinnedRevision).toBe(pin.pinnedRevision));
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "移除引用：待核实的项目资料" }));
+    await waitFor(() => expect(savedMaterials.s1).toEqual([]));
+  }
+  expect(posts("/turns")).toHaveLength(0);
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await waitFor(() => expect(posts("/turns")).toHaveLength(1));
+  expect(JSON.parse(String(posts("/turns")[0][1]?.body)).references).toEqual(savedMaterials.s1);
+});
+
+it("keeps a mismatched initial project pin anonymous and blocks Enter", async () => {
+  const pin = evidence[0];
+  const reference: Material = { id: "project:" + pin.id, kind: "project", evidenceId: pin.id,
+    pinnedRevision: "old-fixed-version", label: "PRIVATE_INITIAL_LABEL" };
+  await mount(false, { initialSelection: { id: "stale-pin", quote: "", reference } });
+  fireEvent.change(input(), { target: { value: "KEEP_PINNED_DRAFT" } });
+  await act(async () => fireEvent.keyDown(input(), { key: "Enter" }));
+  expect(posts("/turns")).toHaveLength(0);
+  expect(input().value).toBe("KEEP_PINNED_DRAFT");
+  expect(document.body.textContent).toContain("核实已选引用");
+  expect(document.body.innerHTML).not.toContain(reference.label);
+  expect(screen.getByRole("button", { name: "移除引用：待核实的项目资料" })).toBeTruthy();
+});
+
+it("does not retry an older project pin or replace an unrelated draft", async () => {
+  const pin = evidence[0];
+  const references: Material[] = [{ id: "project:" + pin.id, kind: "project", evidenceId: pin.id,
+    pinnedRevision: "old-fixed-version", label: "历史引用" }];
+  interceptor = path => path === "/api/agent/sessions/s1" ? json({ ...sessions[0], messages: [], turns: [{
+    turnId: "old", sessionId: "s1", state: "failed", errorCode: "tool_failed", retryable: true, settlementState: "settled",
+    lastEventId: null, eventsUrl: "/api/agent/turns/old/events", createdAt: stamp, completedAt: stamp,
+    references, retryInput: { message: "先前的问题", tool: "auto_retrieval", references }, requestedSkill: "auto_retrieval",
+  }] }) : undefined;
+  await mount();
+  fireEvent.change(input(), { target: { value: "当前草稿" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "重试上次问题" })));
+  expect(posts("/turns")).toHaveLength(0);
+  expect(input().value).toBe("当前草稿");
+  expect(document.body.textContent).toContain("核实已选引用");
 });

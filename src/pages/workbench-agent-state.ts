@@ -5,7 +5,7 @@ import { normalizeRequestedSkill, type ComposerSkill } from "./workbench-agent-s
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
-  retrievalStates, projectAgentDiagnostics, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
+  retrievalStates, projectAgentDiagnostics, agentRequestCategory, agentTurnRequestCategory, type RetrievalSourceState, AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType, type CreateAgentTurnInput,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
@@ -89,7 +89,8 @@ export function replayFailure(original: AgentFailureRecord, error: unknown): Age
     message: conflict ? "原请求仍在确认中，请稍后再次核实。" : failure.message };
 }
 
-export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null; }
+export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;
+  materialChoices?: import("./workbench-deep-materials").DeepMaterialChoice[]; }
 export function normalizeResearchQuery(query: string): string { return query.normalize("NFKC").replace(/\s+/gu, " ").trim(); }
 export function validResearchQuery(query: string): boolean {
   const normalized = normalizeResearchQuery(query), length = [...normalized].length;
@@ -164,6 +165,7 @@ export interface AgentWorkspaceState {
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
   turnsPageLoading: boolean; turnsPageError: string;
   sessionFailure?: ContentFailure;
+  rejectedSessionProjects?: ReadonlySet<string>;
   cancellation?: { turnId: string; message: string };
   projectSettingsById: Record<string, ProjectKnowledgeSettings>; settingsLoading: boolean; settingsSaving: boolean; settingsError: string;
   usage: AgentUsageSummary | null; usageError: string;
@@ -245,6 +247,7 @@ export type AgentWorkspaceAction =
   | { type: "ADD_REFERENCE"; reference: StructuredReferenceChip }
   | { type: "TURN_START"; turn: Pick<AgentTurn, "turnId" | "sessionId" | "state"> & Partial<AgentTurn>; userMessage?: AgentMessage }
   | { type: "TURN_STATUS"; turn: AgentTurn }
+  | { type: "REJECT_SESSION_PROJECT"; projectId: string; sessionId: string }
   | { type: "SESSION_DETAIL"; detail: AgentSessionDetail }
   | { type: "SESSION_TURNS_PAGE"; detail: AgentSessionDetail; cursor: string }
   | { type: "SSE_SKIPPED"; turnId: string; seq: number; invalidate?: boolean }
@@ -276,18 +279,36 @@ function restoreDraft(drafts: AgentWorkspaceState["parkedDrafts"], projectId: st
     parkedDrafts: draft ? drafts.filter(item => item !== draft) : drafts };
 }
 
+function sessionProjectKey(state: AgentWorkspaceState) {
+  return JSON.stringify([state.activeProjectId, state.activeSessionId]);
+}
+export function conflictingSessionProject(state: AgentWorkspaceState) {
+  if (!state.activeSessionId || !state.activeProjectId) return false;
+  if (state.rejectedSessionProjects?.has(sessionProjectKey(state))) return true;
+  const owner = state.sessionDetail ?? state.sessions.find(item => item.sessionId === state.activeSessionId);
+  return !!owner && owner.studyId !== state.activeProjectId;
+}
+
+// A missing index row or a failed retry cannot undo an observed conflict.
+function rememberConflict(state: AgentWorkspaceState, explicit = false): AgentWorkspaceState {
+  if (!explicit && !conflictingSessionProject(state)) return state;
+  const pair = sessionProjectKey(state);
+  return state.rejectedSessionProjects?.has(pair) ? state
+    : { ...state, rejectedSessionProjects: new Set(state.rejectedSessionProjects).add(pair) };
+}
+
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null, composerPage = "project"): AgentWorkspaceState {
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
   const { composer, draftId, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
     !!sessionId && state.quarantinedSessions.has(sessionId));
   const pending = composer.pendingStart?.failure;
-  return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
+  return rememberConflict({ ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     turnDenials: sessionId === state.activeSessionId ? state.turnDenials : new Map(),
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: pending ? { [pending.key]: pending } : {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, draftId, parkedDrafts,
     localDraftComposer: undefined,
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
-    reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
+    reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader });
 }
 function endLiveProgress(turn: AgentLiveTurn): AgentLiveTurn {
   // Progress is ephemeral; keep evidence and independent confirmation prompts.
@@ -306,9 +327,27 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
     sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, answerFormat: turn.answerFormat, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
+function mergeRequestCategory(known: AgentTurn | undefined, incoming: AgentTurn) {
+  const category = agentTurnRequestCategory(incoming);
+  if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return category;
+  const previous = agentTurnRequestCategory(known);
+  // A later null may already be redacted. It cannot establish ordinary QA;
+  // definite skill evidence can only make the failure boundary stricter.
+  return category === "skill" || previous === "skill" ? "skill" : previous;
+}
+function messageRequestCategory(turn: AgentTurn, messages: AgentMessage[]) {
+  // Inspect authorized message metadata before the receipt overwrites it. A
+  // contradiction can only exclude ordinary QA; retain no skill name here.
+  const explicitSkill = messages.some(message => message.role === "user" && !message.sourceRedacted
+    && message.sessionId === turn.sessionId && message.turnId === turn.turnId
+    && (!turn.userMessageId || message.messageId === turn.userMessageId)
+    && agentTurnRequestCategory({ requestedSkill: message.requestedSkill }) === "skill");
+  return explicitSkill ? { ...turn, [agentRequestCategory]: "skill" as const } : turn;
+}
 // A turn cannot restart or become unsettled. Keep newer visibility and
 // reference metadata even if the execution snapshot itself is lagging.
 function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): AgentTurn {
+  incoming = { ...incoming, [agentRequestCategory]: mergeRequestCategory(known, incoming) };
   if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return incoming;
   if (!incoming.traceId && known.traceId) incoming = { ...incoming, traceId: known.traceId };
   const settlementState = known.settlementState === "settled" ? "settled" : incoming.settlementState;
@@ -352,7 +391,7 @@ export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null):
 // The workspace remounts on identity/authz changes. Within this session a
 // missing row or a default false flag is never a grant to restore a source.
 function deniedReceipt(turn: AgentTurn, denial: TurnDenial): AgentTurn {
-  return { ...turn, referencesUnavailable: !!denial.receipt, references: [], retryable: false, retryInput: null, requestedSkill: null };
+  return { ...turn, [agentRequestCategory]: agentTurnRequestCategory(turn), referencesUnavailable: !!denial.receipt, references: [], retryable: false, retryInput: null, requestedSkill: null };
 }
 function deniedMessage(message: AgentMessage): AgentMessage {
   const { messageId, sessionId, turnId, role, createdAt } = message;
@@ -408,7 +447,7 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
   for (const turn of incoming.turns || []) {
     const key = receiptDenialKey(turn);
     if (key) turnDenials.set(turn.turnId, { ...turnDenials.get(turn.turnId), [key]: true });
-    byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), turn));
+    byId.set(turn.turnId, mergeTurnStatus(known.get(turn.turnId), messageRequestCategory(turn, incoming.messages)));
   }
   const rows = page && state.sessionDetail ? mergeMessagePage(state.sessionDetail.messages, incoming) : incoming.messages;
   const visibleIds = new Set(rows.map(message => message.turnId));
@@ -445,6 +484,8 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
   if (receipt.sessionId !== state.activeSessionId) return state;
+  receipt = messageRequestCategory(receipt, state.sessionDetail?.messages || []);
+  receipt = { ...receipt, [agentRequestCategory]: mergeRequestCategory(state.sessionDetail?.turns?.find(turn => turn.turnId === receipt.turnId), receipt) };
   const key = receiptDenialKey(receipt);
   const previous = state.turnDenials.get(receipt.turnId);
   if (key && !previous?.[key])
@@ -635,7 +676,8 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "PATCH": {
       const next = { ...state, ...action.patch };
       if (next.activeSessionId !== state.activeSessionId) next.turnDenials = new Map();
-      return action.patch.researchCards ? releaseTerminalResearchComposerSources(next, action.patch.researchCards) : next;
+      const checked = next.sessions !== state.sessions ? rememberConflict(next) : next;
+      return action.patch.researchCards ? releaseTerminalResearchComposerSources(checked, action.patch.researchCards) : checked;
     }
     case "COMPOSER": return { ...state, composer: { ...state.composer, noteLookup: undefined,
       feedbackLookup: state.composer.selectedSkill === "feedback_lookup" && (action.patch.selectedSkill === undefined || action.patch.selectedSkill === "feedback_lookup") && state.composer.feedbackLookup ? { ...state.composer.feedbackLookup, offset: 0 } : undefined, ...action.patch } };
@@ -777,10 +819,19 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "ADD_REFERENCE":
       if (action.reference.studyId && action.reference.studyId !== state.activeProjectId) return state;
       return { ...state, composer: { ...state.composer, noteLookup: undefined, feedbackLookup: undefined, references: upsertReference(state.composer.references, action.reference) } };
+    case "REJECT_SESSION_PROJECT":
+      return action.projectId === state.activeProjectId && action.sessionId === state.activeSessionId ? rememberConflict(state, true) : state;
     case "SESSION_DETAIL": {
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
       const { turns, messages, turnDenials, activeTurn } = mergeSessionHistory(state, action.detail, false);
       let next = { ...state, turnDenials, activeTurn, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
+      // Only an accepted detail for this exact pair can permit reading again.
+      const pair = sessionProjectKey(state);
+      if (state.rejectedSessionProjects?.has(pair)) {
+        const pairs = new Set(state.rejectedSessionProjects);
+        pairs.delete(pair);
+        next.rejectedSessionProjects = pairs;
+      }
       // History already merged every saved receipt. Only live UI state needs
       // the additional progress and cancellation transition.
       for (const receipt of turns) if (receipt.turnId === next.activeTurn?.turnId || receipt.turnId === next.cancellation?.turnId)

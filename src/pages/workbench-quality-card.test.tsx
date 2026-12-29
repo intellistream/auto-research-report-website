@@ -122,3 +122,17 @@ describe("honest research completion cards", () => {
     expect(JSON.stringify(clean)).not.toMatch(/private|https/);
   });
 });
+
+it("uses only the current bound job for the progress card's retrieval scope", () => {
+  const job = { id: "old-job", reportId: "old-job", studyId: "study1", status: "complete", researchScope: "public_only" };
+  const show = (extra: Partial<ResearchCard>) => <ResearchProgressCard card={card({ studyId: "study1", job, ...extra })} onOpenReport={vi.fn()} />;
+  const view = render(show({}));
+  const scope = () => screen.queryByRole("group", { name: "检索范围" })?.textContent;
+  expect(scope()).toContain("仅检索公开");
+  for (const extra of [{ jobId: "other" }, { projectId: "other" }, { job: undefined }, { job: { ...job, reportExpired: true } }]) {
+    view.rerender(show(extra));
+    expect(scope()).toContain("未核实");
+  }
+  view.rerender(show({ reportArchived: true }));
+  expect(scope()).toBeUndefined();
+});

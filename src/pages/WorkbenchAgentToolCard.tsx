@@ -1,3 +1,4 @@
+import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import { stageLabel } from "./workbench-job-stages";
 import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
@@ -8,7 +9,9 @@ import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import { agentTurnErrorMessage, projectAgentDiagnostics } from "./workbench-agent-contracts";
 import { RefreshCw } from "lucide-react";
-import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
+import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, StructuredReferenceChip, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
+import WorkbenchDeepResearchMaterials from "./WorkbenchDeepResearchMaterials";
+import { isDeepMaterialReference, type DeepMaterialsClient, type DeepMaterialsState } from "./workbench-deep-materials";
 import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type AgentToolCallState, type LocalResearchDraft } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import { dateText } from "./workbench-ui";
@@ -101,24 +104,34 @@ export function NoteLookupCard({ page, disabled, onNext, onReference }: {
 }
 
 export interface ResearchConfirmCardProps {
+  materialsClient?: DeepMaterialsClient; materialReferences?: StructuredReferenceChip[]; materialsProjectId?: string | null; sessionId?: string;
   card: ResearchCard | LocalResearchDraft; projects: Study[]; standalone: boolean; memberRole?: MemberRole;
   usage?: AgentUsageSummary | null; busy?: boolean; disabled?: boolean;
   onConfirm: (input: LocalResearchDraft) => void; onPrepare?: (input: LocalResearchDraft) => void; onCancel: () => void;
   onStart?: (input: LocalResearchDraft) => void;
 }
-export function ResearchConfirmCard({ card, projects, standalone, memberRole, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart }: ResearchConfirmCardProps) {
+export function ResearchConfirmCard({ card, projects, standalone, memberRole, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart, materialsClient, materialReferences = [], materialsProjectId, sessionId }: ResearchConfirmCardProps) {
   const serverCard = "callId" in card ? card : undefined;
   const needsExplicitProject = standalone || !card.projectId;
   const [projectId, setProjectId] = useState(needsExplicitProject ? "" : card.projectId);
   const [query, setQuery] = useState(card.query), [days, setDays] = useState<ResearchDays>(card.days);
   const [chosen, setChosen] = useState(!needsExplicitProject);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [materialState, setMaterialState] = useState<DeepMaterialsState>({ choices: [], ready: false, dirty: false });
+  const withMaterials = !!serverCard?.manifestId || materialReferences.some(isDeepMaterialReference) || materialsOpen;
+  const materialScopeMatches = projectId === (materialsProjectId === undefined ? standalone ? null : card.projectId : materialsProjectId);
   const queryValid = validResearchQuery(query), projectValid = projects.some(project => project.id === projectId);
   const quota = serverCard?.quota, track1 = usage?.track1;
   const remaining = quota?.remainingDaily ?? (track1 ? Math.max(0, track1.dailyGenerationLimit - track1.charged) : undefined);
-  const readonly = memberRole === "viewer", input = { projectId, query: normalizeResearchQuery(query), days };
+  const readonly = memberRole === "viewer", input: LocalResearchDraft = { projectId, query: normalizeResearchQuery(query), days,
+    ...(withMaterials ? { materialChoices: materialState.choices } : {}) };
   const expired = serverCard && serverCard.confirmationExpiresAt * (serverCard.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now();
   const blocked = disabled || busy || readonly || !chosen || !projectValid || !queryValid;
-  const changed = !!serverCard && (projectId !== serverCard.projectId || input.query !== serverCard.query || days !== serverCard.days);
+  const changed = !!serverCard && (projectId !== serverCard.projectId || input.query !== serverCard.query || days !== serverCard.days
+    || !!serverCard.rebuildRequired || withMaterials && (!serverCard.manifestId || materialState.dirty));
+  const materialsBlocked = withMaterials && (!materialScopeMatches || !materialsClient || !materialState.ready || materialState.projectId !== projectId || materialState.manifestId !== serverCard?.manifestId
+    || materialState.sessionId !== (serverCard?.sessionId ?? sessionId) || materialState.manifestRevision !== serverCard?.manifestRevision || materialState.manifestDigest !== serverCard?.manifestDigest
+    || materialState.choices.some(item => item.selection.selected !== false && (item.unavailable || item.selection.kind === "author_fact" && !item.fullText)));
   return <section className="wb-agent-research-confirmation" aria-label="深度研究确认" data-call-id={serverCard?.callId}><h3>深度研究</h3>
     {needsExplicitProject && <p>请选择报告归属的目标项目。</p>}
     <label>目标项目<select aria-label="目标项目" value={projectId} disabled={busy || readonly} onChange={event => { setProjectId(event.target.value); setChosen(true); }}>
@@ -128,14 +141,24 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     {!queryValid && <p role="status">请输入 2–120 个字符，且包含文字或数字。</p>}
     <label>时间范围<select aria-label="研究时间范围" value={days} disabled={busy || readonly} onChange={event => setDays(Number(event.target.value) as ResearchDays)}>
       {RESEARCH_DAYS.map(value => <option key={value} value={value}>{value} 天</option>)}</select></label>
+    {materialsClient && !withMaterials && <button type="button" disabled={blocked || !materialScopeMatches} onClick={() => setMaterialsOpen(true)}>选择研究材料</button>}
+    {materialsClient && projectValid && chosen && !materialScopeMatches && <p role="status">请先将对话归属到目标项目，再核对该项目的材料。</p>}
+    {withMaterials && materialScopeMatches && materialsClient && projectValid && chosen && <WorkbenchDeepResearchMaterials key={`${projectId}:${serverCard?.callId ?? "local"}`} client={materialsClient}
+      projectId={projectId} sessionId={serverCard?.sessionId ?? sessionId} references={materialReferences}
+      card={serverCard?.projectId === projectId ? serverCard : undefined} disabled={disabled || busy || readonly} onChange={setMaterialState} />}
     <p className="wb-agent-confirm-eta">预计需要十几分钟。点击开始研究后会消耗 1 次研究次数。</p>
     <WorkbenchAgentUsage usage={usage ?? null} confirmation={{ remaining, activeFull: !!quota && quota.remainingActive <= 0 }} />
     {readonly && <p className="wb-agent-readonly-banner">当前账号为只读权限，不能发起研究。</p>}
     {expired && <p role="status">确认已过期，开始研究时将重新核对。</p>}
     {serverCard?.lastErrorCode && <p role="status">上次请求未能执行，请核对后重试。</p>}
     {changed && <p role="status">将按修改后的问题与范围开始研究。</p>}
+    {withMaterials && <p className="wb-deep-scope" role="note">本次只检索公开资料，私有材料不会传给当前研究引擎，未传输、未消费。请按此范围确认费用或取消。</p>}
     <div className="wb-agent-confirm-actions">
-      {onStart ? <button className="wb-agent-primary" disabled={blocked || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onStart(input)}>开始研究</button> : <>
+      {withMaterials ? <>
+        {(!serverCard?.manifestId || changed || expired) && <button disabled={blocked || materialsBlocked} onClick={() => onPrepare?.(input)}>核对材料并生成确认卡</button>}
+        <button className="wb-agent-primary" disabled={blocked || materialsBlocked || !serverCard?.manifestId || !serverCard.confirmationHash || changed || expired
+          || remaining === 0 || !!quota && quota.remainingActive <= 0} onClick={() => onConfirm({ projectId, query: input.query, days })}>开始研究</button>
+      </> : onStart ? <button className="wb-agent-primary" disabled={blocked || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onStart(input)}>开始研究</button> : <>
         {onPrepare && (!serverCard || changed || expired) && <button disabled={blocked} onClick={() => onPrepare(input)}>准备确认卡</button>}
         <button className="wb-agent-primary" disabled={blocked || !serverCard || changed || expired || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onConfirm(input)}>开始研究</button></>}
       <button className="wb-agent-cancel" disabled={busy} onClick={onCancel}>取消</button>
@@ -160,12 +183,17 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     : disclosure === "evidence_only" ? { status: "仅有证据摘录", description: "综合正文未达标，已有材料可供核对。", open: "查看已有材料" }
     : disclosure === "quality_unverified" ? { status: "成品质量尚未确认", description: "请核对正文与证据边界。", open: "查看已有结果" } : copy;
   const title = researchTitle(card.title, card.query);
+  const job = card.job;
+  const bound = card.reportReady === true && card.jobId && job && job.status === "complete" && job.id === card.jobId && job.reportId === readableId
+    && card.reportId === readableId && job.studyId === card.studyId && card.studyId === card.projectId
+    && !job.reportExpired && !job.reportArchived && !job.deleteState;
   const [draft, setDraft] = useState<{ query: string; days: ResearchDays; action: string } | null>(null);
   return <section className="wb-agent-research-progress" aria-label="研究进度" data-call-id={card.callId} tabIndex={-1} data-quality={complete ? quality.qualityStatus : undefined}><h3 style={{ overflowWrap: "anywhere" }}>{title}</h3>
     <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
     <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? resultCopy.status : progressLabel(phase)}</p>
     {card.jobStatus === "running" && typeof card.job?.updatedAt === "string" && Number.isFinite(Date.parse(card.job.updatedAt)) && <p className="wb-agent-meta">最近更新：{dateText(card.job.updatedAt)}</p>}
+    {readableId && <WorkbenchResearchScope scope={bound ? job?.researchScope : undefined} />}
     {complete && <div aria-label="研究质量">
       <p>{resultCopy.description}</p>
       {quality.bodyProduced === false && <p>本次未形成有证据支持的实质正文。</p>}

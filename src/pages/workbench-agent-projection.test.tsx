@@ -13,7 +13,7 @@ afterEach(cleanup);
 const at = "2026-12-19T00:00:00Z";
 const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,
   settlementState: "pending", lastEventId: null, eventsUrl: "/api/agent/turns/t/events", createdAt: at, completedAt: null,
-  userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null };
+  userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, requestedSkill: null };
 function start() {
   let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", projectId: "p", sessionId: "s" });
   state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: {
@@ -85,6 +85,91 @@ it("keeps explicit server redaction of the question even when its receipt is rea
   render(conversation({ ...state, activeTurn: null }));
   expect(screen.queryByText("撤销的选文")).toBeNull();
   expect(screen.getByText(/正文已隐藏/)).toBeTruthy();
+});
+
+describe("ordinary QA consecutive failure recovery", () => {
+  const failed = (turnId: string, patch: Partial<AgentTurn> = {}): AgentTurn => ({ ...receipt, turnId,
+    state: "failed", errorCode: "provider_unavailable", userMessageId: `${turnId}-question`, ...patch });
+  function history(turns: AgentTurn[]) {
+    return { ...start(), activeTurn: null, sessionDetail: { sessionId: "s", title: "离线测试", studyId: "p", memoryMode: "confirm_first" as const,
+      turns, messages: turns.map(turn => ({ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: turn.sessionId,
+        role: "user" as const, body: `原题 ${turn.turnId}`, sourceRefs: [], sourceRedacted: false, createdAt: turn.createdAt })) } };
+  }
+  const notice = () => screen.queryByRole("status", { name: "连续问答失败" });
+
+  it("uses chronological receipts after reload, preserves sub-millisecond ordering and links without private payloads", () => {
+    const turns = [failed("new", { createdAt: "2026-12-19T00:00:00.000003Z" }),
+      failed("old", { createdAt: "2026-12-19T00:00:00.000001Z" }),
+      failed("middle", { createdAt: "2026-12-19T00:00:00.000002Z" })];
+    const state = history(turns), view = render(conversation(state));
+    expect(notice()?.closest("[data-turn-id]")?.getAttribute("data-turn-id")).toBe("new");
+    expect(notice()?.textContent).toMatch(/3 次/);
+    expect(notice()?.textContent).toMatch(/无法预计恢复时间/);
+    const link = within(notice()!).getByRole("link", { name: /反馈此故障/ });
+    expect(link.getAttribute("href")).toBe("https://github.com/intellistream/auto-research-report-website/issues/494");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toContain("noreferrer");
+    view.unmount(); render(conversation(history([...turns].reverse())));
+    expect(screen.getAllByRole("status", { name: "连续问答失败" })).toHaveLength(1);
+    expect(notice()?.closest("[data-turn-id]")?.getAttribute("data-turn-id")).toBe("new");
+  });
+
+  it.each(["completed", "cancelled", "running", "prepared"] as const)("does not carry failures past a newer %s turn", state => {
+    render(conversation(history([failed("a"), failed("b"), failed("c", { state })])));
+    expect(notice()).toBeNull();
+  });
+
+  it.each(["note_lookup", "public_daily_search", "auto_retrieval", "research_query"] as const)("keeps explicit %s outside ordinary QA failures", requestedSkill => {
+    render(conversation(history([failed("a"), failed("b", { requestedSkill }), failed("c")])));
+    expect(notice()).toBeNull();
+  });
+
+  it("does not count a failed turn from another conversation or count a lone failure twice", () => {
+    const state = history([failed("other", { sessionId: "other" }), failed("t")]);
+    render(conversation({ ...state, activeTurn: { ...start().activeTurn!, terminalStatus: "failed", streamState: "failed" } }));
+    expect(notice()).toBeNull();
+  });
+
+  it("does not mistake automatic default retrieval for an explicitly requested skill", () => {
+    render(conversation(history([failed("a"), failed("b", { retryInput: {
+      message: "原题", references: [], tool: "auto_retrieval", arguments: { automatic: true },
+    } })])));
+    expect(notice()).toBeTruthy();
+  });
+
+  it("treats an unrecorded current request and session switches as barriers", () => {
+    const state = history([failed("a"), failed("b")]);
+    const view = render(conversation({ ...state, activeTurn: start().activeTurn }));
+    expect(notice()).toBeNull();
+    view.rerender(conversation({ ...state, activeSessionId: "another" }));
+    expect(notice()).toBeNull();
+  });
+
+  it.each([
+    ["pending", false, "provider_unavailable", false], ["settled", true, "provider_unavailable", false],
+    ["settled", false, "provider_unavailable", true], ["settled", false, "usage_pending", false],
+  ] as const)("requires a settled, authorized retry grant (%s, revoked=%s, code=%s)", (settlementState, referencesUnavailable, errorCode, allowed) => {
+    const input = { message: "原题", references: [] };
+    const state = history([failed("a"), failed("b", { settlementState, referencesUnavailable, errorCode, retryable: true, retryInput: input })]);
+    const retry = vi.fn(), restore = vi.fn();
+    render(conversation(state, { onRetryTurn: retry, onRestoreTurnQuestion: restore }));
+    expect(!!notice()).toBe(!referencesUnavailable); expect(retry).not.toHaveBeenCalled();
+    const card = document.querySelector('[data-turn-id="b"]') as HTMLElement;
+    const button = within(card).queryByRole("button", { name: /^重试$/ });
+    expect(!!button).toBe(allowed);
+    if (button) { fireEvent.click(button); expect(retry).toHaveBeenCalledExactlyOnceWith("b"); }
+    else { fireEvent.click(within(card).getByRole("button", { name: "恢复问题到输入框" })); expect(restore).toHaveBeenCalledExactlyOnceWith("b"); }
+  });
+
+  it("never offers text recovery or retry for a redacted question even with an inconsistent retry snapshot", () => {
+    const state = history([failed("a"), failed("b", { settlementState: "settled", retryable: true,
+      retryInput: { message: "REVOKED_QUESTION", references: [] } })]);
+    state.sessionDetail.messages[1] = { ...state.sessionDetail.messages[1], sourceRedacted: true };
+    render(conversation(state, { onRestoreTurnQuestion: vi.fn() }));
+    const card = notice()!.closest("section")!;
+    expect(within(card).queryByRole("button", { name: /重试|重新编辑|恢复问题/ })).toBeNull();
+    expect(document.body.textContent).not.toContain("REVOKED_QUESTION");
+  });
 });
 
 describe("real v1 tool event projection", () => {

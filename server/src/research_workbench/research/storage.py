@@ -32,6 +32,7 @@ from .journal import (
     validate_fact,
 )
 from .quality import quality_projection, result_disclosure, short_title
+from .report_scope import report_scope
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
 from .workspace import WorkspaceStoreMixin
 
@@ -603,6 +604,8 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             error=FAILURES.get(row["error_code"]),
             retryable=bool(row["retryable"]),
         )
+        if readable and formats:
+            result.update(report_scope(row, row["query"], row["days"]))
         return result | result_disclosure(result)
 
     def _key(self, key):
@@ -828,11 +831,15 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         model=None,
         ready=True,
         conversation_id=None,
+        manifest_digest=None,
     ):
         query = self._query(query, days)
         if len(_json(model).encode()) > 4096:
             raise ResearchError("policy_unavailable", "生成配置身份过长，请联系管理员。", 503)
         body = dict(studyId=study_id, query=query, days=days, retryOf=retry_of)
+        if manifest_digest is not None:
+            # Bind local deduplication only. Never include private context in delivery.
+            body["manifestDigest"] = manifest_digest
         if conversation_id is not None:
             body["conversationId"] = conversation_id
         with self._connection(write=True) as conn:
@@ -862,7 +869,10 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                     raise ResearchError("not_retryable", "仅可重试允许重试的失败记录。")
                 if (failed["query"], failed["days"]) != (query, days):
                     raise ResearchError("idempotency_conflict", "重试需保留原问题和检索时间。")
-            fingerprint = _hash(dict(query=query.casefold(), days=days))
+            scope_key = dict(query=query.casefold(), days=days)
+            if manifest_digest is not None:
+                scope_key["manifestDigest"] = manifest_digest
+            fingerprint = _hash(scope_key)
             scope, scope_args = (
                 self._conversation_scope(conversation)
                 if conversation

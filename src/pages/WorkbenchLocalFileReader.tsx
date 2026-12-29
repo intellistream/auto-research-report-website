@@ -11,7 +11,16 @@ import { highlightOffsets, originalText, textSegmentRange } from "./workbench-lo
 import type { LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
 const PdfPage = lazy(() => import("./WorkbenchLocalPdfPage"));
 
+function validSegmentBounds(location: Extract<LocalFileLocation, { kind: "pdf" }>) {
+  const { bbox, pageWidth: w, pageHeight: h, rotation = 0 } = location;
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)
+    || !w || !h || !Number.isFinite(w) || !Number.isFinite(h) || ![0, 90, 180, 270].includes(rotation)) return false;
+  const [left, top, right, bottom] = bbox;
+  return left >= 0 && top >= 0 && left < right && top < bottom && right <= w && bottom <= h;
+}
+
 type ReaderProps = {
+  onAccessDenied?: () => void;
   onSelectSegment?: (segment: LocalFileSegment, filename: string) => void;
   api: WorkbenchLocalFilesApi; notesApi: NotesClientLike; fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; canWrite: boolean; onChanged: () => void; onBack?: () => void; backLabel?: string; active?: boolean;
 };
@@ -24,7 +33,7 @@ export default function WorkbenchLocalFileReader(props: ReaderProps) {
   return <ReaderSession key={key} {...props} />;
 }
 
-function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: ReaderProps) {
+function ReaderSession({ onAccessDenied, api, notesApi, fileId, context, anchor, canWrite, onSelectSegment, onChanged, onBack, backLabel = "文件管理", active: visible = true }: ReaderProps) {
   const [file, setFile] = useState<LocalFileReaderMetadata>(), [segments, setSegments] = useState<LocalFileSegment[]>([]), [active, setActive] = useState<LocalFileSegment>();
   const [raw, setRaw] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0), [loaded, setLoaded] = useState(0), [moreBusy, setMoreBusy] = useState(false);
@@ -40,6 +49,7 @@ function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSel
   const pdfLocation = pdfPosition?.fileId === fileId && pdfPosition.contextKey === contextKey ? pdfPosition.location : undefined;
   useEffect(() => { setJump(anchor); setJumpSession(undefined); setPending(undefined); setHighlight(undefined); setNotesOpen(false); }, [fileId, JSON.stringify(context), JSON.stringify(anchor)]);
   function unavailable(cause: unknown) {
+    if (cause instanceof AgentApiError && [401, 403, 404, 410].includes(cause.status)) onAccessDenied?.();
     readController.current?.abort(); downloadController.current?.abort(); originalCache.current = undefined; index.current = undefined;
     setFile(undefined); setSegments([]); setActive(undefined); setPdfPosition(undefined); setRaw(""); setPending(undefined); setNotesOpen(false); setError(localFileError(cause)); setLoading(false);
   }
@@ -49,21 +59,28 @@ function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSel
     const ctx = JSON.parse(contextKey) as LocalFileContext, requested = anchorKey ? JSON.parse(anchorKey) as LocalFileAnchor : undefined;
     void (async () => {
       if (requested && requested.fileId !== fileId) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
-      const [detail, known] = await Promise.all([
+      const [detail, resolved] = await Promise.all([
         api.reader(fileId, ctx, controller.signal),
         requested ? api.location(requested, ctx, controller.signal) : undefined,
       ]);
       if (controller.signal.aborted) return;
       if (detail.fileId !== fileId) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+      const known = resolved && { ...resolved };
       const version = requested?.parseVersion || detail.parseVersion || undefined;
       if (requested?.location?.kind === "pdf" && known?.location?.kind === "pdf") {
         const supplied = requested.location, stored = known.location;
-        if (supplied.page !== stored.page) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
+        if (supplied.page !== stored.page || known.fileId !== fileId || known.parseVersion !== version
+          || known.locationId !== requested.locationId) throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
         if (supplied.bbox) {
           const box = supplied.bbox, bounds = stored.bbox || [0, 0, stored.pageWidth || 0, stored.pageHeight || 0];
           if (box.every(Number.isFinite) && bounds[0] <= box[0] && bounds[1] <= box[1] && box[0] < box[2] && box[1] < box[3] && box[2] <= bounds[2] && box[3] <= bounds[3]) known.location = { ...stored, bbox: box };
           else throw new AgentApiError("原位置不可用。", "location_unavailable", 409);
-        } else known.location = { ...stored, bbox: undefined };
+        } else if (requested.useSegmentBounds) {
+          if (!validSegmentBounds(stored)) known.location = { kind: "pdf", page: stored.page };
+        } else {
+          // A page citation never inherits a region just because the service has one.
+          known.location = { ...stored, bbox: undefined };
+        }
       }
       if (detail.format === "pdf") {
         if (!version) throw new AgentApiError("文件尚未入库。", "file_not_ready", 409);

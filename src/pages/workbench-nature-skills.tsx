@@ -6,10 +6,12 @@ import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
 import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import type { ComposerFile } from "./workbench-local-files-types";
+import { judgmentSourceIdentity } from "./workbench-judgment-projection";
+import type { ComposerFile, LocalFileAnchor } from "./workbench-local-files-types";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
+import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { useProjectPages } from "./workbench-project-pages";
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
 import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
@@ -39,6 +41,8 @@ type Options = {
   onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
   onChooseFiles: () => void;
   onRemoveFile: (id: string) => void;
+  projectReader?: { anchor: LocalFileAnchor; close: () => void };
+  onMissingEvidence?: (references: StructuredReferenceChip[]) => void;
   onSelection?: (reference: StructuredReferenceChip, checked: boolean) => void;
   onOpenHistory: () => void;
 
@@ -65,7 +69,7 @@ function authorizationIdentity({ authzEpoch, auth }: Pick<Options, "authzEpoch" 
   return JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
 }
 function composerSnapshot(draft: Options["draft"], evidenceIds: string[]) {
-  const references = draft.references.map(ref => JSON.stringify([ref.kind, ref.id, ref.fileId, ref.parseVersion, ref.locationId, ref.page,
+  const references = draft.references.map(ref => JSON.stringify([ref.kind, ref.id, ref.evidenceId, ref.pinnedRevision, ref.fileId, ref.parseVersion, ref.locationId, ref.page,
     ref.reportId, ref.reportVersion, ref.jsonPointer, ref.sectionId, ref.nodeId, ref.noteId, ref.dailyReportId, ref.studyId, ref.anchor]));
   return JSON.stringify([draft.text, draft.selectedSkill, [...new Set(references)].sort(), [...new Set(evidenceIds)].sort(),
     [...new Set(draft.excludedFileIds ?? [])].sort()]);
@@ -116,6 +120,8 @@ export function useWorkbenchNatureSkills(options: Options) {
   // This is a display lease, never permission to issue a new request.
   const viewAvailable = available || !!(options.routineRevalidating && unexpired && authorizedView.current === viewIdentity);
   useLayoutEffect(() => { authorizedView.current = viewAvailable ? viewIdentity : undefined; }, [viewAvailable, viewIdentity]);
+  const [judgmentLoss, setJudgmentLoss] = useState(false);
+  useLayoutEffect(() => { setJudgmentLoss(false); }, [projectId, sessionId, authIdentity, options.loginGeneration]);
   const currentScope = useRef(scope); currentScope.current = scope;
   const draftSnapshot = composerSnapshot(options.draft, evidenceIds);
   const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
@@ -142,7 +148,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         return value.apply(target, args);
       };
     } });
-    return { evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth),
+    return { evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth), notes: new WorkbenchNotesApi(auth),
     library: new LibraryPreviewApi(auth), files: new WorkbenchLocalFilesApi(auth), runs: gatedRuns };
   }, [auth]);
 
@@ -184,9 +190,11 @@ export function useWorkbenchNatureSkills(options: Options) {
     return result.value;
   }, [guard]);
 
+  const pageScope = JSON.stringify([scope, sessionBoundary, authIdentity, viewAvailable]);
   const pages = useProjectPages({
     clients, projectId, available, selected: evidenceIds, request: scopedRequest, onInvalidated: invalidate,
-    identity: JSON.stringify([scope, sessionBoundary, authIdentity, viewAvailable]),
+    identity: pageScope,
+    onJudgmentLoss: () => setJudgmentLoss(true),
     onEvidence(items, complete) {
       if (!projectId) return;
       citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
@@ -197,9 +205,53 @@ export function useWorkbenchNatureSkills(options: Options) {
         return counts;
       });
       citationDenied.current = false;
+      if (!complete) return;
+      const pins = new Map(items.map(item => [item.id, item]));
+      const stale = options.draft.references.filter(ref => {
+        if (!ref.evidenceId || ref.unavailable) return false;
+        const pin = pins.get(ref.evidenceId);
+        return !pin || ref.pinnedRevision !== pin.pinnedRevision;
+      });
+      if (!stale.length) return;
+      setPending(undefined); setRepair(undefined); setComparison(undefined);
+      // Only absence from the complete collection confirms removal. A different
+      // revision still needs an explicit choice from the author.
+      const missing = stale.filter(ref => !pins.has(ref.evidenceId!));
+      if (!missing.length) return;
+      if (options.onMissingEvidence) options.onMissingEvidence(missing);
+      else for (const ref of missing) options.onSelection?.(ref, false);
     },
   });
-  const { current: data, loading } = pages;
+  const { current: data, loading, unverified } = pages;
+  function onMemoryRemoved(memoryId: string) {
+    if (currentScope.current !== scope || !data?.judgments.some(card =>
+      card.projectId === projectId && card.memoryId === memoryId)) return;
+    setJudgmentLoss(true);
+    reset();
+  }
+  // Only close a reader previously tied to this project's exact pin. A partial
+  // page, transient failure or independent session attachment proves no loss.
+  const anchor = options.projectReader?.anchor;
+  const readerPin = useRef<{ anchor: LocalFileAnchor; scope: string; identity: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (readerPin.current?.anchor !== anchor || readerPin.current?.scope !== pageScope) readerPin.current = undefined;
+    if (!anchor || !data) return;
+    const pin = data.evidence.find(item => item.projectId === projectId && item.kind === "local_file"
+      && item.sourceKey === "local_file:" + anchor.fileId && item.pinnedRevision === anchor.parseVersion
+      && item.locator.locationId === anchor.locationId && item.locator.parseVersion === anchor.parseVersion);
+    if (!readerPin.current && pin) readerPin.current = { anchor, scope: pageScope, identity: judgmentSourceIdentity(pin) };
+    if (readerPin.current && !data.cursors.all && !data.evidence.some(item => judgmentSourceIdentity(item) === readerPin.current?.identity)) {
+      readerPin.current = undefined;
+      options.projectReader?.close();
+    }
+  }, [anchor, data, pageScope, projectId]);
+  function onReaderDenied() {
+    if (anchor && readerPin.current?.anchor === anchor && readerPin.current.scope === pageScope
+      && latest.current.projectReader?.anchor === anchor) invalidate({ reason: "not_found" });
+  }
+  const allowCitationRead = !unverified && (!data || !!data.cursors.all);
+  const citationWindow = useRef(allowCitationRead);
+  useLayoutEffect(() => { citationWindow.current = allowCitationRead; }, [allowCitationRead]);
   useLayoutEffect(() => { citationDenied.current = false; }, [projectId, sessionId, auth, authIdentity, options.canWrite]);
   useLayoutEffect(() => {
     citationGuard.advance(); citationRequested.current = null;
@@ -209,7 +261,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const loadCitationEvidence = useCallback(async (ids: readonly string[]) => {
     const id = projectId, session = sessionId, capturedScope = scope;
     const key = JSON.stringify([scope, session, [...new Set(ids)].sort()]);
-    if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
+    if (!citationWindow.current || !id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
       || citationDenied.current || citationRequested.current === key) return;
     citationGuard.advance();
     citationRequested.current = key;
@@ -284,7 +336,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }, [retry, retryMatches, viewAvailable, options.canWrite, projectId, sessionId]);
   const matches = viewAvailable && !!data;
-  const citationMatches = viewAvailable && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
+  const citationMatches = allowCitationRead && viewAvailable && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
   useEffect(() => {
     if (evidenceIds.length && sessionId && available && !matches && !citationMatches) void loadCitationEvidence(evidenceIds);
   }, [evidenceIds.length, sessionId, available, matches, citationMatches, loadCitationEvidence]);
@@ -292,7 +344,19 @@ export function useWorkbenchNatureSkills(options: Options) {
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
     evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : undefined, runIds };
 
+  // Keep the saved pointer intact. In particular, do not PATCH a removal
+  // or replace its version when displaying a restored draft.
+  function unverifiedPin(ref: StructuredReferenceChip) {
+    if (!ref.evidenceId || ref.unavailable) return false;
+    const pin = visible.evidence.find(item => item.id === ref.evidenceId)
+      ?? (citationMatches ? citationEvidence.evidence.find(item => item.id === ref.evidenceId) : undefined);
+    return unverified || !pin || pin.projectId !== projectId || pin.pinnedRevision !== ref.pinnedRevision;
+  }
+  const unverifiedPins = new Set(options.draft.references.filter(unverifiedPin).map(ref => ref.id));
+  const selectionUnverified = unverifiedPins.size > 0;
+
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
+    if (selectionUnverified) return;
     if (busy.current || latest.current.pendingOperation || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("选择项目保存本次成果"); return; }
     if (latest.current.materials && !latest.current.materials.isReady()) { latest.current.onMaterialsStale?.(); return; }
@@ -378,7 +442,14 @@ export function useWorkbenchNatureSkills(options: Options) {
   function forgetProject(id: string) {
     delete legacyRuns.current[id]; setCounts(previous => { const next = { ...previous }; delete next[id]; return next; });
   }
+  const selectionLease = useRef<symbol | undefined>(undefined);
+  const lease = useMemo(() => Symbol(), [data, available, options.canWrite, options.publicSourcesEnabled, loading, preparing, draftSnapshot, sessionBoundary, scope]);
+  useLayoutEffect(() => {
+    selectionLease.current = lease;
+    return () => { selectionLease.current = undefined; };
+  }, [lease]);
   const panelProps: Omit<WorkbenchResearchArtifactsPanelProps, "renderReportPanel"> = {
+    judgmentScopeKey: JSON.stringify([scope, sessionBoundary, authIdentity]),
     feed, projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
     canWrite: options.canWrite && available, activeTab, onTabChange: tab => {
       setTab(tab);
@@ -391,12 +462,17 @@ export function useWorkbenchNatureSkills(options: Options) {
       cursors: data.cursors, more: kind => { void pages.load("evidence", kind); },
     } : undefined,
     citationEvidence: citationMatches ? citationEvidence.evidence : undefined,
-    onCitationEvidenceNeeded: (!matches || !!data.cursors.all) && available ? loadCitationEvidence : undefined,
+    onCitationEvidenceNeeded: allowCitationRead && available ? loadCitationEvidence : undefined,
     onInvalidated: invalidate,
     evidenceActions: { loading, error: pages.retry ? "项目资料读取未完成。" : "", onRetry: pages.retry ?? (() => { void pages.load(); }),
       onRemove: item => mutate(signal => clients.evidence.remove(item.projectId, item.id, item.revision, signal)) },
     judgmentActions: {
+      unavailable: judgmentLoss,
+      currentProjection: data?.projection ?? null,
+      loadProjection: pages.judgmentProjection,
+      loadNotes: pages.judgmentNotes,
       history: pages.history,
+      verifySource: pages.verifySource,
       resolveEvidence: pages.resolveEvidence,
       onSave: (card, input, revision) => mutate(signal => clients.judgments.revise(card.projectId, card.id, revision, input, signal), "judgmentId"),
       onDelete: (card, revision) => mutate(async signal => {
@@ -410,8 +486,9 @@ export function useWorkbenchNatureSkills(options: Options) {
         const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
         const {locationId,page}=item.locator;
         const file = options.catalog.find(record=>record.fileId===fileId && record.parseVersion===item.pinnedRevision);
-        const selected = options.draft.references.find(ref => ref.evidenceId === item.id || ref.id === "project:" + item.id || (!!fileId && ref.fileId === fileId &&
-          ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page)));
+        const selected = options.draft.references.find(ref => !unverifiedPins.has(ref.id) &&
+          (ref.evidenceId === item.id || (ref.unavailable && ref.id === "project:" + item.id) || (!!fileId && ref.fileId === fileId &&
+          ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page))));
         const publicDisabled = options.publicSourcesEnabled === false && (item.kind === "topic" || item.kind === "daily");
         const name = item.displayName || file?.filename || (fileId ? "本地文件 " + (index + 1) : item.sourceKey);
         const label = name + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
@@ -422,8 +499,10 @@ export function useWorkbenchNatureSkills(options: Options) {
         } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
         return <label key={item.id}><input type="checkbox" checked={!!selected}
           disabled={loading || preparing || !options.canWrite || !available || (publicDisabled && !selected)} onChange={event => {
+            if (selectionLease.current !== lease || !available || loading || preparing || !options.canWrite) return;
+            if (publicDisabled && (!selected || event.target.checked)) return;
             setPending(undefined); setRepair(undefined);
-            options.onSelection?.(selected ?? reference, event.target.checked);
+            latest.current.onSelection?.(selected ?? reference, event.target.checked);
           }} />{label} · {item.pinnedRevision}</label>;
       })}
       <ResearchEvidenceForm disabled={!options.canWrite || loading || !available}
@@ -599,7 +678,9 @@ export function useWorkbenchNatureSkills(options: Options) {
     feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
       setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
-  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard || (previous && <ScopeComparison previous={previous} />)}{recoveryCard}</>,
+  // A failed read is not evidence of deletion. Redact the view until retry
+  // without persisting a removal to the conversation's saved selection.
+  return { unverifiedPin, unverifiedPins, onMemoryRemoved, onReaderDenied, selectionUnverified, researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{!unverified && !selectionUnverified && (manifestCard || (previous && <ScopeComparison previous={previous} />))}{recoveryCard}</>,
     preparing, uncertain: !!outstanding, retryMatches,
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }

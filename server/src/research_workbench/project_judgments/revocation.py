@@ -34,14 +34,31 @@ def erase_judgment(store, db, owner, identity, now):
             now,
             recorder=(lambda **_: None) if getattr(store, "_replaying", False) else None,
         )
+    _erase_lineage(store, db, identity, now)
+    for memory in memories:
+        erase_memory(store, db, owner, memory, now=now)
+
+
+def erase_memory_judgments(store, db, memory_id, now):
+    """An earlier revision may have supplied prose even after unlinking the memory."""
+    if not installed(db):
+        return
+    rows = db.execute(
+        "SELECT DISTINCT judgment_id FROM agent_research_judgments WHERE memory_id=?",
+        (memory_id,),
+    ).fetchall()
+    for (identity,) in rows:
+        # Do not recursively erase independent memories linked in other revisions.
+        _erase_lineage(store, db, identity, now)
+
+
+def _erase_lineage(store, db, identity, now):
     db.execute("DELETE FROM agent_mechanism_entries WHERE judgment_id=?", (identity,))
     db.execute(
         "DELETE FROM agent_research_dependencies WHERE target_kind='judgment' AND target_id=?",
         (identity,),
     )
     db.execute("DELETE FROM agent_research_judgments WHERE judgment_id=?", (identity,))
-    for memory in memories:
-        erase_memory(store, db, owner, memory, now=now)
     # No judgment FTS is introduced. Remove any derived node indexed by its identity.
     nodes = [
         row[0]

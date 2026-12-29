@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 
 from ..blocking import drain_thread
+from ..public_daily_index import Constraints
 from ..request_timing import retrieval_sample
 from .auto_retrieval import (
     LABELS,
@@ -100,11 +101,16 @@ class Lane:
     def tool(self):
         return self.source["tool"]
 
-    def result(self, catalog):
+    def result(self, catalog, expansions=()):
         item = dict(tool=self.tool, label=LABELS[self.tool], status=self.status)
         if self.pages:
             pages = [p.data for p in self.pages]
-            item["data"] = pages[0] if catalog else merge_search_results(pages)
+            queries = ()
+            if self.tool == PUBLIC and not catalog:
+                queries = (self.source["arguments"]["query"], *expansions)
+            item["data"] = (
+                pages[0] if catalog else merge_search_results(pages, public_queries=queries)
+            )
             item["matchCount"] = len(
                 {identity(row) or json.dumps(row, sort_keys=True) for p in pages for row in rows(p)}
             )
@@ -569,6 +575,12 @@ async def retrieve(runtime, context, query, *, only_kb=False, catalog=False):
         variants = search_variants(lane.source, expansion.terms)[1:]
         aliases = ()
         if lane.tool == PUBLIC:
+            # A standalone supplement would drop the sealed reader's explicit
+            # date or PR constraint. Keep the original scoped results instead.
+            if variants and lane.pages[0].data.get("mode") == "sealed_keyword":
+                scope = Constraints.parse(lane.source["arguments"]["query"])
+                if scope.dates or scope.pulls:
+                    return
             aliases = tuple(s["arguments"]["query"] for s in variants[1:])
             variants = variants[:1]
         for variant in variants:
@@ -637,7 +649,7 @@ async def can_assist(context, policy, loop):
 def aggregate(plan, lanes, expansion, catalog, only_kb):
     from .skill_contract import SkillOutput
 
-    sources = [lane.result(catalog) for lane in lanes]
+    sources = [lane.result(catalog, expansion.terms) for lane in lanes]
     outputs = [page for lane in lanes for page in lane.pages]
     refs = set().union(*(set(o.source_refs) for o in outputs))
     excerpts = set().union(*(set(o.excerpt_source_ids) for o in outputs))

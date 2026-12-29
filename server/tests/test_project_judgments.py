@@ -10,6 +10,7 @@ import pytest
 import test_project_evidence as pins
 from fastapi import Request
 
+from research_workbench.agent_notes import NotesService
 from research_workbench.agent_storage import apply_report_cold_archive, purge_deleted_report
 from research_workbench.auth.security import cookie, fingerprint
 from research_workbench.project_judgments import build_project_judgments_router
@@ -166,17 +167,35 @@ def test_atomic_concurrent_revisions_refutation_retraction_history(judgments, en
     card, item = create(judgments)
     with ThreadPoolExecutor(2) as pool:
         responses = list(
-            pool.map(lambda _: revise(judgments, card, item, epistemicStatus="refuted"), range(2))
+            pool.map(
+                lambda _: revise(
+                    judgments,
+                    card,
+                    None,
+                    counterEvidenceIds=[item["id"]],
+                    epistemicStatus="refuted",
+                ),
+                range(2),
+            )
         )
     assert sorted(result.status_code for result in responses) == [200, 409]
     card = next(result.json() for result in responses if result.status_code == 200)
-    result = revise(judgments, card, item, lifecycle="retracted", epistemicStatus="refuted")
+    result = revise(
+        judgments,
+        card,
+        None,
+        lifecycle="retracted",
+        counterEvidenceIds=[item["id"]],
+        epistemicStatus="refuted",
+    )
     assert result.status_code == 200 and result.json()["revision"] == 3
     current = call(judgments).json()["items"]
     assert len(current) == 1 and current[0]["lifecycle"] == "retracted"
     history = call(judgments, params={"includeHistory": "true"}).json()["items"]
     assert [value["lifecycle"] for value in history] == ["superseded", "superseded", "retracted"]
-    assert all(value["supportingEvidenceIds"] == [item["id"]] for value in history)
+    assert history[0]["supportingEvidenceIds"] == [item["id"]]
+    assert all(value["counterEvidenceIds"] == [item["id"]] for value in history[1:])
+    assert [value["supersedesRevision"] for value in history] == [None, 1, 2]
     matrix = call(judgments, path=endpoint(env).replace("judgments", "mechanism-matrix")).json()[
         "items"
     ]
@@ -410,6 +429,85 @@ def study_memory(env, item, scope="study"):
     return identity
 
 
+@pytest.mark.parametrize("action", ["delete", "undo", "rollback"])
+def test_deleted_memory_erases_only_linked_judgment_history(judgments, env, action):
+    from test_agent_memory_conflicts import memories
+
+    from research_workbench.agent_storage.user_kb_store import SourceDeletedError
+
+    card, item = create(judgments)
+    other, _ = create(judgments, item, claim="Independent claim")
+    memory = study_memory(env, item)
+    linked = revise(judgments, card, item, memoryId=memory, confirmed=True)
+    assert linked.status_code == 200
+    assert revise(judgments, linked.json(), item).status_code == 200
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO kb_sources VALUES(?,?,'judgment','1',NULL,'','ready',NULL,1,1)",
+            ("judgment:" + card["id"], card["id"]),
+        )
+        db.execute(
+            "INSERT INTO kb_nodes(node_id,source_id,level,kind,body,search_text,retention_class,created_at,updated_at) "
+            "VALUES('derived',?,3,'paragraph','erasedclaim','erasedclaim','source_excerpt',1,1)",
+            ("judgment:" + card["id"],),
+        )
+        assert db.execute(
+            "SELECT 1 FROM kb_nodes_fts WHERE kb_nodes_fts MATCH 'erasedclaim'"
+        ).fetchone()
+    if action == "rollback":
+        from research_workbench.agent_storage.memory_records import erase_memory, suppress_memory
+
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            with env.kb.transaction(OWNER) as db:
+                suppress_memory(env.kb, db, OWNER, memory, env.clock())
+                erase_memory(env.kb, db, OWNER, memory, now=env.clock())
+                raise RuntimeError("simulated crash")
+    else:
+        memories(env).transition(env.control.get_member_authz(OWNER), memory, action)
+
+    history = call(judgments, params={"includeHistory": "true"}).json()["items"]
+    assert [row["id"] for row in history] == [other["id"]]
+    with env.kb.connection(OWNER) as db:
+        for key in ("judgment:" + card["id"], "memory:" + memory):
+            with pytest.raises(SourceDeletedError):
+                env.kb._source(db, key, env.clock(), excerpt=True)
+        assert not db.execute("SELECT 1 FROM kb_nodes WHERE node_id='derived'").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM kb_nodes_fts WHERE kb_nodes_fts MATCH 'erasedclaim'"
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE target_id=?", (memory,)
+        ).fetchone()
+        for table in ("agent_research_judgments", "agent_mechanism_entries"):
+            assert not db.execute(
+                f"SELECT 1 FROM {table} WHERE judgment_id=?", (card["id"],)
+            ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM agent_research_dependencies WHERE target_kind='judgment' AND target_id=?",
+            (card["id"],),
+        ).fetchone()
+
+
+def test_deleted_memory_erases_lineage_but_not_another_revisions_memory(judgments, env):
+    from test_agent_memory_conflicts import memories
+
+    card, item = create(judgments)
+    old = study_memory(env, item)
+    linked = revise(judgments, card, item, memoryId=old, confirmed=True)
+    assert linked.status_code == 200
+    independent = study_memory(env, item)
+    assert (
+        revise(judgments, linked.json(), item, memoryId=independent, confirmed=True).status_code
+        == 200
+    )
+    memories(env).transition(env.control.get_member_authz(OWNER), old, "delete")
+    assert call(judgments, params={"includeHistory": "true"}).json()["items"] == []
+    with env.kb.connection(OWNER) as db:
+        assert db.execute(
+            "SELECT body,state FROM agent_memories WHERE memory_id=?", (independent,)
+        ).fetchone()[:] == ("private memory text", "committed")
+
+
 def test_memory_link_explicit_confirmation_and_privacy_deletion_all_revisions(judgments, env):
     card, item = create(judgments)
     memory = study_memory(env, item)
@@ -550,7 +648,12 @@ def test_active_local_source_revocation_purges_all_scientific_revisions(judgment
     file_id, source = pins.local_source(env)
     item = pins.pin(judgments, **source)
     card, _ = create(judgments, item)
-    assert revise(judgments, card, item, epistemicStatus="refuted").status_code == 200
+    assert (
+        revise(
+            judgments, card, None, counterEvidenceIds=[item["id"]], epistemicStatus="refuted"
+        ).status_code
+        == 200
+    )
     env.kb._record_revocation(OWNER, "local_file", file_id)
     assert call(judgments, params={"includeHistory": "true"}).json()["items"] == []
     with env.kb.connection(OWNER) as db:
@@ -883,3 +986,212 @@ def test_changed_public_bytes_in_a_page_never_reuse_a_verified_projection(judgme
     monkeypatch.setattr(ProjectJudgmentsStore, "_check_visible", change_file_after_first)
     response = call(judgments, params={"includeHistory": "true"})
     assert response.status_code == 200 and response.json()["items"] == []
+
+
+def project_note(env, *, owner=OWNER, project=None, version=1, target=None):
+    service = NotesService(
+        member_dependency=None, control_store=env.control, kb_store=env.kb, clock=env.clock
+    )
+    event = dict(
+        sourceApp="workbench",
+        externalNoteId="seqmoe",
+        version=version,
+        projectId=project or env.studies[owner],
+        operation="upsert",
+        visibility="private",
+        target=target or {"dailyReportId": "daily-2026-12-01", "anchor": "paper-one"},
+        highlightText="",
+        noteMarkdown=f"private note {version}",
+        tags=[],
+        color="yellow",
+        createdAt="2026-12-01T09:00:00Z",
+        updatedAt="2026-12-01T10:00:00Z",
+    )
+    with env.kb.transaction(owner) as db:
+        service._preflight(db, owner, event)
+        outcome = service._commit(db, env.control.get_member_authz(owner), event)
+    assert outcome["status"] == "applied"
+    return outcome["noteId"]
+
+
+def test_note_link_cas_detach_and_privacy_delete(judgments, env):
+    identity = project_note(env)
+    card, item = create(judgments, noteId=identity, expectedNoteVersion=1)
+    assert card["noteId"] == identity
+    assert project_note(env, version=2) == identity
+    assert revise(judgments, card, item, noteId=identity, expectedNoteVersion=1).status_code == 409
+    retained = revise(judgments, card, item).json()
+    assert retained["noteId"] == identity and retained["revision"] == 2
+    detached = revise(judgments, retained, item, noteId=None).json()
+    assert detached["noteId"] is None
+    history = call(judgments, params={"includeHistory": "true"}).json()["items"]
+    assert [entry["noteId"] for entry in history] == [identity, identity, None]
+    assert "private note" not in json.dumps(history)
+    env.kb.delete_highlight_note(OWNER, identity, version=3)
+    with env.kb.connection(OWNER) as db:
+        for table in (
+            "agent_research_judgments",
+            "agent_mechanism_entries",
+            "agent_research_dependencies",
+        ):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert call(judgments, "POST", json=body(noteId=identity, readiness="draft")).status_code == 404
+
+
+@pytest.mark.parametrize("scope", ["other_owner", "other_project", "missing", "version"])
+def test_note_scope_and_version_fail_closed(judgments, env, scope):
+    identity = project_note(
+        env,
+        owner=OTHER if scope == "other_owner" else OWNER,
+        project=pins.second_project(env) if scope == "other_project" else None,
+    )
+    if scope == "missing":
+        identity = "missing"
+    if scope == "version":
+        with env.kb.transaction(OWNER) as db:
+            db.execute("UPDATE kb_sources SET source_version='3' WHERE source_type='note'")
+    assert call(judgments, "POST", json=body(noteId=identity, readiness="draft")).status_code == 404
+    assert not call(judgments).json()["items"]
+
+
+@pytest.mark.parametrize(
+    "status,ok",
+    [
+        ("refuted", True),
+        ("inconclusive", True),
+        ("hypothesis", False),
+        ("supported_in_scope", False),
+    ],
+)
+def test_ready_counter_only_requires_appropriate_status(judgments, status, ok):
+    item = pins.pin(judgments, locator=pins.LOCATOR | {"section": "8.3"})
+    payload = body(epistemicStatus=status, counterEvidenceIds=[item["id"]])
+    response = call(judgments, "POST", json=payload)
+    assert response.status_code == (201 if ok else 422), response.text
+    for patch in ({"route": {}}, {"experiment": None}, {"counterEvidenceIds": []}):
+        assert call(judgments, "POST", json=payload | patch).status_code == 422
+    if status == "refuted":
+        assert call(judgments, "POST", json=body(item, epistemicStatus=status)).status_code == 422
+
+
+@pytest.mark.parametrize("change", ["revoked", "cold", "version", "project"])
+def test_note_report_revocation_cleans_entire_lineage(judgments, env, change):
+    report = pins.report_source(judgments, env)["sourceKey"].split(":")[1]
+    identity = project_note(
+        env,
+        target={"reportId": report, "reportVersion": "r1", "sectionId": "Results", "anchor": "8.3"},
+    )
+    card, item = create(judgments, noteId=identity)
+    assert revise(judgments, card, item, noteId=None).status_code == 200
+    if change == "revoked":
+        env.kb._record_revocation(OWNER, "report", report)
+    elif change == "cold":
+        env.clock.now += 30 * 86400
+        with env.control.transaction() as db:
+            db.execute("UPDATE wb_auth_sessions SET expires_at=?", (env.clock() + 3600,))
+        apply_report_cold_archive(env.kb, OWNER, "report:" + report, now=env.clock())
+    else:
+        other = pins.second_project(env)
+        with env.control.transaction() as db:
+            if change == "project":
+                db.execute("UPDATE wb_research_reports SET study_id=?", (other,))
+            else:
+                db.execute("UPDATE wb_research_reports SET report_version='r2'")
+    assert not call(judgments, params={"includeHistory": "true"}).json()["items"]
+    assert not call(judgments, path=endpoint(env).replace("judgments", "mechanism-matrix")).json()[
+        "items"
+    ]
+    if change in {"revoked", "cold"}:
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute("SELECT 1 FROM agent_research_judgments").fetchone()
+
+
+def test_note_revocation_replays_without_exposing_history(judgments, env):
+    identity = project_note(env)
+    create(judgments, noteId=identity)
+    env.kb._record_revocation(OWNER, "note", identity)
+    assert not call(judgments).json()["items"]
+    with env.kb.connection(OWNER) as db:
+        assert not db.execute("SELECT 1 FROM agent_research_judgments").fetchone()
+
+
+def test_unknown_or_unlocated_counter_cannot_refute(judgments):
+    item = pins.pin(judgments)
+    response = call(
+        judgments, "POST", json=body(epistemicStatus="refuted", counterEvidenceIds=[item["id"]])
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["errors"][0]["code"] == "counter_locator_required"
+    located = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1})
+    unknown = dict(evidenceId=located["id"], relation="unknown", unknownReason="not read")
+    response = call(
+        judgments, "POST", json=body(epistemicStatus="refuted", mechanismEntries=[unknown])
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("status", ["refuted", "inconclusive", "hypothesis", "supported_in_scope"])
+@pytest.mark.parametrize("same_direction", [True, False])
+def test_every_ready_relation_needs_its_own_locator(judgments, status, same_direction):
+    located = pins.pin(judgments, locator=pins.LOCATOR | {"section": "8.3"})
+    missing = pins.pin(judgments, pinnedRevision="v3")
+    support, counter = "supportingEvidenceIds", "counterEvidenceIds"
+    primary, opposite = (counter, support) if status == "refuted" else (support, counter)
+    field = primary if same_direction else opposite
+    payload = body(epistemicStatus=status)
+    payload[primary].append(located["id"])
+    payload[field].append(missing["id"])
+    response = call(judgments, "POST", json=payload)
+    assert response.status_code == 422
+    errors = response.json()["detail"]["errors"]
+    assert [e["field"] for e in errors] == [f"{field}.{int(same_direction)}"]
+    assert errors[0]["code"] == (
+        "support_locator_required" if field == support else "counter_locator_required"
+    )
+    assert call(judgments).json()["items"] == []
+    payload[field].pop()
+    assert call(judgments, "POST", json=payload).status_code == 201
+
+
+def test_legacy_unlocated_relations_readable_and_repairable(judgments, env):
+    located = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1})
+    one = pins.pin(judgments, pinnedRevision="v3")
+    two = pins.pin(judgments, pinnedRevision="v4")
+    links = dict(supportingEvidenceIds=[one["id"], located["id"]], counterEvidenceIds=[two["id"]])
+    card, _ = create(judgments, located, readiness="draft", **links)
+    assert call(judgments).json()["items"] == [card]
+    # Simulate a ready row accepted before per-reference validation.
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_research_judgments SET body_json=json_set(body_json,'$.readiness','ready') WHERE judgment_id=?",
+            (card["id"],),
+        )
+    old = call(judgments).json()["items"][0]
+    assert old["readiness"] == "ready"
+    response = revise(judgments, old, None, **links)
+    assert response.status_code == 422
+    assert [e["field"] for e in response.json()["detail"]["errors"]] == [
+        "supportingEvidenceIds.0",
+        "counterEvidenceIds.0",
+    ]
+    unknown = dict(evidenceId=one["id"], relation="unknown", unknownReason="not read")
+    response = revise(
+        judgments,
+        old,
+        None,
+        epistemicStatus="refuted",
+        counterEvidenceIds=[located["id"]],
+        mechanismEntries=[unknown],
+    )
+    assert response.status_code == 200
+    assert response.json()["revision"] == 2
+    history = call(judgments, params={"includeHistory": "true"}).json()["items"]
+    assert [row["lifecycle"] for row in history] == ["superseded", "active"]
+    assert history[0]["counterEvidenceIds"] == [two["id"]]
+    matrix = call(judgments, path=endpoint(env).replace("judgments", "mechanism-matrix")).json()[
+        "items"
+    ]
+    assert {entry["relation"]: entry["unknownReason"] for entry in matrix} == {
+        "unknown": "not read",
+        "refutes": None,
+    }

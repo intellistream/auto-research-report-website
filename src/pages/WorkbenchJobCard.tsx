@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { WorkbenchError, errorMessage, isAbort, type Job, type WorkbenchApi } from "./workbench-api";
 import { ResearchProgress } from "./WorkbenchJobProgress";
+import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import type { ReportFormat } from "./WorkbenchReportFiles";
 import { dateText, listDateText, pending, stageLabel } from "./workbench-ui";
 import { qualityLabels } from "./workbench-quality";
@@ -50,6 +51,7 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
   return <li><article className={conversation ? "wb-conversation-turn" : "wb-job"} data-testid={`job-${job.id}`} aria-labelledby={`wb-job-${job.id}`}>
     {conversation && <div className="wb-conversation-question"><span className="wb-meta">你</span><p id={`wb-job-${job.id}`}>{job.query}</p></div>}
     <div className={conversation ? "wb-job wb-job-response" : undefined}>
+    {available && formats.length > 0 && <WorkbenchResearchScope scope={downloadError || interrupted || job.reportId !== job.id ? undefined : job.researchScope} download />}
     <div className="wb-job-main">{conversation ? <span className="wb-response-label">报告任务 #{job.number}</span> : <h4 id={`wb-job-${job.id}`}><span className="wb-job-number">#{job.number}</span><span>{job.query}</span></h4>}
       <div className="wb-job-signals"><span className={`wb-status wb-status-${job.status}`}>{status}</span>{labels.map((label) => <span className="wb-quality" key={label}>{label}</span>)}</div>
       <button onClick={onOpen}>{job.status === "complete" && !expired && !deleting ? "查看报告" : "查看生成记录"}</button>

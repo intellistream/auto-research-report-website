@@ -148,6 +148,13 @@ class ProjectEvidenceItem(StrictContract):
 
 
 class MaterialSelection(StrictContract):
+    kind: Literal["file", "project_note", "author_fact"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    textDigest: Digest | None = Field(default=None, exclude_if=lambda v: v is None)
+    textBytes: Annotated[int, Field(ge=1, le=12000)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     evidenceId: Id
     sourceKey: Id
     pinnedRevision: Id
@@ -185,6 +192,9 @@ class ResearchRunMaterialManifest(StrictContract):
 
 
 class ManifestSelectionInput(StrictContract):
+    kind: Literal["project_note", "author_fact"] | None = None
+    selected: bool = True
+    confirmAuthor: bool = False
     evidenceId: Id
     pinnedRevision: Id
     expectedUse: Literal["public_lookup", "private_context"]
@@ -218,7 +228,7 @@ def _canonical_json(value: Any) -> str:
 
 
 def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str, Any]) -> str:
-    """SHA-256 of UTF-8 canonical JSON, including only selected pinned materials.
+    """SHA-256 of UTF-8 canonical JSON, binding selected pins and explicit deep-research exclusions.
 
     Object keys and selected materials are sorted; arrays inside each locator keep
     their meaning. No floats occur in this payload. receipts and digest are not
@@ -236,6 +246,14 @@ def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str,
         [item.model_dump(mode="json") for item in manifest.materials if item.selected],
         key=_canonical_json,
     )
+    # Explicit deep-research exclusions are confirmation choices. Keep
+    # unselected bodies out of the executable list and legacy digests unchanged.
+    if manifest.mode == "deep_research":
+        exclusions = [
+            item.model_dump(mode="json") for item in manifest.materials if not item.selected
+        ]
+        if exclusions:
+            payload["exclusions"] = sorted(exclusions, key=_canonical_json)
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 
@@ -282,6 +300,9 @@ class JudgmentEvidenceRelation(StrictContract):
 
 
 class WriteJudgment(JudgmentContent):
+    # PATCH omission retains the live Notes link. Explicit null detaches it.
+    noteId: Id | None = None
+    expectedNoteVersion: Annotated[int, Field(ge=1, le=9_007_199_254_740_991)] | None = None
     mechanismEntries: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
         default_factory=list
     )
@@ -310,7 +331,12 @@ class FalsifiableJudgmentCard(JudgmentContent):
 
 class JudgmentValidationError(StrictContract):
     field: ShortText
-    code: Literal["required", "support_locator_required"]
+    code: Literal[
+        "required",
+        "support_locator_required",
+        "counter_locator_required",
+        "evidence_locator_required",
+    ]
     message: ShortText
 
 
@@ -338,17 +364,42 @@ def validate_ready_judgment(
     for field in ("baseline", "intervention", "metric", "decisionRule"):
         if card.experiment is None or not getattr(card.experiment, field).strip():
             required(f"experiment.{field}")
-    if not any(
-        item.id in card.supportingEvidenceIds
-        and item.projectId == card.projectId
-        and item.locator.is_resolvable()
+    resolved = {
+        item.id
         for item in evidence
+        if item.projectId == card.projectId and item.locator.is_resolvable()
+    }
+    # Each declared relation must stand on its own. Keep this gate out of
+    # model parsing so existing records and incomplete drafts remain readable.
+    support, counter = card.supportingEvidenceIds, card.counterEvidenceIds
+    status = card.epistemicStatus
+    for field, ids, code, kind, mandatory in (
+        (
+            "supportingEvidenceIds",
+            support,
+            "support_locator_required",
+            "supporting",
+            status in {"hypothesis", "supported_in_scope"},
+        ),
+        ("counterEvidenceIds", counter, "counter_locator_required", "counter", status == "refuted"),
     ):
+        invalid = [f"{field}.{i}" for i, identity in enumerate(ids) if identity not in resolved]
+        if mandatory and not ids:
+            invalid.append(field)
+        for path in invalid:
+            errors.append(
+                JudgmentValidationError(
+                    field=path,
+                    code=code,
+                    message=f"Resolved {kind} evidence with a source locator is required",
+                )
+            )
+    if status == "inconclusive" and not (support or counter):
         errors.append(
             JudgmentValidationError(
                 field="supportingEvidenceIds",
-                code="support_locator_required",
-                message="Resolved supporting evidence with a source locator is required",
+                code="evidence_locator_required",
+                message="Resolved supporting or counter evidence with a source locator is required",
             )
         )
     return errors

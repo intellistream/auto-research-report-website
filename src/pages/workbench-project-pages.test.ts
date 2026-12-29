@@ -125,3 +125,115 @@ it("discards a revoked card when its history becomes invisible", async () => {
   await expect(result.current.history(fixture.judgments[0].id)).rejects.toMatchObject({ status: 404 });
   expect(onInvalidated).toHaveBeenCalledWith({ reason: "not_found" });
 });
+
+it("rejects a complete judgment read that finishes under a different login", async () => {
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  const { result, rerender } = setup(url => url.pathname.endsWith("/evidence") ? late
+    : url.pathname.endsWith("/mechanism-matrix") ? reply(fixture.matrix) : reply({ items: fixture.judgments, nextCursor: null }));
+  const pending = result.current.judgmentProjection();
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  rerender("login-2");
+  finish(reply({ items: fixture.evidence, nextCursor: null }));
+  await act(() => rejected);
+  expect(result.current.current).toBeUndefined();
+});
+
+it("replaces all cursors and ignores a late page after the complete refresh", async () => {
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  const retained = fixture.evidence.slice(0, 2);
+  const { result, onEvidence } = setup(url => {
+    if (url.pathname.endsWith("/mechanism-matrix")) return reply(fixture.matrix);
+    if (!url.pathname.endsWith("/evidence")) return reply({ items: fixture.judgments, nextCursor: null });
+    if (url.searchParams.get("cursor") === "old") return late;
+    if (url.searchParams.get("limit") !== "100") return reply({ items: retained.slice(0, 1), nextCursor: "old" });
+    return reply(url.searchParams.has("cursor") ? { items: retained.slice(1), nextCursor: null }
+      : { items: retained.slice(0, 1), nextCursor: "new" });
+  });
+  await act(() => result.current.load());
+  let pending!: Promise<void>;
+  act(() => { pending = result.current.load("evidence"); });
+  await act(async () => { await result.current.judgmentProjection(); });
+  finish(reply({ items: fixture.evidence.slice(1), nextCursor: null }));
+  await act(() => pending);
+  expect(result.current.current?.evidence).toEqual(retained);
+  expect(result.current.current?.cursors).toEqual({ all: null });
+  expect(onEvidence.mock.calls).toEqual([[retained.slice(0, 1), false], [retained, true]]);
+});
+
+it("hides the old page without declaring an empty collection when a later evidence page fails", async () => {
+  let fail = false;
+  const { result, onEvidence } = setup(url => {
+    if (url.pathname.endsWith("/mechanism-matrix")) return reply(fixture.matrix);
+    if (!url.pathname.endsWith("/evidence")) return reply({ items: fixture.judgments, nextCursor: null });
+    if (url.searchParams.has("cursor")) return reply({}, 503);
+    return reply({ items: fixture.evidence, nextCursor: fail ? "more" : null });
+  });
+  await act(() => result.current.load());
+  fail = true;
+  await act(async () => { await expect(result.current.judgmentProjection()).rejects.toBeTruthy(); });
+  expect(result.current.current).toBeUndefined();
+  expect(onEvidence).toHaveBeenLastCalledWith([], false);
+  expect(result.current.retry).toBeTypeOf("function");
+  fail = false;
+  await act(async () => { result.current.retry?.(); });
+  expect(result.current.current?.evidence).toEqual(fixture.evidence);
+});
+
+it("does not publish a superseded complete read or let its late denial erase the new view", async () => {
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  let reads = 0;
+  const { result, onEvidence, onInvalidated } = setup(url => {
+    if (url.pathname.endsWith("/mechanism-matrix")) return reply(fixture.matrix);
+    if (url.pathname.endsWith("/evidence")) return ++reads === 1 ? late : reply({ items: fixture.evidence, nextCursor: null });
+    return reply({ items: fixture.judgments, nextCursor: null });
+  });
+  let old!: Promise<unknown>;
+  act(() => { old = result.current.judgmentProjection(); });
+  await act(async () => { await result.current.judgmentProjection(); });
+  finish(reply({ detail: { code: "source_revoked" } }, 410));
+  await act(async () => { await expect(old).rejects.toMatchObject({ status: 410 }); });
+  expect(onEvidence).toHaveBeenCalledOnce();
+  expect(onInvalidated).not.toHaveBeenCalled();
+  expect(result.current.current?.evidence).toEqual(fixture.evidence);
+});
+
+it.each(["revoked", "version", "location", "revision", "409"])("rechecks the current card and exact pin on click: %s", async change => {
+  const pin = fixture.evidence[2], card = fixture.judgments[0];
+  let changed = false;
+  const { result, onInvalidated, urls } = setup(url => {
+    if (url.pathname.endsWith("/evidence")) {
+      if (changed && change === "409") return reply({ detail: { code: "version_conflict" } }, 409);
+      const item = changed && change === "location" ? { ...pin, locator: { ...pin.locator, page: 8 } }
+        : changed && change === "version" ? { ...pin, pinnedRevision: "v2" } : pin;
+      return reply({ items: changed && change === "revoked" ? [] : [item], nextCursor: null });
+    }
+    return reply({ items: [changed && change === "revision" ? { ...card, revision: card.revision + 1 } : card], nextCursor: null });
+  });
+  await act(() => result.current.load());
+  await result.current.verifySource(pin, card.id, card.revision);
+  expect(onInvalidated).not.toHaveBeenCalled();
+  changed = true;
+  await expect(result.current.verifySource(pin, card.id, card.revision)).rejects.toBeTruthy();
+  expect(onInvalidated).toHaveBeenCalledOnce();
+  expect(urls.filter(url => url.searchParams.get("evidenceIds") === pin.id)).toHaveLength(2);
+  expect(urls.filter(url => url.searchParams.get("judgmentId") === card.id)).toHaveLength(2);
+});
+
+it("drops a late authorized source response after a session boundary", async () => {
+  const pin = fixture.evidence[2], card = fixture.judgments[0];
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  const { result, rerender, onInvalidated } = setup(url => {
+    if (url.searchParams.has("evidenceIds")) return late;
+    return reply({ items: url.pathname.endsWith("/evidence") ? [pin] : [card], nextCursor: null });
+  });
+  await act(() => result.current.load());
+  const pending = result.current.verifySource(pin, card.id, card.revision);
+  rerender("session-2");
+  finish(reply({ items: [pin], nextCursor: null }));
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(onInvalidated).not.toHaveBeenCalled();
+});

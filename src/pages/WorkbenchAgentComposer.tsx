@@ -19,6 +19,7 @@ export function SelectionSuggestions({ disabled, onChoose }: { disabled: boolean
 
 export interface WorkbenchAgentComposerProps {
   selectionLength?: number;
+  unverifiedPins?: ReadonlySet<string>;
   floatingMode?: "welcome" | "followUp";
   onAvailableSources?: () => void; sourcesDisabled?: boolean;
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
@@ -146,7 +147,9 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     <form className="wb-agent-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
       <div className="wb-agent-reference-bar" aria-label="当前对话的临时资料库">
         {!!composer.references.length && <small className="wb-materials-label">已选资料 · {composer.references.length}</small>}
-        {composer.references.map(reference => {
+        {composer.references.map(item => {
+          const reference = props.unverifiedPins?.has(item.id)
+            ? { ...item, label: "待核实的项目资料", unavailable: true } : item;
           const report = reportsById.get(reference.id);
           const quote = reference.kind === "public_selection" && excerpts?.get(selectionKey(reference));
           const version = reference.parseVersion ?? reference.reportVersion ?? reference.pinnedRevision

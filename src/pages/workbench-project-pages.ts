@@ -5,10 +5,13 @@ import type { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-a
 import type { JudgmentPage, MatrixPage, WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import type { FalsifiableJudgmentCard, ProjectEvidenceItem } from "./workbench-research-contracts";
 import type { SkillRunInvalidation } from "./workbench-skill-runs-api";
+import { judgmentSourceIdentity, readJudgmentProjection, type JudgmentProjection } from "./workbench-judgment-projection";
+import { readJudgmentNotes, type JudgmentNote } from "./workbench-judgment-notes";
+import type { NotesClientLike } from "./workbench-agent-contracts";
 
 type Kind = ProjectEvidenceItem["kind"] | "all";
 type More = "cards" | "matrix" | "evidence";
-type Clients = { evidence: WorkbenchProjectEvidenceApi; judgments: WorkbenchProjectJudgmentsApi };
+type Clients = { evidence: WorkbenchProjectEvidenceApi; judgments: WorkbenchProjectJudgmentsApi; notes?: Pick<NotesClientLike, "listItems"> & { beginRefresh?: () => void } };
 type Page = {
   identity: string;
   evidence: ProjectEvidenceItem[];
@@ -16,6 +19,7 @@ type Page = {
   judgments: FalsifiableJudgmentCard[];
   nextCard: string | null;
   matrix?: MatrixPage;
+  projection?: JudgmentProjection;
 };
 type Focus = { evidenceId?: string; judgmentId?: string };
 type Intent = { part?: More; kind: Kind; focus?: Focus };
@@ -25,6 +29,7 @@ type Options = {
   projectId?: string | null;
   identity: string;
   available: boolean;
+  onJudgmentLoss?: () => void;
   onInvalidated: (notice: SkillRunInvalidation) => void;
   request: <T>(read: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   onEvidence: (items: readonly ProjectEvidenceItem[], complete: boolean) => void;
@@ -78,15 +83,17 @@ export function useProjectPages(options: Options) {
   const { clients, projectId, identity, available, request, onInvalidated } = options;
   const [page, setPage] = useState<Page>();
   const [loading, setLoading] = useState(false);
-  const [failure, setFailure] = useState<Intent>();
+  const [unverified, setUnverified] = useState(false);
+  const [failure, setFailure] = useState<Intent | "projection">();
   const owner = useMemo(() => Symbol(), [identity, clients]);
+  const refresh = useRef<symbol | null>(null);
   const active = useRef<Intent | null>(null);
   const current = page?.identity === identity ? page : undefined;
   const visible = useRef({ owner, available, current, options });
   useLayoutEffect(() => { visible.current = { owner, available, current, options }; });
   useLayoutEffect(() => {
-    setPage(undefined); setFailure(undefined); setLoading(false);
-    return () => { active.current = null; };
+    setPage(undefined); setFailure(undefined); setLoading(false); setUnverified(false);
+    return () => { active.current = null; refresh.current = null; };
   }, [owner]);
   // A routine login check can pause reads without invalidating this view.
   // Resume the exact page once and ignore even a successful late response.
@@ -100,19 +107,41 @@ export function useProjectPages(options: Options) {
     }
   }, [owner, available]);
 
+  function publish(next: Page) {
+    // A partial page or an initially empty project proves no loss. A scientific
+    // retraction is still readable under the same judgment identity.
+    const previous = visible.current.current;
+    if (previous?.judgments.length && !next.nextCard) {
+      const ids = new Set(next.judgments.map(card => card.id));
+      if (previous.judgments.some(card => !ids.has(card.id))) visible.current.options.onJudgmentLoss?.();
+    }
+    setPage(next);
+    setUnverified(false);
+  }
+
   function deny(error: unknown) {
     const reason = accessLoss(error);
     if (reason || error instanceof AgentApiError && [403, 404, 410].includes(error.status)) {
+      if (visible.current.current?.judgments.length && reason === "source_revoked") {
+        visible.current.options.onJudgmentLoss?.();
+      }
       onInvalidated({ reason: reason ?? "not_found" });
       return true;
     }
     return false;
   }
 
+  function hidePage() {
+    setPage(undefined); setUnverified(true);
+    visible.current.options.onEvidence([], false);
+  }
+
   async function load(part?: More, kind: Kind = "all", focus?: Focus) {
     if (!projectId || visible.current.owner !== owner || (!focus && active.current)) return;
     const { current, options } = visible.current;
     if (part && !current) return;
+    if (part && refresh.current) return;
+    refresh.current = null;
     const token = { part, kind, focus };
     active.current = token; setLoading(true); setFailure(undefined);
     if (!visible.current.available) return;
@@ -140,11 +169,11 @@ export function useProjectPages(options: Options) {
           evidenceSections: { ...previous.evidenceSections, ...matrix.evidenceSections } } : matrix };
       });
       if (token !== active.current || visible.current.owner !== owner || !visible.current.available) return;
-      setPage(result);
-      if (!part || part === "evidence") options.onEvidence(result.evidence, !result.cursors.all);
+      publish(result);
+      if (!part || part === "evidence") visible.current.options.onEvidence(result.evidence, !result.cursors.all);
     } catch (error) {
       if (token !== active.current || visible.current.owner !== owner || !visible.current.available || isAgentAbortError(error) || deny(error)) return;
-      if (focus) setPage(undefined);
+      if (!part) hidePage();
       setFailure(token);
     } finally {
       if (token === active.current && visible.current.available) { active.current = null; setLoading(false); }
@@ -162,14 +191,89 @@ export function useProjectPages(options: Options) {
       throw error;
     }
   }
+  function judgmentUnavailable(id: string) {
+    const view = visible.current;
+    if (view.owner === owner && view.available && view.current === current && current?.judgments.some(card => card.id === id)) {
+      view.options.onJudgmentLoss?.();
+    }
+  }
   const history = (id: string, cursor?: string): Promise<JudgmentPage> =>
     detail(async (project, signal) => {
       const page = await clients.judgments.list(project, { judgmentId: id, limit, cursor, includeHistory: true }, signal);
       // An authorized listing hides revoked cards instead of disclosing their existence.
+      if (!cursor && !page.items.length && !page.nextCursor) judgmentUnavailable(id);
       if (!page.items.length) throw new AgentApiError("Unavailable revision", "not_found", 404);
       return page;
     });
+  // Draft pins and notes may not yet be linked to the persisted judgment.
+  // Check both authorities without publishing a partial page to the basket.
+  async function verifySource(item: ProjectEvidenceItem | JudgmentNote, id: string, revision: number) {
+    const page = visible.current.current;
+    const live = () => page && page === current && visible.current.current === page && !refresh.current && !active.current;
+    if (!live()) throw new DOMException("Aborted", "AbortError");
+    await detail(async (project, signal) => {
+      async function matches() {
+        if ("noteId" in item) {
+          if (!clients.notes) return false;
+          clients.notes.beginRefresh?.();
+          const notes = await readJudgmentNotes(clients.notes, project, signal, item.noteId);
+          const target = item.target;
+          return "fileId" in target && notes.some(note => note.noteId === item.noteId && note.version === item.version
+            && note.projectId === item.projectId && "fileId" in note.target && note.target.fileId === target.fileId
+            && note.target.parseVersion === target.parseVersion && note.target.locationId === target.locationId);
+        }
+        clients.evidence.beginRefresh();
+        const [pin] = await clients.evidence.byIds(project, [item.id], signal);
+        return !!pin && judgmentSourceIdentity(pin) === judgmentSourceIdentity(item);
+      }
+      clients.judgments.beginRefresh();
+      const [matched, cards] = await Promise.all([matches(), clients.judgments.list(project, { judgmentId: id }, signal)]);
+      if (!live()) throw new DOMException("Aborted", "AbortError");
+      const card = cards.items.length === 1 && cards.nextCursor === null ? cards.items[0] : undefined;
+      if (!matched || (!cards.items.length && !cards.nextCursor)) judgmentUnavailable(id);
+      if (!matched || !card || card.id !== id || card.revision !== revision || ("id" in item && card.unlinkedEvidence?.some(pin => pin.id === item.id)))
+        throw new AgentApiError("Source unavailable", "not_found", 404);
+    }).catch(error => {
+      if (live() && visible.current.owner === owner && error instanceof AgentApiError
+        && (error.status === 409 || error.code === "invalid_response")) onInvalidated({ reason: "not_found" });
+      throw error;
+    });
+  }
   const resolveEvidence = (ids: readonly string[]) => detail((project, signal) => clients.evidence.byIds(project, ids, signal));
-  const retry = failure && (() => { void load(failure.part, failure.kind, failure.focus); });
-  return { current, loading, load, history, resolveEvidence, retry };
+  // A complete read supersedes every page cursor, including in-flight pages.
+  // Publish the validated collection atomically, never the individual legs.
+  async function judgmentProjection() {
+    if (!projectId || visible.current.owner !== owner || !visible.current.available) throw new DOMException("Aborted", "AbortError");
+    const token = Symbol();
+    refresh.current = token;
+    // Do not share an older in-flight GET for the same project and cursor.
+    clients.evidence.beginRefresh(); clients.judgments.beginRefresh();
+    active.current = null;
+    setLoading(true); setFailure(undefined);
+    try {
+      const value = await request(signal => readJudgmentProjection(clients, projectId, signal));
+      if (refresh.current !== token || !visible.current.available) throw new DOMException("Aborted", "AbortError");
+      publish({ identity, evidence: value.evidence, cursors: { all: null }, judgments: value.cards,
+        nextCard: null, matrix: value.matrix, projection: value });
+      visible.current.options.onEvidence(value.evidence, true);
+      return value;
+    } catch (error) {
+      if (refresh.current === token && visible.current.available && !isAgentAbortError(error) && !deny(error)) {
+        hidePage();
+        setFailure("projection");
+      }
+      throw error;
+    } finally {
+      if (refresh.current === token) { refresh.current = null; setLoading(false); }
+    }
+  }
+  const judgmentNotes = (requiredId?: string) => detail((project, signal) => {
+    if (!clients.notes) throw new Error("Notes unavailable");
+    return readJudgmentNotes(clients.notes, project, signal, requiredId);
+  });
+  const retry = failure && (() => {
+    if (failure === "projection") void judgmentProjection().catch(() => { /* failure is displayed by the panel */ });
+    else void load(failure.part, failure.kind, failure.focus);
+  });
+  return { current, loading, unverified, load, history, verifySource, resolveEvidence, judgmentProjection, judgmentNotes, retry };
 }

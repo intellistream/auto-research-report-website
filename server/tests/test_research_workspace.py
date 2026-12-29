@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
 import pytest
+from engine_fixture import CONFIG
 from test_research import env as source_env
 from test_research import error, website
 
@@ -291,3 +292,19 @@ def test_deleted_conversation_does_not_return_after_restoring_an_older_database(
             "A", "删除后不恢复的私人标题", idempotency_key="conversation"
         ),
     )
+
+
+def test_owner_scope_survives_ack_only_with_original_publication(env):
+    project = env.study()
+    job = env.job(project, model={"generationConfig": CONFIG})
+    assert "researchScope" not in job
+    env.finish(job, pdf=None)
+    with env.store._connection() as db:
+        assert (
+            db.execute("SELECT remote_state FROM wb_research_deliveries").fetchone()[0] == "cleared"
+        )
+    assert env.store.get_job("A", project["id"], job["id"])["researchScope"] == "public_only"
+    assert env.store.get_owner_report("A", job["id"])["researchScope"] == "public_only"
+    with env.store._connection(write=True) as db:
+        db.execute("UPDATE wb_artifact_operations SET manifest_hash='wrong'")
+    assert "researchScope" not in env.store.get_owner_report("A", job["id"])

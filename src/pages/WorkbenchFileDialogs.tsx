@@ -41,7 +41,8 @@ export function ComposerFiles({ dialogs: { fileUpload, filesMode, filesChanged }
 }
 
 export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi, dispatch, setComposerNotice, prefillDisabled,
-  floating, rawNotesApi, canWrite, focusComposer, onNotesChanged }: FileProps & {
+  onReaderDenied, floating, rawNotesApi, canWrite, focusComposer, onNotesChanged }: FileProps & {
+  onReaderDenied?: () => void;
   floating?: boolean;
   rawNotesApi: NotesClientLike;
   canWrite: () => boolean;
@@ -64,7 +65,7 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
         onReference={referenceUploadedFile}
         onReturn={returnFromUpload} onUpload={uploadFiles} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} onChanged={uploadsChanged} />
       : <>
-        {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : filesMode === "manage" ? "文件管理" : "返回选材"} active={readingFile} canWrite={canWrite()}
+        {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader onAccessDenied={fileReader.fromAnswer ? onReaderDenied : undefined} key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : filesMode === "manage" ? "文件管理" : "返回选材"} active={readingFile} canWrite={canWrite()}
           onSelectSegment={floating || prefillDisabled ? undefined : (segment, filename) => {
             setFilesMode(null); setFileReader(undefined);
             if (state.composer.excludedFileIds?.includes(segment.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; }
