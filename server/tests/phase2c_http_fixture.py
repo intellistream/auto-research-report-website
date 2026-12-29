@@ -12,7 +12,7 @@ import secrets
 import socket
 import sqlite3
 import sys
-from contextlib import asynccontextmanager, closing
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -310,8 +310,17 @@ def main():
     parser.add_argument("--version", type=int, choices=(3, 4), required=True)
     parser.add_argument("--web-dir", type=Path)
     args = parser.parse_args()
+    args.root = args.root.resolve()
     try:
-        asyncio.run(serve(args.root, args.version, web_dir=args.web_dir))
+        # The browser fixture runs real HTTP/SQLite business logic on Darwin;
+        # native Linux path/lock acceptance remains in the Ubuntu suite.
+        # Never load this adapter from production or change Linux execution.
+        with ExitStack() as platform:
+            if sys.platform == "darwin":
+                from test_turn_loop_unified import portable_file_opening
+
+                platform.enter_context(contextmanager(portable_file_opening.__wrapped__)())
+            asyncio.run(serve(args.root, args.version, web_dir=args.web_dir))
     except KeyboardInterrupt:
         sys.exit(130)
 

@@ -1,6 +1,6 @@
 // Node-only test harness. Keep process/filesystem APIs outside the browser TS build.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -62,7 +62,7 @@ export async function startPhase2cLiveServer(nativeFetch, { pythonExecutable, ve
   let tempDir, entry;
   try {
     pythonExecutable ??= resolvePythonExecutable();
-    tempDir = await mkdtemp(join(tempRoot, "phase2c-http-e2e-"));
+    tempDir = await realpath(await mkdtemp(join(tempRoot, "phase2c-http-e2e-")));
     const root = join(tempDir, `v${version}`);
     entry = spawnPython(pythonExecutable, ["-W", "error::ResourceWarning", "server/tests/phase2c_http_fixture.py", "--root", root, "--version", String(version),
       ...(webDir ? ["--web-dir", resolve(webDir)] : [])]);

@@ -320,6 +320,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         return json({ studyId: session.studyId, references: [...chosen.values()], pending: false });
       }
       if (p.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
+      if (p.endsWith("/private-research/cards")) return json({ cards: [] });
       if (p.endsWith("/research-cards")) return json({sessionId:"s1",cards:[]});
       if (p.endsWith("/research-turns")) return json({items:[{...snapshot, runId:snapshot.id, artifactRefs:snapshot.artifacts, createdAt:1, summary:"离线长稿验收", nextAction: state === "failed" ? "retry" : "read",
         verification: state === "billing" ? {nextAction:"reconcile",finish:"timeout"} : undefined,
@@ -614,6 +615,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("structured diagnosti
       if (pathname === "/api/agent/sessions/s1") return json({ ...session, messages: [], turns: [] });
       if (pathname.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
       if (pathname.endsWith("/materials")) return json({ studyId: "p1", references: [], pending: false });
+      if (pathname.endsWith("/private-research/cards")) return json({ cards: [] });
       if (pathname.endsWith("/research-cards")) return json({ sessionId: "s1", cards: [] });
       const snapshot = { ...run, state: revoked ? "revoked" : blocked ? "failed" : run.state, sourceRedacted: revoked,
         errorCode: blocked ? "billing_unknown" : null };
@@ -757,6 +759,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Fix1 versioned diagn
       if (pathname === "/api/agent/sessions/s1") return json({ ...session, messages: [], turns: [] });
       if (pathname.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
       if (pathname.endsWith("/materials")) return json({ studyId: "p1", references: [], pending: false });
+      if (pathname.endsWith("/private-research/cards")) return json({ cards: [] });
       if (pathname.endsWith("/research-cards")) return json({ sessionId: "s1", cards: [] });
       const liveArtifact = generation ? {...artifact, revision:mode === "null-ready" ? 2 : 3, state:"ready", markdown:mode === "null-ready" ? markdown : markdown.replace("诊断正文", "更新正文")} : artifact;
       const snapshot = { ...run, revision:run.revision + generation,

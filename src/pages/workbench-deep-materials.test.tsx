@@ -459,7 +459,8 @@ it("reports consumption only for a matching text digest, including after confirm
   const bound = view(), item = bound.manifest!.materials[1]; item.textDigest = "f".repeat(64);
   expect(deepReceiptLabel(item)).toMatch(/尚无/);
   expect(deepReceiptLabel(item, { ...bound.receipts[1], status: "consumed", consumedDigest: "e".repeat(64) })).toMatch(/尚未核实/);
-  expect(deepReceiptLabel(item, { ...bound.receipts[1], status: "consumed", consumedDigest: item.textDigest })).toMatch(/已消费/);
+  expect(deepReceiptLabel(item, { ...bound.receipts[1], status: "consumed", consumedDigest: item.textDigest, consumerStage: "private_synthesis" })).toMatch(/已消费/);
+  expect(deepReceiptLabel(item, { ...bound.receipts[1], status: "consumed", consumedDigest: item.textDigest, consumerStage: "local_skill" })).toMatch(/尚未核实/);
   expect(deepReceiptLabel({ ...item, selected: false }, { ...bound.receipts[1], status: "consumed", consumedDigest: item.textDigest })).toMatch(/尚未核实/);
   const api = client(bound);
   render(<DeepResearchMaterialReceipts client={api} card={card({ status: "confirmed" })} />);

@@ -3,6 +3,7 @@ import { WorkspaceClient, type CreateSession, type WorkspacePage, type Workspace
 export type { WorkspacePage, WorkspaceQuery } from "./workbench-workspace-client";
 import { parseComposerFiles } from "./workbench-local-files-types";
 import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
+import { parsePrivateResearchCard, parsePrivateAttempt, type PrivateResearchCard } from "./workbench-private-research";
 import { parseStudy } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
@@ -141,6 +142,44 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
 
 export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
 export class WorkbenchAgentApi extends WorkspaceClient {
+  issuePrivateResearchCard(sessionId: string, input: { manifestId: string; revision: number; digest: string; actionId: string;
+    parent?: { artifactId: string; revision: number } }, signal?: AbortSignal) {
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/private-research/cards`, {
+      method: "POST", body: input, signal, parse: parsePrivateResearchCard,
+    });
+  }
+  confirmPrivateResearchCard(card: PrivateResearchCard, signal?: AbortSignal): Promise<{ runId: string; attemptId: string; status: "approved" }> {
+    return this.request(`/api/agent/private-research/cards/${agentPathId(card.callId)}/confirm`, {
+      method: "POST", body: { challenge: card.challenge, confirmationHash: card.confirmationHash }, signal, parse: value => {
+        if (!agentObject(value) || typeof value.runId !== "string" || typeof value.attemptId !== "string" || value.status !== "approved") throw new Error("Invalid private approval");
+        agentPathId(value.runId); agentPathId(value.attemptId);
+        return { runId: value.runId, attemptId: value.attemptId, status: "approved" };
+      },
+    });
+  }
+  listPrivateResearchCards(sessionId: string, signal?: AbortSignal) {
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/private-research/cards`, {
+      signal, headers: { "Cache-Control": "no-store" }, parse: value => {
+        if (!agentObject(value) || !Array.isArray(value.cards)) throw new Error("Invalid private cards");
+        const cards = value.cards.map(parsePrivateResearchCard);
+        if (cards.some(card => card.sessionId !== sessionId) || new Set(cards.map(c => c.callId)).size !== cards.length) throw new Error("Invalid private scope");
+        return cards;
+      },
+    });
+  }
+  privateResearchAttempt(card: PrivateResearchCard, signal?: AbortSignal) {
+    if (!card.runId || !card.attemptId) throw new Error("Missing private attempt");
+    const { runId, attemptId } = card;
+    return this.request(`/api/agent/private-research/runs/${agentPathId(runId)}/attempts/${agentPathId(attemptId)}`, {
+      signal, headers: { "Cache-Control": "no-store" }, parse: value => parsePrivateAttempt(value, runId, attemptId, card),
+    });
+  }
+  cancelPrivateResearch(card: PrivateResearchCard, signal?: AbortSignal) {
+    if (!card.runId || !card.attemptId) throw new Error("Missing private attempt");
+    return this.request(`/api/agent/private-research/runs/${agentPathId(card.runId)}/cancel`, {
+      method: "POST", body: {}, signal, parse: value => parsePrivateAttempt(value, card.runId!, card.attemptId!, card),
+    });
+  }
   workspace(query: WorkspaceQuery = {}, signal?: AbortSignal): Promise<WorkspacePage> {
     const options = { signal, parse: parseWorkspace };
     return Object.keys(query).length ? this.queryWorkspaceRequest(query, options) : this.getWorkspaceRequest(options);

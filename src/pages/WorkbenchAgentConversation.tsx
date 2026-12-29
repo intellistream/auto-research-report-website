@@ -18,6 +18,7 @@ import type { DeepMaterialsClient } from "./workbench-deep-materials";
 import { DeepResearchMaterialReceipts } from "./WorkbenchDeepResearchMaterials";
 
 export interface WorkbenchAgentConversationProps {
+  privateResearchCards?: ReactNode;
   deepMaterials?: DeepMaterialsClient;
   researchTurns?: ReactNode[];
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
@@ -288,6 +289,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
           ? () => props.onRetryUncertainTurn(failure.sessionId) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
+      {props.privateResearchCards}
       {state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
       {state.researchCards.map(card => card.status === "pending_confirmation" || card.status === "expired" && card.manifestId ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
         materialsClient={props.deepMaterials} materialReferences={state.researchComposerSources[card.callId]?.snapshot.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
