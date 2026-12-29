@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchApi, WorkbenchError, parseMember, type Session } from "./workbench-api";
 import {
-  AgentApiError, agentTurnErrorMessage, classifyAgentFailure, createAgentAuthProvider,
+  AgentApiError, agentTurnErrorMessage, agentRequestCategory, agentTurnRequestCategory, classifyAgentFailure, createAgentAuthProvider,
   type AgentClientAuthProvider, type AgentMemoryItem, type AgentSession, type AgentSSEEvent,
   type AgentSSEEventType, type AgentSSEPayloads, type AgentUsageSummary,
   type CreateAgentTurnInput, type PrivateNoteUpsertEvent, type ResearchCard,
@@ -1034,13 +1034,23 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
       completedAt: state === "completed" || state === "failed" || state === "cancelled" ? AT : null };
     const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [], turns: [{ ...dto, _runtime: { secret: "never retain" }, reservationId: "private" }], turnsNextCursor: "next-page" }));
     const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId);
-    expect(result.turns).toEqual([dto]); expect(Object.keys(result.turns![0])).toHaveLength(16); expect(result.turnsNextCursor).toBe("next-page");
+    expect(result.turns).toEqual([{ ...dto, [agentRequestCategory]: "ordinary" }]); expect(Object.keys(result.turns![0])).toHaveLength(16); expect(result.turnsNextCursor).toBe("next-page");
     expect(result.turns![0].references[1]).toMatchObject({ reportVersion: "v2", sectionId: "section-1" });
     expect(JSON.stringify(result.turns)).not.toContain("never retain");
   });
   it("defaults missing legacy turns to an empty page", async () => {
     const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [] }));
     await expect(new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId)).resolves.toMatchObject({ turns: [], turnsNextCursor: null });
+  });
+  it.each([
+    [undefined, false, "unknown"], [null, false, "ordinary"], [null, true, "unknown"],
+    ["public_daily_search", false, "skill"], ["research_query", true, "skill"],
+  ] as const)("captures only local request category before normalization (%s, unavailable=%s)", async (requestedSkill, referencesUnavailable, category) => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...turn, requestedSkill, referencesUnavailable, requestCategory: "ordinary" }));
+    const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getTurn(TURN);
+    expect(agentTurnRequestCategory(result)).toBe(category);
+    expect(Object.keys(result)).toHaveLength(16);
+    expect(JSON.stringify(result)).not.toContain("requestCategory");
   });
   it.each(Object.keys(AGENT_SKILL_LABELS))("restores the allowlisted %s from durable turns and older message DTOs", async requestedSkill => {
     const message = { messageId: "old-user", turnId: "old-turn", sessionId: session.sessionId, role: "user", body: "Old question", sourceRefs: [], createdAt: AT, requestedSkill };
@@ -1214,7 +1224,7 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
       arguments: { reportId: "report-a", jsonPointer: "/sections/0", includeContext: false }, references,
     };
     const before = JSON.stringify(input);
-    await expect(api.createTurn(session.sessionId, input, { idempotencyKey: "turn-key-a" })).resolves.toEqual(turn);
+    await expect(api.createTurn(session.sessionId, input, { idempotencyKey: "turn-key-a" })).resolves.toEqual({ ...turn, [agentRequestCategory]: "ordinary" });
     const request = expectRequest(fetcher, "/api/agent/sessions/session-a/turns", "POST", input);
     expect(request.headers.get("Idempotency-Key")).toBe("turn-key-a");
     expect(JSON.stringify(input)).toBe(before);
@@ -1229,8 +1239,8 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     const cancelled = { ...turn, state: "cancelled" };
     const fetcher = fetchMock().mockResolvedValueOnce(json(turn)).mockResolvedValueOnce(json(cancelled));
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
-    await expect(api.getTurn(TURN)).resolves.toEqual(turn);
-    await expect(api.cancelTurn(TURN)).resolves.toEqual(cancelled);
+    await expect(api.getTurn(TURN)).resolves.toEqual({ ...turn, [agentRequestCategory]: "ordinary" });
+    await expect(api.cancelTurn(TURN)).resolves.toEqual({ ...cancelled, [agentRequestCategory]: "ordinary" });
     expectRequest(fetcher, "/api/agent/turns/turn-a");
     expectRequest(fetcher, "/api/agent/turns/turn-a/cancel", "POST", undefined, 1);
     expect(fetcher).toHaveBeenCalledTimes(2);

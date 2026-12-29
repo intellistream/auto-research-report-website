@@ -103,8 +103,19 @@ export interface AgentMessage {
 export type AgentSessionDetail = AgentSession & { composerFiles?: import("./workbench-local-files-types").ComposerFile[]; messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
 export type AgentTurnState = "prepared" | "running" | "completed" | "cancelled" | "failed";
 export type AgentSettlementState = "pending" | "settled";
+export type AgentRequestCategory = "ordinary" | "skill" | "unknown";
+export const agentRequestCategory = Symbol("agentRequestCategory");
+// Local provenance only: capture a category before redaction, never preserve a
+// revoked skill name or infer ordinary QA from a name that has been erased.
+export function agentTurnRequestCategory(turn: { requestedSkill?: unknown; referencesUnavailable?: boolean; errorCode?: string | null; [agentRequestCategory]?: AgentRequestCategory }): AgentRequestCategory {
+  if (turn[agentRequestCategory] !== undefined) return turn[agentRequestCategory];
+  if (typeof turn.requestedSkill === "string" && turn.requestedSkill) return "skill";
+  return turn.requestedSkill === null && !turn.referencesUnavailable
+    && !["unauthenticated", "authz_stale", "forbidden", "source_revoked"].includes(turn.errorCode || "") ? "ordinary" : "unknown";
+}
 export interface AgentSourceNotice { fileId: string; sourceState: "deleted" | "scope_unavailable"; message?: string; }
 export interface AgentTurn {
+  [agentRequestCategory]?: AgentRequestCategory;
   sourceNotices?: AgentSourceNotice[];
   traceId?: string;
   turnId: string; sessionId: string; state: AgentTurnState; errorCode: string | null; retryable: boolean;

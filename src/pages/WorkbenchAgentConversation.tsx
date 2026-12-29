@@ -4,11 +4,12 @@ import { createContext, memo, useContext, useEffect, useRef, useState, type Reac
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { revealLatestMessage, useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
+import WorkbenchTurnCharge, { type ChargeReader } from "./WorkbenchTurnCharge";
 import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
-import { agentTurnErrorMessage, projectAgentDiagnostics, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
+import { agentTurnErrorMessage, projectAgentDiagnostics, agentTurnRequestCategory, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
+import { compareHistoryTime, isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import { deferredPanel, DeferredSection } from "./WorkbenchDeferredPanel";
@@ -30,6 +31,7 @@ export interface WorkbenchAgentConversationProps {
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
   onNextFeedback?: (callId: string) => void;
   onNextNotes?: (callId: string) => void; onReferenceNote?: (callId: string, noteId: string) => void;
+  chargeReader?: { read: ChargeReader; scope: string };
   onLoadTurnSources?: (turnId: string, signal: AbortSignal) => Promise<TurnEvidence>;
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
@@ -79,6 +81,22 @@ function AnswerProgress({ turn, startedAt }: { turn: NonNullable<AgentWorkspaceS
 // Only unsettled or failed turns need live actions. A composer edit or SSE
 // delta must not walk every message or detach an open source popover.
 const TurnActions = createContext<WorkbenchAgentConversationProps | null>(null);
+const OrdinaryQaFailures = createContext<{ turnId: string; count: number } | null>(null);
+function ordinaryQaFailures(state: AgentWorkspaceState, liveReceipt?: AgentTurn) {
+  const detail = state.sessionDetail;
+  if (!detail || detail.sessionId !== state.activeSessionId || state.sessionLoading || state.sessionFailure || state.sessionError) return null;
+  const turns = (detail.turns || []).filter(turn => turn.sessionId === detail.sessionId)
+    .sort((a, b) => compareHistoryTime(b.createdAt, a.createdAt) || b.turnId.localeCompare(a.turnId));
+  if (liveReceipt) turns.unshift(liveReceipt);
+  // An unrecorded in-flight turn must not leave an old outage notice visible.
+  if (state.activeTurn && !turns.some(turn => turn.turnId === state.activeTurn!.turnId)) return null;
+  let count = 0;
+  for (const turn of turns) {
+    if (turn.state !== "failed" || agentTurnRequestCategory(turn) !== "ordinary") break;
+    count++;
+  }
+  return count >= 2 ? { turnId: turns[0].turnId, count } : null;
+}
 function Receipt({ turn, showSkill }: { turn: AgentTurn; showSkill?: boolean }) {
   return turn.state === "completed" && turn.settlementState !== "pending" ? <SourceNotices turn={turn} /> : <TurnStatusCard turn={turn} showSkill={showSkill} />;
 }
@@ -86,10 +104,13 @@ function Receipt({ turn, showSkill }: { turn: AgentTurn; showSkill?: boolean }) 
 
 function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: boolean }) {
   const props = useContext(TurnActions)!;
+  const failures = useContext(OrdinaryQaFailures);
+  const question = props.state.sessionDetail?.messages.find(message => message.role === "user"
+    && (turn.userMessageId ? message.messageId === turn.userMessageId : message.turnId === turn.turnId));
   const active = turn.state === "prepared" || turn.state === "running";
   const cancellation = props.state.cancellation?.turnId === turn.turnId ? props.state.cancellation : undefined;
   const settled = turn.settlementState === "settled";
-  const retry = turn.errorCode !== "usage_pending" && !active && settled && turn.retryable && !turn.referencesUnavailable && !!turn.retryInput;
+  const retry = turn.errorCode !== "usage_pending" && !active && settled && turn.retryable && !turn.referencesUnavailable && !question?.sourceRedacted && !!turn.retryInput;
   const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
   const live = props.state.activeTurn?.turnId === turn.turnId ? props.state.activeTurn : null;
   const connected = live && isTurnStreaming(live);
@@ -98,8 +119,14 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
   const cancelled = turn.state === "cancelled";
   const completedPending = turn.state === "completed" && !settled;
   const pendingAnswer = props.floating && turn.state === "failed" && !settled && turn.errorCode === "provider_unavailable";
-  const questionKnown = !!turn.retryInput?.message || props.state.sessionDetail?.messages.some(message => message.role === "user" && !message.sourceRedacted && !!message.body
-    && (turn.userMessageId ? message.messageId === turn.userMessageId : message.turnId === turn.turnId));
+  const charge = props.chargeReader;
+  const showCharge = charge && settled && turn.state === "failed" && !props.hidden && !props.disabled
+    && agentTurnRequestCategory(turn) === "ordinary"
+    && turn.sessionId === props.state.activeSessionId && !turn.referencesUnavailable && !question?.sourceRedacted
+    && !props.state.turnDenials.get(turn.turnId)?.receipt
+    && !turn.requestedSkill && !question?.requestedSkill && (!turn.retryInput?.tool
+      || (turn.retryInput.tool === "auto_retrieval" && turn.retryInput.arguments?.automatic === true));
+  const questionKnown = !question?.sourceRedacted && !!(turn.retryInput?.message || question?.body);
   return <section aria-label="请求状态" className={active ? "wb-agent-progress" : "wb-agent-outcome"} data-turn-id={projectAgentDiagnostics({ turnId: turn.turnId }).turnId} data-state={turn.state}>
     <SourceNotices turn={turn} />
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
@@ -122,8 +149,16 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       {(!cancelled || turn.errorCode && turn.errorCode !== "cancelled") &&
         <span role="status">{agentTurnErrorMessage(turn.errorCode || "internal_error")}</span>}
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
-      <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
+      <small style={{ minWidth: 0, maxWidth: "100%" }}><span>{settled ? "已结算" : "结算确认中"}</span>
+        {showCharge && <WorkbenchTurnCharge key={JSON.stringify([charge.scope, turn.turnId])} turnId={turn.turnId} read={charge.read} />}
+        {!settled && " · 费用待结算，实际消费暂未知。确认结算后再手动重试。"}</small>
     </>}
+    {failures?.turnId === turn.turnId && <div className="wb-agent-stream-warning wb-agent-qa-failures" role="status" aria-label="连续问答失败">
+      <strong>本对话最近 {failures.count} 次问答均失败</strong>
+      <p>服务恢复情况尚未确认，暂时无法预计恢复时间。刷新状态不会重新发送问题。</p>
+      <a href="https://github.com/intellistream/auto-research-report-website/issues/494" target="_blank" rel="noreferrer">反馈此故障（GitHub）</a>
+      <small>可附上下方复制的脱敏诊断，仅含错误码和任务、追踪编号。</small>
+    </div>}
     <AgentRecoveryActions code={turn.errorCode} turnId={turn.turnId} traceId={turn.traceId || live?.failure?.traceId}
       fallback={cancelled ? "cancelled" : !settled ? "usage_pending" : "internal_error"} codeLabel={completedPending ? "费用状态码" : "错误码"}
       disabled={blocked} refreshDisabled={props.busy || props.recoveryBusy} showDiagnostics={!active}
@@ -131,7 +166,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
       onRefresh={(!connected || !hasAnswer || cancellation || live.streamState === "reconnecting") ? refresh : undefined}>
       {!active && !completedPending && <>
         {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>{turn.retryInput?.tool === "auto_retrieval" ? "重试上次问题" : "重试"}</button>}
-        {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
+        {settled && !retry && !question?.sourceRedacted && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
         {!retry && questionKnown && props.onRestoreTurnQuestion && <button type="button" disabled={blocked} onClick={() => props.onRestoreTurnQuestion?.(turn.turnId)}>恢复问题到输入框</button>}
       </>}
     </AgentRecoveryActions>
@@ -182,7 +217,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const awaitingAnswer = turn?.bodyIncomplete || !merged || merged.sourceRedacted || turnAnswerUnavailable(savedTurn);
   const retrievalOnly = merged ? !merged.sourceRedacted && merged.answerKind === "retrieval_only"
     : !contentUnavailable && turn?.answerKind === "retrieval_only";
-  return <>
+  return <OrdinaryQaFailures.Provider value={ordinaryQaFailures(state, liveReceipt)}>
     {!props.floating && <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
       {state.activeProjectId && <><span className="wb-agent-meta">{project?.name || "项目"}</span>
       <span aria-hidden="true" className="wb-agent-meta">/</span></>}
@@ -254,5 +289,5 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         materialsClient={props.deepMaterials} materialReferences={state.localDraftComposer?.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
         usage={state.usage} onStart={draft => props.onStartResearch(draft)} onPrepare={props.onPrepareResearch} onConfirm={() => undefined} onCancel={() => props.onRejectResearch()} />}
     </div>
-  </>;
+  </OrdinaryQaFailures.Provider>;
 }

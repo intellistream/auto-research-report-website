@@ -394,6 +394,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   });
   const resetNature = nature.reset;
   const showNatureReport = nature.showReport;
+  const readCharge = useCallback((turnId: string, signal: AbortSignal) =>
+    contextRequest(next => agentApi.getChargeReceipt(turnId, next), signal), [contextRequest, agentApi]);
   const loadTurnSources = useCallback((turnId: string, signal: AbortSignal) =>
     contextRequest(next => agentApi.getTurnSources(turnId, next), signal), [contextRequest, agentApi]);
   // The existing reader/catalog own their fetches. Apply the same revocation
@@ -1766,13 +1768,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
     if (!turn || turn.sessionId !== selected.activeSessionId || !["failed", "cancelled"].includes(turn.state)
       || turn.errorCode === "usage_pending" || !turn.retryable || turn.settlementState !== "settled" || turn.referencesUnavailable || !turn.retryInput || selected.sessionDetail?.archivedAt) return;
+    if (selected.sessionDetail?.messages.some(message => message.role === "user" && message.turnId === turnId && message.sourceRedacted)) return;
     await sendTurn(turn.retryInput);
   }
   function editTerminalTurn(turnId: string) {
     const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
     if (!canPrefill() || isTurnStreaming(selected.activeTurn) || !turn
       || !["failed", "cancelled"].includes(turn.state) || turn.settlementState !== "settled") return;
-    const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user" && !item.sourceRedacted);
+    const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user");
+    if (message?.sourceRedacted) return;
     const restored = { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
       references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })), excludedFileIds: [...(turn.retryInput?.excludedFileIds || turn.excludedFileIds || [])] };
     const draft = selected.composer;
@@ -1789,8 +1793,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const live = selected.activeTurn?.turnId === turnId ? selected.activeTurn : undefined;
     if (!canEditComposer() || isTurnStreaming(selected.activeTurn) || (turn?.sessionId ?? live?.sessionId) !== selected.activeSessionId
       || !["failed", "cancelled"].includes(turn?.state ?? live?.terminalStatus ?? "")) return;
-    const message = selected.sessionDetail?.messages.find(item => item.role === "user" && !item.sourceRedacted
+    const message = selected.sessionDetail?.messages.find(item => item.role === "user"
       && (turn?.userMessageId ? item.messageId === turn.userMessageId : item.turnId === turnId));
+    if (message?.sourceRedacted) return;
     const text = turn?.retryInput?.message || message?.body;
     if (!text) return;
     if (selected.composer.text && selected.composer.text !== text) {
@@ -2568,6 +2573,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onNextFeedback={callId => prepareFeedback(callId)} onNextNotes={callId => prepareNotes(callId)} onReferenceNote={(callId, noteId) => prepareNotes(callId, noteId)}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
+          chargeReader={props.available && session.authenticated && sessionReady && !reconciling && !sourceRevoked.current && !cleared.current
+            && !props.routineRevalidating && !state.sessionError && !state.sessionFailure && session.member.role !== "viewer"
+            ? { read: readCharge, scope: JSON.stringify([authzEpoch, props.sessionValidation?.loginGeneration, state.activeProjectId, state.activeSessionId]) }
+            : undefined}
           onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => { if (sessionConfirmed(current.current)) void refreshStatus(failure.key); }}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
