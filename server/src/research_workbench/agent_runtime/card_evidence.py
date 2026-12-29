@@ -94,9 +94,7 @@ def selection(service, context, chip):
     if actual.source_type != "card":
         return None
     if not service.project_settings(context.owner_user_id, pin.projectId)["use_public_daily"]:
-        from .skill_contract import SkillNotAllowedError
-
-        raise SkillNotAllowedError()
+        raise fail("public_source_disabled")
     target = pin_target(pin)
     try:
         body = read_body(service.public_source_resolver, target)

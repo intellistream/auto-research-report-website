@@ -136,6 +136,95 @@ async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceP
 }
 const posts = (suffix: string) => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(suffix) && init?.method === "POST");
 const collectionReads = () => fetcher.mock.calls.filter(([url, init]) => /\/projects\/[^/]+\/(evidence|judgments|mechanism-matrix)(?:\?|$)/.test(String(url)) && (init?.method ?? "GET") === "GET");
+
+it.each(["forbidden", "public_source_disabled"])("keeps valid login and draft when a material PATCH returns completed 403 %s", async code => {
+  evidence = [{ ...evidence[0], id: "public-card", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 权限夹具" }, ...evidence.slice(1)];
+  const rejected = vi.fn();
+  interceptor = (path, init) => path.endsWith("/materials") && init.method === "PATCH"
+    ? json({ detail: { code, message: "Project source is disabled" } }, 403) : undefined;
+  await mount(false, { initialSelection: undefined, notifyAuthRejected: rejected });
+  fireEvent.change(input(), { target: { value: "KEEP_PERMISSION_DRAFT" } });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const checkbox = await screen.findByRole("checkbox", { name: /FreeToken 权限夹具/ });
+  expect((checkbox as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/materials") && init?.method === "PATCH")).toBe(true));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(rejected).not.toHaveBeenCalled();
+  expect(input().value).toBe("KEEP_PERMISSION_DRAFT"); expect(input().disabled).toBe(false);
+  await screen.findByText(/草稿已保留/);
+  expect(posts("/turns")).toHaveLength(0);
+  expect((await api.session()).authenticated).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /移除引用：.*FreeToken/ }));
+  await waitFor(() => expect(screen.queryByText(/草稿已保留/)).toBeNull());
+  expect(input().value).toBe("KEEP_PERMISSION_DRAFT");
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(0);
+});
+
+it("leaves the default public switch on and cards unselected, and blocks new selections when explicitly off", async () => {
+  evidence = [{ ...evidence[0], id: "public-card", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 权限夹具" }, ...evidence.slice(1)];
+  expect(DEFAULT_PROJECT_SETTINGS.use_public_daily).toBe(true);
+  interceptor = path => path.endsWith("/settings") ? json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false }) : undefined;
+  await mount(false, { initialSelection: undefined });
+  fireEvent.change(input(), { target: { value: "OFF_DRAFT" } });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const card = await screen.findByRole("checkbox", { name: /FreeToken 权限夹具/ });
+  expect((card as HTMLInputElement).checked).toBe(false); expect((card as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(card);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/materials") && init?.method === "PATCH")).toHaveLength(0);
+  expect(input().value).toBe("OFF_DRAFT"); expect(input().disabled).toBe(false);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it.each([401, 403])("still clears workspace on real credential/account loss from materials (%s)", async status => {
+  evidence = [{ ...evidence[0], id: "public-card", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 权限夹具" }, ...evidence.slice(1)];
+  const rejected = vi.fn();
+  interceptor = (path, init) => path.endsWith("/materials") && init.method === "PATCH"
+    ? json({ detail: { code: status === 401 ? "unauthenticated" : "membership_revoked" } }, status) : undefined;
+  await mount(false, { initialSelection: undefined, notifyAuthRejected: rejected });
+  fireEvent.change(input(), { target: { value: "CREDENTIAL_DRAFT" } });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /FreeToken 权限夹具/ }));
+  await waitFor(() => expect(rejected).toHaveBeenCalled());
+  expect(document.body.textContent).not.toContain("CREDENTIAL_DRAFT");
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("lets the user uncheck an existing unavailable card while public sources stay off", async () => {
+  evidence = [{ ...evidence[0], id: "public-card", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 权限夹具" }, ...evidence.slice(1)];
+  savedMaterials.s1 = [{ id: "project:public-card", kind: "project", label: "来源已失效", unavailable: true }];
+  interceptor = path => path.endsWith("/settings") ? json({ ...DEFAULT_PROJECT_SETTINGS, use_public_daily: false }) : undefined;
+  await mount(false, { initialSelection: undefined });
+  fireEvent.change(input(), { target: { value: "KEEP_OFF_DRAFT" } });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const card = await screen.findByRole("checkbox", { name: /FreeToken 权限夹具/ });
+  await waitFor(() => expect((card as HTMLInputElement).checked).toBe(true));
+  expect((card as HTMLInputElement).disabled).toBe(false);
+  fireEvent.click(card);
+  await waitFor(() => expect(savedMaterials.s1).toEqual([]));
+  expect(input().value).toBe("KEEP_OFF_DRAFT");
+  const writes = fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/materials") && init?.method === "PATCH");
+  expect(writes.every(([, init]) => JSON.parse(String(init?.body)).add.length === 0)).toBe(true);
+  expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toHaveLength(0);
+});
+
+it("preserves draft and login when public access closes between material save and turn POST", async () => {
+  evidence = [{ ...evidence[0], id: "public-card", kind: "topic", sourceKey: "card:aclgraph:p1:paper-freetoken2026", displayName: "FreeToken 权限夹具" }, ...evidence.slice(1)];
+  const rejected = vi.fn();
+  interceptor = (path, init) => path.endsWith("/turns") && init.method === "POST"
+    ? json({ detail: { code: "public_source_disabled" } }, 403) : undefined;
+  await mount(false, { initialSelection: undefined, notifyAuthRejected: rejected });
+  fireEvent.change(input(), { target: { value: "KEEP_TURN_PERMISSION_DRAFT" } });
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /FreeToken 权限夹具/ }));
+  await waitFor(() => expect(savedMaterials.s1?.some(item => item.evidenceId === "public-card")).toBe(true));
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await waitFor(() => expect(posts("/turns")).toHaveLength(1));
+  await screen.findByText(/本项目已关闭公开资料/);
+  expect(rejected).not.toHaveBeenCalled(); expect(input().value).toBe("KEEP_TURN_PERMISSION_DRAFT");
+  expect(input().disabled).toBe(false); expect((await api.session()).authenticated).toBe(true);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/events"))).toHaveLength(0);
+});
 function directCitationHistory(citationCount = 3) {
   run = { ...run, workflowVersion: "research-v2", state: "failed" };
   const pages = [1, 3, 12];

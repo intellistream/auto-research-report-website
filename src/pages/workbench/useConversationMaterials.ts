@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { WorkbenchAgentApi } from "../workbench-agent-api";
-import type { StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
+import { AgentApiError, type StructuredReferenceChip as Chip } from "../workbench-agent-contracts";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 
 type Choice = "merge" | "server" | "replace";
@@ -20,7 +20,7 @@ type Options = {
   enabled: boolean; auth: string; revision: string; dispatch: (action: AgentWorkspaceAction) => void;
   create: () => Promise<void>; deferCreate: boolean; pauseRefresh?: boolean;
   seedSessionId?: string; writeReady?: boolean; canWrite?: () => boolean; preserveDraft?: boolean;
-  onError?: (error: unknown) => boolean;
+  onError?: (error: unknown, context: { projectMaterial: boolean }) => boolean;
 };
 
 // Reads never replay a restored selection. Only explicit selection intents may
@@ -74,6 +74,8 @@ export function useConversationMaterials(options: Options) {
       // An omitted grant always means a strictly read-only refresh.
       const selection = next && { ...next, expectedServerRefs: next.expectedServerRefs
         ?? (baseline.current?.scope === scope ? baseline.current.references : undefined) };
+      const projectMaterial = (selection?.references ?? latest.current.workspace.current.composer.references)
+        .some(chip => ["project", "public_selection", "daily_report"].includes(chip.kind));
       const ticket = ++serial, epoch = ++syncEpoch.current;
       receipt.current = undefined; renderReceipt(value => value + 1);
       clearTimeout(timer);
@@ -155,12 +157,15 @@ export function useConversationMaterials(options: Options) {
         } catch (cause) {
           // Revocation belongs to the authorization generation, not the latest
           // read ticket. A queued focus must not hide a real 401/403.
-          if (authCurrent() && latest.current.onError?.(cause)) {
+          if (authCurrent() && latest.current.onError?.(cause, { projectMaterial })) {
             authLifetime.abort(); controller.abort(); queues.current.clear();
             receipt.current = undefined; conflict.current = undefined; unverified.current = undefined;
             sync.current = () => {}; return;
           }
-          if (live()) setError(selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
+          if (live()) setError(cause instanceof AgentApiError && cause.status === 403
+            ? cause.code === "public_source_disabled" ? "本项目已关闭公开资料，请取消选择相关材料后继续。草稿已保留。"
+              : "资料权限核验未通过，请取消选择或刷新后核对项目权限。草稿已保留。"
+            : selection ? "已选资料尚未保存，请重试或移除无效资料。" : "无法恢复已选资料，请重试。");
         } finally { if (live()) setLoading(false); }
       };
       const queued = (queues.current.get(id) ?? Promise.resolve()).then(work);

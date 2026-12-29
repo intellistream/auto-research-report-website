@@ -31,6 +31,7 @@ type Options = {
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean; recoveryReady: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
+  publicSourcesEnabled?: boolean;
   materials?: { ready: boolean; version: string; isReady: () => boolean };
   onMaterialsStale?: () => void;
   ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
@@ -404,12 +405,14 @@ export function useWorkbenchNatureSkills(options: Options) {
       }),
     },
     renderEvidenceTools: () => projectId && <>
+      {options.publicSourcesEnabled === false && <p role="status">本项目已关闭公开资料。可取消已选公开资料；如需使用，请在“使用范围”主动开启。</p>}
       {visible.evidence.map((item, index) => {
         const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
         const {locationId,page}=item.locator;
         const file = options.catalog.find(record=>record.fileId===fileId && record.parseVersion===item.pinnedRevision);
-        const selected = options.draft.references.find(ref => ref.evidenceId === item.id || (!!fileId && ref.fileId === fileId &&
+        const selected = options.draft.references.find(ref => ref.evidenceId === item.id || ref.id === "project:" + item.id || (!!fileId && ref.fileId === fileId &&
           ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page)));
+        const publicDisabled = options.publicSourcesEnabled === false && (item.kind === "topic" || item.kind === "daily");
         const name = item.displayName || file?.filename || (fileId ? "本地文件 " + (index + 1) : item.sourceKey);
         const label = name + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
         const reference: StructuredReferenceChip = fileId ? {
@@ -418,7 +421,7 @@ export function useWorkbenchNatureSkills(options: Options) {
           kind:"local_file", fileId, evidenceId:item.id, pinnedRevision:item.pinnedRevision, parseVersion:item.pinnedRevision,label,locationId:locationId??undefined,page:page??undefined
         } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
         return <label key={item.id}><input type="checkbox" checked={!!selected}
-          disabled={loading || preparing || !options.canWrite || !available} onChange={event => {
+          disabled={loading || preparing || !options.canWrite || !available || (publicDisabled && !selected)} onChange={event => {
             setPending(undefined); setRepair(undefined);
             options.onSelection?.(selected ?? reference, event.target.checked);
           }} />{label} · {item.pinnedRevision}</label>;

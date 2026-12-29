@@ -59,6 +59,7 @@ function sessionConfirmed(state: AgentWorkspaceState) {
 }
 function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
   return (error instanceof AgentApiError || error instanceof WorkbenchError)
+    && !(error.status === 403 && error.code === "public_source_disabled" && !(error instanceof AgentApiError && error.authLost))
     && (error.status === 401 || error.status === 403 || error.code === "authz_stale" || error.code === "source_revoked" || (error instanceof AgentApiError && error.authLost));
 }
 function clearClient(client: object) { const clear = (client as { clear?: () => void }).clear; if (typeof clear === "function") clear.call(client); }
@@ -282,11 +283,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
       && !(state.activeSessionId && pendingNatureRef.current.has(state.activeSessionId)),
     auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${props.sessionValidation?.loginGeneration ?? 0}`,
-    revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}`,
+    revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}:${(state.activeProjectId ? state.projectSettingsById[state.activeProjectId] : undefined)?.use_public_daily ?? DEFAULT_PROJECT_SETTINGS.use_public_daily}`,
     pauseRefresh: props.routineRevalidating,
-    onError: error => {
-      // An obscured domain lookup is unknown access, not an account revocation.
-      if (authLoss(error) && !(error instanceof AgentApiError && error.status === 403 && error.code === "not_found" && !error.authLost)) {
+    onError: (error, context) => {
+      // Public/project material policy is separate from login credentials.
+      // Keep the legacy private-source revocation fence and unknown auth bodies.
+      const materialDenied = error instanceof AgentApiError && !error.authLost && error.status === 403
+        && (error.code === "not_found" || error.code === "public_source_disabled" || context.projectMaterial && error.code === "forbidden");
+      if (authLoss(error) && !materialDenied) {
         authLostRef.current(error); return true;
       }
       return false;
@@ -297,6 +301,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const natureMaterials = { ...materials, ready: materials.ready && moveConfirmed(),
     isReady: () => materials.isReady() && moveConfirmed() };
   const nature = useWorkbenchNatureSkills({
+    publicSourcesEnabled: !state.activeProjectId || (state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS).use_public_daily,
     materials: natureMaterials,
     onMaterialsStale: () => queueNaturePreparation(),
     onSelection: (reference,checked) => dispatchFileDraft(checked ? {type:"ADD_REFERENCE",reference} : {
@@ -1451,7 +1456,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       verifyDisconnected(turn.turnId, turn.sessionId, verify);
     };
     const onError = (error: AgentApiError) => {
-      if (sameTurn() && !authLoss(error) && (awaitingCheck !== null || queue.length)) skip("stream_failed");
+      if (sameTurn() && error.code === "public_source_disabled") skip("public_source_disabled");
+      else if (sameTurn() && !authLoss(error) && (awaitingCheck !== null || queue.length)) skip("stream_failed");
       finish("error", error);
     };
     const skip = (reason: string, seq = current.current.activeTurn?.lastSeq ?? 0) => {

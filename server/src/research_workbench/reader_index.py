@@ -112,9 +112,7 @@ class ReaderIndex:
         config = [labels, related, built_topics, dedicated, terms]
         if paper_lookup:
             config.append(True)
-        self.key = hashlib.sha256(
-            encode(config) + b"\0".join(raw)
-        ).hexdigest()
+        self.key = hashlib.sha256(encode(config) + b"\0".join(raw)).hexdigest()
         catalog, flow, topics, self.pages = map(json.loads, raw)
         self.labels = labels
         stages = [*labels, UNKNOWN, CONFLICT]
