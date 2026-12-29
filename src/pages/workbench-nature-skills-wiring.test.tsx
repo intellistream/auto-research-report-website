@@ -585,7 +585,33 @@ it("does not treat an unknown or repinned project source as an authorized privat
   expect(posts("/turns")).toHaveLength(0);
   expect(document.body.textContent).toContain("当前来源尚未核实");
   expect(input().value).toBe("KEEP_PINNED_DRAFT");
-  expect(screen.getByRole("button", { name: "移除引用：private-looking label" })).toBeTruthy();
+  const anonymous = { name: "移除引用：待核实的项目资料" };
+  const expectDraftOnly = () => {
+    expect(input().value).toBe("KEEP_PINNED_DRAFT");
+    expect(document.body.textContent).not.toContain(ref.label);
+    expect(document.body.innerHTML).not.toContain(ref.label);
+    for (const path of ["/turns", "/turn-receipt", "/sessions", "/resolve-start", "/research-materials/preview", "/confirm-and-start"]) {
+      expect(posts(path)).toHaveLength(0);
+    }
+  };
+  expectDraftOnly();
+  expect(screen.getAllByRole("button", { name: /^移除引用：/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", anonymous));
+  await waitFor(() => expect(savedMaterials.s1).toEqual([]));
+  expect(screen.queryByRole("button", anonymous)).toBeNull();
+  expectDraftOnly();
+
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const current = await screen.findByRole("checkbox", { name: /arxiv:/ }) as HTMLInputElement;
+  expect(current.checked).toBe(false);
+  expect(current.disabled).toBe(false);
+  fireEvent.click(current);
+  await waitFor(() => expect(savedMaterials.s1).toEqual([
+    expect.objectContaining({ id: ref.id, evidenceId: pin.id, pinnedRevision: pin.pinnedRevision }),
+  ]));
+  expect(screen.getByRole("checkbox", { name: /arxiv:/, checked: true })).toBeTruthy();
+  expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/settings") && init?.method === "PATCH")).toBe(false);
+  expectDraftOnly();
 });
 
 it("does not carry a blocked public selection or its notice into another project", async () => {
