@@ -75,6 +75,18 @@ def test_owner_scope_follows_publication_not_material_access_or_session(env, pub
         "UPDATE wb_research_deliveries SET request_digest='bad'",
         "UPDATE wb_research_deliveries SET snapshot_json='{'",
         "UPDATE wb_research_deliveries SET remote_revision=remote_revision+1",
+        "UPDATE wb_research_deliveries SET remote_revision=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_deliveries SET snapshot_json=CAST(snapshot_json AS BLOB)",
+        "UPDATE wb_research_deliveries SET snapshot_json=printf('%016385d', 1)",
+        "UPDATE wb_research_deliveries SET request_digest=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_deliveries SET snapshot_hash=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_artifact_operations SET manifest_hash=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_jobs SET model_json=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_reports SET generation_config_identity=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_reports SET report_version=CAST(x'ff' AS TEXT)",
+        "UPDATE wb_research_artifacts SET storage_key=CAST(x'ff' AS TEXT) WHERE format='json'",
+        "UPDATE wb_research_artifacts SET content_type=CAST(x'ff' AS TEXT) WHERE format='html'",
+        "UPDATE wb_research_artifacts SET content_type=printf('%04096d', 1) WHERE format='html'",
         'UPDATE wb_research_jobs SET model_json=\'{"mode":"other"}\'',
         "UPDATE wb_artifact_operations SET report_version='wrong'",
         "UPDATE wb_artifact_operations SET manifest_hash='wrong'",
@@ -118,3 +130,57 @@ def test_isolated_catalog_record_without_job_stays_unknown(env, published):
     response = http.get(f"/api/research/reports/{job}")
     assert response.status_code == 200
     assert "researchScope" not in response.json()
+
+
+def test_invalid_snapshot_is_local_to_one_report_across_owner_routes(env, published):
+    http, broken, note = published
+    card, _ = binding.bind(env, http, binding.note(env))
+    response = track.confirm_http(http, card, manifestDigest=card["manifestDigest"])
+    assert response.status_code == 200
+    good = response.json()["jobId"]
+    assert good != broken
+    env.publish({"id": good})
+    jobs = f"/api/research/studies/{env.study['id']}/jobs"
+    reports = "/api/research/reports"
+
+    def get(path):
+        response = http.get(path)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def downloads():
+        result = {}
+        for fmt in ("html", "pdf", "json"):
+            response = http.get(f"{jobs}/{broken}/report.{fmt}?download=1")
+            assert response.status_code == 200
+            result[fmt] = response.content
+        return result
+
+    before = downloads()
+    with env.research._connection(write=True) as db:
+        db.execute(
+            "UPDATE wb_research_deliveries SET snapshot_json=CAST(x'ff' AS TEXT) WHERE job_id=?",
+            (broken,),
+        )
+    for path, collection in ((jobs, "jobs"), (reports, "reports")):
+        rows = {item["id"]: item for item in get(path)[collection]}
+        assert rows[good]["researchScope"] == "public_only"
+        assert "researchScope" not in rows[broken]
+        assert get(f"{path}/{broken}") == rows[broken]
+    history = {c["jobId"]: c["job"] for c in get(track.cards_url(env))["cards"]}
+    assert history[good]["researchScope"] == "public_only"
+    assert "researchScope" not in history[broken]
+    env.kb._record_revocation(track.OWNER, "note", note["evidenceId"])
+    assert "researchScope" not in get(f"{reports}/{broken}")
+    assert downloads() == before
+    assert env.rows(
+        "SELECT hex(snapshot_json) AS value FROM wb_research_deliveries WHERE job_id=?", (broken,)
+    ) == [{"value": "FF"}]
+
+
+def test_scope_does_not_mask_core_storage_failures(env, published):
+    http, job, _ = published
+    with env.research._connection(write=True) as db:
+        db.execute("UPDATE wb_research_reports SET quality_summary_json=CAST(x'ff' AS TEXT)")
+    for path in ("reports", f"studies/{env.study['id']}/jobs"):
+        assert http.get(f"/api/research/{path}/{job}").status_code == 503

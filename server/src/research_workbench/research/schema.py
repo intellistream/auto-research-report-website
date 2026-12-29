@@ -152,7 +152,8 @@ JOB_FIELDS = (
 JOB_COLUMNS = ",".join("j." + name for name in JOB_FIELDS)
 JOB_SELECT = (
     "SELECT "
-    + JOB_COLUMNS
+    # The owner projection reads model_json only as bounded scope evidence.
+    + ",".join("j." + name for name in JOB_FIELDS if name != "model_json")
     + ","
     + SCOPE_COLUMNS
     + """,r.content_state AS report_content_state,
