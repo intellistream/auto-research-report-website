@@ -174,9 +174,23 @@ class PrivateApproval:
                 (mid,),
             ).fetchone()
         )
+        for public in w.db.execute(
+            "SELECT input_json,output_json FROM agent_tool_calls WHERE tool_name='research_query' "
+            "AND json_extract(input_json,'$.projectId')=?",
+            (project,),
+        ):
+            args, state = json.loads(public[0]), json.loads(public[1])
+            require(
+                not (
+                    args["query"].casefold() == m.query.casefold()
+                    and args["days"] == m.days
+                    and state.get("status") in {"pending_confirmation", "confirming"}
+                    and state.get("confirmationExpiresAt", 0) > self.store.clock()
+                )
+            )
         return m, digest([m.query, m.days, _snapshot(self.store, w, m)])
 
-    def issue(self, actor, *, manifest_id, session, project):
+    def issue(self, actor, *, manifest_id, session, project, persist=None):
         policy = self._policy()
         owner, epoch, _ = actor
         with self.bridge._confirmation_lock(owner), self.host._writer(actor) as w:
@@ -239,6 +253,8 @@ class PrivateApproval:
                 canonical_json(dict(state="issued", binding=_binding(actor, card), input=inp)),
             )
             _insert(w.control, self.research._private_request(owner, key), identity)
+            if persist is not None:
+                persist(w, card)
             return card
 
     def _record(self, w, actor, card):
@@ -289,7 +305,7 @@ class PrivateApproval:
         now, day = research._check_capacity(w.control, member, owner)
         return scope, now, day
 
-    def confirm(self, actor, card, proof):
+    def confirm(self, actor, card, proof, *, persist=None):
         require(type(card) is Card and card.policy == self._policy() and card.purpose == PURPOSE)
         # Evidence verification occurs outside all DB transactions.
         require(
@@ -307,7 +323,10 @@ class PrivateApproval:
             with self.host._writer(actor) as w:
                 record = self._record(w, actor, card)
                 if record["state"] == "reserved":
-                    return self._checked(w, actor, card, record)
+                    result = self._checked(w, actor, card, record)
+                    if persist is not None:
+                        persist(w, result)
+                    return result
                 require(record["state"] == "issued")
                 _, inp = self._live(w, actor, card.manifest_id, card.session, card.project)
                 require(inp == record["input"])
@@ -317,9 +336,11 @@ class PrivateApproval:
                 self._save(w, actor, card, record)
             # Only the original stack may cross this boundary. An orphaned
             # intent is frozen, even if the owner commit was the only survivor.
-            return self._reserve(actor, card, record)
+            if persist is None:
+                return self._reserve(actor, card, record)
+            return self._reserve(actor, card, record, persist=persist)
 
-    def _reserve(self, actor, c, intent):
+    def _reserve(self, actor, c, intent, *, persist=None):
         owner = actor[0]
         with self.host._writer(actor) as w:
             record = self._record(w, actor, c)
@@ -342,7 +363,10 @@ class PrivateApproval:
             )
             record.update(state="reserved")
             self._save(w, actor, c, record)
-            return self._checked(w, actor, c, record)
+            result = self._checked(w, actor, c, record)
+            if persist is not None:
+                persist(w, result)
+            return result
 
     def _checked(self, w, actor, c, record):
         reservation, _ = self._verify_binding(w, actor, c, record, "reserved")
@@ -399,7 +423,7 @@ class PrivateApproval:
         )
         return Reservation(ref, inp, c.confirmation_hash, c.expires_at, c.policy), m
 
-    def refund_unstarted(self, actor, card, proof):
+    def refund_unstarted(self, actor, card, proof, *, persist=None):
         require(type(card) is Card and callable(self.verify_no_start))
         require(proof is not None and type(proof) is not bool)
         evidence = self.verify_no_start(actor, card.confirmation_hash, proof)
@@ -435,3 +459,5 @@ class PrivateApproval:
             )
             record.update(state="refunded")
             self._save(w, actor, card, record)
+            if persist is not None:
+                persist(w.control, evidence)

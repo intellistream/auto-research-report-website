@@ -18,6 +18,33 @@ class AttemptDenied(InvalidIntent):
     pass
 
 
+def prevent_start(store, run, attempt, confirmation):
+    """Durably burn both identities before returning independent NoStart evidence."""
+    execution_id(run)
+    execution_id(attempt)
+    if run == attempt:
+        raise AttemptDenied()
+    with store.connection(write=True) as db:
+        if db.execute("SELECT 1 FROM executions WHERE id IN (?,?)", (run, attempt)).fetchone():
+            raise AttemptDenied()
+        if occupied(db, run) or occupied(db, attempt):
+            record = _load(db, run, attempt)
+            if record.get("status") != "not_started" or record.get("confirmation") != confirmation:
+                raise AttemptDenied()
+            return
+        record = dict(
+            run_id=run,
+            attempt_id=attempt,
+            status="not_started",
+            confirmation=confirmation,
+            calls=[],
+            call_count=0,
+            expires_at=0,
+        )
+        db.execute("INSERT INTO engine_meta VALUES(?,?)", (_RUN + run, attempt))
+        db.execute("INSERT INTO engine_meta VALUES(?,?)", (_ATTEMPT + attempt, json.dumps(record)))
+
+
 def occupied(db, identity):
     return (
         db.execute(
@@ -312,6 +339,9 @@ class PrivateBudgetJournal(BudgetJournal):
             remember(db, row, initial=True)
             db.execute("INSERT INTO engine_meta VALUES (?,?)", (PREFIX + identity, json.dumps(row)))
             _save(db, record)
+        boundary = getattr(self, "boundary", None)
+        if boundary is not None:
+            boundary.created(identity, row["sequence"], tokens, cost_nusd)
         return identity
 
     def _read(self, db, identity):

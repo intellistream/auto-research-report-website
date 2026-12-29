@@ -8,6 +8,7 @@ from time import time
 from ..archive_contract import RECOVERY_GENERATION_BLOCK
 
 PREFIX = "@private-query-v1:"
+WITNESS_PREFIX = PREFIX + "witness:"
 MISSING_CURRENT = "private_query_missing_current_authority"
 
 
@@ -320,6 +321,19 @@ def quarantine(stage, current, original):
             old = stack.enter_context(
                 ops._open_control(original / "workbench.sqlite3", readonly=True)
             )
+            # Independent host facts are never repaired by choosing a ledger or
+            # a newer report. A conflicting restored witness freezes authority.
+            for witness_key, witness_value in old.execute(
+                "SELECT key,value FROM wb_runtime_meta WHERE key GLOB ?",
+                (WITNESS_PREFIX + "*",),
+            ):
+                restored = control.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key=?", (witness_key,)
+                ).fetchone()
+                if restored is not None and restored[0] != witness_value:
+                    control.execute(
+                        "INSERT OR REPLACE INTO wb_runtime_meta VALUES(?,'1')", (MISSING_CURRENT,)
+                    )
             pending_scopes = dict(
                 old.execute(
                     "SELECT key,value FROM wb_runtime_meta WHERE key GLOB ?", (PREFIX + "scope:*",)

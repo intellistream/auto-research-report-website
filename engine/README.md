@@ -1,5 +1,23 @@
 # Website-owned internal research execution service v1
 
+Private materials are off by default. `ENGINE_PRIVATE_CHANNEL_ENABLED=1`
+enables a filesystem AF_UNIX channel owned by the existing instance lock,
+lifespan and EngineStore. `ENGINE_PRIVATE_CHANNEL_PATH` defaults to
+`/root/workbench/run/private-channel/materials.sock`. Provision its real parent
+directory as UID 991, GID 989, mode 02750; the host binds the socket at 0660.
+No HTTP or CLI endpoint accepts material packets. Linux requires exact
+SO_PEERCRED client UID/GID 992:989 (`ENGINE_PRIVATE_CLIENT_UID/GID`); Darwin
+uses native getpeereid for local acceptance. Linux has no fallback.
+
+The channel owns a separate provider-boundary observer and authenticated facts
+connection. It records bounded, content-free hashes, original reservations and
+actual fee facts before ordinary callbacks; runner output cannot create facts.
+Missing facts or a lost connection freeze delivery and liabilities. Requests
+never retry automatically. A NoStart response durably burns both execution
+identities before a site may refund an unstarted approval. Socket enablement
+requires a paired site configuration and native Linux CI/operational acceptance;
+macOS acceptance does not certify Linux DAC, inotify or cross-UID isolation.
+
 This separate Python process belongs to the website repository. It contains the
 HTTP adapter, execution SQLite, protocol, runner and safe logging migrated from
 daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.

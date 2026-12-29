@@ -273,7 +273,18 @@ class PrivateRunner:
     """One local duplex session and dedicated channels. run() returns no private data."""
 
     def __init__(
-        self, store, policy, control, *, provider, retrieval, callback, api_key, token, limits
+        self,
+        store,
+        policy,
+        control,
+        *,
+        provider,
+        retrieval,
+        callback,
+        api_key,
+        token,
+        limits,
+        boundary=None,
     ):
         channels = (provider, retrieval, callback)
         with _port_lock:
@@ -283,6 +294,7 @@ class PrivateRunner:
             )
             _bound.update(channels)
         self._limits = limits
+        self._boundary = boundary
         self.store, self.policy = store, policy
         self._claim, self._check = control.claim, control.check
         self._admit, self._seal = control.admit, control.seal
@@ -351,6 +363,9 @@ class PrivateRunner:
         journal = PrivateBudgetJournal(
             self.store, grant, expires_at=int(b.expires_at), cap_nusd=p.max_cost_nusd
         )
+        if self._boundary is not None:
+            journal.boundary = self._boundary
+            self._boundary.bind(claim, journal)
         status = "failed"
         try:
             seconds = min(self._limits.max_seconds, int(b.expires_at - self.store.clock()))

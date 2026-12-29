@@ -20,3 +20,15 @@ def install_private_queries(db):
           UPDATE private_query_attempts SET state='revoked', result=NULL, binding=NULL
           WHERE manifest_id=NEW.manifest_id;
         END""")
+
+
+def install_private_cards(db):
+    install_private_queries(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS private_query_cards (
+        call_id TEXT PRIMARY KEY NOT NULL, action_id TEXT UNIQUE NOT NULL,
+        manifest_id TEXT UNIQUE NOT NULL REFERENCES agent_material_manifests(manifest_id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL, project_id TEXT NOT NULL, epoch INTEGER NOT NULL,
+        card_meta_json TEXT NOT NULL CHECK(json_valid(card_meta_json)), expires_at REAL NOT NULL,
+        run_id TEXT UNIQUE, attempt_id TEXT,
+        CHECK((run_id IS NULL)=(attempt_id IS NULL))
+    )""")

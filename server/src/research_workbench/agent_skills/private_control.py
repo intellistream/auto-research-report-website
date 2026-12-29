@@ -215,7 +215,14 @@ class PrivateControl:
     """One object per trusted connection. Binding is an opaque local capability."""
 
     def __init__(
-        self, approval, *, reconcile=None, attest=None, pending_receipt=None, budget_witness=None
+        self,
+        approval,
+        *,
+        reconcile=None,
+        attest=None,
+        pending_receipt=None,
+        budget_witness=None,
+        witness_commit=None,
     ):
         self.approval = approval
         self.store = approval.store
@@ -223,6 +230,7 @@ class PrivateControl:
         self._attest = attest
         self._pending_receipt = pending_receipt
         self._budget_witness = budget_witness
+        self._witness_commit = witness_commit
         self._sessions = {}
 
     def claim(self, actor, card):
@@ -364,6 +372,8 @@ class PrivateControl:
                     "UPDATE wb_runtime_meta SET value=? WHERE key=?",
                     (canonical_json(ids), _run_key(ref) + ":reservations"),
                 )
+                if self._witness_commit is not None:
+                    self._witness_commit(db, "reserve", call)
 
     def sent(self, binding, identity):
         """Mark one pending call at risk once. Private I/O still requires admit."""
@@ -452,6 +462,8 @@ class PrivateControl:
                     db, "call:" + identity, dict(paid, private_not_sent=receipt.not_sent)
                 )
                 _insert(db, key, stamp)
+                if self._witness_commit is not None:
+                    self._witness_commit(db, "settle", receipt)
 
     def admit(self, binding, identity, request_digest):
         with _safe():
@@ -615,6 +627,8 @@ class PrivateControl:
             ).rowcount
             == 1
         )
+        if self._witness_commit is not None:
+            self._witness_commit(db, "complete", ref)
 
     def finalize_sealed(self, actor, card):
         """Recheck a legacy seal with its original live credentials. No result or handle."""
@@ -642,6 +656,153 @@ class PrivateControl:
             s = self._session(binding)
             _need(actor == s.actor)
             return self._receipts(binding, write=False).read(actor, s.grant.attempt)
+
+    def read_history(self, actor, ref, *, card, witness):
+        """Reauthorize durable bytes with today's actor; create no live session.
+
+        The original login, expiry and one-use execution capability are never
+        recovered. Only the current source snapshot and complete host witnesses
+        can authorize this read, including after a process restart.
+        """
+        from urllib.parse import urlsplit
+
+        from .private_receipts import _pack, _receipt_binding
+
+        with _safe(), self.approval.host._writer(actor) as writer:
+            _need(
+                type(ref) is Attempt and not fence.blocked(writer.control, self.store.kb.data_dir)
+            )
+            row = writer.db.execute(
+                "SELECT * FROM private_query_attempts WHERE run_id=? AND attempt_id=?",
+                (ref.run_id, ref.attempt_id),
+            ).fetchone()
+            _need(row is not None and row["state"] == "sealed" and row["epoch"] == actor[1])
+            _need(
+                (
+                    row["manifest_id"],
+                    row["revision"],
+                    row["digest"],
+                    row["session_id"],
+                    row["project_id"],
+                    row["confirmation_key"],
+                )
+                == (
+                    card.manifest_id,
+                    card.revision,
+                    card.manifest_digest,
+                    card.session,
+                    card.project,
+                    card.request_key,
+                )
+            )
+            self.store._authorize(writer.control, *actor, card.project)
+            self.store._session_project(writer.db, card.session, card.project)
+            manifest_row = self.store._row(writer.db, card.manifest_id)
+            manifest = self.store._valid(
+                manifest_row, writer.db, writer.control, actor[0], actor[1]
+            )
+            _need(
+                manifest_row["state"] == "confirmed"
+                and self.approval.host._confirmation(writer.db, manifest) == card.request_key
+            )
+            _need(
+                fence.permits(
+                    fence.facts(writer.control, fence.identity(actor[0], ref.run_id)),
+                    ref.attempt_id,
+                    "sealed",
+                    row["delivery"],
+                )
+            )
+            packed = row["result"]
+            _need(
+                type(packed) is bytes
+                and row["binding"] == _receipt_binding(ref, manifest.digest, packed)
+            )
+            _, raw = packed.split(b"\n", 1)
+            complete, sealed = witness.terminal(writer.control)
+            _need(sealed)
+            proof = witness.proof(ref, raw, writer.control)
+            bill, call = _charges(writer.control, ref, complete["index"])
+            _need(not bill.unresolved and bill.bound_nusd <= card.policy.max_cost_nusd)
+            _need(
+                proof.call
+                == (dict(call, run_id=ref.run_id, attempt_id=ref.attempt_id) if call else None)
+            )
+            snapshot = _snapshot(self.store, writer, manifest)
+            grant = Grant(
+                ref,
+                manifest.id,
+                manifest.revision,
+                manifest.digest,
+                digest([manifest.query, manifest.days, snapshot]),
+            )
+            evidence = Evidence(
+                grant,
+                proof.result_digest,
+                proof.excluded,
+                proof.outcome,
+                proof.request_digest,
+                proof.synthesis_digest,
+                bill.private_identity,
+                bill.private_state,
+                before_headers_failure=proof.before_headers_failure,
+                call=PrivateCall(
+                    ref.run_id,
+                    ref.attempt_id,
+                    call["identity"],
+                    call["purpose"],
+                    call["phase"],
+                    call["tokens"],
+                    call["cost_nusd"],
+                    call["not_sent"],
+                )
+                if call
+                else None,
+            )
+            rebuilt, view = _pack(manifest, snapshot, row["delivery"], grant, evidence, raw)
+            _need(rebuilt == packed and grant.input_digest == witness.input)
+            report = json.loads(raw)["privateReport"]
+            synthesis = report["privateSynthesis"]
+            findings = (
+                []
+                if synthesis is None
+                else [
+                    {
+                        "evidenceId": r["evidenceId"],
+                        "analysis": r["analysis"],
+                        "sourceIds": r["sourceIds"],
+                    }
+                    for r in synthesis["findings"]
+                ]
+            )
+            references = []
+            for source in report["references"]:
+                url = source.get("url")
+                if type(url) is not str:
+                    continue
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username
+                    or parsed.password
+                ):
+                    continue
+                references.append(
+                    {
+                        "id": source["id"],
+                        "title": str(source.get("title", source["id"]))[:500],
+                        "url": url,
+                    }
+                )
+            return dict(
+                status="sealed",
+                receipts=[r.model_dump(mode="json") for r in view.receipts],
+                findings=findings,
+                sources=references,
+                feeStatus="settled",
+                costNusd=bill.settled_nusd,
+            )
 
     def disconnect(self, binding):
         # Dropping this capability is final. The durable claim cannot be reopened.

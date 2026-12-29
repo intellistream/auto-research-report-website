@@ -193,7 +193,17 @@ def create_app(
     max_active=10,
     minimum_free_bytes=256 * 1024 * 1024,
     execution_config=None,
+    private_config=None,
+    private_ports=None,
 ):
+    from .private_channel import ChannelConfig
+
+    if private_config is None:
+        private_config = ChannelConfig.from_env()
+    if not isinstance(private_config, ChannelConfig):
+        raise ValueError("invalid private channel configuration")
+    if private_config.enabled:
+        private_config.validate()
     if execution_config is None:
         execution_config = ResearchExecutionConfig.from_env()
     if not isinstance(execution_config, ResearchExecutionConfig):
@@ -275,9 +285,24 @@ def create_app(
             application.state.engine_worker = worker
             recovery = asyncio.create_task(reconcile_budget())
             worker.start()
+            private = None
             try:
+                if private_config.enabled:
+                    from .private_channel import PrivateChannel
+
+                    private = PrivateChannel(
+                        store,
+                        private_config,
+                        token=token,
+                        limits=execution_config,
+                        ports=private_ports,
+                    )
+                    private.start()
+                application.state.private_channel = private
                 yield
             finally:
+                if private is not None:
+                    await asyncio.to_thread(private.close)
                 await asyncio.to_thread(worker.stop)
                 application.state.engine_worker = None
                 stopping.set()

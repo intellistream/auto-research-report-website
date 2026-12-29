@@ -162,6 +162,9 @@ class _MeteredAttempt(BudgetTransport):
         admission = _Admission(self, request, phase, current_thread())
         token = _current.set(admission)
         try:
+            boundary = getattr(self.journal, "boundary", None)
+            if boundary is not None:
+                boundary.prepare(request, phase)
             if self.observer is not None:
                 self.observer.request(phase, payload)
             try:

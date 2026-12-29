@@ -12,6 +12,7 @@ from .agent_runtime.answer_llm import AnswerLLMConfig
 from .agent_runtime.memory_extraction import MemoryExtractionConfig
 from .agent_runtime.model_provider_policy import Gennova9470Settings
 from .agent_runtime.optional_classification import OptionalClassifierConfig
+from .agent_skills.private_dispatch import PrivateResearchConfig
 from .archive_contract import ARTIFACT_DIRECTORY, ONLINE_REPORT_DAYS
 from .engine_protocol import EngineConfig
 from .local_files.config import LocalFilesConfig
@@ -372,6 +373,7 @@ class WorkbenchConfig:
     reports_dir: Path | None = None
     research_strict_artifact_verification: bool = False
     site_budget: SiteBudgetConfig = field(default_factory=SiteBudgetConfig)
+    private_research: PrivateResearchConfig = field(default_factory=PrivateResearchConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     systemone: SystemOneSettings = field(default_factory=SystemOneSettings)
     optional_classifier: OptionalClassifierConfig = field(default_factory=OptionalClassifierConfig)
@@ -515,6 +517,7 @@ class WorkbenchConfig:
                 env, MemoryExtractionConfig, "WORKBENCH_MEMORY_EXTRACTION_", flags=("enabled",)
             ),
             site_budget=_section(env, SiteBudgetConfig, "WORKBENCH_SITE_"),
+            private_research=PrivateResearchConfig.from_env(env),
             agent=_section(
                 env, AgentConfig, "WORKBENCH_AGENT_", flags=("enabled", "seed_default_quotas")
             ),
