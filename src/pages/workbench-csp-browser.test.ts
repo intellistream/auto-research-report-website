@@ -204,7 +204,34 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           const matrix = page.getByRole("region", { name: "机制对照矩阵", exact: true });
           await expect.poll(() => matrix.locator("[data-relation='supports']").count()).toBe(1);
-          expect(await matrix.locator("[data-relation='unknown']").count()).toBe(1);
+          const table = matrix.getByRole("table");
+          expect(await table.getByRole("columnheader").locator("small").allTextContents()).toEqual([
+            "arxiv:2610.35868v2 · 版本 v2", "daily:synthetic-pr · 版本 head-fixed", "local_file:private-pdf · 版本 parse-v1",
+          ]);
+          // The active card names a mechanism, but these legacy projection entries
+          // omit mechanismKey. Do not attribute their evidence to the named row.
+          expect(await table.getByRole("rowheader").allTextContents()).toEqual(["offload-graphs", "待命名机制"]);
+          const rows = table.locator("tbody tr");
+          const gap = "未知 · 未关联该机制的材料";
+          expect(await rows.count()).toBe(2);
+          expect(await rows.first().getByRole("cell").allInnerTexts()).toEqual([gap, gap, gap]);
+          const cells = rows.last().getByRole("cell");
+          expect(await cells.count()).toBe(3);
+          expect(await cells.nth(2).innerText()).toBe(gap);
+          expect(await table.locator("td > [data-relation='unknown']").allInnerTexts()).toEqual([gap, gap, gap, gap]);
+
+          const support = cells.nth(0).getByRole("article");
+          const unknown = cells.nth(1).getByRole("article");
+          expect(await table.getByRole("article").count()).toBe(2);
+          expect(await support.locator("[data-relation]").allInnerTexts()).toEqual(["支持"]);
+          expect(await support.locator("[data-relation='supports']").isVisible()).toBe(true);
+          expect(await unknown.locator("[data-relation]").allInnerTexts()).toEqual(["未知"]);
+          expect(await unknown.locator("[data-relation='unknown']").isVisible()).toBe(true);
+          for (const entry of [support, unknown]) {
+            expect(await entry.getByText("判断修订 1", { exact: true }).isVisible()).toBe(true);
+          }
+          expect(await unknown.getByText("尚未核查相同负载", { exact: true }).isVisible()).toBe(true);
+          expect(await matrix.getByText("尚未核查相同负载", { exact: true }).count()).toBe(1);
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           expect(await page.locator(".wb-claim").innerText()).toContain(researchArtifactsFixture.judgments[0].claim);
           await page.getByRole("button", { name: "修订", exact: true }).click();

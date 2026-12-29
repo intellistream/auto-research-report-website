@@ -17,7 +17,12 @@ from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedErro
 from ..project_evidence.resolver import fail
 from ..project_evidence.store import canonical
 from ..research.errors import ResearchError
-from ..research_contracts import CONDITION_FIELDS, FalsifiableJudgmentCard, MechanismMatrixEntry
+from ..research_contracts import (
+    CONDITION_FIELDS,
+    FalsifiableJudgmentCard,
+    JudgmentEvidenceRelation,
+    MechanismMatrixEntry,
+)
 
 
 def condition_mismatch(left, right):
@@ -118,6 +123,72 @@ class Lineage:
                 }
             )
 
+    def history_evidence(self, card):
+        """Project the original revision's identities; never substitute a newer pin.
+
+        Pin IDs are immutable bindings of source/version/locator. Unlink keeps
+        locator-only snapshots on the card; privacy revocation still invalidates
+        the entire lineage before this projection can be returned.
+        """
+        evidence = {item.id: item for item in card.unlinkedEvidence}
+        if any(item.projectId != self.project for item in evidence.values()):
+            raise fail(404, "not_found")
+        relations = {item.evidenceId: item for item in card.unlinkedRelations}
+        for row in self.db.execute(
+            "SELECT evidence_id,body_json FROM agent_mechanism_entries "
+            "WHERE judgment_id=? AND judgment_revision=? ORDER BY evidence_id",
+            (card.id, card.revision),
+        ):
+            entry = MechanismMatrixEntry.model_validate_json(row[1])
+            if (entry.judgmentId, entry.judgmentRevision, entry.evidenceId) != (
+                card.id,
+                card.revision,
+                row[0],
+            ):
+                raise fail(404, "not_found")
+            item, locator_key = self.store._evidence(
+                self.owner, self.project, self.db, self.control, entry.evidenceId
+            )
+            if (
+                entry.locatorKey != locator_key
+                or locator_key
+                != hashlib.sha256(canonical(item.locator.model_dump()).encode()).hexdigest()
+            ):
+                raise fail(409, "version_conflict")
+            evidence[item.id] = item
+            relations[item.id] = JudgmentEvidenceRelation(
+                evidenceId=item.id, relation=entry.relation, unknownReason=entry.unknownReason
+            )
+        for ids, relation in (
+            (card.supportingEvidenceIds, "supports"),
+            (card.counterEvidenceIds, "refutes"),
+        ):
+            for identity in ids:
+                if identity not in relations or relations[identity].relation != relation:
+                    raise fail(404, "not_found")
+                if identity not in evidence:
+                    raise fail(404, "not_found")
+        # An unlink snapshot is not an authorization lease. Check its exact
+        # version and location again, even when this helper is used independently.
+        for item in card.unlinkedEvidence:
+            self.store.resolver.resolve(
+                self.owner,
+                self.project,
+                self.db,
+                self.control,
+                item.sourceKey,
+                item.pinnedRevision,
+                item.locator,
+            )
+        if any(identity not in evidence for identity in relations):
+            raise fail(404, "not_found")
+        return dict(
+            judgmentId=card.id,
+            judgmentRevision=card.revision,
+            evidence=list(evidence.values()),
+            relations=list(relations.values()),
+        )
+
 
 @dataclass(frozen=True)
 class JudgmentQuery:
@@ -204,16 +275,20 @@ class JudgmentQuery:
                     break
                 selected.append(point)
             final = Lineage(store, scope.owner, scope.project, db, control)
-            items, sections = [], {}
+            items, sections, history_evidence = [], {}, []
             for point in selected:
                 card = final.visible(*point)
                 if card is None or not self.matches(card):
                     continue
                 if self.conditions is None:
                     items.append(card)
+                    if self.includeHistory:
+                        history_evidence.append(final.history_evidence(card))
                 else:
                     items.extend(final.entries(card, sections))
             result = {"items": items, "nextCursor": next_cursor}
+            if self.includeHistory and self.conditions is None:
+                result["historyEvidence"] = history_evidence
             # A comparison page contains exactly the authorized rows of these
             # revisions. The reader need not download every card and pin to join it.
             if self.conditions is not None:

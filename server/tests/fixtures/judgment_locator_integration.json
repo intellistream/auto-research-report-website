@@ -1,0 +1,263 @@
+{
+  "card": {
+    "id": "j1",
+    "projectId": "p1",
+    "revision": 1,
+    "mechanismKey": "offload-graphs",
+    "claim": "Pinned buffers may allow graph replay",
+    "conditions": {
+      "hardware": "A100",
+      "model": "MoE",
+      "precision": "bf16",
+      "parallelism": "tp=2",
+      "workload": "batch=8",
+      "memoryBudget": "40GiB",
+      "baselineTuning": "independently tuned",
+      "metric": "p99 latency",
+      "unknownFields": []
+    },
+    "epistemicStatus": "hypothesis",
+    "lifecycle": "active",
+    "supersedesRevision": null,
+    "route": {
+      "nearestWorkGap": "Untested under a fixed memory budget",
+      "sourceEvidence": "e1, page 3",
+      "brokenAssumption": "Expert transfers overlap computation",
+      "coreBarrier": "Graph capture fixes the address layout",
+      "criticalConditions": "Measure under the same memory budget",
+      "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+    },
+    "experiment": {
+      "baseline": "Independently tuned eager execution",
+      "intervention": "Pinned offload buffers",
+      "metric": "p99 latency at fixed throughput",
+      "decisionRule": "Withdraw if the baseline removes the gain",
+      "executionEvidenceIds": []
+    },
+    "supportingEvidenceIds": [],
+    "counterEvidenceIds": [],
+    "memoryId": null,
+    "noteId": null,
+    "readiness": "ready"
+  },
+  "located": {
+    "id": "located",
+    "projectId": "p1",
+    "sourceKey": "arxiv:2501.12345",
+    "pinnedRevision": "v2",
+    "kind": "arxiv",
+    "paperIdentity": {
+      "arxivId": "2501.12345",
+      "version": 2,
+      "prKey": null,
+      "baseSha": null,
+      "headSha": null,
+      "checkedAt": null
+    },
+    "locator": {
+      "page": null,
+      "section": "8.3",
+      "locationId": null,
+      "parseVersion": null
+    },
+    "readDepth": "sections",
+    "evidenceLevel": "measured",
+    "conditions": {
+      "hardware": "A100",
+      "model": "MoE",
+      "precision": "bf16",
+      "parallelism": "tp=2",
+      "workload": "batch=8",
+      "memoryBudget": "40GiB",
+      "baselineTuning": "independently tuned",
+      "metric": "p99 latency",
+      "unknownFields": []
+    },
+    "limitations": [
+      "Visuals not checked"
+    ],
+    "revision": 1,
+    "displayName": "Located v2"
+  },
+  "missing": {
+    "id": "missing",
+    "projectId": "p1",
+    "sourceKey": "arxiv:2501.12345",
+    "pinnedRevision": "v3",
+    "kind": "arxiv",
+    "paperIdentity": {
+      "arxivId": "2501.12345",
+      "version": 2,
+      "prKey": null,
+      "baseSha": null,
+      "headSha": null,
+      "checkedAt": null
+    },
+    "locator": {
+      "page": null,
+      "section": null,
+      "locationId": null,
+      "parseVersion": null
+    },
+    "readDepth": "sections",
+    "evidenceLevel": "measured",
+    "conditions": {
+      "hardware": "A100",
+      "model": "MoE",
+      "precision": "bf16",
+      "parallelism": "tp=2",
+      "workload": "batch=8",
+      "memoryBudget": "40GiB",
+      "baselineTuning": "independently tuned",
+      "metric": "p99 latency",
+      "unknownFields": []
+    },
+    "limitations": [
+      "Visuals not checked"
+    ],
+    "revision": 1,
+    "displayName": "Missing locator v3"
+  },
+  "cases": [
+    {
+      "name": "hypothesis-same",
+      "status": "hypothesis",
+      "sameDirection": true,
+      "supportingEvidenceIds": [
+        "located",
+        "missing"
+      ],
+      "counterEvidenceIds": [],
+      "errors": [
+        {
+          "field": "supportingEvidenceIds.1",
+          "code": "support_locator_required",
+          "message": "Resolved supporting evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "hypothesis-opposite",
+      "status": "hypothesis",
+      "sameDirection": false,
+      "supportingEvidenceIds": [
+        "located"
+      ],
+      "counterEvidenceIds": [
+        "missing"
+      ],
+      "errors": [
+        {
+          "field": "counterEvidenceIds.0",
+          "code": "counter_locator_required",
+          "message": "Resolved counter evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "supported_in_scope-same",
+      "status": "supported_in_scope",
+      "sameDirection": true,
+      "supportingEvidenceIds": [
+        "located",
+        "missing"
+      ],
+      "counterEvidenceIds": [],
+      "errors": [
+        {
+          "field": "supportingEvidenceIds.1",
+          "code": "support_locator_required",
+          "message": "Resolved supporting evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "supported_in_scope-opposite",
+      "status": "supported_in_scope",
+      "sameDirection": false,
+      "supportingEvidenceIds": [
+        "located"
+      ],
+      "counterEvidenceIds": [
+        "missing"
+      ],
+      "errors": [
+        {
+          "field": "counterEvidenceIds.0",
+          "code": "counter_locator_required",
+          "message": "Resolved counter evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "refuted-same",
+      "status": "refuted",
+      "sameDirection": true,
+      "supportingEvidenceIds": [],
+      "counterEvidenceIds": [
+        "located",
+        "missing"
+      ],
+      "errors": [
+        {
+          "field": "counterEvidenceIds.1",
+          "code": "counter_locator_required",
+          "message": "Resolved counter evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "refuted-opposite",
+      "status": "refuted",
+      "sameDirection": false,
+      "supportingEvidenceIds": [
+        "missing"
+      ],
+      "counterEvidenceIds": [
+        "located"
+      ],
+      "errors": [
+        {
+          "field": "supportingEvidenceIds.0",
+          "code": "support_locator_required",
+          "message": "Resolved supporting evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "inconclusive-same",
+      "status": "inconclusive",
+      "sameDirection": true,
+      "supportingEvidenceIds": [
+        "located",
+        "missing"
+      ],
+      "counterEvidenceIds": [],
+      "errors": [
+        {
+          "field": "supportingEvidenceIds.1",
+          "code": "support_locator_required",
+          "message": "Resolved supporting evidence with a source locator is required"
+        }
+      ]
+    },
+    {
+      "name": "inconclusive-opposite",
+      "status": "inconclusive",
+      "sameDirection": false,
+      "supportingEvidenceIds": [
+        "located"
+      ],
+      "counterEvidenceIds": [
+        "missing"
+      ],
+      "errors": [
+        {
+          "field": "counterEvidenceIds.0",
+          "code": "counter_locator_required",
+          "message": "Resolved counter evidence with a source locator is required"
+        }
+      ]
+    }
+  ]
+}

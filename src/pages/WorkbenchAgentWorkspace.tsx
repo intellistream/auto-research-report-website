@@ -302,8 +302,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const natureMaterials = { ...materials, ready: materials.ready && moveConfirmed(),
     isReady: () => materials.isReady() && moveConfirmed() };
   const nature = useWorkbenchNatureSkills({
+    projectReader: dialogs.fileReader?.fromAnswer && dialogs.fileReader.anchor ? {
+      anchor: dialogs.fileReader.anchor,
+      close: () => { dialogs.setFileReader(undefined); dialogs.setFilesMode(null); },
+    } : undefined,
     materials: natureMaterials,
     onMaterialsStale: () => queueNaturePreparation(),
+    onMissingEvidence: missing => {
+      // Remove all revoked pins in one update so batched dispatches cannot restore a sibling.
+      const removed = new Set(missing);
+      dispatch({ type: "COMPOSER", patch: { references: current.current.composer.references.filter(ref => !removed.has(ref)) } });
+    },
     onSelection: (reference,checked) => dispatchFileDraft(checked ? {type:"ADD_REFERENCE",reference} : {
       type:"COMPOSER",patch:{references:current.current.composer.references.filter(item=>item.id!==reference.id)}
     }),
@@ -1685,6 +1694,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
       queueNaturePreparation(); return;
     }
+    if (retryInput ? retryInput.references?.some(ref => ref.evidenceId && (ref.unavailable || nature.unverifiedPin(ref))) : nature.selectionUnverified) {
+      setComposerNotice("请重新读取项目资料，核实已选引用后再发送。"); return;
+    }
     if (!retryInput && materials.loading) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
     if (!retryInput && selected.composer.references.some(item=>item.unavailable)) {
       setComposerNotice("已选资料中有版本变化或已失效的原件，请移除或重新选择。"); return;
@@ -2020,6 +2032,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   function memoryChanged(memory: AgentMemoryItem) {
     if (!contextCurrent()) return;
     if (memory.state === "retracted" || memory.status === "retracted" || memory.deletedAt != null) {
+      nature.onMemoryRemoved(memory.memoryId);
       deadMemoryIdsRef.current.add(memory.memoryId);
       memoryHydrationEpochRef.current.set(memory.memoryId, (memoryHydrationEpochRef.current.get(memory.memoryId) || 0) + 1);
     }
@@ -2640,7 +2653,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               </form>
               {(inlineProjectError || pagination.error) && <p role="alert">{inlineProjectError || pagination.error}</p>}
             </section>}
-          <div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
+          <div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} unverifiedPins={nature.unverifiedPins} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
           textDisabled={materials.loading || !props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           floatingMode={props.floating ? state.sessionDetail?.messages.length ? "followUp" : "welcome" : undefined}
@@ -2680,7 +2693,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       onMove={async (projectId, newProjectName) => { await moveSession(movingSession, projectId, newProjectName); }} onClose={() => setMovingSession(null)} />}
     <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings }} setMovingSession={props.floating ? undefined : setMovingSession}
       available={props.available} disabled={busy || uncertain} />
-    <WorkbenchFileDialogs {...fileProps} {...{ rawNotesApi, canWrite, focusComposer }} floating={props.floating}
+    <WorkbenchFileDialogs {...fileProps} onReaderDenied={nature.onReaderDenied} {...{ rawNotesApi, canWrite, focusComposer }} floating={props.floating}
       onNotesChanged={() => { if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId); }} />
   </section>;
 }

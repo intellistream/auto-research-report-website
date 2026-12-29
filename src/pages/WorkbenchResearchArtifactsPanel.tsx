@@ -109,7 +109,7 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, p
         </div>}
       </>}
       {index === 1 && (visited || tab === label) &&
-        <ProjectMaterials {...materials} projectId={projectId} reportFocused={reportFocused} canWrite={canWrite}
+        <ProjectMaterials {...materials} onOriginal={onOriginal} projectId={projectId} reportFocused={reportFocused} canWrite={canWrite}
           evidence={evidence} cards={data.judgments} projection={data.matrix} />}
     </div>)}
   </aside>;

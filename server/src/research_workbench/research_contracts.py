@@ -328,6 +328,9 @@ class JudgmentEvidenceRelation(StrictContract):
 
 
 class WriteJudgment(JudgmentContent):
+    # PATCH omission retains the live Notes link. Explicit null detaches it.
+    noteId: Id | None = None
+    expectedNoteVersion: Annotated[int, Field(ge=1, le=9_007_199_254_740_991)] | None = None
     mechanismEntries: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
         default_factory=list
     )
@@ -356,7 +359,12 @@ class FalsifiableJudgmentCard(JudgmentContent):
 
 class JudgmentValidationError(StrictContract):
     field: ShortText
-    code: Literal["required", "support_locator_required"]
+    code: Literal[
+        "required",
+        "support_locator_required",
+        "counter_locator_required",
+        "evidence_locator_required",
+    ]
     message: ShortText
 
 
@@ -384,17 +392,42 @@ def validate_ready_judgment(
     for field in ("baseline", "intervention", "metric", "decisionRule"):
         if card.experiment is None or not getattr(card.experiment, field).strip():
             required(f"experiment.{field}")
-    if not any(
-        item.id in card.supportingEvidenceIds
-        and item.projectId == card.projectId
-        and item.locator.is_resolvable()
+    resolved = {
+        item.id
         for item in evidence
+        if item.projectId == card.projectId and item.locator.is_resolvable()
+    }
+    # Each declared relation must stand on its own. Keep this gate out of
+    # model parsing so existing records and incomplete drafts remain readable.
+    support, counter = card.supportingEvidenceIds, card.counterEvidenceIds
+    status = card.epistemicStatus
+    for field, ids, code, kind, mandatory in (
+        (
+            "supportingEvidenceIds",
+            support,
+            "support_locator_required",
+            "supporting",
+            status in {"hypothesis", "supported_in_scope"},
+        ),
+        ("counterEvidenceIds", counter, "counter_locator_required", "counter", status == "refuted"),
     ):
+        invalid = [f"{field}.{i}" for i, identity in enumerate(ids) if identity not in resolved]
+        if mandatory and not ids:
+            invalid.append(field)
+        for path in invalid:
+            errors.append(
+                JudgmentValidationError(
+                    field=path,
+                    code=code,
+                    message=f"Resolved {kind} evidence with a source locator is required",
+                )
+            )
+    if status == "inconclusive" and not (support or counter):
         errors.append(
             JudgmentValidationError(
                 field="supportingEvidenceIds",
-                code="support_locator_required",
-                message="Resolved supporting evidence with a source locator is required",
+                code="evidence_locator_required",
+                message="Resolved supporting or counter evidence with a source locator is required",
             )
         )
     return errors
