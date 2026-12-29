@@ -134,7 +134,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
   const [projectContinuation, setProjectContinuation] = useState<{
     projectId: string; sessionId: string | null; context: number; generation: number; draft: string; phase?: "creating" | "failed";
-    loginGeneration?: number; allowMaterialRepair?: boolean;
+    loginGeneration?: number; allowMaterialRepair?: boolean; conflictEpoch?: number; previewIntent?: symbol;
   } | null>(null);
   const [pendingSelectionId, setPendingSelectionId] = useState<string>();
   const [composerNotice, setComposerNotice] = useState("");
@@ -283,6 +283,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   const materials = useConversationMaterials({
     api: agentApi, state, workspace: current, dispatch,
+    previewIntent: projectContinuation?.previewIntent,
     seedSessionId: materialSeedSession.current, writeReady: moveConfirmed(), canWrite: () => canWrite() && sessionConfirmed(current.current) && moveConfirmed(),
     preserveDraft: !!state.activeSessionId && state.retainedSessionDrafts[state.activeSessionId]?.projectId === state.activeProjectId,
     enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
@@ -1596,6 +1597,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const id = current.current.activeSessionId;
     return canEditDraft() && (!id || (!unresolvedBySessionRef.current.has(id) && pendingResearchConfirm.current?.sessionId !== id));
   }
+  const resendAfterChoice = "草稿已保留。请在资料处理完成后重新发送。";
+  function cancelEditedPreview() {
+    if (projectContinuation?.previewIntent) setProjectContinuation(null);
+    setComposerNotice(materials.isResolving() ? resendAfterChoice : "");
+  }
   function editText(text: string) {
     if (!contextCurrent() || sourceRevoked.current || turnUncertain() || foreignPendingProject() !== undefined
       || (nature.uncertain && !nature.retryMatches)) return;
@@ -1609,7 +1615,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           ? { ...item, composer: { ...item.composer, text } } : item) } });
       return;
     }
-    setComposerNotice(""); dispatch({ type: "COMPOSER", patch: { text } });
+    cancelEditedPreview(); dispatch({ type: "COMPOSER", patch: { text } });
   }
   function prepareFeedback(callId: string) {
     const selected = current.current, page = selected.activeTurn?.toolCalls.find(call => call.callId === callId)?.feedbackPage;
@@ -1682,9 +1688,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
+    if (!retryInput && materials.isResolving()) {
+      if (!projectContinuation?.previewIntent || projectContinuation.draft !== JSON.stringify(selected.composer))
+        setComposerNotice(resendAfterChoice);
+      return;
+    }
+    if (composerNotice === resendAfterChoice) setComposerNotice("");
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (natureRequest && selected.activeProjectId && (!selected.activeSessionId || !natureMaterials.isReady())) {
-      queueNaturePreparation(); return;
+      // Only the composer submit supplies text. Automatic preparations cannot
+      // authorize a preview through an already visible material conflict.
+      queueNaturePreparation(text === selected.composer.text && materials.canResolve ? materials.conflictEpoch : undefined); return;
     }
     if (!retryInput && materials.loading) { setComposerNotice("正在恢复已选资料，请稍后发送。"); return; }
     if (!retryInput && selected.composer.references.some(item=>item.unavailable)) {
@@ -2288,10 +2302,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     setComposerNotice("已追加选文和问题，请核对后发送。");
     focusComposer();
   }
-  function queueNaturePreparation() {
+  function queueNaturePreparation(conflictEpoch?: number) {
     const selected = current.current;
     if (!canWrite() || !selected.activeProjectId || !natureSkillRequest(selected.composer.text, selected.composer.selectedSkill)?.query) return;
-    setProjectContinuation({ projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
+    // The same conflict can outlive multiple submissions, even of identical text.
+    setProjectContinuation({ conflictEpoch, previewIntent: conflictEpoch === undefined ? undefined : Symbol(), projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
       generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, draft: JSON.stringify(selected.composer) });
   }
   useEffect(() => {
@@ -2301,6 +2316,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || projectContinuation.loginGeneration !== props.sessionValidation?.loginGeneration
       || selected.activeProjectId !== projectContinuation.projectId || projectContinuation.sessionId !== null && selected.activeSessionId !== projectContinuation.sessionId
       || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
+    const waitingFor = projectContinuation.conflictEpoch;
+    if (waitingFor !== undefined) {
+      if (!materials.error && materials.conflictEpoch === waitingFor) return;
+      if (materials.resolvedConflictEpoch !== waitingFor || materials.resolvedPreviewIntent !== projectContinuation.previewIntent) {
+        setProjectContinuation(null); return;
+      }
+    }
     // Explicit project assignment supports retry/merge before its first receipt.
     // A failed send must not resume on a later background refresh.
     if (materials.error || materials.conflict) {
@@ -2329,7 +2351,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     setProjectContinuation(null);
     void sendTurn();
   }, [projectContinuation, props.available, props.sessionValidation?.loginGeneration, session.member.role, state.activeProjectId, sessionReady, materials.loading,
-    materials.ready, materials.version, materials.error, materials.conflict, busy, state.composer, state.activeSessionId, state.pendingSessionMoves]);
+    materials.ready, materials.version, materials.error, materials.conflict, materials.conflictEpoch, materials.resolvedConflictEpoch, materials.resolvedPreviewIntent,
+    busy, state.composer, state.activeSessionId, state.pendingSessionMoves]);
   const composerTurnId = isTurnStreaming(state.activeTurn) ? state.activeTurn?.turnId
     : state.sessionDetail?.turns?.find(turn => turn.state === "prepared" || turn.state === "running")?.turnId;
   const showOverview = !props.floating && params.overview && !overviewDismissed;
@@ -2630,7 +2653,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           </div>}
           {projectContinuation?.phase === "failed" && <p className="wb-agent-composer-notice" role="status">创建对话未确认，草稿已保留。
             <button type="button" disabled={busy || !canWrite()} onClick={() => setProjectContinuation(previous => previous && ({ ...previous, phase: undefined }))}>重试创建对话</button></p>}
-          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}
+          {composerNotice && <p role="status" className="wb-agent-composer-notice">
+            {composerNotice === resendAfterChoice && materials.ready && !materials.loading ? "资料已就绪，请重新发送草稿。" : composerNotice}
+          </p>}
           {state.activeSessionId && state.retainedSessionDrafts[state.activeSessionId]?.projectId === state.activeProjectId
             && !!state.retainedSessionDrafts[state.activeSessionId]?.drafts.length && sessionReady && <p role="status" className="wb-agent-composer-notice">
             此对话还有一份保留草稿。<button type="button" disabled={!canEditComposer()} onClick={() => {
@@ -2664,7 +2689,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(fileReference)}
           streaming={!!composerTurnId} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onTextInput={editText}
-          onChange={patch => { if (!canEditComposer()) return; setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
+          onChange={patch => {
+            if (!canEditComposer()) return;
+            cancelEditedPreview();
+            dispatch({ type: "COMPOSER", patch });
+          }} onSelectSkill={skill => {
             if (!canEditComposer()) return;
             dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
           }} onAddReference={reference => { if (!canEditComposer()) return; if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn(isTurnStreaming(state.activeTurn) ? undefined : composerTurnId)} /></div></div>

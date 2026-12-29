@@ -6917,6 +6917,32 @@ describe("PR487 Fix5 one-shot writes, authorization priority and cancelled origi
     await screen.findByText("检测到会话资料已在其他位置更新");
     return { store, view };
   }
+  it.each(["switch", "remount", "focus"])("drops a queued conflict send across %s during verification", async boundary => {
+    const { view, store } = await conflict();
+    const read = deferred<Response>();
+    let held = false;
+    intercept = (path, init) => {
+      if (!held && path.endsWith("/solo/materials") && init.method !== "PATCH" && writes().length) {
+        held = true; return read.promise;
+      }
+      return preview(path, init);
+    };
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(writes()).toHaveLength(0); noExecution();
+    fireEvent.click(screen.getByRole("button", { name: choiceName("replace") }));
+    await waitFor(() => expect(held).toBe(true)); noExecution();
+    if (boundary === "switch") {
+      fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    } else if (boundary === "remount") {
+      view.unmount();
+      show("/research?project=p2&session=solo", { composerDraftStore: store }); await ready();
+    } else {
+      act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    }
+    await act(async () => read.resolve(json({ studyId: "p2", references: [refs[0]], pending: false })));
+    await flush(); expect(writes()).toHaveLength(1); noExecution();
+  });
   it.each(["replace", "merge"])("never replays a failed %s on focus or the read-only retry", async kind => {
     await conflict();
     intercept = (path, init) => path.endsWith("/solo/materials") && init.method === "PATCH" ? json({ detail: { code: "unavailable" } }, 500) : undefined;
@@ -7090,6 +7116,183 @@ describe("PR487 Fix6 verifies the desired material set on every confirmation", (
       return preview(path, init);
     };
   }
+  it.each(["resolved", "focus", "edit", "changed server", "lost receipt", "revoked", "changed selection"] as const)(
+    "binds a send during a visible conflict to one explicit resolution: %s", async mode => {
+      await setup();
+      await screen.findByText("检测到会话资料已在其他位置更新");
+      const read = deferred<Response>();
+      let hold = true;
+      intercept = (path, init) => {
+        if (path.endsWith("/solo/materials") && init.method !== "PATCH" && writes().length && hold) {
+          hold = false;
+          return read.promise;
+        }
+        return preview(path, init);
+      };
+      fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+      expect(writes()).toHaveLength(0); expect(previews()).toHaveLength(0);
+      if (mode === "focus") {
+        savedMaterials.solo = [refs[0]];
+        act(() => window.dispatchEvent(new Event("focus"))); await flush();
+      } else if (mode === "changed selection") {
+        fireEvent.click(screen.getByRole("button", { name: "使用服务端当前资料" })); await flush();
+        expectLocal([refs[1]]);
+      } else {
+        if (mode === "changed server") savedMaterials.solo = [refs[2]];
+        const replace = () => fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+        replace();
+        if (mode === "changed server") {
+          await screen.findByText(/当前会话资料：.*Fix6 third/);
+          expect(writes()).toHaveLength(0); replace();
+        }
+        await waitFor(() => expect(hold).toBe(false));
+        expect(previews()).toHaveLength(0);
+        if (mode === "edit") {
+          fireEvent.change(composer(), { target: { value: "Edited question" } });
+          expect(composer().value).toBe("Edited question");
+          fireEvent.change(composer(), { target: { value: "PRIVATE_FIX6" } });
+        }
+        await act(async () => read.resolve(mode === "lost receipt" ? json({ detail: { code: "unavailable" } }, 500)
+          : mode === "revoked" ? json({ detail: { code: "forbidden" } }, 403)
+          : json({ studyId: "p2", references: [refs[0]], pending: false })));
+        if (mode === "lost receipt") fireEvent.click(await screen.findByRole("button", { name: "重试恢复已选资料" }));
+        if (mode === "revoked") expect(document.body.textContent).not.toContain("PRIVATE_FIX6");
+      }
+      if (mode === "resolved") await screen.findByRole("region", { name: "材料确认清单" });
+      else if (mode !== "revoked") await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+      await flush();
+      expect(writes()).toHaveLength(mode === "focus" || mode === "changed selection" ? 0 : 1);
+      expect(previews()).toHaveLength(mode === "resolved" ? 1 : 0);
+      expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+    },
+  );
+  it.each(["preflight", "write", "reread", "different choice", "retry"] as const)(
+    "preserves the first explicit material choice during a duplicate click: %s", async stage => {
+      await setup(); await screen.findByText("检测到会话资料已在其他位置更新");
+      const gate = deferred<Response>();
+      const reads = () => calls(/solo\/materials$/, "GET").length;
+      const before = reads();
+      let held = false;
+      intercept = (path, init) => {
+        if (!held && path.endsWith("/solo/materials") && (stage === "write" ? init.method === "PATCH"
+          : init.method !== "PATCH" && (stage !== "reread" || writes().length))) {
+          held = true; return gate.promise;
+        }
+        return preview(path, init);
+      };
+      const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+      const replace = () => click("替换为本草稿所选资料");
+      click("发送"); await flush(); replace();
+      await waitFor(() => expect(held).toBe(true));
+      expect(writes()).toHaveLength(stage === "write" || stage === "reread" ? 1 : 0);
+      if (stage === "different choice") click("使用服务端当前资料");
+      else replace();
+      expect(previews()).toHaveLength(0);
+      if (stage === "write") savedMaterials.solo = [refs[0]];
+      await act(async () => gate.resolve(stage === "retry" ? json({ detail: { code: "unavailable" } }, 503)
+        : json({ studyId: "p2", references: savedMaterials.solo, pending: false })));
+      if (stage === "retry") {
+        click("重试恢复已选资料"); await flush();
+        expect(writes()).toHaveLength(0); expect(previews()).toHaveLength(0);
+        replace();
+      }
+      await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+      const resume = stage !== "different choice" && stage !== "retry";
+      if (resume) await screen.findByRole("region", { name: "材料确认清单" });
+      await flush();
+      expectLocal([stage === "different choice" ? refs[1] : refs[0]]);
+      expect(reads() - before).toBe(stage === "retry" ? 4 : 2);
+      expect(writes()).toHaveLength(stage === "different choice" ? 0 : 1);
+      expect(previews()).toHaveLength(resume ? 1 : 0);
+      expect(screen.queryAllByRole("region", { name: "材料确认清单" })).toHaveLength(resume ? 1 : 0);
+      expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+      expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+    },
+  );
+  it("does not let a retained choice resolve a new conflict with the same label", async () => {
+    const hooks = await import("./workbench/useConversationMaterials");
+    const useMaterials = hooks.useConversationMaterials;
+    let first: ReturnType<typeof useMaterials> | undefined;
+    vi.spyOn(hooks, "useConversationMaterials").mockImplementation(function useObservedMaterials(options) {
+      const materials = useMaterials(options);
+      if (materials.conflict) first ??= materials;
+      return materials;
+    });
+    await setup(); await screen.findByText("检测到会话资料已在其他位置更新");
+    expect(first?.serverReferences[0].parseVersion).toBe("v1");
+    savedMaterials.solo = [{ ...refs[1], parseVersion: "v2" }];
+    intercept = preview;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    const before = calls(/solo\/materials$/, "GET").length;
+    act(() => first!.resolve("replace")); await flush();
+    expect(calls(/solo\/materials$/, "GET")).toHaveLength(before);
+    expect(writes()).toHaveLength(0); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(writes()).toHaveLength(1); expect(previews()).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0);
+  });
+  it.each(["preflight", "write", "reread", "manual", "same text", "edit only"] as const)(
+    "requires a fresh send after editing during a material choice: %s", async stage => {
+      await setup(); await screen.findByText("检测到会话资料已在其他位置更新");
+      const gate = deferred<Response>();
+      let held = false;
+      intercept = (path, init) => {
+        if (!held && path.endsWith("/solo/materials") && (stage === "write" ? init.method === "PATCH"
+          : init.method !== "PATCH" && (stage !== "reread" || writes().length))) {
+          held = true; return gate.promise;
+        }
+        return preview(path, init);
+      };
+      const send = () => fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      if (stage !== "manual") send();
+      fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+      await waitFor(() => expect(held).toBe(true));
+      fireEvent.change(composer(), { target: { value: "New question" } });
+      if (stage === "same text") fireEvent.change(composer(), { target: { value: "PRIVATE_FIX6" } });
+      const draft = stage === "same text" ? "PRIVATE_FIX6" : "New question";
+      expect(composer().value).toBe(draft);
+      expect(screen.getByText(/草稿已保留。请在资料处理完成后重新发送/)).toBeTruthy();
+      if (stage !== "edit only") send();
+      expect(previews()).toHaveLength(0);
+      if (stage === "write") savedMaterials.solo = [refs[0]];
+      await act(async () => gate.resolve(json({ studyId: "p2", references: savedMaterials.solo, pending: false })));
+      await waitFor(() => expect(screen.queryByText("检测到会话资料已在其他位置更新")).toBeNull());
+      await flush(); expectLocal([refs[0]], draft);
+      expect(screen.getByText("资料已就绪，请重新发送草稿。")).toBeTruthy();
+      expect(previews()).toHaveLength(0); expect(writes()).toHaveLength(1);
+      send(); await screen.findByRole("region", { name: "材料确认清单" });
+      expect(previews()).toHaveLength(1); expect(writes()).toHaveLength(1);
+      expect(JSON.parse(String(previews()[0][1]?.body)).query).toBe(draft);
+      expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+      expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+    },
+  );
+  it("rejects the previous send's choice even for identical text and the same conflict", async () => {
+    const hooks = await import("./workbench/useConversationMaterials");
+    const useMaterials = hooks.useConversationMaterials;
+    let latest!: ReturnType<typeof useMaterials>;
+    vi.spyOn(hooks, "useConversationMaterials").mockImplementation(function useObservedMaterials(options) {
+      latest = useMaterials(options);
+      return latest;
+    });
+    await setup(); await screen.findByText("检测到会话资料已在其他位置更新");
+    intercept = preview;
+    const send = () => fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    send(); await flush(); const old = latest;
+    send(); await flush();
+    expect(latest.conflictEpoch).toBe(old.conflictEpoch);
+    const reads = calls(/solo\/materials$/, "GET").length;
+    act(() => old.resolve("replace")); await flush();
+    expect(calls(/solo\/materials$/, "GET")).toHaveLength(reads);
+    expect(writes()).toHaveLength(0); expect(previews()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "替换为本草稿所选资料" }));
+    await screen.findByRole("region", { name: "材料确认清单" });
+    expect(writes()).toHaveLength(1); expect(previews()).toHaveLength(1);
+    expect(calls(/confirm-and-start$/, "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+  });
   it.each(["merge", "replace"])("preserves the draft when the successful %s confirmation reads a third attachment", async kind => {
     await setup(); changeOnConfirmation([refs[2]]);
     fireEvent.click(screen.getByRole("button", { name: kind === "merge" ? "合并双方资料" : "替换为本草稿所选资料" }));
