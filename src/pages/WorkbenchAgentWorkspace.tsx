@@ -55,9 +55,15 @@ const WorkbenchReportPanel = deferredPanel(() => import("./WorkbenchReportPanel"
 const WorkbenchReportOverview = deferredPanel(() => import("./WorkbenchReportOverview"), "正在加载报告列表");
 const WorkbenchMemoryPanel = deferredPanel(() => import("./WorkbenchMemoryPanel"), "正在加载记忆");
 
+function conflictingSessionProject(state: AgentWorkspaceState) {
+  if (!state.activeSessionId || !state.activeProjectId) return false;
+  if (state.sessionProjectMismatch) return true;
+  const owner = state.sessionDetail ?? state.sessions.find(item => item.sessionId === state.activeSessionId);
+  return !!owner && owner.studyId !== state.activeProjectId;
+}
 function sessionConfirmed(state: AgentWorkspaceState) {
   const id = state.activeSessionId;
-  return !state.sessionLoading && (!id || (!state.quarantinedSessions.has(id)
+  return !state.sessionProjectMismatch && !state.sessionLoading && (!id || (!state.quarantinedSessions.has(id)
     && state.sessionDetail?.sessionId === id && state.sessionDetail.studyId === state.activeProjectId));
 }
 function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
@@ -222,7 +228,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (next.activeTurn) next = { ...next, activeTurn: { ...next.activeTurn, memoryProposals: next.activeTurn.memoryProposals.map(item =>
       deadMemoryIdsRef.current.has(item.memoryId) ? { ...item, body: "", sourceRefs: [], state: "retracted", unavailable: true } : item) } };
     if (next.activeProjectId !== current.current.activeProjectId || next.activeSessionId !== current.current.activeSessionId
-      || next.reader.jobId !== current.current.reader.jobId) { readerEpoch.current++; originEpoch.current++; }
+      || next.reader.jobId !== current.current.reader.jobId
+      || (next.reader.jobId && conflictingSessionProject(next) !== conflictingSessionProject(current.current))) { readerEpoch.current++; originEpoch.current++; }
     else if (next.reader.open !== current.current.reader.open) originEpoch.current++;
     current.current = next;
     if (alive.current) reactDispatch({ type: "PATCH", patch: next });
@@ -838,7 +845,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const recorded = move?.sourceProjectId === params.projectId && move.targetProjectId === detail.studyId
           || nature?.projectId === params.projectId || turn?.projectId === params.projectId
           || failures.some(failure => failure.projectId === params.projectId);
-        if (!recorded) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
+        if (!recorded) {
+          dispatch({ type: "PATCH", patch: { sessionProjectMismatch: true } });
+          throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
+        }
         navigateContext(detail.studyId, id);
       }
       if (current.current.activeProjectId !== detail.studyId) {
@@ -1264,6 +1274,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const detail = await readExpandedSession(selected.activeSessionId);
         if (version !== readVersions.current.detail || current.current.activeTurn?.turnId !== selected.activeTurn?.turnId) return;
         const projectId = parseAgentResearchParams(propsRef.current.researchSearch).projectId;
+        if (detail.sessionId === selected.activeSessionId && projectId && detail.studyId !== projectId)
+          dispatch({ type: "PATCH", patch: { sessionProjectMismatch: true } });
         if (detail.sessionId !== selected.activeSessionId || (projectId && detail.studyId !== projectId) || (selected.sessionDetail && detail.studyId !== selected.activeProjectId))
           throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
         if (current.current.activeProjectId !== detail.studyId) {
@@ -2094,7 +2106,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     },
   };
   const reportJobId = state.reader.jobId;
-  const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
+  const reportContextCurrent = () => contextCurrent() && renderedReader === readerEpoch.current && reportJobId === current.current.reader.jobId;
   const originKey = originEpoch.current;
   const originState = originStatus?.key === originKey ? originStatus.state : undefined;
   // The owner endpoint spans projects. Resolve the URL context before mounting
@@ -2102,7 +2114,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const linkedProject = params.projectId || params.legacyStudyId;
   // An explicit project can bind an owner read before session verification.
   // Session-only links need the detail first. Draft actions still require canPrefill().
-  const contextPending = (linkedProject && linkedProject !== state.activeProjectId)
+  const conflictingSession = !!params.projectId && !!params.sessionId && conflictingSessionProject(state);
+  const contextPending = conflictingSession || (linkedProject && linkedProject !== state.activeProjectId)
     || (params.sessionId && (params.sessionId !== state.activeSessionId || (!linkedProject && !sessionReady)))
     || (params.legacyConversationId && linkedConversation?.id !== params.legacyConversationId);
   const originJob: OwnerReport | undefined = contextPending ? undefined : state.reader.job;
@@ -2233,9 +2246,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     onAuthLost: error => { if (renderedGeneration === generation.current && alive.current) authLostRef.current(error); },
   };
   const slotProps: WorkbenchAgentReportSlotProps = {
-    onFullscreen: () => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } }), readerFullscreen: state.reader.fullscreen,
+    onFullscreen: () => { if (reportContextCurrent()) dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } }); }, readerFullscreen: state.reader.fullscreen,
     api: readerApi, available: props.available, job: originJob, jobId: state.reader.jobId, outsideProject,
-    jobs: contextPending ? [] : state.reader.projectJobs.filter(job => job.studyId === state.activeProjectId && !props.deletedReports.has(job.reportId || job.id)), error: state.reader.error,
+    jobs: contextPending ? [] : state.reader.projectJobs.filter(job => job.studyId === state.activeProjectId && !props.deletedReports.has(job.reportId || job.id)),
+    error: state.reader.error ?? (conflictingSession
+      ? { kind: "missing", message: "会话与项目不匹配。请从本人报告总览打开。", retryable: false } : undefined),
     context: outsideProject || contextPending ? "本人报告" : [state.projects.find(project => project.id === state.activeProjectId)?.name || "未归入项目的对话", legacyContext || state.sessionDetail?.title].filter(Boolean).join(" · "),
     deleted: !!state.reader.jobId && props.deletedReports.has(state.reader.job?.reportId || state.reader.jobId), onClose: () => { if (reportContextCurrent()) closeReader(); },
     returnLabel: "收起报告", onSource: canOpenOrigin ? () => void openReportOrigin() : undefined,

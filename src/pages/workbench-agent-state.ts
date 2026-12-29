@@ -165,6 +165,7 @@ export interface AgentWorkspaceState {
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
   turnsPageLoading: boolean; turnsPageError: string;
   sessionFailure?: ContentFailure;
+  sessionProjectMismatch?: boolean;
   cancellation?: { turnId: string; message: string };
   projectSettingsById: Record<string, ProjectKnowledgeSettings>; settingsLoading: boolean; settingsSaving: boolean; settingsError: string;
   usage: AgentUsageSummary | null; usageError: string;
@@ -282,7 +283,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   const { composer, draftId, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
     !!sessionId && state.quarantinedSessions.has(sessionId));
   const pending = composer.pendingStart?.failure;
-  return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
+  return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null, sessionProjectMismatch: false,
     turnDenials: sessionId === state.activeSessionId ? state.turnDenials : new Map(),
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: pending ? { [pending.key]: pending } : {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, draftId, parkedDrafts,
@@ -801,7 +802,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SESSION_DETAIL": {
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
       const { turns, messages, turnDenials, activeTurn } = mergeSessionHistory(state, action.detail, false);
-      let next = { ...state, turnDenials, activeTurn, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
+      let next = { ...state, sessionProjectMismatch: false, turnDenials, activeTurn, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       // History already merged every saved receipt. Only live UI state needs
       // the additional progress and cancellation transition.
       for (const receipt of turns) if (receipt.turnId === next.activeTurn?.turnId || receipt.turnId === next.cancellation?.turnId)

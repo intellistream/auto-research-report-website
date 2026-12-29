@@ -3356,6 +3356,50 @@ describe("independent adversarial audit regressions", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 
+  it("rejects a listed foreign session before reading an otherwise matching project report", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    show("/research?project=p1&session=s3&job=j1");
+    await screen.findByRole("button", { name: "B 对话" });
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(document.querySelector('option[value="j1"]')).toBeNull();
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(api.report).not.toHaveBeenCalled();
+    expect(composer().disabled).toBe(true);
+  });
+
+  it.each([false, true])("revokes an unknown session reader on conflicting detail (late file %s)", async late => {
+    const pending = deferred<Response>(), file = deferred<Blob>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    if (late) vi.mocked(api.report).mockReturnValue(file.promise);
+    show("/research?project=p1&session=s3&job=j1", {
+      renderReportPanel: props => { reportSlot = props; return <WorkbenchReportPanel {...props} />; },
+    });
+    await waitFor(() => expect(api.report).toHaveBeenCalled());
+    if (!late) await screen.findByTitle("当前报告预览");
+    const stale = reportSlot!;
+    expect(stale.agent.askDisabled).toBe(true);
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    expect(reportSlot!.job).toBeUndefined();
+    await act(async () => file.resolve(new Blob(["late private body"])));
+    act(() => {
+      stale.agent.onTabChange!("outline");
+      stale.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "blocked" });
+      stale.onSource!();
+    });
+    await flush();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s3&job=j1");
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
+    expect(composer().value).toBe("");
+    expect(calls("/api/agent/projects/p1/jobs/j1/origin")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
   it("waits for the linked session before reading and ignores its late response after a switch", async () => {
     const pending = deferred<Response>();
     intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
