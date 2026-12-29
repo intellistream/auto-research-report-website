@@ -7758,6 +7758,71 @@ describe("issue 494 ordinary QA local recovery and PR487 clean entry", () => {
     expect(screen.queryByRole("button", { name: /^移除技能：/ })).toBeNull();
     expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
   });
+  it("keeps a typed draft in the paused session without blocking a different conversation", async () => {
+    seedFailure({ settlementState: "pending" });
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "独立手填问题" } });
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    expect(composer().value).toBe("独立手填问题");
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
+    expect(composer().value).toBe("");
+    fireEvent.change(composer(), { target: { value: "另一个会话" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(calls("/api/agent/sessions/s2/turns", "POST")).toHaveLength(1));
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("allows explicit follow-up after a completed answer with optional fees still pending", async () => {
+    const turn = seedFailure({ state: "completed", settlementState: "pending", errorCode: null });
+    show(); await ready();
+    expect(screen.getByText(/前置费用核对中/)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "继续" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(turn.settlementState).toBe("pending");
+  });
+  it("stops repeated sends after usage_pending from a stale page", async () => {
+    intercept = path => path.endsWith("/turns") ? json({ detail: { code: "usage_pending" } }, 409) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "first draft" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await screen.findByText(SAFE_ERROR_MESSAGES.usage_pending);
+    fireEvent.change(composer(), { target: { value: "second draft" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await flush();
+    expect(composer().value).toBe("second draft");
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
+    // An empty refresh cannot prove that a previous paid call settled.
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "新建对话继续提问" })).toBeTruthy();
+  });
+  it.each(["failed", "cancelled"] as const)("pauses restored ordinary sends until settlement: %s", async state => {
+    const turn = seedFailure({ state, settlementState: "pending" });
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "恢复问题到输入框" }));
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await flush();
+    expect(turnPosts()).toHaveLength(0);
+    expect(composer().value).toBe("  原问题逐字恢复\n保留第二行  ");
+    expect(screen.queryByText(/尚未发送/)).toBeNull();
+    fireEvent.change(composer(), { target: { value: "edited" } });
+    const send = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send); await flush();
+    expect(screen.getByText(/当前对话已暂停/)).toBeTruthy();
+    expect(composer().value).toBe("edited");
+    expect(turnPosts()).toHaveLength(0); expect(channels).toHaveLength(0);
+    Object.assign(turn, { settlementState: "settled" });
+    fireEvent.click(within(document.querySelector('[data-turn-id="qa-recovery"]') as HTMLElement).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(send); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("edited");
+    expect(screen.queryByText(/尚未发送/)).toBeNull();
+  });
   it("preserves an unsent draft and restores the original only after the user clears it", async () => {
     seedFailure(); show(); await ready();
     fireEvent.change(composer(), { target: { value: "必须保留的未发新草稿" } }); fetcher.mockClear();

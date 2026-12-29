@@ -540,7 +540,7 @@ def build_agent_runtime_router(
         def reserve_local(worker, snapshot):
             if local or hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-            from .answer_policy import ordinary_request
+            from .answer_policy import ordinary_request, pending_session_usage
 
             automatic = ordinary_request(body)
             normalized = dict(body)
@@ -597,9 +597,27 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-            if receipt_only:
+            guard_usage = automatic and not first and worker.answer_generator is not None
+
+            def check_new_turn(db):
+                if pending_session_usage(db, owner, session_id):
+                    raise fail("usage_pending")
+
+            # Refuse a stale page before reservation. Recheck under the
+            # control writer lock if a paid call appears after this read.
+            paused = False
+            if guard_usage and not receipt_only:
+                with worker.control_store.connection() as db:
+                    paused = pending_session_usage(db, owner, session_id)
+            if receipt_only or paused:
                 row = worker.ledger.turn_receipt(
-                    owner, session_id, normalized, key, epoch, first=first
+                    owner,
+                    session_id,
+                    normalized,
+                    key,
+                    epoch,
+                    first=first,
+                    missing="usage_pending" if paused else "idempotency_conflict",
                 )
                 status = worker.turn_payload(owner, row["turn_id"])
                 authenticate(detached, member, write=True)
@@ -624,6 +642,7 @@ def build_agent_runtime_router(
                 idempotency_key=key,
                 authz_version=epoch,
                 report_argument_versions=versions,
+                check_new_turn=check_new_turn if guard_usage else None,
                 first=first,
             )
             # Quota states (reserved, settled, released) are not conversation

@@ -106,15 +106,19 @@ def session_has_pending_send(ctx):
     endpoint. An intervening local notice must not hide outstanding usage.
     """
     with ctx.runtime.service.control_store.connection() as db:
-        return (
-            db.execute(
-                "SELECT 1 FROM wb_agent_usage_ledger l JOIN wb_agent_calls c ON c.turn_id=l.turn_id "
-                "WHERE l.owner_user_id=? AND l.session_id=? AND l.turn_id!=? "
-                "AND " + BLOCKING_AGENT_CALL + " LIMIT 1",
-                (ctx.owner_user_id, ctx.session_id, ctx.turn_id),
-            ).fetchone()
-            is not None
-        )
+        return pending_session_usage(db, ctx.owner_user_id, ctx.session_id, ctx.turn_id)
+
+
+def pending_session_usage(db, owner, session_id, except_turn=""):
+    return (
+        db.execute(
+            "SELECT 1 FROM wb_agent_usage_ledger l JOIN wb_agent_calls c ON c.turn_id=l.turn_id "
+            "WHERE l.owner_user_id=? AND l.session_id=? AND l.turn_id!=? "
+            "AND " + BLOCKING_AGENT_CALL + " LIMIT 1",
+            (owner, session_id, except_turn),
+        ).fetchone()
+        is not None
+    )
 
 
 def check_accounting(ctx, call_id=None, expected=None):

@@ -183,7 +183,9 @@ class AgentLedgerManager:
             raise fail("not_found")
         return dict(row)
 
-    def turn_receipt(self, owner, session_id, body, key, epoch, *, first=None):
+    def turn_receipt(
+        self, owner, session_id, body, key, epoch, *, first=None, missing="idempotency_conflict"
+    ):
         key_digest, body_digest = request_digests(session_id, body, key, first=first)
         with self.control_store.connection() as db:
             if first:
@@ -195,9 +197,10 @@ class AgentLedgerManager:
                 "WHERE owner_user_id=? AND idempotency_digest=?",
                 (owner, key_digest),
             ).fetchone()
+        if not row:
+            raise fail(missing)
         if (
-            not row
-            or (not first and row["session_id"] != session_id)
+            (not first and row["session_id"] != session_id)
             or row["request_digest"] != body_digest
             or row["authz_version"] != epoch
         ):
@@ -225,6 +228,7 @@ class AgentLedgerManager:
         body=None,
         report_argument_versions=None,
         first: SessionScope | None = None,
+        check_new_turn=None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -259,6 +263,7 @@ class AgentLedgerManager:
                     reserved_cost_nusd=reserved_cost_nusd,
                     price_version=price_version,
                     turn_id=candidate,
+                    check_new_turn=check_new_turn,
                 )
 
             try:
