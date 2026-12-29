@@ -187,7 +187,7 @@ def page_cell(refs):
 class SlideSpec:
     title: str
     claim: str
-    conditions: str
+    conditions: str | None
     bullets: list[str]
     citations: tuple[Citation, ...]
     notes: str
@@ -364,7 +364,10 @@ def plan(text):
     if pending_refs:
         sections[-1][1][-1][1].extend(pending_refs)
 
-    paper = tuple(parts) == PAPER_PARTS and sum(map(len, parts.values())) == len(sections)
+    # A recheck notice before the five parts uses the legacy layout. Keep
+    # that notice without reverting to keyword extraction for the table.
+    five_parts = tuple(parts) == PAPER_PARTS
+    paper = five_parts and sum(map(len, parts.values())) == len(sections)
 
     def score(entry):
         value = entry[0]
@@ -390,18 +393,26 @@ def plan(text):
                 if re.fullmatch(r"[A-Za-z0-9_./×%+−–:-]+", value):
                     points[index] = excerpt(value, min(176, BODY_WIDTH // len(points)))
                 else:
-                    points[index] = f"第 {selected[index] + 1} 条完整内容及条件见演讲者备注"
+                    detail = "完整内容" if five_parts else "完整内容及条件"
+                    points[index] = f"第 {selected[index] + 1} 条{detail}见演讲者备注"
                 if sum(map(width, points)) <= BODY_WIDTH:
                     break
         refs = tuple(dict.fromkeys(ref for _, citations in entries for ref in citations))
-        conditions = next(
-            (v for v, _ in entries if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
-            "比较条件待核对",
-        )
+        # Readable Markdown carries no revision-bound per-entry condition
+        # field. Keep qualifications with their claims, even on a shared page.
+        if five_parts:
+            conditions = None
+        else:
+            conditions = next(
+                (v for v, _ in entries if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
+                "比较条件待核对",
+            )
+            if width(conditions) > 86:
+                conditions = "完整比较条件见演讲者备注"
         return SlideSpec(
             excerpt(label, 84),
             points[0],
-            conditions if width(conditions) <= 86 else "完整比较条件见演讲者备注",
+            conditions,
             points[1:],
             refs,
             "\n".join(v for v, _ in entries)
@@ -521,14 +532,20 @@ def box(i, x, y, w, h, lines, size, color="173152", notes=False):
 
 def table(page):
     cells = ""
-    for label, value in [("比较条件", page.conditions), ("原页", page_cell(page.citations))]:
+    # Keep the source column at its original position when it stands alone.
+    columns = [("原页", page_cell(page.citations), 3600000)]
+    if page.conditions is not None:
+        columns.insert(0, ("比较条件", page.conditions, 7300000))
+    total = sum(size for _, _, size in columns)
+    grid = "".join(f'<a:gridCol w="{size}"/>' for _, _, size in columns)
+    for label, value, _ in columns:
         cells += (
             "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>"
             + paragraph(label, 1200, "00786A")
             + paragraph(value, 1200)
             + '</a:txBody><a:tcPr><a:solidFill><a:srgbClr val="E9F4F2"/></a:solidFill></a:tcPr></a:tc>'
         )
-    return f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="证据核对"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="620000" y="4820000"/><a:ext cx="10900000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="7300000"/><a:gridCol w="3600000"/></a:tblGrid><a:tr h="1000000">{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
+    return f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="证据核对"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{11520000 - total}" y="4820000"/><a:ext cx="{total}" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid><a:tr h="1000000">{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
 
 
 def tree(shapes=""):

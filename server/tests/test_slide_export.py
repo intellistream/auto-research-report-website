@@ -81,7 +81,7 @@ def exported_pages(source):
             slide = ET.fromstring(doc.read(f"ppt/slides/slide{number}.xml"))
             notes = ET.fromstring(doc.read(f"ppt/notesSlides/notesSlide{number}.xml"))
             body = slide.findall(f".//{{{slides.P}}}sp")[1]
-            cell = slide.findall(f".//{{{slides.A}}}tc")[1]
+            cell = slide.findall(f".//{{{slides.A}}}tc")[-1]
 
             def runs(node):
                 return [v.text for v in node.iter(f"{{{slides.A}}}t")]
@@ -605,3 +605,62 @@ def test_long_conditional_entries_are_complete_or_deferred(prefix, length):
     assert notes[0] == text and cell == "材料1 p.18"
     assert body == ([text] if length == 10 else ["第 1 条完整内容及条件见演讲者备注"])
     assert slides.plan(source)[0].conditions == "完整比较条件见演讲者备注"
+
+
+@pytest.mark.parametrize("outline", [False, True])
+def test_five_parts_keep_comparisons_with_each_claim(outline):
+    lines = []
+    first = "模型甲仅在同预算 90%、批量 32 时吞吐为基线的 70.5%。"
+    second = "模型乙批量 256 时延迟增加 33.6%，未核线上负载。"
+    long = "仅核对文字。" * 60 + "未读取原图，不能判断收益。"
+    n = 0
+    for part, size in zip(slides.PAPER_PARTS, (2, 2, 2, 4, 2), strict=True):
+        lines.append(f"## {part}")
+        for _ in range(size):
+            n += 1
+            lines.append(f"### 第{n}页｜观察{n}" if outline else f"### 观察{n}")
+            values = {7: [first, second], 8: [long]}.get(n, ["只介绍研究背景。"])
+            lines.extend(f"- {value} [材料:论文 p.8]" for value in values)
+    source = "\n".join(lines)
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source))) as doc:
+        for i in range(1, 13):
+            slide = ET.fromstring(doc.read(f"ppt/slides/slide{i}.xml"))
+            notes = ET.fromstring(doc.read(f"ppt/notesSlides/notesSlide{i}.xml"))
+            body = [v.text for v in slide.findall(".//{*}sp")[1].findall(".//{*}t")]
+            table = [v.text for v in slide.findall(".//{*}tbl//{*}t")]
+            detail = [v.text for v in notes.findall(".//{*}t")]
+            assert table == ["原页", "材料1 p.8"]
+            assert len(slide.findall(".//{*}gridCol")) == len(slide.findall(".//{*}tc")) == 1
+            assert "本栏不单列条件" not in "".join(slide.itertext()) + "".join(notes.itertext())
+            assert slides.PENDING in detail and "原页 · 材料1 p.8" in detail
+            if i == 7:
+                assert body == detail[:2] == [first, second]
+            elif i == 8:
+                assert body == ["第 1 条完整内容见演讲者备注"] and detail[0] == long
+            else:
+                assert body == ["只介绍研究背景。"]
+                assert first not in detail and second not in detail
+
+
+def test_five_part_notice_and_legacy_condition_projection():
+    warning = "引用的项目判断已变更或需复核，仅供追溯。"
+    value = "固定模型与基线，仅核对离线实验。"
+    source = "\n".join(f"## {part}\n{value}" for part in slides.PAPER_PARTS)
+    pages = slides.plan(warning + "\n\n" + source)
+    assert any(warning in page.notes for page in pages)
+    assert all(page.conditions is None for page in pages)
+    assert slides.plan("## 旧版报告\n" + value)[0].conditions == value
+    assert slides.plan("## 旧版报告\n研究背景")[0].conditions == "比较条件待核对"
+
+
+def test_legacy_condition_table_retains_both_columns():
+    source = "## 旧版报告\n模型甲仅在相同预算下可比。[材料:论文 p.9]"
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source))) as doc:
+        slide = ET.fromstring(doc.read("ppt/slides/slide1.xml"))
+        assert [v.text for v in slide.findall(".//{*}tbl//{*}t")] == [
+            "比较条件",
+            "模型甲仅在相同预算下可比。",
+            "原页",
+            "材料1 p.9",
+        ]
+        assert len(slide.findall(".//{*}gridCol")) == len(slide.findall(".//{*}tc")) == 2
