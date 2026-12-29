@@ -2712,6 +2712,50 @@ it.each(Object.values(NATURE_SKILLS))("skill judgments: explicit selection for $
   expect(posts("/judgments")).toHaveLength(0);
   expect(screen.queryByRole("button", { name: /项目判断 · 已选 1/ })).toBeNull();
 });
+it.each(["removed", "revision", "review", "locator", "valid"])("reconciles a collapsed skill preview on the first project read: %s", async change => {
+  const hook = materialHook();
+  echoSkillSelection();
+  await selectSkillJudgment();
+  await hook.prepare();
+  await screen.findByRole("region", { name: "材料确认清单" });
+  if (change === "removed") judgments = [];
+  if (change === "revision") judgments[0].revision++;
+  if (change === "review") judgments[0].needsReview = true;
+  if (change === "locator") evidence = [];
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await waitFor(() => expect(hook.nature.panelProps.data?.judgments).toHaveLength(judgments.length));
+  const valid = change === "valid";
+  await waitFor(() => expect(!!screen.queryByRole("region", { name: "材料确认清单" })).toBe(valid));
+  expect(screen.getByRole("button", { name: valid ? /项目判断 · 已选 1/ : /项目判断 · 已选 0/ })).toBeTruthy();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each([403, 410])("drops selected judgments on reconnect denial %s", async status => {
+  const hook = materialHook();
+  await selectSkillJudgment();
+  interceptor = path => path.endsWith("/judgments") ? json({ detail: { code: "forbidden" } }, status) : undefined;
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(hook.initial.onInvalidated).toHaveBeenCalled());
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+});
+
+it("discards a late picker list after the project read removes its only judgment", async () => {
+  const hook = materialHook();
+  await selectSkillJudgment();
+  const old = structuredClone(judgments);
+  let release!: (response: Response) => void;
+  interceptor = path => path.endsWith("/judgments") ? new Promise(resolve => { release = resolve; }) : undefined;
+  fireEvent.focus(window);
+  await waitFor(() => expect(release).toBeDefined());
+  interceptor = undefined;
+  judgments = [];
+  act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
+  await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+  await act(async () => release(json({ items: old, nextCursor: null })));
+  expect(screen.queryByText(/Pinned buffers/)).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /Pinned buffers/ })).toBeNull();
+});
+
 it("skill judgments: invalidates preview on removal and leaves the next preview unchanged", async () => {
   const hook = materialHook(); echoSkillSelection(); await selectSkillJudgment(); await hook.prepare();
   await screen.findByRole("region", { name: "材料确认清单" });

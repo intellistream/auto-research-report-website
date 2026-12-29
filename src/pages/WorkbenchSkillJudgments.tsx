@@ -1,10 +1,10 @@
 import type { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import type { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import type { FalsifiableJudgmentCard as Card, JudgmentRef } from "./workbench-research-contracts";
 import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
-import { currentCard, eligible, relationIds, judgmentLimit, maxJudgments } from "./workbench-skill-judgments";
+import { currentCard, eligible, sameSelection, relationIds, judgmentLimit, maxJudgments } from "./workbench-skill-judgments";
 import "./workbench-skill-judgments.css";
 
 const status = { hypothesis: "假设", supported_in_scope: "条件内支持", refuted: "已反驳", inconclusive: "尚无定论" };
@@ -21,8 +21,8 @@ export function JudgmentSummary({ card, full = false }: { card: Card; full?: boo
   </span>;
 }
 
-export function SkillJudgmentPicker({ api, evidence, project, selected, disabled, previewing, onChange, onStale, onDenied }: {
-  evidence: WorkbenchProjectEvidenceApi; api: WorkbenchProjectJudgmentsApi; project: string; selected: Card[]; disabled: boolean; previewing: boolean;
+export function SkillJudgmentPicker({ api, evidence, collection, project, selected, disabled, previewing, onChange, onStale, onDenied }: {
+  collection?: object; evidence: WorkbenchProjectEvidenceApi; api: WorkbenchProjectJudgmentsApi; project: string; selected: Card[]; disabled: boolean; previewing: boolean;
   onChange: (cards: Card[]) => void; onStale: () => void; onDenied: (error: AgentApiError) => void;
 }) {
   const [open, toggle] = useState(false);
@@ -35,8 +35,11 @@ export function SkillJudgmentPicker({ api, evidence, project, selected, disabled
   const watch = open || !!selected.length;
   // A collapsed, empty picker must not retain private results.
   useEffect(() => { if (!watch) { setItems([]); setPages(1); setMore(false); } }, [watch]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Fence the old list and its in-flight reads before the refreshed page paints.
+    setItems([]); setMore(false); warn("");
     if (!watch || disabled) return;
+    api.beginRefresh(); evidence.beginRefresh();
     const request = new AbortController();
     let reading = false;
     async function read() {
@@ -56,7 +59,7 @@ export function SkillJudgmentPicker({ api, evidence, project, selected, disabled
         if (request.signal.aborted) return;
         const byId = new Map(pins.map(pin => [pin.id, pin]));
         const available = cards.filter(card => eligible(card, byId));
-        if (latest.current.selected.some(old => !available.some(c => c.id === old.id && c.revision === old.revision))) {
+        if (latest.current.selected.some(old => !available.some(c => sameSelection(old, c)))) {
           latest.current.onStale();
         }
         setItems(available); setMore(!!cursor);
@@ -76,13 +79,13 @@ export function SkillJudgmentPicker({ api, evidence, project, selected, disabled
     }
     void read();
     const timer = window.setInterval(read, 15_000);
-    window.addEventListener("focus", read);
+    window.addEventListener("focus", read); window.addEventListener("online", read);
     document.addEventListener("visibilitychange", read);
     return () => {
-      request.abort(); clearInterval(timer); window.removeEventListener("focus", read);
+      request.abort(); clearInterval(timer); window.removeEventListener("focus", read); window.removeEventListener("online", read);
       document.removeEventListener("visibilitychange", read);
     };
-  }, [api, evidence, project, pages, watch, disabled, refresh]);
+  }, [api, evidence, collection, project, pages, watch, disabled, refresh]);
 
   return <section className="wb-skill-judgments" aria-label="本次项目判断">
     <button type="button" aria-expanded={open} disabled={disabled} onClick={() => {

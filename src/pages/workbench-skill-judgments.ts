@@ -11,6 +11,13 @@ export function relationIds(card: Card) {
   return [...card.supportingEvidenceIds, ...card.counterEvidenceIds];
 }
 
+export function sameSelection(old: Card, card: Card) {
+  return old.id === card.id && old.projectId === card.projectId && old.revision === card.revision
+    && old.epistemicStatus === card.epistemicStatus && old.readiness === card.readiness
+    && JSON.stringify(old.supportingEvidenceIds) === JSON.stringify(card.supportingEvidenceIds)
+    && JSON.stringify(old.counterEvidenceIds) === JSON.stringify(card.counterEvidenceIds);
+}
+
 export function eligible(card: Card, pins: ReadonlyMap<string, ProjectEvidenceItem>) {
   if (!currentCard(card)) return false;
   const { supportingEvidenceIds: support, counterEvidenceIds: counter, epistemicStatus: status } = card;

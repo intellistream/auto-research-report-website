@@ -3,7 +3,7 @@ import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { JudgmentSummary, SkillJudgmentPicker } from "./WorkbenchSkillJudgments";
-import { judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
+import { currentCard, eligible, judgmentChanged, relationIds, refsFor, sameRefs, sameSelection } from "./workbench-skill-judgments";
 import { NATURE_SKILLS, natureSkillRequest, type NatureSkillKey } from "./workbench-agent-skills";
 import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
@@ -212,6 +212,25 @@ export function useWorkbenchNatureSkills(options: Options) {
       citationDenied.current = false;
     },
   });
+  // A completed collection read supersedes the picker even without composer pins.
+  // Missing rows are conclusive only after the corresponding cursor is exhausted.
+  useLayoutEffect(() => {
+    const page = pages.current;
+    if (!page) return;
+    const pins = new Map(page.evidence.map(pin => [pin.id, pin]));
+    const stale = selectedCards.some(old => {
+      const card = page.judgments.find(item => item.id === old.id);
+      if (!card && !page.nextCard) return true;
+      const live = card ?? old;
+      if (live.projectId !== projectId || !sameSelection(old, live) || !currentCard(live)) return true;
+      if (page.cursors.all && relationIds(live).some(id => !pins.has(id))) return false;
+      return !eligible(live, pins);
+    });
+    if (stale) {
+      setComparison(undefined);
+      clearJudgments(judgmentChanged);
+    }
+  }, [pages.current]);
   const { current: data, loading } = pages;
   useLayoutEffect(() => { citationDenied.current = false; }, [projectId, sessionId, auth, authIdentity, options.canWrite]);
   useLayoutEffect(() => {
@@ -635,7 +654,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     }} />);
   const picker = viewAvailable && options.canWrite && projectId && activeSkill && !retry && !outstanding && !unknownConfirmation &&
     <SkillJudgmentPicker key={pickerScope + pickerVersion} api={clients.judgments} evidence={clients.evidence} project={projectId}
-      selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
+      collection={data} selected={selectedCards} disabled={preparing || !confirmed} previewing={!!pending}
       onStale={() => clearJudgments(judgmentChanged)}
       onDenied={failure => { invalidate({ reason: accessLoss(failure) ?? "not_found" }); setError("无法访问项目判断。"); }}
       onChange={cards => { selectCards(cards); setPending(undefined); setRepair(undefined); setError(""); }} />;
