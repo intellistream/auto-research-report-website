@@ -123,6 +123,12 @@ def test_fix1_turn_packet_build_ignores_parent_final_toggle(monkeypatch):
         return original_execute(sql, *args)
 
     db.execute = turn_execute
+
+    def parent_row(parent_db, run_id):
+        assert parent_db is db and run_id == edge[0]
+        return dict(skill_key="method_design")
+
+    store.run_row = parent_row
     monkeypatch.setattr(packets, "question", lambda *args: manifest.query)
     store.final_draft_model = ""
     items, cursor, _, _ = packets.build(store, db, manifest, row, replace(specs[-1], turn="revise"))

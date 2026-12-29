@@ -432,6 +432,7 @@ def _offline_executor(monkeypatch, stage, raw, *, extra=0, report_contract_versi
                 None,
                 None,
                 dict(
+                    skill_key=stage.skillKey,
                     checkpoint_json=json.dumps(
                         dict(
                             paper=dict(
@@ -440,7 +441,7 @@ def _offline_executor(monkeypatch, stage, raw, *, extra=0, report_contract_versi
                                 reportContractVersion=report_contract_version,
                             )
                         )
-                    )
+                    ),
                 ),
                 None,
             )

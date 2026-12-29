@@ -775,7 +775,7 @@ def test_one_page_label_keeps_both_sids_in_cursor(runs, env, paper, go, enabled)
             assert set(cursor["cited"]) == set(cursor["spanIds"][:2])
     final = next(a for a in run["artifacts"] if a["state"] == "ready")
     markdown = export(runs, run, final, "md").text
-    assert re.search(r"定位 \[材料:[^\]]+ p\.1\]\n`\[[0-9a-f]{16}\]`", markdown)
+    assert re.search(r"定位 \[材料 [^\]]+ p\.1\]\n`\[[0-9a-f]{16}\]`", markdown)
 
 
 def test_six_drafts_keep_specific_visual_and_missing_page_limits():
@@ -1153,6 +1153,11 @@ def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quot
             "a plan is executable only after its full resource cost is checked.",
         }
         assert "预算核对：" not in body
+        if not exceeded:
+            # A preliminary source quotation is not an experiment proposal.
+            assert "experimentBudget" not in diag
+            assert not {"budget_exceeded", "budget_unknown"} & {c["code"] for c in diag["codes"]}
+            return
         assert diag["experimentBudget"]["status"] == ("exceeded" if exceeded else "unknown")
         assert diag["experimentBudget"]["executable"] is False
         assert ("budget_exceeded" if exceeded else "budget_unknown") in {

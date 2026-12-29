@@ -705,7 +705,12 @@ def test_four_skills_route_after_restoring_frozen_output_budget(
 
         @contextmanager
         def fenced(self, *args):
-            yield (None, None, {"checkpoint_json": json.dumps({"paper": plan})}, None)
+            yield (
+                None,
+                None,
+                {"skill_key": skill, "checkpoint_json": json.dumps({"paper": plan})},
+                None,
+            )
 
         def model_call_key(self, *args):
             return hashlib.sha256(json.dumps(args).encode()).hexdigest()
@@ -837,7 +842,18 @@ def final_draft_case(sql_env, monkeypatch):
                         None,
                     )
             else:
-                yield (None, None, {"checkpoint_json": json.dumps({"paper": self.plan})}, None)
+                yield (
+                    None,
+                    None,
+                    {"skill_key": self.skill, "checkpoint_json": json.dumps({"paper": self.plan})},
+                    None,
+                )
+
+        def run_row(self, db, run_id):
+            _, edge, _ = _fix2_turn_metadata(self.spec)
+            assert self.spec.turn and run_id == edge[0]
+            # This fixture continues an artifact from the same skill, not a problem card.
+            return {"skill_key": self.skill}
 
         def model_call_key(self, *args):
             return hashlib.sha256(json.dumps(args).encode()).hexdigest()
