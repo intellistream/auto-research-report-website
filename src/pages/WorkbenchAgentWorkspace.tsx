@@ -35,7 +35,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, replayFailure, agentWorkspaceReducer, collectComposerDrafts, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, replayFailure, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
@@ -55,15 +55,9 @@ const WorkbenchReportPanel = deferredPanel(() => import("./WorkbenchReportPanel"
 const WorkbenchReportOverview = deferredPanel(() => import("./WorkbenchReportOverview"), "正在加载报告列表");
 const WorkbenchMemoryPanel = deferredPanel(() => import("./WorkbenchMemoryPanel"), "正在加载记忆");
 
-function conflictingSessionProject(state: AgentWorkspaceState) {
-  if (!state.activeSessionId || !state.activeProjectId) return false;
-  if (state.sessionProjectMismatch) return true;
-  const owner = state.sessionDetail ?? state.sessions.find(item => item.sessionId === state.activeSessionId);
-  return !!owner && owner.studyId !== state.activeProjectId;
-}
 function sessionConfirmed(state: AgentWorkspaceState) {
   const id = state.activeSessionId;
-  return !state.sessionProjectMismatch && !state.sessionLoading && (!id || (!state.quarantinedSessions.has(id)
+  return !conflictingSessionProject(state) && !state.sessionLoading && (!id || (!state.quarantinedSessions.has(id)
     && state.sessionDetail?.sessionId === id && state.sessionDetail.studyId === state.activeProjectId));
 }
 function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
@@ -83,9 +77,11 @@ async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, wo
   finally { clearTimeout(timer); parent.removeEventListener("abort", abort); }
 }
 export default function WorkbenchAgentWorkspace(props: WorkbenchAgentWorkspaceProps) {
-  return <AgentWorkspaceSession key={`${props.session.member.user_id}:${props.session.member.authz_version}`} {...props} />;
+  const scope = JSON.stringify([props.session.member.user_id, props.session.member.authz_version,
+    props.sessionValidation?.loginGeneration ?? props.api.sessionRevision?.()]);
+  return <AgentWorkspaceSession key={scope} {...props} scope={scope} />;
 }
-function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
+function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: string }) {
   const { api, session } = props;
   const sidebarId = "wb-agent-sidebar";
   const readerId = "wb-agent-reader";
@@ -524,7 +520,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingTurnOpRef.current = new Map(saved.pendingTurns);
       unresolvedBySessionRef.current = new Map(saved.unresolved);
       pendingNatureRef.current = new Map(saved.pendingNature);
-      dispatch({ type: "PATCH", patch: { parkedDrafts: saved.parkedDrafts, quarantinedSessions: saved.quarantinedSessions ?? new Set(), researchComposerSources: saved.researchSources,
+      dispatch({ type: "PATCH", patch: { parkedDrafts: saved.parkedDrafts,
+        rejectedSessionProjects: saved.sessionConflicts?.scope === props.scope ? saved.sessionConflicts.pairs : undefined,
+        quarantinedSessions: saved.quarantinedSessions ?? new Set(), researchComposerSources: saved.researchSources,
         pendingSessionMoves: saved.pendingSessionMoves ?? {}, retainedSessionDrafts: saved.retainedSessionDrafts ?? {} } });
       const route = parseAgentResearchParams(propsRef.current.researchSearch);
       const projectId = route.projectId || route.legacyStudyId || null;
@@ -547,13 +545,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const unresolved = new Map(unresolvedBySessionRef.current);
         const pending = pendingResearchConfirm.current;
         if (pending?.sessionId) unresolved.set(pending.sessionId, { ...unresolved.get(pending.sessionId), [pending.key]: pending });
-        store.save(lease, { parkedDrafts, quarantinedSessions: selected.quarantinedSessions, pendingTurns: new Map(pendingTurnOpRef.current), unresolved,
+        store.save(lease, { parkedDrafts,
+          sessionConflicts: selected.rejectedSessionProjects?.size ? { scope: props.scope, pairs: selected.rejectedSessionProjects } : undefined,
+          quarantinedSessions: selected.quarantinedSessions, pendingTurns: new Map(pendingTurnOpRef.current), unresolved,
           researchSources: selected.researchComposerSources, pendingNature: new Map(pendingNatureRef.current), pendingSessionMoves: selected.pendingSessionMoves,
           retainedSessionDrafts: selected.retainedSessionDrafts });
       }
       alive.current = false; wipeAllMemory();
     };
-  }, [props.onClearMemory, props.composerDraftStore, props.floating, wipeAllMemory, dispatch]);
+  }, [props.onClearMemory, props.composerDraftStore, props.floating, props.scope, wipeAllMemory, dispatch]);
 
   const contextChange = useCallback(() => {
     contextEpoch.current++; materialSeedSession.current = undefined; verification.current?.abort();
@@ -845,8 +845,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const recorded = move?.sourceProjectId === params.projectId && move.targetProjectId === detail.studyId
           || nature?.projectId === params.projectId || turn?.projectId === params.projectId
           || failures.some(failure => failure.projectId === params.projectId);
+        dispatch({ type: "REJECT_SESSION_PROJECT", sessionId: id, projectId: params.projectId });
         if (!recorded) {
-          dispatch({ type: "PATCH", patch: { sessionProjectMismatch: true } });
           throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
         }
         navigateContext(detail.studyId, id);
@@ -1275,7 +1275,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (version !== readVersions.current.detail || current.current.activeTurn?.turnId !== selected.activeTurn?.turnId) return;
         const projectId = parseAgentResearchParams(propsRef.current.researchSearch).projectId;
         if (detail.sessionId === selected.activeSessionId && projectId && detail.studyId !== projectId)
-          dispatch({ type: "PATCH", patch: { sessionProjectMismatch: true } });
+          dispatch({ type: "REJECT_SESSION_PROJECT", sessionId: detail.sessionId, projectId });
         if (detail.sessionId !== selected.activeSessionId || (projectId && detail.studyId !== projectId) || (selected.sessionDetail && detail.studyId !== selected.activeProjectId))
           throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
         if (current.current.activeProjectId !== detail.studyId) {

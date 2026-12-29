@@ -17,6 +17,7 @@ export type PendingNatureOperation = {
 
 export type ComposerDraftSnapshot = {
   parkedDrafts: AgentWorkspaceState["parkedDrafts"];
+  sessionConflicts?: { scope: string; pairs: ReadonlySet<string> };
   quarantinedSessions?: ReadonlySet<string>;
   pendingTurns: Map<string, PendingTurnOperation>;
   unresolved: Map<string, Record<string, AgentFailureRecord>>;

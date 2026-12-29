@@ -3401,6 +3401,92 @@ describe("independent adversarial audit regressions", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 
+  it("retains two rejected report links across back, stale detail and failed reads until a verified move", async () => {
+    const first = "/research?project=p1&session=s3&job=j1", second = "/research?project=p2&session=s1&job=j3";
+    jobs.push(report("j3", "p2", 3));
+    let a = deferred<Response>(), b = deferred<Response>();
+    intercept = path => path.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : path === "/api/agent/sessions/s3" ? a.promise : path === "/api/agent/sessions/s1" ? b.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={[first]}><App /></MemoryRouter>);
+    const blocked = async () => {
+      await flush();
+      expect(api.report).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("当前报告预览")).toBeNull();
+      expect(composer().disabled).toBe(true);
+    };
+    await screen.findByTitle("当前报告预览");
+    await act(async () => a.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    act(() => go(second));
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p2", "j3", "json", expect.any(AbortSignal)));
+    await act(async () => b.resolve(json(details.s1)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    vi.mocked(api.report).mockClear();
+    a = deferred<Response>(); b = deferred<Response>();
+    act(() => go(-1));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await blocked();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(2));
+    const moved = { ...details.s3, studyId: "p1" };
+    await act(async () => a.resolve(json(moved)));
+    await act(async () => b.resolve(json({}, 503)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    await blocked();
+    a = deferred<Response>();
+    act(() => go(first));
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(3));
+    await blocked();
+    await act(async () => a.resolve(json(moved)));
+    await screen.findByTitle("当前报告预览");
+    expect(api.report).toHaveBeenCalledWith("p1", "j1", "json", expect.any(AbortSignal));
+    vi.mocked(api.report).mockClear();
+    b = deferred<Response>();
+    act(() => go(second));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(3));
+    await blocked();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["account", "login", "logout", "authorization"])("isolates rejected report links on %s across route remounts", async change => {
+    const path = "/research?project=p1&session=s3&job=j1", composerDraftStore = createComposerDraftStore();
+    let pending = deferred<Response>(), clear!: () => void;
+    const overrides = {
+      composerDraftStore, sessionValidation: { loginGeneration: 1, checkGeneration: 1, confirmedGeneration: 1 },
+      onClearMemory: (listener: () => void) => { clear = listener; return () => {}; },
+    };
+    intercept = url => url.startsWith("/api/agent/workspace") ? json({ projects, sessions: [], nextCursor: "older" })
+      : url === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    const view = show(path, overrides);
+    await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    await screen.findByRole("button", { name: "重新读取对话" });
+    view.unmount();
+    vi.mocked(api.report).mockClear();
+    pending = deferred<Response>();
+    const reopened = show(path, overrides);
+    await waitFor(() => expect(calls("/api/agent/sessions/s3")).toHaveLength(2));
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    if (change === "logout") act(() => clear());
+    if (change === "login") overrides.sessionValidation = { ...overrides.sessionValidation, loginGeneration: 2 };
+    if (change === "account" || change === "authorization") {
+      serverSession = change === "account" ? login("owner-b") : login("owner-a", 3);
+      api.adoptSession(serverSession);
+    }
+    if (change === "logout") {
+      reopened.unmount();
+      show(path, overrides);
+    } else {
+      reopened.rerender(<MemoryRouter initialEntries={[path]}><Harness overrides={overrides} /></MemoryRouter>);
+    }
+    await screen.findByTitle("当前报告预览");
+    expect(composer().disabled).toBe(true);
+  });
+
   it("waits for the linked session before reading and ignores its late response after a switch", async () => {
     const pending = deferred<Response>();
     intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
