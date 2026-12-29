@@ -504,12 +504,64 @@ def test_recovery_after_judgment_deletion_hides_original(runs, selected_turn, ju
     assert "matching_turn" not in retry.text and len(go.payloads) == 1
 
 
+def _pre_upgrade_ready(card, evidence):
+    """Explicit ready gate. Draft parsing stays permissive; nothing is invented.
+
+    The service must supply evidence already resolved under the owner's current
+    permissions. This pure check cannot authorize a source or read private files.
+    """
+    from research_workbench.research_contracts import JudgmentValidationError
+
+    errors = []
+
+    def required(field: str) -> None:
+        errors.append(
+            JudgmentValidationError(field=field, code="required", message="A value is required")
+        )
+
+    for field, value in card.route.model_dump().items():
+        if not value.strip():
+            required(f"route.{field}")
+    if not card.claim.strip():
+        required("claim")
+    for field in ("baseline", "intervention", "metric", "decisionRule"):
+        if card.experiment is None or not getattr(card.experiment, field).strip():
+            required(f"experiment.{field}")
+    if not any(
+        item.id in card.supportingEvidenceIds
+        and item.projectId == card.projectId
+        and item.locator.is_resolvable()
+        for item in evidence
+    ):
+        errors.append(
+            JudgmentValidationError(
+                field="supportingEvidenceIds",
+                code="support_locator_required",
+                message="Resolved supporting evidence with a source locator is required",
+            )
+        )
+    return errors
+
+
 def mixed_locators(judgments, side):
     good = pins.pin(judgments, locator=pins.LOCATOR | {"page": 1}, conditions=cards.CONDITIONS)
     bad = pins.pin(judgments, conditions=cards.CONDITIONS)
     assert not any(bad["locator"].values())
     ids = [good["id"], bad["id"]] if side == "supportingEvidenceIds" else [bad["id"]]
-    card, _ = cards.create(judgments, good, **{side: ids})
+    from research_workbench.project_judgments import store
+
+    denied = cards.call(judgments, "POST", json=cards.body(good, **{side: ids}))
+    assert denied.status_code == 422
+    expected = (
+        "support_locator_required"
+        if side == "supportingEvidenceIds"
+        else "counter_locator_required"
+    )
+    assert denied.json()["detail"]["errors"][0]["code"] == expected
+    # Seed only the pre-upgrade record. All subsequent calls use today's validator.
+    with pytest.MonkeyPatch.context() as seed:
+        seed.setattr(store, "validate_ready_judgment", _pre_upgrade_ready)
+        card, _ = cards.create(judgments, good, **{side: ids})
     assert card["lifecycle"] == "active" and card["readiness"] == "ready"
     assert not card["needsReview"] and not card["dependencyIssues"]
     return card, good
