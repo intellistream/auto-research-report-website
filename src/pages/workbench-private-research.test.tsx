@@ -82,6 +82,9 @@ describe("private UI lifecycle", () => {
     render(<PrivateResearchCardView card={card()} client={api} onChange={changed} />);
     fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "批准私有研究" }));
     await screen.findByRole("alert"); expect((screen.getByRole("button", { name: "批准私有研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("批准结果待核，发送与费用未知")).toBeTruthy();
+    expect(screen.queryByText("尚未批准，材料未送")).toBeNull();
+    expect(screen.getByLabelText("私有研究逐项回执").textContent).not.toContain("未发送");
     fireEvent.click(screen.getByRole("button", { name: "刷新私有回执" })); await waitFor(() => expect(changed).toHaveBeenCalledWith(runningCard()));
     expect(api.confirmPrivateResearchCard).toHaveBeenCalledTimes(1);
   });

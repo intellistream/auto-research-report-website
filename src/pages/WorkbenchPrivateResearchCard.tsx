@@ -103,12 +103,12 @@ export function PrivateResearchCardView({ card, client, disabled, onChange }: {
   return <section className="wb-agent-research-confirmation wb-private-research" aria-label="私有深研卡" aria-busy={busy}>
     <h3>{visible ? card.query : "私有研究暂不可读取"}</h3>
     <p>公开检索 {card.days} 天内的资料，再以选定摘录做一次私有比较。题目将走公开检索；私有原话只用于最后比较。</p>
-    <p role="status">{attempt ? statusLabels[attempt.status] : card.runId ? "已批准，执行与费用待核" : "尚未批准，材料未送"}</p>
+    <p role="status">{attempt ? statusLabels[attempt.status] : card.runId ? "已批准，执行与费用待核" : uncertain ? "批准结果待核，发送与费用未知" : "尚未批准，材料未送"}</p>
     <p>{attempt?.feeStatus === "settled" ? `费用已核对：${((attempt.costNusd ?? 0) / 1e9).toFixed(6)} USD（不代表材料已采纳）`
-      : attempt?.feeStatus === "refunded" ? "独立未启动证据已核实，已退款" : card.runId ? "费用待核，可能存在未知负债；尚无退款结论" : "批准前不执行模型调用"}</p>
+      : attempt?.feeStatus === "refunded" ? "独立未启动证据已核实，已退款" : card.runId || uncertain ? "费用待核，可能存在未知负债；尚无退款结论" : "批准前不执行模型调用"}</p>
     {!visible ? <p role="alert">当前无法读取：可能已撤权或缺少完整见证，费用仍待核。</p> : <>
       <ul aria-label="私有研究逐项回执">{card.materials.map(m => {
-        const receipt = (attempt?.receipts ?? card.receipts).find(r => r.evidenceId === m.evidenceId);
+        const receipt = (attempt?.receipts ?? (card.runId || uncertain ? [] : card.receipts)).find(r => r.evidenceId === m.evidenceId);
         return <li key={m.evidenceId}><strong>{m.kind === "author_fact" ? "作者陈述" : m.kind === "project_note" ? "项目笔记" : "文件或证据"}</strong>
           <p>{m.evidenceId} · {m.selected ? "选中" : "未选"} · {m.expectedUse === "private_context" ? "私有比较" : "公开检索线索"}</p>
           <p>{m.sourceKey.startsWith("local_file:") && `fileId: ${m.sourceKey.slice(11)} · `}parseVersion: {m.locator.parseVersion ?? "不适用"} · 固定版本 {m.pinnedRevision} · {materialRange(m.locator)} · 摘录 {m.textBytes ?? 0} 字节</p>
