@@ -179,6 +179,24 @@ class AgentLedgerManager:
             raise fail("not_found")
         return dict(row)
 
+    def turn_receipt(self, owner, session_id, body, key, epoch):
+        key_digest, body_digest = request_digests(session_id, body, key)
+        with self.control_store.connection() as db:
+            self.authorize(owner, epoch, write=True, db=db)
+            row = db.execute(
+                "SELECT turn_id, session_id, request_digest, authz_version FROM wb_agent_usage_ledger "
+                "WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner, key_digest),
+            ).fetchone()
+        if (
+            not row
+            or row["session_id"] != session_id
+            or row["request_digest"] != body_digest
+            or row["authz_version"] != epoch
+        ):
+            raise fail("idempotency_conflict")
+        return dict(row)
+
     def reserve_turn(
         self,
         owner_user_id,

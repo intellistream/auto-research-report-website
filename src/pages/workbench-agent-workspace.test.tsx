@@ -783,6 +783,45 @@ describe("issue 273 cross-route drafts", () => {
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
   });
+  it("checks only the original receipt during material loading and keeps a missing receipt locked", async () => {
+    const loading = deferred<Response>();
+    intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "只核对这笔" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("button", { name: "核实原请求" });
+    const [url, first] = turnPosts()[0];
+    const key = new Headers(first?.headers).get("Idempotency-Key");
+    expect(key).toBeTruthy();
+    expect(new Headers(first?.headers).has("X-Turn-Receipt-Only")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    intercept = path => path.endsWith("/s1/materials") ? loading.promise
+      : path.endsWith("/turns") ? json({ detail: { code: "idempotency_conflict" } }, 409) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    await screen.findByText("正在加载资料清单…");
+    fireEvent.keyDown(composer(), { key: "Enter" }); await flush();
+    expect(turnPosts()).toHaveLength(1);
+    fireEvent.click(verify); await flush();
+    expect(turnPosts()).toHaveLength(2);
+    expect(turnPosts()[1][0]).toBe(url);
+    expect(turnPosts()[1][1]).toMatchObject({ method: "POST", credentials: "include", body: first?.body,
+      headers: { "Idempotency-Key": key, "X-CSRF-Token": "fixture-csrf", "X-Turn-Receipt-Only": "1" } });
+    await act(async () => loading.resolve(json({ studyId: "p1", references: [], pending: false })));
+    expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(2);
+    expect(channels).toHaveLength(0);
+  });
+  it("blocks a fresh text-only turn when material ownership differs from session detail", async () => {
+    intercept = path => path.endsWith("/s1/materials") ? json({ studyId: "p2", references: [], pending: false }) : undefined;
+    show(); await ready();
+    await screen.findByText(/会话归属尚未确认/);
+    fireEvent.change(composer(), { target: { value: "不要发到别的项目" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it("preserves a research composer until its uncertain confirmation is explicitly reconciled", async () => {
     showRoute("/research?project=p1&session=s1"); await ready();
     fireEvent.change(composer(), { target: { value: "需要核实的研究问题" } });

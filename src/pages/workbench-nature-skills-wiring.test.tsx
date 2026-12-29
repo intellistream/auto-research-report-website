@@ -1350,6 +1350,9 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   interceptor = (path, init) => {
     if (path === "/api/agent/workspace") return json({ projects, sessions: [{ ...sessions[0], studyId: owner }, sibling], nextCursor: null });
     if (path.endsWith("/sessions/s2")) return json({ ...sibling, messages: [], turns: [] });
+    // The sibling belongs to p1 in this scenario, including its materials.
+    if (path.endsWith("/sessions/s2/materials") && init.method === "GET")
+      return json({ studyId: sibling.studyId, references: [], pending: false });
     if (path.endsWith("/sessions/s2/turns")) return Promise.reject(new TypeError("lost"));
     if (path.endsWith("/sessions/s1") && movedBack) return new Promise(resolve => { releaseDetail = resolve; });
     if (path.endsWith("/sessions/s1")) return json({ ...sessions[0], studyId: owner, messages: [], turns: [] });

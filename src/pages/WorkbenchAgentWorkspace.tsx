@@ -1806,10 +1806,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
     if (!sessionConfirmed(selected) || !operation || operation.projectId !== selected.activeProjectId
       || selected.activeSessionId !== sessionId || isTurnStreaming(selected.activeTurn)) return;
-    if (blockDisabledSources(operation.input.references ?? []) || materials.conflict || materials.loading || materials.pending || materials.error) return;
+    if (operation.sessionId !== sessionId || !operation.idempotencyKey || operation.failure.category !== "status_unknown"
+      || JSON.stringify(operation.input) !== operation.requestFingerprint) return;
+    if (blockDisabledSources(operation.input.references ?? []) || materials.conflict || materials.error) return;
+    // An explicit empty selection cannot inherit references during restoration.
+    // Only look up the original receipt, never submit the current composer.
+    if ((materials.loading || materials.pending) && (operation.input.references?.length !== 0
+      || operation.input.excludedFileIds?.length || selected.composer.references.length)) return;
     await perform(async signal => {
       readVersions.current.detail++;
-      const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
+      const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, receiptOnly: true, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       clearAcknowledgedInput(operation);

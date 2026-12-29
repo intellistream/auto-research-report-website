@@ -487,6 +487,9 @@ def build_agent_runtime_router(
         if len(keys) != 1:
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
+        receipt_only = request.headers.getlist("x-turn-receipt-only")
+        if receipt_only and (receipt_only != ["1"] or session_id is None):
+            raise fail("invalid_request")
         fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
         if session_id is None:
             fields.add("studyId")
@@ -583,6 +586,15 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
+            if receipt_only:
+                row = worker.ledger.turn_receipt(owner, session_id, normalized, key, epoch)
+                status = worker.turn_payload(owner, row["turn_id"])
+                # Subscribing to a prepared turn can start a model execution.
+                if status["state"] == "prepared":
+                    raise fail("state_conflict")
+                return dict(
+                    row, state=status["state"], settlementState=status["settlementState"]
+                ), None
             row = worker.ledger.reserve_turn(
                 owner,
                 session_id,
