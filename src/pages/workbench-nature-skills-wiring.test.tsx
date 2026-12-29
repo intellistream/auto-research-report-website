@@ -3345,6 +3345,31 @@ function echoSkillSelection() {
   run = { ...run, judgmentRefs: selectedRefs };
 }
 
+it.each(["reselect", "clear"] as const)("guards the parked judgment draft across a route remount: %s", async mode => {
+  await mountNatureRoute();
+  const question = "@精读论文 保留原问题";
+  fireEvent.change(input(), { target: { value: question } });
+  await selectSkillJudgment(); echoSkillSelection();
+  fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回工作台" }));
+  await waitFor(() => expect(input().value).toBe(question));
+  await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
+  await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+  expect(posts("/preview")).toHaveLength(0);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  if (mode === "clear") {
+    fireEvent.change(input(), { target: { value: "" } });
+    fireEvent.change(input(), { target: { value: question } });
+  } else await selectSkillJudgment();
+  fireEvent.click(await readyRecoveryButton("发送"));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  expect(posts("/preview")).toHaveLength(1);
+  expect(JSON.parse(String(posts("/preview")[0][1]?.body)).judgmentRefs)
+    .toEqual(mode === "clear" ? undefined : [{ judgmentId: "j1", revision: 1 }]);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
 it("discards the private judgment and its requirement on logout", async () => {
   await checkedWorkspace();
   fireEvent.change(input(), { target: { value: "@精读论文 退出前问题" } });

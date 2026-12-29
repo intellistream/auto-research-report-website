@@ -31,7 +31,8 @@ const ScopeComparison = deferredPanel(
 );
 
 type Options = {
-  draftOwner?: symbol;
+  draftOwner?: symbol; draftUser?: string;
+  judgmentRequirements?: WeakMap<AgentWorkspaceState["composer"], string>;
   catalog: ComposerFile[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean; recoveryReady: boolean;
@@ -133,8 +134,23 @@ export function useWorkbenchNatureSkills(options: Options) {
   // Only the workspace identifies a retained draft. Keep no card, label or
   // question in this marker when a permission check clears the picker.
   const { draftOwner } = options;
-  const [judgmentRequiredFor, requireJudgment] = useState<symbol>();
-  const needsReselection = !!draftOwner && judgmentRequiredFor === draftOwner && !selectedCards.length;
+  const [localRequirements] = useState(() => new WeakMap<Options["draft"], string>());
+  const parkedRequirements = options.judgmentRequirements ?? localRequirements;
+  const draftScope = JSON.stringify([options.draftUser, options.loginGeneration, projectId, sessionId]);
+  const [judgmentRequiredFor, requireJudgment] = useState<symbol | undefined>(() =>
+    parkedRequirements.get(options.draft) === draftScope ? draftOwner : undefined);
+  const [activeOwner, setActiveOwner] = useState(draftOwner);
+  if (activeOwner !== draftOwner) {
+    setActiveOwner(draftOwner);
+    requireJudgment(parkedRequirements.get(options.draft) === draftScope ? draftOwner : undefined);
+  }
+  const required = !!draftOwner && judgmentRequiredFor === draftOwner;
+  useLayoutEffect(() => {
+    if (!draftOwner) return;
+    if (required) parkedRequirements.set(options.draft, draftScope);
+    else parkedRequirements.delete(options.draft);
+  }, [draftOwner, options.draft, draftScope, required, parkedRequirements]);
+  const needsReselection = required && !selectedCards.length;
   // Selecting the same revision again is still a new user choice.
   const judgmentSelection = useMemo(() => selectedCards.length ? Symbol() : undefined, [selectedCards]);
   const baseDraft = composerSnapshot(options.draft, evidenceIds);

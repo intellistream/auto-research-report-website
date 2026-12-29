@@ -342,9 +342,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const [draftGeneration, advanceDraft] = useReducer((value: number) => value + 1, 0);
   // Permission rechecks can rebuild the composer without replacing the user's draft.
   const draftOwner = useMemo(() => Symbol(), [session.member.user_id, props.sessionValidation?.loginGeneration,
-    state.activeProjectId, state.activeSessionId, draftGeneration]);
+    state.activeProjectId, state.activeSessionId, quarantined, draftGeneration]);
   const nature = useWorkbenchNatureSkills({
-    draftOwner,
+    draftOwner, draftUser: session.member.user_id,
+    judgmentRequirements: props.floating ? undefined : props.composerDraftStore?.judgmentRequirements,
     publicSourcesEnabled: !state.activeProjectId || (state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS).use_public_daily,
     projectReader: dialogs.fileReader?.fromAnswer && dialogs.fileReader.anchor ? {
       anchor: dialogs.fileReader.anchor,
