@@ -23,6 +23,9 @@ import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
 import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
+import { WorkbenchMaterialManifestApi } from "./workbench-material-manifest-api";
+import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
+import { createDeepMaterialManifest, deepMaterialError, loadDeepMaterialChoices, type DeepMaterialsClient } from "./workbench-deep-materials";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
   AgentApiError, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError,
@@ -229,6 +232,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const localFilesApi = useMemo(() => props.localFilesApi ?? new WorkbenchLocalFilesApi(auth), [props.localFilesApi, auth]);
   const streamClient = useMemo(() => props.streamClient ?? new WorkbenchAgentStreamClient(auth), [props.streamClient, auth]);
   const rawNotesApi = useMemo(() => props.notesApi ?? new WorkbenchNotesApi(auth), [props.notesApi, auth]);
+  const deepEvidenceApi = useMemo(() => new WorkbenchProjectEvidenceApi(auth), [auth]);
+  const deepManifestApi = useMemo(() => new WorkbenchMaterialManifestApi(auth), [auth]);
   const rawMemoryApi = useMemo(() => props.memoryApi ?? new WorkbenchMemoryApi(auth), [props.memoryApi, auth]);
 
   // Guard even injected clients: aborting transport alone does not fence late promises.
@@ -390,6 +395,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   });
   const resetNature = nature.reset;
   const showNatureReport = nature.showReport;
+  const readCharge = useCallback((turnId: string, signal: AbortSignal) =>
+    contextRequest(next => agentApi.getChargeReceipt(turnId, next), signal), [contextRequest, agentApi]);
   const loadTurnSources = useCallback((turnId: string, signal: AbortSignal) =>
     contextRequest(next => agentApi.getTurnSources(turnId, next), signal), [contextRequest, agentApi]);
   // The existing reader/catalog own their fetches. Apply the same revocation
@@ -426,6 +433,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       deleteItem: (params, options) => read(signal => rawNotesApi.deleteItem(params, { ...options, signal }), options.signal),
     };
   }, [rawNotesApi, contextRequest, renderedReader]);
+  const deepMaterials = useMemo<DeepMaterialsClient>(() => ({
+    load: (projectId, sessionId, references, signal) => contextRequest(next => loadDeepMaterialChoices({
+      projectId, sessionId, references, messages: current.current.activeProjectId === projectId
+        && current.current.sessionDetail?.sessionId === sessionId ? current.current.sessionDetail?.messages ?? [] : [],
+      evidence: deepEvidenceApi, notes: rawNotesApi, signal: next,
+    }), signal),
+    get: (id, signal) => contextRequest(next => deepManifestApi.get(id, next), signal),
+  }), [contextRequest, deepEvidenceApi, deepManifestApi, rawNotesApi]);
   // Observe permanent removal before the contextual fence can replace a late
   // response with AbortError. Tombstones belong to the owner/auth scope.
   const memoryAction = useCallback((id: string, work: (signal: AbortSignal) => Promise<AgentMemoryItem>, signal?: AbortSignal, write = false) => {
@@ -1754,13 +1769,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
     if (!turn || turn.sessionId !== selected.activeSessionId || !["failed", "cancelled"].includes(turn.state)
       || turn.errorCode === "usage_pending" || !turn.retryable || turn.settlementState !== "settled" || turn.referencesUnavailable || !turn.retryInput || selected.sessionDetail?.archivedAt) return;
+    if (selected.sessionDetail?.messages.some(message => message.role === "user" && message.turnId === turnId && message.sourceRedacted)) return;
     await sendTurn(turn.retryInput);
   }
   function editTerminalTurn(turnId: string) {
     const selected = current.current, turn = selected.sessionDetail?.turns?.find(item => item.turnId === turnId);
     if (!canPrefill() || isTurnStreaming(selected.activeTurn) || !turn
       || !["failed", "cancelled"].includes(turn.state) || turn.settlementState !== "settled") return;
-    const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user" && !item.sourceRedacted);
+    const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user");
+    if (message?.sourceRedacted) return;
     const restored = { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
       references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })), excludedFileIds: [...(turn.retryInput?.excludedFileIds || turn.excludedFileIds || [])] };
     const draft = selected.composer;
@@ -1777,8 +1794,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const live = selected.activeTurn?.turnId === turnId ? selected.activeTurn : undefined;
     if (!canEditComposer() || isTurnStreaming(selected.activeTurn) || (turn?.sessionId ?? live?.sessionId) !== selected.activeSessionId
       || !["failed", "cancelled"].includes(turn?.state ?? live?.terminalStatus ?? "")) return;
-    const message = selected.sessionDetail?.messages.find(item => item.role === "user" && !item.sourceRedacted
+    const message = selected.sessionDetail?.messages.find(item => item.role === "user"
       && (turn?.userMessageId ? item.messageId === turn.userMessageId : item.turnId === turnId));
+    if (message?.sourceRedacted) return;
     const text = turn?.retryInput?.message || message?.body;
     if (!text) return;
     if (selected.composer.text && selected.composer.text !== text) {
@@ -1879,7 +1897,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     await perform(async signal => {
       readVersions.current.cards++;
       const sessionId = await ensureSession(signal);
-      const card = await request(next => agentApi.createResearchDraft(sessionId, { ...draft, query: normalizeResearchQuery(draft.query), callId }, next), signal);
+      const input = { projectId: draft.projectId, query: normalizeResearchQuery(draft.query), days: draft.days };
+      const view = draft.materialChoices === undefined ? undefined : await request(next =>
+        createDeepMaterialManifest({ evidence: deepEvidenceApi, manifests: deepManifestApi }, sessionId, input, draft.materialChoices!, next), signal);
+      if (view && (!view.manifest || view.state !== "draft" || view.manifest.mode !== "deep_research"
+        || view.sessionId !== sessionId || view.projectId !== input.projectId || view.manifest.query !== input.query || view.manifest.days !== input.days))
+        throw new AgentApiError("材料清单与当前研究不一致，请重新核对。", "manifest_rebuild_required", 409);
+      const card = await request(next => agentApi.createResearchDraft(sessionId, { ...input, callId,
+        ...(view ? { manifestId: view.id, manifestRevision: view.revision } : {}) }, next), signal);
+      if (view && (card.manifestId !== view.id || card.manifestRevision !== view.revision || card.manifestDigest !== view.manifest?.digest))
+        throw new AgentApiError("确认卡未绑定本次材料，请重新核对。", "manifest_rebuild_required", 409);
       readVersions.current.cards++;
       if (source && card.callId === callId && card.sessionId === sessionId) dispatch({ type: "BIND_RESEARCH_COMPOSER", callId: card.callId, sessionId, snapshot: source });
       dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined, researchCardsLoading: false } });
@@ -1887,10 +1914,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (previous?.status === "pending_confirmation") await supersedeResearch(previous.callId, signal);
       const previousStarted = previous && current.current.researchCards.some(item => item.callId === previous.callId && (item.jobId || ["confirmed", "confirming"].includes(item.status)));
       if (!previousStarted && !Object.values(current.current.pendingFailures).some(failure => failure.operationKind === "research_supersede")) created = card;
-    }, error => researchFailure(error, "research_draft", callId));
+    }, error => {
+      if (draft.materialChoices !== undefined) setComposerNotice(deepMaterialError(error));
+      researchFailure(error, "research_draft", callId);
+    });
     return created;
   }
   async function startResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
+    // Material drafts always require a second, explicit action on the bound card.
+    if (draft.materialChoices !== undefined || previous?.manifestId) { await prepareResearch(draft, previous); return; }
     const selected = current.current;
     const uncertainSameDraft = !previous && Object.values(selected.pendingFailures).some(failure =>
       failure.operationKind === "research_confirm" && failure.category === "status_unknown" && (
@@ -1943,6 +1975,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, live = selected.researchCards.find(item => item.callId === card.callId);
     if (!selected.activeSessionId || card.sessionId !== selected.activeSessionId || selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId) return;
     if (researchLocked(card.callId) || !live || live.status !== "pending_confirmation" || !live.confirmationHash || live.confirmationHash !== card.confirmationHash
+      || card.rebuildRequired || live.rebuildRequired || !!card.manifestId && (!card.manifestDigest || card.manifestDigest !== live.manifestDigest)
       || live.draftVersion !== card.draftVersion || draft.projectId !== card.projectId || normalizeResearchQuery(draft.query) !== card.query || draft.days !== card.days
       || card.confirmationExpiresAt * (card.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now()
       || card.quota.remainingDaily <= 0 || card.quota.remainingActive <= 0) return;
@@ -1950,14 +1983,24 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       readVersions.current.cards++;
       pendingResearchConfirm.current = { ...agentFailure(new AgentApiError("研究确认结果尚未核实，请刷新状态。", "network_error", 0, { write: true, failureCategory: "status_unknown" })),
         key: `research_confirm:${card.callId}`, operationKind: "research_confirm", callId: card.callId, sessionId: card.sessionId, projectId: card.projectId, requestedSkill: "research_query", canResendDraft: false };
-      const receipt = await request(next => agentApi.confirmResearchToolCall(card.callId, { ...draft, confirmationHash: card.confirmationHash, argumentsDigest: card.argumentsDigest }, next), signal);
+      const receipt = await request(next => agentApi.confirmResearchToolCall(card.callId, {
+        projectId: draft.projectId, query: normalizeResearchQuery(draft.query), days: draft.days,
+        confirmationHash: card.confirmationHash, argumentsDigest: card.argumentsDigest,
+        ...(card.manifestId ? { manifestDigest: card.manifestDigest } : {}),
+      }, next), signal);
       pendingResearchConfirm.current = null;
       readVersions.current.cards++;
       if (receipt.callId === card.callId && receipt.sessionId === card.sessionId && receipt.status === "confirmed") {
         dispatch({ type: "CLEAR_SUBMITTED_COMPOSER", callId: receipt.callId, sessionId: receipt.sessionId });
       }
       dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); void loadUsage();
-    }, error => { pendingResearchConfirm.current = null; researchFailure(error, "research_confirm", card.callId); });
+    }, error => {
+      pendingResearchConfirm.current = null;
+      if (card.manifestId && error instanceof AgentApiError && error.code === "manifest_rebuild_required") {
+        dispatch({ type: "UPSERT_RESEARCH_CARD", card: { ...card, rebuildRequired: true, confirmationHash: "" } });
+      }
+      researchFailure(error, "research_confirm", card.callId);
+    });
   }
   async function rejectResearch(card?: ResearchCard) {
     if (!card) { dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined } }); return; }
@@ -2546,6 +2589,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onNextFeedback={callId => prepareFeedback(callId)} onNextNotes={callId => prepareNotes(callId)} onReferenceNote={(callId, noteId) => prepareNotes(callId, noteId)}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
+          chargeReader={props.available && session.authenticated && sessionReady && !reconciling && !sourceRevoked.current && !cleared.current
+            && !props.routineRevalidating && !state.sessionError && !state.sessionFailure && session.member.role !== "viewer"
+            ? { read: readCharge, scope: JSON.stringify([authzEpoch, props.sessionValidation?.loginGeneration, state.activeProjectId, state.activeSessionId]) }
+            : undefined}
           onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => { if (sessionConfirmed(current.current)) void refreshStatus(failure.key); }}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
@@ -2554,6 +2601,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onRetrySupersede={failure => void retrySupersede(failure)} recoveryBusy={!props.available || !sessionReady || busy || reconciling}
           onPrepareResearch={(draft, card) => void prepareResearch(draft, card)} onConfirmResearch={(card, draft) => void confirmResearch(card, draft)} onRejectResearch={card => void rejectResearch(card)} onRefreshResearch={id => void refreshResearch(id)}
           onStartResearch={(draft, card) => void startResearch(draft, card)}
+          deepMaterials={deepMaterials}
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
         <div hidden={showOverview} className="wb-agent-composer-slot">{selectionPreviewSlot}
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}

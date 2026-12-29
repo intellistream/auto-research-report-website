@@ -1,0 +1,128 @@
+{
+  "confirmed": {
+    "id": "m1",
+    "projectId": "p1",
+    "sessionId": "s1",
+    "revision": 1,
+    "state": "confirmed",
+    "manifest": {
+      "schemaVersion": 1,
+      "id": "m1",
+      "ownerId": "owner",
+      "projectId": "p1",
+      "sessionId": "s1",
+      "revision": 1,
+      "authzVersion": 1,
+      "query": "私有问题 zzprivatequerysentinel 向量检索",
+      "days": 30,
+      "mode": "deep_research",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "materials": [
+        {
+          "kind": "project_note",
+          "evidenceId": "excluded-note",
+          "sourceKey": "note:excluded-note",
+          "pinnedRevision": "1",
+          "locator": {
+            "page": null,
+            "section": "note_markdown",
+            "locationId": "excluded-note",
+            "parseVersion": null
+          },
+          "contentDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "selected": false,
+          "expectedUse": "private_context",
+          "exclusionReason": "user_excluded"
+        },
+        {
+          "kind": "project_note",
+          "textDigest": "cc0bc60666fadf29807d5ba3a16cb1aa3fd82ac0f0f3ac9b88af4ac88ac5dc80",
+          "textBytes": 12,
+          "evidenceId": "selected-note",
+          "sourceKey": "note:selected-note",
+          "pinnedRevision": "1",
+          "locator": {
+            "page": null,
+            "section": "note_markdown",
+            "locationId": "selected-note",
+            "parseVersion": null
+          },
+          "contentDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "selected": true,
+          "expectedUse": "private_context",
+          "exclusionReason": "engine_materials_unsupported"
+        }
+      ],
+      "receipts": [
+        {
+          "evidenceId": "excluded-note",
+          "status": "not_sent",
+          "reason": "user_excluded",
+          "consumedDigest": null,
+          "consumerStage": null
+        },
+        {
+          "evidenceId": "selected-note",
+          "status": "not_sent",
+          "reason": "engine_materials_unsupported",
+          "consumedDigest": null,
+          "consumerStage": null
+        }
+      ]
+    },
+    "receipts": [
+      {
+        "evidenceId": "excluded-note",
+        "status": "not_sent",
+        "reason": "user_excluded",
+        "consumedDigest": null,
+        "consumerStage": null
+      },
+      {
+        "evidenceId": "selected-note",
+        "status": "not_sent",
+        "reason": "engine_materials_unsupported",
+        "consumedDigest": null,
+        "consumerStage": null
+      }
+    ],
+    "unsupported": [
+      {
+        "evidenceId": "selected-note",
+        "status": "not_sent",
+        "reason": "engine_materials_unsupported",
+        "consumedDigest": null,
+        "consumerStage": null
+      }
+    ],
+    "canConfirm": false,
+    "invalidationReason": null
+  },
+  "revoked": {
+    "id": "m1",
+    "projectId": "p1",
+    "sessionId": "s1",
+    "revision": 1,
+    "state": "revoked",
+    "manifest": null,
+    "receipts": [
+      {
+        "evidenceId": "excluded-note",
+        "status": "not_sent",
+        "reason": "manifest_revoked",
+        "consumedDigest": null,
+        "consumerStage": null
+      },
+      {
+        "evidenceId": "selected-note",
+        "status": "not_sent",
+        "reason": "manifest_revoked",
+        "consumedDigest": null,
+        "consumerStage": null
+      }
+    ],
+    "unsupported": [],
+    "canConfirm": false,
+    "invalidationReason": "manifest_revoked"
+  }
+}

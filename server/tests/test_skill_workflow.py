@@ -416,8 +416,9 @@ def test_receipts_actual_authorized_location_consumed_public_metadata_excluded(r
     file_id, payload = pins.local_source(env)
     location = payload["locator"]["locationId"]
     with env.kb.transaction(OWNER) as db:
+        # Match the real parser; deep research rejects generic paragraph nodes.
         db.execute(
-            "INSERT INTO kb_nodes(node_id,source_id,level,kind,title,body,retention_class,created_at,updated_at) VALUES(?,?,3,'paragraph','paragraph',?,'source_excerpt',1,1)",
+            "INSERT INTO kb_nodes(node_id,source_id,level,kind,title,body,retention_class,created_at,updated_at) VALUES(?,?,3,'local_file_segment','paragraph',?,'source_excerpt',1,1)",
             ("node", "local_file:" + file_id, "private paragraph 987654"),
         )
     private, public = pins.pin(runs, **payload), pins.pin(runs)

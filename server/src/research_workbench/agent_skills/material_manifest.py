@@ -33,8 +33,8 @@ from ..research_contracts import (
     ResearchRunMaterialManifest,
     compute_manifest_digest,
 )
+from . import deep_materials, judgment_context
 from . import evidence_packet as packet
-from . import judgment_context
 from .nature_skill_prompts import EXCERPT_BYTES, MATERIAL_BYTES, clip_utf8
 
 UNSUPPORTED = "engine_materials_unsupported"
@@ -72,6 +72,24 @@ class ManifestWriterContext:
     @property
     def active(self):
         return self._service._writer_active(self)
+
+
+def _initial_receipt(material, mode):
+    private = material.expectedUse == "private_context"
+    if not material.selected:
+        reason = "user_excluded"
+    elif private:
+        reason = UNSUPPORTED if mode == "deep_research" else "local_consumption_pending"
+    else:
+        reason = "public_lookup_pending"
+    material.exclusionReason = reason if reason in {UNSUPPORTED, "user_excluded"} else None
+    return MaterialReceipt(
+        evidenceId=material.evidenceId,
+        status="not_sent",
+        reason=reason,
+        consumedDigest=None,
+        consumerStage="local_skill" if mode == "local_skill" else None,
+    )
 
 
 def conflict(reason):
@@ -520,7 +538,24 @@ class MaterialManifestStore(ProjectEvidenceStore):
         if row["study_id"] != project:
             raise fail(404, "not_found")
 
-    def _material(self, owner, project, db, control, selection, observations=None, *, bind=False):
+    def _material(
+        self,
+        owner,
+        project,
+        db,
+        control,
+        selection,
+        session,
+        mode,
+        *,
+        observations=None,
+        bind=False,
+    ):
+        deep = mode == "deep_research"
+        if not deep and (selection.kind or not selection.selected):
+            raise fail(422, "invalid_skill_selection")
+        if selection.kind in {"author_fact", "project_note"}:
+            return deep_materials.statement(self, owner, project, session, db, control, selection)
         row = db.execute(
             "SELECT * FROM agent_project_evidence WHERE evidence_id=? AND study_id=?",
             (selection.evidenceId, project),
@@ -550,6 +585,20 @@ class MaterialManifestStore(ProjectEvidenceStore):
         source = db.execute(
             "SELECT * FROM kb_sources WHERE source_key=?", (item.sourceKey,)
         ).fetchone()
+        if deep and source["study_id"] not in {None, project}:
+            raise fail(404, "not_found")
+        if (
+            deep
+            and item.kind == "report_excerpt"
+            and (
+                source["study_id"] != project
+                or not control.execute(
+                    "SELECT 1 FROM wb_research_reports WHERE report_id=? AND study_id=? AND owner_user_id=?",
+                    (source["source_id"], project, owner),
+                ).fetchone()
+            )
+        ):
+            raise fail(404, "not_found")
         fingerprint = {
             "pin": item.model_dump(mode="json"),
             "sourceVersion": source["source_version"],
@@ -571,16 +620,28 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 raise conflict("source_revision_changed")
             fingerprint["fileDigest"] = file["sha256"]
         digest = hashlib.sha256(canonical(fingerprint).encode()).hexdigest()
-        return MaterialSelection(
+        material = MaterialSelection(
             evidenceId=item.id,
             sourceKey=item.sourceKey,
             pinnedRevision=item.pinnedRevision,
             locator=item.locator,
             contentDigest=digest,
-            selected=True,
+            selected=selection.selected,
             expectedUse=selection.expectedUse,
             exclusionReason=None,
         )
+
+        if (
+            deep
+            and item.kind == "local_file"
+            and (not isinstance(selection, MaterialSelection) or selection.kind == "file")
+        ):
+            if source["source_version"] != item.pinnedRevision or source["state"] != "ready":
+                raise conflict("source_revision_changed")
+            material.kind = "file"
+            if selection.selected:
+                deep_materials.bind_text(material, deep_materials.file_text(db, material, project))
+        return material
 
     @staticmethod
     def _view(row, manifest=None):
@@ -675,6 +736,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             ):
                 raise conflict("manifest_changed")
             expected_sources = set()
+            expected_receipts = []
             for material in manifest.materials:
                 current = self._material(
                     owner,
@@ -682,14 +744,27 @@ class MaterialManifestStore(ProjectEvidenceStore):
                     db,
                     control,
                     material,
-                    manifest._mod_pr_observations,
+                    manifest.sessionId,
+                    manifest.mode,
+                    observations=manifest._mod_pr_observations
+                    if manifest.mode == "local_skill"
+                    else None,
                     bind=bound,
                 )
-                # Exclusion is an engine capability, not an authorization input.
-                current.exclusionReason = material.exclusionReason
+                if manifest.mode == "deep_research":
+                    expected_receipts.append(_initial_receipt(current, manifest.mode))
+                else:
+                    current.exclusionReason = material.exclusionReason
                 if current != material:
                     raise conflict("source_revision_changed")
-                expected_sources.add(material.sourceKey)
+                # History identities need not exist in kb_sources. Re-resolve the
+                # original message and its full provenance on every gate instead.
+                if material.kind != "author_fact":
+                    expected_sources.add(material.sourceKey)
+            if manifest.mode == "deep_research":
+                deep_materials.check_limits(manifest.materials)
+                if expected_receipts != manifest.receipts:
+                    raise conflict("receipt_mismatch")
             observations = manifest._mod_pr_observations
             if bound and (
                 not observations or canonical(observations) != canonical(preview["modPRv1"])
@@ -751,29 +826,25 @@ class MaterialManifestStore(ProjectEvidenceStore):
         bind_mod_pr=False,
     ):
         materials, receipts = [], []
-        observations = {} if bind_mod_pr else None
+        observations = {} if bind_mod_pr and body.mode == "local_skill" else None
         for selection in body.selections:
+            if selection.confirmAuthor != (selection.kind == "author_fact" and selection.selected):
+                raise fail(422, "author_confirmation_required")
             material = self._material(
-                owner, body.projectId, db, control, selection, observations, bind=True
+                owner,
+                body.projectId,
+                db,
+                control,
+                selection,
+                session,
+                body.mode,
+                observations=observations,
+                bind=bind_mod_pr,
             )
-            reason = (
-                UNSUPPORTED
-                if body.mode == "deep_research" and material.expectedUse == "private_context"
-                else "local_consumption_pending"
-                if material.expectedUse == "private_context"
-                else "public_lookup_pending"
-            )
-            material.exclusionReason = UNSUPPORTED if reason == UNSUPPORTED else None
             materials.append(material)
-            receipts.append(
-                MaterialReceipt(
-                    evidenceId=material.evidenceId,
-                    status="not_sent",
-                    reason=reason,
-                    consumedDigest=None,
-                    consumerStage="local_skill" if body.mode == "local_skill" else None,
-                )
-            )
+            receipts.append(_initial_receipt(material, body.mode))
+        if body.mode == "deep_research":
+            deep_materials.check_limits(materials)
         manifest = ResearchRunMaterialManifest(
             schemaVersion=1,
             id=identity or str(uuid4()),
@@ -833,7 +904,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         )
         db.executemany(
             "INSERT OR IGNORE INTO agent_research_dependencies VALUES(?,'manifest',?,1)",
-            [(item.sourceKey, manifest.id) for item in materials],
+            [(item.sourceKey, manifest.id) for item in materials if item.kind != "author_fact"],
         )
         row = self._row(db, manifest.id)
         manifest = self._valid(row, db, control, owner, epoch)

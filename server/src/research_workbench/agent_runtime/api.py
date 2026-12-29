@@ -618,7 +618,7 @@ def build_agent_runtime_router(
         )
         return dict(session=session, turn=turn) if first else turn
 
-    async def turn_response(request, member, turn_id, status=200):
+    async def turn_response(request, member, turn_id, status=200, *, receipt=False):
         def read(worker, owner, detached):
             if detached.query_params:
                 raise fail("invalid_request")
@@ -626,6 +626,12 @@ def build_agent_runtime_router(
 
         def verify(worker, owner, result):
             worker.revalidate_turn_payload(owner, result)
+            if receipt:
+                from .charge_receipt import charge_receipt
+
+                projection = charge_receipt(worker.control_store, owner, result)
+                result.clear()
+                result.update(projection)
 
         return await private_query(
             request,
@@ -639,6 +645,12 @@ def build_agent_runtime_router(
     @router.get("/turns/{turn_id}")
     async def turn_status(turn_id: str, request: Request, member=Depends(member_dependency)):
         return await turn_response(request, member, turn_id)
+
+    @router.get("/turns/{turn_id}/charge-receipt", response_model=wire.ChargeReceipt)
+    async def turn_charge_receipt(
+        turn_id: str, request: Request, member=Depends(member_dependency)
+    ):
+        return await turn_response(request, member, turn_id, receipt=True)
 
     @router.get("/turns/{turn_id}/sources")
     async def retrieval_sources(turn_id: str, request: Request, member=Depends(member_dependency)):

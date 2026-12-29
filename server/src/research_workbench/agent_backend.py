@@ -174,7 +174,7 @@ def _mount_projects(app, runtime, options, config, member_dependency):
     if executor is None and config.answer_llm.configured:
         routes.runner.executor = skill_executor(routes.service, config)
     app.include_router(routes)
-    return routes
+    return routes, manifests.service
 
 
 async def _start_workers(life, config, options, runtime, local_files, feedback, pull):
@@ -327,8 +327,8 @@ async def start_workspace(
         tree_cache=cache,
     )
     app.include_router(files)
-    runs = _mount_projects(app, runtime, options, config, require_agent_member)
-    skills = build_agent_skills_router(**shared)
+    runs, manifests = _mount_projects(app, runtime, options, config, require_agent_member)
+    skills = build_agent_skills_router(**shared, manifests=manifests)
     life.expose(skill_runs=runs, agent_skills=skills.service)
     for router in (
         skills,
