@@ -17,7 +17,7 @@ import { fileHasPublishedContent, fileReference } from "./workbench-local-files-
 import "./workbench-local-files.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
-import { WorkbenchError, errorMessage, validId, type Job, type Study, type WorkbenchApi } from "./workbench-api";
+import { WorkbenchError, errorMessage, validId, type Conversation, type Job, type OwnerReport, type Study, type WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
@@ -120,6 +120,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [reconciling, setReconciling] = useState(false);
   const [overviewDismissed, setOverviewDismissed] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
+  const [linkedConversation, setLinkedConversation] = useState<Pick<Conversation, "id" | "storageStudyId">>();
   const [legacyContext, setLegacyContext] = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [movingSession, setMovingSession] = useState<AgentSession | null>(null);
@@ -358,7 +359,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         setRevocationEditorEpoch(epoch => epoch + 1);
       }
       localFiles.resetTransfers(); contextChange(); natureComposer.current = null;
-      supersededCards.current.clear(); setConfirmedSupersedes({}); setLegacyContext("");
+      supersededCards.current.clear(); setConfirmedSupersedes({}); setLegacyContext(""); setLinkedConversation(undefined);
       clearClient(rawNotesApi); clearClient(rawMemoryApi); localFilesApi.clear();
       // Clear before selecting: selectContext would otherwise park the revoked draft again.
       dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
@@ -490,7 +491,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "RESET_ALL" });
     inlineProjectFlight.current = null; inlineNewProject.current = null;
     if (alive.current) { setInlineProjectId(""); setInlineProjectName(""); setInlineCreate(false); setInlineProjectError(""); setInlineProjectBusy(false); setProjectContinuation(null); }
-    if (alive.current) { resetDialogs(); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null; setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); setOriginStatus(null); setOriginTarget(null); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
+    if (alive.current) { resetDialogs(); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null; setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); setLinkedConversation(undefined); setOriginStatus(null); setOriginTarget(null); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
   }, [api, agentApi, localFilesApi, streamClient, rawNotesApi, rawMemoryApi, dispatch, resetNature, resetDialogs]);
 
   authLostRef.current = error => {
@@ -797,6 +798,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         : params.newDraft ? { type: "START_NEW_SESSION", projectId } : { type: "SELECT_PROJECT", projectId, legacyConversationId: params.legacyConversationId });
     }
     routeConversation.current = params.legacyConversationId;
+    setLinkedConversation(undefined);
     setLegacyContext(params.legacyConversationId ? `历史对话 ${params.legacyConversationId}` : params.legacyStudyId ? "历史项目研究" : "");
     if (params.legacyConversationId) dispatch({ type: "PATCH", patch: { sessionLoading: true } });
   }, [params.projectId, params.sessionId, params.legacyStudyId, params.legacyConversationId, params.newDraft, contextChange, dispatch]);
@@ -865,6 +867,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "SELECT_PROJECT", projectId: conversation.projectId, legacyConversationId: params.legacyConversationId });
         dispatch({ type: "READER", patch: { ...reader, projectJobs: [], projectJobsStatus: undefined } });
       }
+      setLinkedConversation({ id: conversation.id, storageStudyId: conversation.storageStudyId });
       setLegacyContext(`历史对话：${conversation.name} · ${conversation.projectId ? "项目研究" : "独立研究"}`);
       dispatch({ type: "PATCH", patch: { sessionLoading: false } });
     }).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { sessionLoading: false, sessionError: message } })));
@@ -2094,7 +2097,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
   const originKey = originEpoch.current;
   const originState = originStatus?.key === originKey ? originStatus.state : undefined;
-  const originJob = state.reader.job;
+  // The owner endpoint spans projects. Resolve the URL context before mounting
+  // a reader, even when navigation retains the same report identifier.
+  const linkedProject = params.projectId || params.legacyStudyId;
+  const contextPending = (linkedProject && linkedProject !== state.activeProjectId)
+    || (params.sessionId && (params.sessionId !== state.activeSessionId || !sessionReady))
+    || (params.legacyConversationId && linkedConversation?.id !== params.legacyConversationId);
+  const originJob: OwnerReport | undefined = contextPending ? undefined : state.reader.job;
+  const expectedStudy = linkedProject || (params.sessionId ? state.activeProjectId : params.legacyConversationId && linkedConversation?.storageStudyId);
+  const outsideProject = !!originJob && (expectedStudy
+    ? originJob.studyId !== expectedStudy || (!!originJob.projectId && originJob.projectId !== expectedStudy)
+    : !!params.sessionId && !!originJob.projectId);
   const canOpenOrigin = !!originJob && originJob.status === "complete" && (!originJob.deleteState || originJob.deleteState === "none")
     && !originJob.reportArchived && !originJob.reportExpired
     && !props.deletedReports.has(originJob.reportId || originJob.id) && !state.reader.error;
@@ -2219,14 +2232,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   const slotProps: WorkbenchAgentReportSlotProps = {
     onFullscreen: () => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } }), readerFullscreen: state.reader.fullscreen,
-    api: readerApi, available: props.available, job: state.reader.job, jobId: state.reader.jobId,
-    jobs: state.reader.projectJobs.filter(job => !props.deletedReports.has(job.reportId || job.id)), error: state.reader.error,
-    context: [state.projects.find(project => project.id === state.activeProjectId)?.name || "未归入项目的对话", legacyContext || state.sessionDetail?.title].filter(Boolean).join(" · "),
+    api: readerApi, available: props.available, job: originJob, jobId: state.reader.jobId, outsideProject,
+    jobs: contextPending ? [] : state.reader.projectJobs.filter(job => job.studyId === state.activeProjectId && !props.deletedReports.has(job.reportId || job.id)), error: state.reader.error,
+    context: outsideProject || contextPending ? "本人报告" : [state.projects.find(project => project.id === state.activeProjectId)?.name || "未归入项目的对话", legacyContext || state.sessionDetail?.title].filter(Boolean).join(" · "),
     deleted: !!state.reader.jobId && props.deletedReports.has(state.reader.job?.reportId || state.reader.jobId), onClose: () => { if (reportContextCurrent()) closeReader(); },
     returnLabel: "收起报告", onSource: canOpenOrigin ? () => void openReportOrigin() : undefined,
     sourcePending: originState === "loading" || busy || turnUncertain(),
     sourceNotice: originState === "missing" ? "未找到可打开的生成对话。" : originState === "error" ? "来源对话查询失败，请重试。" : undefined,
-    onNewQuestion: originState === "missing" && canWrite() ? newQuestionFromReport : undefined,
+    onNewQuestion: !outsideProject && originState === "missing" && canWrite() ? newQuestionFromReport : undefined,
     onSelect: id => { if (reportContextCurrent()) openReport(id); }, onRetry: () => { if (reportContextCurrent()) setRevision(value => value + 1); },
     onCopy: () => { if (reportContextCurrent()) void navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}#${pathForReader({})}`).catch(() => undefined); }, agent: reportAgent,
   };

@@ -11,6 +11,7 @@ import type { AgentSelectionDraft } from "./AgentSelectionContext";
 import type { SessionValidationSnapshot } from "./WorkbenchSession";
 
 export interface WorkbenchAgentReportSlotProps {
+  outsideProject?: boolean;
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs: Job[]; error?: string | ContentFailure; context: string;
   deleted?: boolean; onClose: () => void; onSelect?: (jobId: string) => void; onRetry?: () => void; onCopy?: () => void;
   onSource?: () => void; sourcePending?: boolean; sourceNotice?: string; onNewQuestion?: () => void; returnLabel?: string;

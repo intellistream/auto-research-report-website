@@ -3316,6 +3316,68 @@ describe("independent adversarial audit regressions", () => {
     await act(async () => old.resolve(json(oldCard)));
     expect(screen.queryByRole("button", { name: "开始研究" })).toBeNull(); expect(confirmations()).toHaveLength(1);
   });
+  it.each(["project=p2&session=s3", "project=p2", "session=s3"])("isolates a foreign owner report under %s and returns to the local list", async query => {
+    jobs.push(report("j3", "p2", 3));
+    show("/research?" + query + "&job=j1");
+    await screen.findByRole("button", { name: "打开生成对话" });
+    const panel = within(screen.getByRole("complementary", { name: "报告阅读" }));
+    expect(panel.getByText("这份报告不属于当前项目。请从本人报告总览打开。")).toBeTruthy();
+    expect(panel.queryByText(/Project B/)).toBeNull();
+    expect(panel.queryByRole("option", { name: /报告 #1/ })).toBeNull();
+    expect(await panel.findByRole("option", { name: /报告 #3/ })).toBeTruthy();
+    expect(api.report).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: "返回项目报告" }));
+    await flush();
+    expect(screen.getByTestId("location").textContent).not.toContain("job=");
+    expect(screen.getByTestId("location").textContent).toContain(query.includes("session") ? "session=s3" : "project=p2");
+  });
+
+  it("waits for the linked session before reading and ignores its late response after a switch", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s3" ? pending.promise : undefined;
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?session=s3&job=j1"]}><App /></MemoryRouter>);
+    await waitFor(() => expect(api.ownerReport).toHaveBeenCalled());
+    await flush();
+    expect(api.report).not.toHaveBeenCalled();
+    act(() => go("/research?project=p1&session=s2&job=j1"));
+    await ready(); await screen.findByTitle("当前报告预览");
+    await act(async () => pending.resolve(json(details.s3)));
+    expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1");
+  });
+
+  it("unmounts an open owner report on a same-id project switch and reopens it from the overview", async () => {
+    let go!: ReturnType<typeof useNavigate>;
+    function App() { go = useNavigate(); return <Harness />; }
+    render(<MemoryRouter initialEntries={["/research?project=p1&session=s1&job=j1"]}><App /></MemoryRouter>);
+    await screen.findByTitle("当前报告预览");
+    const reads = vi.mocked(api.report).mock.calls.length;
+    act(() => go("/research?project=p2&session=s3&job=j1"));
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).toHaveBeenCalledTimes(reads);
+    act(() => go("/research?view=reports&job=j1"));
+    await screen.findByTitle("当前报告预览");
+    expect(screen.queryByText(/这份报告不属于当前项目/)).toBeNull();
+  });
+
+  it.each([[403, /工作区.*清空/], [404, "找不到这条内容，可能已被删除"]] as const)("keeps owner report failure %s distinct from a project mismatch", async (status, message) => {
+    vi.mocked(api.ownerReport).mockRejectedValue(new WorkbenchError("denied", "unavailable", status));
+    show("/research?project=p2&session=s3&job=j1");
+    await screen.findByText(message);
+    expect(screen.queryByText(/这份报告不属于/)).toBeNull();
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
+  it("checks a legacy conversation's project before mounting the owner reader", async () => {
+    vi.mocked(api.conversation).mockResolvedValue({ ...project("p2"), id: "c2", projectId: "p2", storageStudyId: "p2", requestCount: 1, legacy: false });
+    show("/research?conversation=c2&job=j1");
+    await screen.findByText(/这份报告不属于当前项目/);
+    expect(api.report).not.toHaveBeenCalled();
+  });
+
   it("keeps the report URL coordinate when switching projects with the same job parameter", async () => {
     let navigate!: ReturnType<typeof useNavigate>;
     function RouteControl() { navigate = useNavigate(); return <Harness overrides={{ renderReportPanel: reportRenderer }} />; }
