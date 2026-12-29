@@ -11,6 +11,16 @@ function props(): WorkbenchMaterialManifestCardProps {
 }
 
 describe("material confirmation card", () => {
+  it("does not present legacy consumption as a failure or a fresh receipt", () => {
+    const input = props();
+    input.view.state = "confirmed";
+    input.view.manifest!.mode = "local_skill";
+    input.view.canConfirm = false;
+    Object.assign(input.view.receipts[0], { status: "failed", reason: "legacy_receipt_unverified" });
+    render(<WorkbenchMaterialManifestCard {...input} />);
+    expect(screen.getByText(/消费情况未核实/)).toBeTruthy();
+    expect(screen.queryByText(/legacy_receipt_unverified|处理失败/)).toBeNull();
+  });
   it("separates scoped pages, planned reads, actual coverage and visual gaps", () => {
     const input = props(), manifest = input.view.manifest!;
     const m = manifest.materials.find(item => item.sourceKey === "local_file:private-pdf")!;

@@ -282,9 +282,15 @@ class ArtifactStore(MaterialManifestStore):
             run = runs[0]
             if run["workflow_version"] == "v1" and run["state"] == "completed":
                 self._verify_dependencies(db, run, manifest)
-                view.receipts = self._run_receipts(
-                    db, run, json.loads(run["checkpoint_json"]), manifest
-                )
+                checkpoint = json.loads(run["checkpoint_json"])
+                legacy = any(r.status == "consumed" for r in manifest.receipts)
+                if legacy and not checkpoint.get("excerptDigests"):
+                    # Keep the per-material exclusions and unsent entries in the
+                    # sanitized selection when there is no attempt-level proof.
+                    return view
+                view.receipts = self._run_receipts(db, run, checkpoint, manifest)
+                if legacy:
+                    view.manifest.receipts = view.receipts
         return view
 
     def _run_view(self, db, row, manifest):

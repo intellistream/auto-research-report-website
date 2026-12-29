@@ -581,6 +581,27 @@ class MaterialManifestStore(ProjectEvidenceStore):
             if manifest
             else [MaterialReceipt.model_validate(value) for value in body.get("receipts", [])]
         )
+        # Pre-upgrade manifests stored the last run's consumption on a shared
+        # selection. It is not proof for any attempt, including on replay.
+        if (
+            manifest
+            and manifest.mode == "local_skill"
+            and row["state"] == "confirmed"
+            and any(r.status == "consumed" for r in receipts)
+        ):
+            receipts = [
+                MaterialReceipt(
+                    evidenceId=r.evidenceId,
+                    status="failed",
+                    reason="legacy_receipt_unverified",
+                    consumerStage=None,
+                    consumedDigest=None,
+                )
+                if r.status == "consumed"
+                else r
+                for r in receipts
+            ]
+            manifest = manifest.model_copy(update={"receipts": receipts})
         return MaterialManifestView(
             id=row["manifest_id"],
             projectId=row["study_id"],

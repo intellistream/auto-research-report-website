@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -335,6 +336,80 @@ def test_manifest_receipt_only_projects_a_single_completed_v1_run(runs):
     assert second["receipts"][0]["status"] == "not_sent"
     assert mm.read(runs, view).json() == initial
     assert get(runs, first).json()["receipts"] == final["receipts"]
+
+
+@pytest.mark.parametrize("other_status", ["excluded", "not_sent"])
+def test_old_manifest_consumption_never_returns_during_reuse(runs, env, other_status):
+    private = pins.pin(runs, **pins.report_source(runs, env))
+    public = pins.pin(runs)
+    view = manifest(runs, items=[mm.selection(private, "private_context"), mm.selection(public)])
+    first, _ = create(runs, view=view)
+    completed, _ = execute(runs, first)
+    old = {r["evidenceId"]: r for r in completed["receipts"]}
+    assert old[private["id"]]["status"] == "consumed"
+    if other_status == "not_sent":
+        old[public["id"]] = next(r for r in view["receipts"] if r["evidenceId"] == public["id"])
+
+    def stored(db):
+        return db.execute(
+            "SELECT body_json FROM agent_material_manifests WHERE manifest_id=?", (view["id"],)
+        ).fetchone()[0]
+
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_material_manifests SET body_json=json_set(body_json,'$.receipts',json(?)) WHERE manifest_id=?",
+            (json.dumps(list(old.values())), view["id"]),
+        )
+        original = stored(db)
+    verified = mm.read(runs, view).json()
+    assert verified["receipts"] == verified["manifest"]["receipts"] == completed["receipts"]
+    with env.kb.transaction(OWNER) as db:
+        assert stored(db) == original
+        db.execute(
+            "UPDATE agent_skill_runs SET checkpoint_json=json_remove(checkpoint_json,'$.excerptDigests') WHERE run_id=?",
+            (first["id"],),
+        )
+
+    def check(data):
+        assert data["receipts"] == data["manifest"]["receipts"]
+        by_id = {r["evidenceId"]: r for r in data["receipts"]}
+        assert by_id[public["id"]] == old[public["id"]]
+        assert by_id[private["id"]] == dict(
+            evidenceId=private["id"],
+            status="failed",
+            reason="legacy_receipt_unverified",
+            consumedDigest=None,
+            consumerStage=None,
+        )
+
+    check(mm.read(runs, view).json())
+    check(mm.gate(runs, view, consume=True).model_dump())
+    runs.runner.executor = None
+    second, _ = create(runs, view=view, skill="method_design")
+    started, release = Event(), Event()
+
+    class Paused(FakeExecutor):
+        async def __call__(self, stage):
+            started.set()
+            assert release.wait(10)
+            return await super().__call__(stage)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(execute, runs, second, Paused())
+        try:
+            assert started.wait(10)
+            check(mm.read(runs, view).json())
+        finally:
+            release.set()
+        result, fake = future.result()
+    assert result["state"] == "completed"
+    calls = list(fake.calls)
+    check(mm.read(runs, view).json())
+    assert get(runs, second).json()["receipts"] == result["receipts"]
+    assert any(r["status"] == "consumed" for r in result["receipts"])
+    assert fake.calls == calls
+    with env.kb.transaction(OWNER) as db:
+        assert stored(db) == original
 
 
 def test_receipts_actual_authorized_location_consumed_public_metadata_excluded(runs, env):
