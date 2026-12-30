@@ -46,6 +46,7 @@ from .output_verification import (
     parse_research_citations,
     verify,
 )
+from .skill_charges import reservation_nusd
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 from .workflow_specs import WORKFLOWS
 
@@ -145,7 +146,7 @@ class NatureSkillExecutor:
         )
         turn = "nature-skill:" + key
         tokens = len(encoded) + 1024 + config.max_tokens
-        cost = max(config.max_cost_nusd, tokens * 10_000)
+        cost = reservation_nusd(config, tokens)
         ledger.control_call(
             store.control.reserve_agent_turn,
             stage.identity.owner,
@@ -439,7 +440,7 @@ class NatureSkillExecutor:
                     network,
                     config,
                     tokens,
-                    max(config.max_cost_nusd, tokens * 10_000),
+                    reservation_nusd(config, tokens),
                     *((attempt,) if attempt is not None else ()),
                 )
             task = asyncio.create_task(prepare_call)

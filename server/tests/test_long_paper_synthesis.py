@@ -127,6 +127,34 @@ def checkpoint_for(env, run):
         )
 
 
+def check_slide_file(ppt):
+    assert ppt.status_code == 200, ppt.content[:200]
+    with zipfile.ZipFile(io.BytesIO(ppt.content)) as z:
+        slides = [p for p in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)]
+        assert 12 <= len(slides) <= 16
+        assert all(
+            ElementTree.fromstring(z.read(path)).find(
+                ".//{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+            )
+            is not None
+            for path in slides
+        )
+
+
+def test_fourteen_page_text_only_reading_exports_slides(runs, env, paper, go, enabled):
+    """Generated text blocks and stage fixtures. No original PDF or real model."""
+    populate(env, paper, 14, 70)
+    go.failure = lambda key: answer(go, key, full_chain=True)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed", (run, go.calls)
+    assert go.calls[-2:] == ["causal_chain_reading", "ppt_outline_synthesis"]
+    ready = {a["kind"]: a for a in run["artifacts"] if a["state"] == "ready"}
+    assert set(ready) == {"reading_note", "ppt_outline"}
+    check_slide_file(export(runs, run, ready["reading_note"], "pptx"))
+    assert len(go.calls) <= maximum
+    assert go.model_calls == 0
+
+
 def test_dense_reading(runs, env, paper, go, enabled):
     populate(env, paper, 19, 88)
     go.failure = lambda key: answer(go, key, full_chain=True)
@@ -187,17 +215,7 @@ def test_dense_reading(runs, env, paper, go, enabled):
     assert "### 新增证据" not in markdown
     for artifact in ready.values():
         ppt = export(runs, run, artifact, "pptx")
-        assert ppt.status_code == 200, ppt.content[:200]
-        with zipfile.ZipFile(io.BytesIO(ppt.content)) as z:
-            slides = [p for p in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)]
-            assert 12 <= len(slides) <= 16
-            assert all(
-                ElementTree.fromstring(z.read(path)).find(
-                    ".//{http://schemas.openxmlformats.org/drawingml/2006/main}t"
-                )
-                is not None
-                for path in slides
-            )
+        check_slide_file(ppt)
     ref = dict(runId=run["id"], artifactId=note["id"], revision=note["revision"], blockId="b1")
     early = next(a for a in run["artifacts"] if a["kind"] == "reading_note" and a["revision"] == 1)
     rejected = call(
@@ -269,6 +287,13 @@ def test_short_and_one_extra(runs, env, paper, go, enabled, pages, extra):
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert maximum == len(go.calls) == 3 + extra
     assert run["state"] == "completed", run
+    receipt = call(runs, "GET", f"/api/agent/skill-runs/{run['id']}/charges").json()
+    assert (receipt["runId"], receipt["revision"]) == (run["id"], run["revision"])
+    attempts = receipt["attempts"]
+    assert [a["stage"] for a in attempts] == go.calls
+    assert all(
+        a["status"] == "settled" and a["amountNusd"] == str(fx.nature.COST) for a in attempts
+    )
     assert [a["kind"] for a in run["artifacts"] if a["state"] == "ready"] == [
         "ppt_outline",
         "reading_note",

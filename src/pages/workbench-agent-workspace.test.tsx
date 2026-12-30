@@ -3320,8 +3320,15 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     const drawer = screen.getByRole("dialog", { name: "项目与对话" }); fireEvent.keyDown(drawer, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "项目与对话" })).toBeNull(); expect(document.activeElement).toBe(input);
     const tabs = root.querySelector(".wb-agent-mobile-tabs") as HTMLElement;
-    fireEvent.click(within(tabs).getByRole("button", { name: "阅读", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("reader");
+    fireEvent.click(within(tabs).getByRole("button", { name: "成果", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("reader");
     fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("chat");
+    fireEvent.click(within(tabs).getByRole("button", { name: "资料", hidden: true }));
+    expect(root.getAttribute("data-mobile-pane")).toBe("reader");
+    expect(root.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe("项目资料");
+    expect(screen.queryByRole("dialog", { name: "项目与对话" })).toBeNull();
+    fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true }));
+    fireEvent.click(within(tabs).getByRole("button", { name: "成果", hidden: true }));
+    fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true }));
     expect(composer()).toBe(input); expect(input.value).toBe("私密未发送草稿不会丢失"); expect(history.scrollTop).toBe(123); expect(body.scrollTop).toBe(456); expect(screen.getByTitle("当前报告预览")).toBe(frame);
     fireEvent.click(screen.getByTitle("收起报告")); await flush(); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(frame.isConnected).toBe(true);
     openReportPane(); await flush(); expect(screen.getByTitle("当前报告预览")).toBe(frame); expect(composer()).toBe(input);

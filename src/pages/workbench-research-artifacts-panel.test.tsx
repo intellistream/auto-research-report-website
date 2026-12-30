@@ -82,7 +82,9 @@ describe("two-row research header and unified provenance drawer", () => {
     expect(within(primary as HTMLElement).getByRole("button", { name: "关闭报告栏" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "切换成果" })).toBeNull();
     expect(within(reading as HTMLElement).getByRole("button", { name: "复制 Markdown" })).toBeTruthy();
-    expect(within(reading as HTMLElement).getByText("导出").closest("details")).toBeTruthy();
+    expect(within(reading as HTMLElement).queryByText("导出")).toBeNull();
+    expect(screen.getByRole("link", {name: "Markdown"}).closest("footer")).toBeTruthy();
+    expect(screen.getByRole("link", {name: "PPTX"}).closest("footer")).toBeTruthy();
     expect(view.container.querySelector(".wb-skill-artifact > .wb-draft-boundary")).toBeNull();
     expect(screen.getAllByText("完整成稿")).toHaveLength(1);
   });
@@ -178,7 +180,7 @@ function citationProps(state: "ready" | "partial" = "ready") {
 }
 
 describe("reader layers before the native drawer key handler", () => {
-  const paths = ["details-content", "details-toggle", "details-reader", "export", "original", "toc"] as const;
+  const paths = ["details-content", "details-toggle", "details-reader", "quote", "original", "toc"] as const;
   it.each([390, 1011, 1280].flatMap(width => paths.map(path => ({ width, path }))))("closes only $path at $width and returns focus before a second Escape", async ({ width, path }) => {
     const props = citationProps();
     vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"], markdown: "## 结论\n事实。\n## 依据\n原文。" });
@@ -193,11 +195,12 @@ describe("reader layers before the native drawer key handler", () => {
       trigger = toggle; fireEvent.click(toggle);
       target = path === "details-toggle" ? toggle : path === "details-reader" ? host : screen.getByRole("button", { name: "重新读取运行状态" });
     } else {
-      const label = path === "export" ? "导出" : path === "original" ? "原页" : "章节目录";
+      const label = path === "quote" ? "引用段落" : path === "original" ? "原页" : "章节目录";
       trigger = screen.getByText(label, { selector: "summary" }); fireEvent.click(trigger);
       const menu = trigger.parentElement!;
       expect((menu as HTMLDetailsElement).open).toBe(true);
-      target = menu.querySelector<HTMLElement>("nav a, nav button")!;
+      await waitFor(() => expect(menu.querySelector("nav button")).toBeTruthy());
+      target = menu.querySelector<HTMLElement>("nav button")!;
     }
     target.focus();
     const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
@@ -210,7 +213,7 @@ describe("reader layers before the native drawer key handler", () => {
     expect(closed).toHaveBeenCalledTimes(width < 1280 ? 1 : 0);
   });
 
-  it.each([["原页", "导出"], ["导出", "原页"], ["原页", "章节目录"], ["章节目录", "引用段落"]])("opens %s then %s exclusively without moving focus", async (from, to) => {
+  it.each([["原页", "引用段落"], ["引用段落", "原页"], ["原页", "章节目录"], ["章节目录", "引用段落"]])("opens %s then %s exclusively without moving focus", async (from, to) => {
     const props = citationProps();
     vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"], markdown: "## 结论\n事实。\n## 依据\n原文。" });
     render(<WorkbenchSkillRunPanel {...props} />);
@@ -229,7 +232,7 @@ describe("reader layers before the native drawer key handler", () => {
     const view = render(<><WorkbenchSkillRunPanel {...props} /><WorkbenchSkillRunPanel {...props} /></>);
     await screen.findAllByRole("heading", { name: "真实正文" });
     const tools = view.container.querySelectorAll<HTMLElement>(".wb-reading-tools");
-    const a = tools[0].querySelector<HTMLDetailsElement>(".wb-export-menu")!, b = tools[1].querySelector<HTMLDetailsElement>(".wb-export-menu")!;
+    const a = tools[0].querySelector<HTMLDetailsElement>(".wb-quote-menu")!, b = tools[1].querySelector<HTMLDetailsElement>(".wb-quote-menu")!;
     a.open = true; fireEvent(a, new Event("toggle")); b.open = true; fireEvent(b, new Event("toggle"));
     expect(a.open).toBe(true); expect(b.open).toBe(true);
     const original = [...tools[0].querySelectorAll("summary")].find(summary => summary.textContent === "原页")!.parentElement as HTMLDetailsElement;
@@ -304,6 +307,25 @@ it.each(["foreignEvidence", "foreignHistory", "staleVersion", "staleLocator", "m
   expect(props.onOriginal).not.toHaveBeenCalled();
 });
 
+it.each([1,2])("only opens an unambiguous authorized paragraph for a page-less citation (%i segments)", async count => {
+  const props = citationProps();
+  props.evidence[0] = { ...props.evidence[0], displayName: "实验记录.md", kind: "local_file" };
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"],
+    markdown: "## 无页材料\n结果[材料:authorized]。" });
+  const anchors = Array.from({length: count}, (_,i) => ({ ...props.anchor, locationId: "p-" + i, location: { kind: "text" as const } }));
+  props.feed.items[0].anchors = { [artifact.id]: anchors };
+  render(<WorkbenchSkillRunPanel {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: /实验记录.md .*查看来源/ }));
+  if (count === 1) {
+    expect(screen.getByRole("dialog").textContent).toContain("原文段落");
+    fireEvent.click(screen.getByRole("button", {name:"打开原文"}));
+    expect(props.onOriginal).toHaveBeenCalledWith(anchors[0]);
+  } else {
+    expect(screen.queryByRole("button", {name:"打开原文"})).toBeNull();
+    expect(props.onOriginal).not.toHaveBeenCalled();
+  }
+});
+
 it("numbers page-less history by artifact order and keeps copied Markdown source-readable through recheck", async () => {
   const props = citationProps();
   const id = "12345678-1234-1234-1234-123456789abc";
@@ -329,7 +351,7 @@ it("numbers page-less history by artifact order and keeps copied Markdown source
   expect(view.container.querySelector(".wb-research-markdown")!.textContent).not.toContain("授权实验记录.txt");
 });
 
-it("makes citation, provenance and export surfaces exclusive and consumes Escape before the reader", async () => {
+it("makes citation, provenance and quotation surfaces exclusive and consumes Escape before the reader", async () => {
   const props = citationProps();
   const view = render(<div className="wb-agent-reader"><WorkbenchResearchArtifactsPanel {...panelProps(props.api)}
     feed={props.feed} citationEvidence={props.evidence} onOriginal={props.onOriginal} /></div>);
@@ -341,7 +363,7 @@ it("makes citation, provenance and export surfaces exclusive and consumes Escape
   fireEvent.click(trigger);
   expect(details.getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("dialog")).toBeTruthy();
-  const menu = root.querySelector<HTMLDetailsElement>(".wb-export-menu")!;
+  const menu = root.querySelector<HTMLDetailsElement>(".wb-quote-menu")!;
   menu.open = true; fireEvent(menu, new Event("toggle"));
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(trigger);
@@ -404,10 +426,10 @@ it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision fo
   render(<WorkbenchSkillRunPanel {...props}/>);
   await screen.findByRole("heading", { name: "真实正文" });
   expect((screen.getByRole("button", { name: "PPTX（需完整成稿）" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("link", { name: "Markdown" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: state === "failed" ? "阶段记录 .md" : "Markdown" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
   expect(screen.queryByText("引用段落")).toBeNull();
-  expect(screen.getByText(/仅完整成稿支持逐段定点修订/)).toBeTruthy();
+  expect(screen.getByText(/完成后可导出 PPTX/)).toBeTruthy();
   expect(screen.queryByRole("list", { name: "研究进度" })).toBeNull();
 });
 
@@ -424,7 +446,9 @@ function privateReport(title: string, draft: string) {
 function privateScope(api: WorkbenchSkillRunsApi) {
   let slotEpoch!: ProjectEpochToken;
   const onInvalidated = vi.fn(), renderMarkdown = vi.fn((markdown: string) => <pre>{markdown}</pre>);
-  const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(api)} onInvalidated={onInvalidated} renderMarkdown={renderMarkdown}
+  const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(api)}
+    data={{...data, evidence: data.evidence.map(e => e.id === "private-pdf" ? {...e, displayName: "private-pdf.pdf"} : e)}}
+    onInvalidated={onInvalidated} renderMarkdown={renderMarkdown}
     renderReportPanel={context => { slotEpoch = context.epoch; return privateReport("FIX2 PRIVATE REPORT", "FIX2 PRIVATE DRAFT"); }} />);
   const originalEpoch = slotEpoch;
   expect(view.container.textContent).toContain("FIX2 PRIVATE REPORT");
@@ -1094,6 +1118,9 @@ describe("versioned report reader", () => {
     const items = [2, 1, 3].map(revision => ({ id: "report" + revision, kind: "review" as const, revision, state: "partial" as const }));
     const live = { ...partial, state: "running" as const, skillKey: "review_diagnosis" as const, artifacts: items };
     expect(groupSkillOutputs(live).primary?.revision).toBe(3);
+    const notes = items.map(item => ({ ...item, kind: "reading_note" as const }));
+    expect(groupSkillOutputs({ ...live, skillKey: "paper_reading", state: "completed",
+      artifacts: [notes[2], { ...notes[0], state: "ready" }] }).primary?.revision).toBe(2);
     expect(groupSkillOutputs({ ...live, artifacts: [items[2], { ...items[1], state: "ready" }, { ...items[0], state: "ready" }] }).primary?.revision).toBe(2);
     render(standalone(server({ run: { ...live, artifacts: [] } }).api));
     const summary = await screen.findByRole("button", { name: "溯源与详情" });
@@ -1412,10 +1439,8 @@ describe("structured diagnostics outside the report body", () => {
     expect(view.container.querySelectorAll("[data-header-row]")).toHaveLength(2);
     const toggle = screen.getByRole("button", { name: "溯源与详情" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    const menu = screen.getByText("导出").closest("details")!;
-    menu.open = true;
     fireEvent.click(notice);
-    expect(menu.open).toBe(false);
+    expect(screen.getByRole("link", { name: "Markdown" }).closest("footer")).toBeTruthy();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const section = screen.getByRole("region", { name: "核验与历史版本" });
     expect(document.activeElement).toBe(section);
@@ -1598,4 +1623,70 @@ it("keeps long reading details expandable behind a short summary", async () => {
   expect(expansion.closest("details")?.open).toBe(false);
   fireEvent.click(expansion);
   expect(screen.getByText(detail).closest("details")?.open).toBe(true);
+});
+
+describe("current results and recovery", () => {
+  it("offers all four explicit skills without starting a paid turn", () => {
+    const mock = server(), choose = vi.fn();
+    render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} data={{ ...data, runIds: [] }} onChooseSkill={choose} />);
+    for (const name of ["精读论文", "审稿诊断", "定义问题", "设计方法"])
+      fireEvent.click(screen.getByRole("button", { name }));
+    expect(choose.mock.calls.flat()).toEqual(["paper_reading","review_diagnosis","problem_definition","method_design"]);
+    expect(mock.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("keeps a same-revision preview while the ready body loads without enabling transfer", async () => {
+    const props = citationProps("partial");
+    render(<WorkbenchSkillRunPanel {...props}/>);
+    await screen.findByRole("heading", { name: "真实正文" });
+    const next = { ...props.run, revision: props.run.revision + 1,
+      artifacts: [{ ...props.run.artifacts[0], state: "ready" as const }] };
+    props.mock.setRun(next);
+    let publish!: (result: SkillArtifact) => void;
+    vi.spyOn(props.api, "getSkillArtifact").mockReturnValue(new Promise(resolve => { publish = resolve; }));
+    openRunDetails(); fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+    await screen.findByText(/正在载入定稿/);
+    expect(screen.getByRole("heading", { name: "真实正文" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+    await act(async () => publish({ ...artifact, state: "ready", markdown: "## 定稿正文" }));
+    await screen.findByRole("heading", { name: "定稿正文" });
+    expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
+  });
+
+  it.each(["intact","truncated","changed"] as const)("binds the saved draft download to its own attempt (%s)", async mode => {
+    const run = { ...partial, workflowVersion: "research-v2", state: "failed" as const, errorCode: "stage_output_invalid" };
+    const {api, fetchImpl} = server({run});
+    const text = "正文开始" + "中文实验结果".repeat(1900) + "正文结束";
+    const check = {stage: "causal_chain_reading", attempt: 2, finish: "stage_output_invalid",
+      charsStored: text.length, codes: [], issues: []} as unknown as StageVerification;
+    vi.spyOn(api, "getVerification").mockImplementation(async (_,id) => id ? null : check);
+    let reads = 0;
+    vi.spyOn(api, "getStageContent").mockImplementation(async (_,id,v) => {
+      expect(id).toBeNull(); expect(v.attempt).toBe(2);
+      reads++;
+      return {markdown: mode === "truncated" ? text.slice(0,100) : mode === "changed" && reads > 1 ? text + "x" : text,
+        readableUntil: Date.now()/1000+90};
+    });
+    const create = vi.fn(()=> "blob:test");
+    vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(standalone(api));
+    await waitFor(() => expect(reads).toBe(1));
+    if (mode === "truncated") {
+      await screen.findByText(/本次草稿暂不可用/);
+      expect(screen.queryByText("下载草稿 .md")).toBeNull();
+      expect(screen.queryByRole("link", {name:/Markdown|阶段记录/})).toBeNull();
+    } else {
+      const button = await screen.findByRole("button", {name:/下载草稿/});
+      expect(screen.queryByRole("link", {name:"Markdown"})).toBeNull();
+      await act(async () => { fireEvent.click(button); });
+      expect(reads).toBe(2);
+    }
+    if (mode === "intact") {
+      expect(download).toHaveBeenCalledTimes(1);
+      const blob = (create.mock.calls as unknown as [Blob][])[0][0];
+      expect(blob.size).toBe(new TextEncoder().encode(text).length);
+    } else expect(download).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls.some(([,i]) => i?.method === "POST")).toBe(false);
+  });
 });

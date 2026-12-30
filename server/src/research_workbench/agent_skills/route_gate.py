@@ -13,6 +13,9 @@ from .nature_skill_prompts import _CITATION_WITH_LABEL, STAGE_PROMPTS
 SECTIONS = STAGE_PROMPTS["route_card_drafting"].headings
 EXPERIMENT = STAGE_PROMPTS["minimal_experiment_plan"].headings[2:6]
 DECISION = "研究决定"
+WITHDRAW = "已决定撤回，不继续设计方法。"
+SUPPLEMENT = "研究决定为补充，暂不继续设计方法。"
+PAUSED = {WITHDRAW: "withdraw", SUPPLEMENT: "supplement"}
 LEGACY = "旧版问题卡未核对实验字段和研究决定，仅供查阅。"
 
 
@@ -104,9 +107,9 @@ def limitations(markdown):
     decision = fields.get(DECISION)
     notes = []
     if decision == "撤回":
-        notes.append("已决定撤回，不继续设计方法。")
+        notes.append(WITHDRAW)
     elif decision == "补充":
-        notes.append("研究决定为补充，暂不继续设计方法。")
+        notes.append(SUPPLEMENT)
     elif decision != "继续":
         missing.append(DECISION)
     if missing:

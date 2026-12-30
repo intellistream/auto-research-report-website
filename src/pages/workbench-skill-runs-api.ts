@@ -1,3 +1,4 @@
+import { parseCharges } from "./workbench-skill-charges";
 import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import { currentCard, eligible, relationIds, judgmentChanged, refsFor, sameRefs } from "./workbench-skill-judgments";
@@ -405,6 +406,9 @@ export class WorkbenchSkillRunsApi {
   cancelSkillRun(runId: string, payload: CancelSkillRun, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     if (!validCancel(payload)) return Promise.reject(new AgentApiError("Invalid cancel payload.", "invalid_request", 422, { dispatched: false }));
     return this.http(`${root(runId)}/cancel`, "POST", payload, 200, options, value => runView(value, { id: runId, projectId: options.projectId }), runId);
+  }
+  getCharges(id: string, options: SkillRunRequestOptions) {
+    return this.http(root(id) + "/charges", "GET", undefined, 200, options, value => parseCharges(value, id), id);
   }
   getVerification(runId: string, artifactId: string | null, options: SkillRunRequestOptions) {
     const query = artifactId ? "?artifactId=" + agentPathId(artifactId) : "";

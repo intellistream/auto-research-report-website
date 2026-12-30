@@ -18,6 +18,7 @@ from ..service_router import ServiceRouter
 from .artifact_store import ArtifactStore
 from .library_preview import PreviewRequest, preview_library
 from .material_manifest import MaterialManifestStore
+from .skill_charges import budget
 
 
 class ConfirmManifest(ResumeSkillRun):
@@ -51,7 +52,11 @@ def build_material_manifest_router(
         body = PreviewRequest.model_validate(
             await strict_body(request, fields, fields - {"judgmentRefs"})
         )
-        return await run_in_threadpool(preview_library, service, actor, sessionId, body)
+        preview = await run_in_threadpool(preview_library, service, actor, sessionId, body)
+        estimate = await run_in_threadpool(budget, service, member, preview["estimatedMaxCalls"])
+        if estimate:
+            preview["budget"] = estimate
+        return preview
 
     @router.post(
         "/sessions/{sessionId}/material-manifests",

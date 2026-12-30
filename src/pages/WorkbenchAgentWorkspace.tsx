@@ -2649,8 +2649,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }
   const mobileTabs = !props.floating && <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
     <button aria-pressed={!readerOpen && !state.drawerOpen} onClick={closeReader}>对话</button>
-    <button aria-pressed={readerOpen} onClick={showReader}>阅读</button>
-    <button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目</button>
+    <button aria-controls={readerId} aria-pressed={readerOpen && nature.panelProps.activeTab === "当前成果"} onClick={() => {
+      showReader(); nature.panelProps.onTabChange?.("当前成果");
+    }}>成果</button>
+    <button aria-controls={readerId} aria-pressed={readerOpen && nature.panelProps.activeTab === "项目资料"} onClick={() => {
+      dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
+      nature.panelProps.onTabChange?.("项目资料");
+    }}>资料</button>
   </div>;
   const foreignProject = foreignPendingProject();
   const uncertain = nature.uncertain || foreignProject !== undefined || turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
@@ -3001,7 +3006,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       {!props.floating && <>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div>
-        <WorkbenchResearchArtifactsPanel {...nature.panelProps} headerActions={<>
+        <WorkbenchResearchArtifactsPanel {...nature.panelProps} onChooseSkill={skill => {
+          if (!canEditComposer()) return;
+          cancelEditedPreview();
+          dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
+          if (readerDrawer || state.reader.fullscreen) closeReader();
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        }} headerActions={<>
         {!readerDrawer && !state.reader.fullscreen && <button type="button" className="wb-reader-preset"
           aria-label={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"} title={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}
           onClick={() => readerWidth.width >= 52 ? readerWidth.reset() : readerWidth.change(52)}>

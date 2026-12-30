@@ -83,7 +83,8 @@ it("shows distinct skills and the original question without reading artifact bod
     expect(within(card).getByText(names[index])).toBeTruthy();
     expect(within(card).getByText(`原问题 ${index}`)).toBeTruthy();
     expect(within(card).getByText("已完成")).toBeTruthy();
-    expect(within(card).getByText("2 项产物（1 项待完善）")).toBeTruthy();
+    expect(within(card).getByText("1 项成果")).toBeTruthy();
+    expect(card.textContent).not.toContain("待完善");
     expect(card.querySelector("time")?.dateTime).toBe(new Date(1798347600 * 1000).toISOString());
     expect(card.querySelector("svg[aria-hidden=true]")).toBeTruthy();
     expect(card.textContent).not.toContain("研究结论");
@@ -272,7 +273,7 @@ it.each(["sent_unknown", "pending", "billing_reconciliation_required"])("separat
     verification: { nextAction: "reconcile", finish: code } as StageVerification }}/>);
   expect(screen.getByText("执行已停止（超时）")).toBeTruthy();
   expect(screen.getByText(/费用待核销（系统不会自动重发）/)).toBeTruthy();
-  expect(screen.getByText(/仅完整成稿支持逐段定点修订/)).toBeTruthy();
+  expect(screen.queryByText(/残稿|逐段定点修订/)).toBeNull();
   expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
   expect(view.container.textContent).not.toContain("$0");
 });

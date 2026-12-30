@@ -343,13 +343,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / sea
         expect(await detailsToggle.getAttribute("aria-expanded")).toBe("false");
         expect(await detailsToggle.evaluate(node => node === document.activeElement)).toBe(true);
         const toc = page.locator(".wb-skill-artifact:visible .wb-reading-tools summary").filter({hasText:"章节目录"});
-        const exportMenu = page.locator(".wb-skill-artifact:visible .wb-export-menu");
-        await toc.click(); await exportMenu.locator("summary").focus(); await page.keyboard.press("Enter");
+        const download = page.locator(".wb-result-actions:visible").getByRole("link", {name:"Markdown",exact:true});
+        expect(await download.getAttribute("href")).toContain("format=md");
+        await toc.click();
+        await toc.locator("..").locator("nav button").first().focus(); await page.keyboard.press("Escape");
         expect(await toc.locator("..").getAttribute("open")).toBeNull();
-        expect(await page.locator(".wb-skill-artifact:visible .wb-reading-tools details[open]").count()).toBe(1);
-        await exportMenu.getByRole("link", {name:"Markdown",exact:true}).focus(); await page.keyboard.press("Escape");
-        expect(await exportMenu.getAttribute("open")).toBeNull();
-        expect(await exportMenu.locator("summary").evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await toc.evaluate(node => node === document.activeElement)).toBe(true);
         expect(await page.getByLabel("报告阅读面板",{exact:true}).isVisible()).toBe(true);
         results.push({name:"CSP reader layer controls",detailsEscape:true,menuEscape:true,exclusiveMenus:true,focusReturned:true});
         for (const width of [1280, 1440]) {
