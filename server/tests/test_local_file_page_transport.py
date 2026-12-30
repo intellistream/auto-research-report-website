@@ -7,6 +7,7 @@ import threading
 from urllib.parse import urlencode
 from uuid import uuid4
 
+import anyio
 import pymupdf
 import pytest
 import test_local_files as harness
@@ -484,8 +485,9 @@ def test_slow_responses_hold_slots_until_artifacts_are_closed(files, env):
     assert files[0].get(target(file), params=context(files, file)).status_code == 200
 
 
+@pytest.mark.parametrize("cancel", ["task", "scope", "repeated", "before_return"])
 def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
-    files, env, monkeypatch
+    files, env, monkeypatch, cancel
 ):
     _, file = published(files)
     route = page_route(files)
@@ -504,15 +506,39 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
         )
     )
     started, release, done = threading.Event(), threading.Event(), threading.Event()
+    output_closed = threading.Event()
     failures = []
+    sources, worker_fds, output_fds = [], [], []
     real = api.extract_page
+    original_descriptor = files[1].original_descriptor
+    output_close = page_transport.PageOutput.close
+
+    def opened(*args, **kwargs):
+        source, info = original_descriptor(*args, **kwargs)
+        sources.append(source)
+        return source, info
+
+    def closed(output):
+        descriptor = output.descriptor
+        output_close(output)
+        if descriptor in output_fds:
+            output_closed.set()
+
+    def extracted(descriptor, *args, **kwargs):
+        output = real(descriptor, *args, **kwargs)
+        output_fds.append(output.descriptor)
+        return output
 
     def delayed(descriptor, *args, **kwargs):
-        started.set()
+        worker_fds.append(descriptor)
         try:
+            # Also cancel with an anonymous output and slot already owned by
+            # the worker, before the request can pick up its returned result.
+            output = extracted(descriptor, *args, **kwargs) if cancel == "before_return" else None
+            started.set()
             assert release.wait(5)
             assert os.fstat(descriptor).st_size == file["byteLength"]
-            return real(descriptor, *args, **kwargs)
+            return output if output is not None else extracted(descriptor, *args, **kwargs)
         except BaseException as error:
             failures.append(error)
             raise
@@ -520,21 +546,67 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
             done.set()
 
     monkeypatch.setattr(api, "extract_page", delayed)
+    monkeypatch.setattr(files[1], "original_descriptor", opened)
+    monkeypatch.setattr(page_transport.PageOutput, "close", closed)
 
     async def exercise():
-        task = asyncio.create_task(route.endpoint(file["fileId"], "2", request, env.members[OWNER]))
+        scopes, cancellations = [], []
+
+        async def scoped_request():
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                try:
+                    return await route.endpoint(file["fileId"], "2", request, env.members[OWNER])
+                except asyncio.CancelledError:
+                    cancellations.append(True)
+                    raise
+
+        task = asyncio.create_task(
+            scoped_request()
+            if cancel == "scope"
+            else route.endpoint(file["fileId"], "2", request, env.members[OWNER])
+        )
         try:
             assert await asyncio.to_thread(started.wait, 5)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            if cancel == "scope":
+                scopes[0].cancel()
+            else:
+                for _ in range(3 if cancel == "repeated" else 1):
+                    task.cancel()
+            done_set, _ = await asyncio.wait((task,), timeout=1.0)
+            assert task in done_set
+            assert not done.is_set()
+            if cancel == "scope":
+                assert await task is None
+                assert scopes[0].cancelled_caught and cancellations == [True]
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert len(sources) == 1 and sources[0].closed
+            assert len(worker_fds) == 1
+            assert os.fstat(worker_fds[0]).st_size == file["byteLength"]
         finally:
             release.set()
-        assert await asyncio.to_thread(done.wait, 5)
-        await asyncio.sleep(0)
+            assert await asyncio.to_thread(done.wait, 5)
+            # Drain even a failing regression so its task cannot outlive the
+            # fixture; close a response if a broken cancellation returned one.
+            finished, _ = await asyncio.wait((task,), timeout=5)
+            assert task in finished
+            if task.cancelled():
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                response = task.result()
+                if response is not None:
+                    response.close()
+            assert await asyncio.to_thread(output_closed.wait, 5)
 
     asyncio.run(exercise())
     assert not failures
+    assert len(output_fds) == 1
+    for descriptor in [*worker_fds, *output_fds]:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
     acquired = 0
     try:
         for _ in range(2):

@@ -8,6 +8,7 @@ import threading
 import weakref
 from urllib.parse import quote
 
+from anyio import to_thread
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
@@ -438,9 +439,10 @@ def build_local_files_router(
                 finally:
                     original.close()
 
-            # If abandoned, PageOutput's finalizer also closes its anonymous
-            # output and releases the slot when the worker's result is dropped.
-            return await run_in_threadpool(work)
+            # Keep cancellation prompt even with AnyIO 4.17+ waiting by default.
+            # The worker owns and closes its dup; an abandoned PageOutput's
+            # finalizer closes the anonymous output and releases its slot.
+            return await to_thread.run_sync(work, abandon_on_cancel=True)
 
         def revalidate():
             authenticate(request, member)
