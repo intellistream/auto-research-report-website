@@ -17,6 +17,7 @@ from research_workbench.daily_report_contract import (
     validate_legacy_snapshot,
 )
 
+from research_workbench.lookup_evidence import project_bundle
 from research_workbench.daily_bundle_verify import ARTIFACTS, validate_manifest, verify_bundle
 
 from public_reader_notes import clean_reader_notes, reader_summary
@@ -216,6 +217,16 @@ def load_run(directory, *, expected_day=None):
         "日报章节顺序与模板不一致",
     )
     require(isinstance(report["summary"], str), "日报归纳格式无效")
+    # Optional, reproducible projection. Never publish or trust arbitrary
+    # annotations. Older bundles are indexed from their sealed text as well.
+    sidecar = directory / "lookup-conditions.v1.json"
+    if sidecar.exists() or sidecar.is_symlink():
+        require(not sidecar.is_symlink() and sidecar.is_file() and sidecar.stat().st_size <= 8*1024*1024,
+                "Invalid lookup condition file")
+        actual = strict_json(artifact(directory, sidecar.name))
+        expected = project_bundle(raw, report)
+        require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "Lookup conditions do not match public report/version")
     bundle_digest = hashlib.sha256(
         json.dumps(digests, sort_keys=True, separators=(",", ":")).encode("ascii")
     ).hexdigest()

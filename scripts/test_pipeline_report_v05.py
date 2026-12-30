@@ -27,6 +27,18 @@ class StructuredPipelineReportTest(unittest.TestCase):
     def load(self):
         return IMPORTER["load_run"](self.bundle, expected_day="2026-12-21")
 
+    def test_optional_lookup_evidence_is_reproducible(self):
+        original = self.load()
+        raw = (self.bundle / "report.json").read_bytes()
+        rows = IMPORTER["project_bundle"](raw, json.loads(raw))
+        sidecar = self.bundle / "lookup-conditions.v1.json"
+        sidecar.write_text(json.dumps(rows))
+        self.assertEqual(self.load(), original)
+        rows["report_sha256"] = "0" * 64
+        sidecar.write_text(json.dumps(rows))
+        with self.assertRaisesRegex(ValueError, "Lookup conditions"):
+            self.load()
+
     def mutate(self, change, *, digest=True):
         report = json.loads((self.bundle / "report.json").read_bytes())
         change(report)

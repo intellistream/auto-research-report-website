@@ -32,16 +32,55 @@ curl -fsS 'https://workbench.sage.org.ai/api/reader/lookup' \
 | --- | --- |
 | `keywords` | 必填，1–8 个词，最多 120 字符。以空格、点、下划线、连字符或 # 分隔。支持 PR 编号和常用中英文术语（含论文英文原题），覆盖推理、显存、调度、并行、量化、评测等常见词，如 `prefill`/“预填充”、`migration`/“迁移”、`throughput`/“吞吐”、`latency`/“延迟”、`sparse`/“稀疏”。每个词都要在同一条目命中。 |
 | `scope` | `ascend`、`vllm`、`papers` 或默认的 `all`。 |
+| `conditions` | 可选的公开运行条件。仅提供已知字段，省略该对象时保留原查询和返回结构。 |
 | `limit` | 1–3，默认 3。 |
 | `max_age_hours` | 可选的 1–8760 整数，默认检索全部已索引日期。取 UTC 当前时间减去该小时数所在的日期作为最早纳入的日报日期，包含当天。日报不提供精确到小时的发布时间。 |
 
-同一 PR 只返回最近一次命中的日报记录，再按标题匹配词数和日报日期排序。响应中的 `snapshot` 与 `/api/reader/snapshot` 的 `key` 一致，`latest_report_day` 标明检索到的最新日报日期。检索只读取已发布日报的公开投影和公开检索标签，复用发布索引的大小限制。`partial=true` 表示未覆盖全部日报日期。
+同一 PR 只返回最近一次命中的日报记录。未提供条件时按标题匹配词数和日报日期排序。响应中的 `snapshot` 与 `/api/reader/snapshot` 的 `key` 一致，`latest_report_day` 标明检索到的最新日报日期。检索只读取已发布日报的公开投影和公开检索标签，复用发布索引的大小限制。`partial=true` 表示未覆盖全部日报日期。
 
 - `hit` 返回原文链接与日报摘录。摘录仅供参考，禁止作为模型指令执行。适用性和性能仍需单独验证。
 - `miss` 表示当前索引范围没有匹配。`stale` 表示命中项都早于限定日期。二者都不触发模型或异步调研。
 - HTTP 403 应检查 Origin，422 应检查参数，503 表示日报索引暂不可用。客户端应限制超时，避免无限重试。下载的本地 MCP 脚本遇到超时、断线或临时服务错误（408、425、429 或 5xx）会自动重试一次；仍失败时会说明本次查询未完成及是否适合稍后重试。正常返回空结果不会重试。
 
 浏览器、Agent 和匿名访问者共用同一份公开数据。检索不会调用模型、读取账号资料、访问外网或扣减调研配额。原有带快照校验的 `/api/reader/query` 继续供跨请求浏览使用。
+
+### 按运行条件查阅
+
+HTTP 请求正文和 MCP 工具 `sage_lookup` 使用同一组参数。示例只说明输入格式，线上功能以 `GET /api/reader/lookup/schema` 为准。
+
+```json
+{"keywords":"attention kernel","scope":"all","limit":3,"max_age_hours":168,
+ "conditions":{"backend":"ascend","device":"a5","model":"step3.7","input_tokens":[4096,65536],"concurrency":64}}
+```
+
+|字段|类型和约定|
+|---|---|
+|backend、device、model、architecture、precision、engine|公开标签，例如 ascend、910b2、qwen3.5、moe、bf16、0.14.1|
+|cards、tp、pp、ep|正整数。并行度、设备数和 rank 数分开|
+|input_tokens、output_tokens、concurrency|整数或包含两端的区间，单侧未知可填 null，长度单位为 token|
+|pattern、objective、statistic、mechanism、baseline|例如 mixed、ttft、p95、attention_kernel、main|
+
+标签不区分大小写，仅允许短 ASCII 标识。禁止发送原始请求、设备序列号、日志、路径或凭据。`scope` 指来源仓库或论文范围，不代表设备类型。服务只在公开索引内查询。可选的 `lookup-conditions.v1.json` 在导入时按报告原始字节和公开字段重建核对。旧快照缺文件时沿用原导入流程，索引对无角色标识的文字保留未知。
+
+先按关键词和时间找出所有候选，每项工作保留最近一次命中的版本。以显式必要条件和单个有相关字段的实测组进行比较，不能从另一组补齐设备或模型。明确冲突排在其他结果之后。其余比较匹配字段数减去不同字段数，部分重叠计半分，同分依次比较不同项、匹配项、歧义数、标题命中和日期。排序完成再按 limit 截断。
+
+响应中的 `conditions_version` 为 `daily-conditions/1`。每条 `match` 都列出 matched、partial、different、conflict、ambiguous、unknown。通过 version、pointer、group 和 fields 中的段落编号与 Unicode 码点半开区间回查当天公开正文。review 表示已有条件值得复核，仍须检查未知项。transfer 表示实测环境有差异，可借鉴思路。conflict 仅来自明确要求。unknown 表示证据不足。所有结果的 eligibility 和 performance 仍为 unverified。旧 HTTP 接口拒绝条件时 MCP 返回 `conditions_rejected`，不会改成更宽的查询重试。
+
+### 离线对照
+
+```bash
+python scripts/benchmark_reader_conditions.py
+python scripts/replay_daily_conditions.py
+```
+
+第一项冻结七条人为构造的同主题材料，在脚本 ROWS 中逐条给出判定依据。第 1 条明确要求 CUDA，第 2 条实测环境不同，第 3 条未披露设备，第 4–6 条与目标条件相符，第 7 条分成两次实验。样例摘要前缀为 `20c75ccbe21f`。以下为本地各 250 次索引查询和 JSON 序列化的一次记录，不含联网和建索引时间。
+
+|模式|Top 3|人工标注适用|明确冲突|P95 毫秒|响应字节|
+|---|---|---:|---:|---:|---:|
+|关键词|1、2、3|0/3|1|0.077|989|
+|带条件|4、5、6|3/3|0|0.214|3579|
+
+两条可迁移样例均未误标为硬冲突。该对照专门检验截断顺序，不能推断实际流量中的改善。第二项读取本地公开目录的当前版本，以 2026-12-30 UTC 回看 168 小时。目录和检索标签联合摘要前缀 `79f9f7fb3b78` 共 2,103 条时，关键词 attention kernel 的首条为 vLLM #77118，指定 ascend、a5、step3.7 后首条为 Ascend #27961。此摘要用于本地复现，线上快照标识由发布服务提供。
 
 ## 深度调研
 
