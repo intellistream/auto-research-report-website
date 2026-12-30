@@ -31,14 +31,14 @@ import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { createDeepMaterialManifest, deepMaterialError, loadDeepMaterialChoices, type DeepMaterialsClient } from "./workbench-deep-materials";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
-  AgentApiError, agentTurnErrorMessage, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError, isTurnVoidDecision,
+  AgentApiError, agentTurnErrorMessage, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError,
   type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type CreateAgentTurnInput, type MemoryClientLike, type NotesClientLike,
   type ProjectKnowledgeSettings, type ResearchCard, type StructuredReferenceChip,
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, receiptFailure, canVoidTurnSubmission, voidTurnFailure, requestedTurnSkill, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, receiptFailure, voidTurnFailure, requestedTurnSkill, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
@@ -1974,43 +1974,21 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   async function voidUncertainTurn(sessionId?: string) {
     const selected = current.current;
     const operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : selected.composer.pendingStart;
-    if (!operation || !sessionConfirmed(selected) || !canVoidTurnSubmission(operation.failure)
-      || writeLock.current || operation.failure.verifying || operation.failure.voiding
-      || selected.activeSessionId !== (sessionId ?? null) || operation.projectId !== selected.activeProjectId
-      || JSON.stringify(operation.input) !== operation.requestFingerprint || isTurnStreaming(selected.activeTurn)) return;
-    const { composerPage, draftId, activeProjectId, activeSessionId } = selected;
-    const stillCurrent = () => {
+    if (!operation || operation.failure.verifying || operation.failure.voiding) return;
+    // perform takes the shared write lock before the module starts loading.
+    await perform(async signal => {
+      const { voidSubmission } = await import("./workbench-agent-void-submission");
+      await voidSubmission(selected, operation, sessionId, () => current.current,
+        () => alive.current && !cleared.current, pendingTurnOpRef.current, sessionConfirmed,
+        request, agentApi, dispatch, setComposerNotice, focusComposer, signal);
+    }, error => {
       const next = current.current;
-      return alive.current && !cleared.current && next.activeProjectId === activeProjectId
-        && next.activeSessionId === activeSessionId && next.composerPage === composerPage && next.draftId === draftId
-        && (sessionId ? pendingTurnOpRef.current.get(sessionId) === operation : next.composer.pendingStart === operation);
-    };
-    operation.failure = { ...operation.failure, voiding: true, voidError: undefined };
-    dispatch({ type: "SET_FAILURE", failure: operation.failure });
-    try {
-      await perform(async signal => {
-        const scope = { ...(sessionId ? { sessionId } : {}), studyId: operation.projectId };
-        const decision = await request(next => agentApi.voidTurnSubmission(scope, operation.input,
-          { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
-        // Check again even when an injected SDK bypasses transport parsing.
-        if (!isTurnVoidDecision(decision)) throw new AgentApiError("作废结果无效。", "invalid_response", 200);
-        if (!stillCurrent()) throw abortError();
-        if (sessionId) pendingTurnOpRef.current.delete(sessionId);
-        dispatch({ type: "CLEAR_FAILURE", key: operation.failure.key });
-        dispatch({ type: "PATCH", patch: { composer: { ...current.current.composer, text: operation.input.message, pendingStart: undefined } } });
-        setComposerNotice("原提交已作废，未受理且未产生模型预算扣费；原问题已恢复，可确认后重新点击发送。");
-        focusComposer();
-      }, error => {
-        if (!stillCurrent()) return;
-        operation.failure = voidTurnFailure(operation.failure, error);
-        dispatch({ type: "SET_FAILURE", failure: operation.failure });
-      });
-    } finally {
-      if (operation.failure.voiding) {
-        operation.failure.voiding = false;
-        if (stillCurrent()) dispatch({ type: "SET_FAILURE", failure: operation.failure });
-      }
-    }
+      if (!alive.current || cleared.current || next.activeProjectId !== selected.activeProjectId
+        || next.activeSessionId !== selected.activeSessionId || next.composerPage !== selected.composerPage || next.draftId !== selected.draftId
+        || (sessionId ? pendingTurnOpRef.current.get(sessionId) : next.composer.pendingStart) !== operation) return;
+      operation.failure = voidTurnFailure(operation.failure, error);
+      dispatch({ type: "SET_FAILURE", failure: operation.failure });
+    });
   }
   function hasActiveServerTurn() { return current.current.sessionDetail?.turns?.some(turn => ["prepared", "running"].includes(turn.state)) === true; }
   async function retryTerminalTurn(turnId: string) {

@@ -383,10 +383,10 @@ const voidPosts = () => calls(/\/turn-receipt\/void$/, "POST");
 describe("explicit unadmitted submission void and draft restoration", () => {
   const decision = { status: "not_admitted_final", chargeStatus: "not_charged", amountNusd: "0", safeToRestore: true };
   const label = "作废原提交并恢复草稿", question = "保持原问题快照";
-  async function unknown(first: boolean) {
+  async function unknown(first: boolean, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}) {
     intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost acknowledgement"))
       : path.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
-    show(first ? "/research?project=p1" : "/research?project=p1&session=s1"); await ready();
+    show(first ? "/research?project=p1" : "/research?project=p1&session=s1", overrides); await ready();
     fireEvent.change(composer(), { target: { value: question } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     const verify = await screen.findByRole("button", { name: "核实原请求" });
@@ -463,6 +463,26 @@ describe("explicit unadmitted submission void and draft restoration", () => {
     await act(async () => pending.resolve(json(decision)));
     await waitFor(() => expect(composer().disabled).toBe(false));
     expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([true, false])("retains the original locked operation after unmount during void and permits an explicit retry: first=%s", async first => {
+    const composerDraftStore = createComposerDraftStore();
+    const original = await unknown(first, { composerDraftStore }), pending = deferred<Response>();
+    intercept = path => path.endsWith("/turn-receipt/void") ? pending.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(voidPosts()).toHaveLength(1));
+    cleanup(); await flush();
+    await act(async () => pending.resolve(json(decision)));
+    await flush();
+    show(first ? "/research?project=p1" : "/research?project=p1&session=s1", { composerDraftStore });
+    const retry = await screen.findByRole("button", { name: label });
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    locked(original);
+    intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(retry);
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(composer().value).toBe(question); expect(voidPosts()).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    for (const [, init] of voidPosts()) expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
   });
   it("preserves an existing usage_pending guard after restoring the editable question", async () => {
     await unknown(false);

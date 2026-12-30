@@ -52,7 +52,8 @@ export interface WorkbenchAgentConversationProps {
 // Start the renderer alongside history or a submitted turn. An empty
 // workspace has no need for a Markdown parser.
 const WorkbenchAgentMessage = deferredPanel(() => import("./WorkbenchAgentMessage"), "正在读取消息");
-export const prepareConversation = WorkbenchAgentMessage.preload;
+// Conversation entry warms its optional recovery controls alongside message rendering.
+export const prepareConversation = () => Promise.all([WorkbenchAgentMessage.preload(), AgentRecoveryActions.preload()]);
 
 // Draft edits, streamed deltas and pane widths do not change authoritative history.
 const HistoricalMessage = memo(WorkbenchAgentMessage.Content);
