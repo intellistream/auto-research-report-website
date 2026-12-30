@@ -426,7 +426,8 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         expect(await warning.locator("..").textContent()).toContain("实际费用暂未知");
         expect(await page.getByText("执行已停止（超时）",{exact:true}).count()).toBeGreaterThan(0);
       }
-      expect(await page.getByRole("link", {name:"Markdown",exact:true}).getAttribute("href")).toContain("format=md");
+      const markdownLabel = state === "failed" || state === "billing" ? "阶段记录 .md" : "Markdown";
+      expect(await page.getByRole("link", {name:markdownLabel,exact:true}).getAttribute("href")).toContain("format=md");
       if (state === "completed") expect(await page.getByRole("link", {name:"PPTX",exact:true}).getAttribute("href")).toContain("format=pptx");
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
       if (state === "completed") {

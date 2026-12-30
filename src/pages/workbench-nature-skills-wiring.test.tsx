@@ -1498,6 +1498,16 @@ it("prepares a Nature Skill directly from the default report tab and updates the
   expect(posts("/research-materials/preview")).toHaveLength(1); expect(posts("/confirm-and-start")).toHaveLength(0);
   await confirm(); expect(posts("/confirm-and-start")).toHaveLength(1);
 });
+it.each(["supplement", "withdraw"])("warns at method confirmation when a problem card says %s", async routeDecision => {
+  interceptor = path => path.endsWith("/research-turns") ? json({ items: [{ ...run, skillKey: "problem_definition",
+    state: "completed", runId: "previous", artifactRefs: [], createdAt: 1, summary: "原问题", nextAction: "read",
+    routeDecision }], cursor: null, writable: true }) : undefined;
+  await mount();
+  await prepare(NATURE_SKILLS.method_design.label);
+  await screen.findByText(routeDecision === "withdraw" ? /最近的问题卡建议撤回原问题/ : /最近的问题卡建议先补充证据/);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
 it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, manifest, run, SSE and two tabs", async (key, skill) => {
   await mount(); await prepare(skill.label, key === "review_diagnosis");
   const payload = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));

@@ -89,9 +89,9 @@ export function groupSkillOutputs(run: SkillRunView) {
   const outputs = run.artifacts.filter(item => item.state !== "revoked").sort((a, b) =>
     b.revision - a.revision || a.id.localeCompare(b.id));
   const reports = outputs.filter(item => item.kind !== "ppt_outline");
-  const primary = reading ? reports.find(item => item.kind === "reading_note")
-    : reports.find(item => item.state === "ready") ?? reports[0];
-  const outline = outputs.find(item => item.kind === "ppt_outline");
+  const preferred = (versions: SkillArtifactIndex[]) => versions.find(item => item.state === "ready") ?? versions[0];
+  const primary = preferred(reading ? reports.filter(item => item.kind === "reading_note") : reports);
+  const outline = preferred(outputs.filter(item => item.kind === "ppt_outline"));
   const main = [primary, outline].filter((item): item is SkillArtifactIndex => !!item);
   return { primary, main, history: outputs.filter(item => !main.includes(item)) };
 }
@@ -350,6 +350,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
   const liveFeed = useRef(feed); liveFeed.current = feed;
   const [reload, setReload] = useState(0);
   const charges = useRunCharges(api, runs[focused], reload);
+  const focusedRun = useRef(focused); focusedRun.current = focused;
   const busy = useRef(new Set<string>()), currentRuns = useRef<Record<string, SkillRunView>>({});
   const artifactIndexes = useRef<Record<string, { runId: string; revision: number; state: "partial" | "ready" | "revoked" }>>({});
   const invalidatedCallback = useRef(onInvalidated);
@@ -415,7 +416,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
     const options = { projectId, epoch, signal: epoch.signal, onInvalidated: erase };
     const draft = await api.getStageContent(run.id, null, saved.check, options);
     const snapshot = await api.getSkillRun(run.id, options);
-    if (!epoch.isCurrent() || currentRuns.current[run.id] !== run || snapshot.state !== "failed"
+    if (!epoch.isCurrent() || focusedRun.current !== run.id || currentRuns.current[run.id] !== run
+      || snapshot.id !== run.id || snapshot.projectId !== run.projectId || snapshot.state !== "failed"
       || snapshot.sourceRedacted || snapshot.sessionId !== run.sessionId || snapshot.revision !== run.revision
       || draft.markdown !== saved.markdown || Math.min(draft.readableUntil, saved.readableUntil) * 1000 <= Date.now())
       throw new Error("Draft unavailable");
@@ -477,7 +479,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
       if (v.charsStored) {
         const draft = await api.getStageContent(view.id, null, v, options); check();
         if (currentRuns.current[view.id]?.revision === view.revision && draft.readableUntil * 1000 > Date.now()
-          && Array.from(draft.markdown).length === v.charsStored)
+          && (view.workflowVersion !== "research-v2" || Array.from(draft.markdown).length === v.charsStored))
           setDrafts(old => ({ ...old, [key]: { ...draft, check: v } }));
       }
     }
@@ -766,13 +768,14 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
           ? run.receipts.filter(receipt => receipt.status === "not_sent") : run.receipts;
         const failedKey = run.id + "/" + run.revision;
         const blocked = billingPending(run);
-        const draft = run.state === "failed" && !run.sourceRedacted ? drafts[failedKey] : undefined;
-        const draftText = draft && readerMarkdown(draft.markdown, materialNames(projectId, receipts.map(r => r.evidenceId), evidence));
+        const draft = focused === run.id && run.state === "failed" && !run.sourceRedacted ? drafts[failedKey] : undefined;
+        const draftText = draft && run.workflowVersion === "research-v2" && readerMarkdown(draft.markdown, materialNames(projectId, receipts.map(r => r.evidenceId), evidence));
         const receipt = run.id === focused ? charges : undefined;
         const sourceTitle = !run.sourceRedacted && receipts.length > 0 && evidence.find(source =>
           source.id === receipts[0].evidenceId && source.projectId === run.projectId)?.displayName;
-        const diagnostic = checks[failedKey]?.codes.map(c => c.code)
-          .find(code => code !== run.errorCode && verificationMessages.has(code));
+        const codes = checks[failedKey]?.codes.map(c => c.code) ?? [];
+        const diagnostic = ["heading_missing", "subheading_missing", "thin_section", "ppt_pages_invalid", "ppt_points_invalid", "missing_citation"]
+          .find(code => codes.includes(code)) ?? codes.find(code => code !== run.errorCode && verificationMessages.has(code));
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";
         const retry = v2 ? item?.nextAction !== "continue" : run.state === "failed" || !run.completedStages.length;
@@ -814,10 +817,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const runStages: readonly string[] = workflows[run.skillKey];
         const drawerId = detailsId + "-" + run.id;
         const expanded = detailsOpen[run.id] ?? false;
+        const readFailed = run.state === "completed" && selectedId && readErrors[selectedId];
         const heading = <div className="wb-run-heading">
           {runPicker}
-          <strong className="wb-state" role="status" data-state={run.state}>
-            {run.state === "completed" && primary?.state === "ready" ? primary.kind === "experiment_plan" ? "方法设计" : "完整成稿"
+          <strong className="wb-state" role="status" data-state={readFailed || blocked ? "failed" : run.state}>
+            {readFailed ? "读取失败" : run.state === "completed" && primary?.state === "ready" ? primary.kind === "experiment_plan" ? "方法设计" : "完整成稿"
               : run.state === "partial" || (run.state === "completed" && primary?.state === "partial") ? "阶段草稿" : stateLabels[run.state]}
           </strong>
           <button type="button" className="wb-details-toggle" id={drawerId + "-toggle"} aria-label="溯源与详情" title="溯源与详情" aria-expanded={expanded} aria-controls={drawerId}
@@ -830,7 +834,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
           const label = !outputs.some(output => output.id === item.id) ? "正文待读取" : historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
             : item.kind === "ppt_outline" ? artifactLabels[item.kind]
             : item.kind === "experiment_plan" ? item.state === "ready" ? "方法设计" : "方法草稿"
-            : item.state === "partial" && run.state === "running" ? "阶段记录"
+            : item.state === "partial" && (run.state === "running" || (v2 && run.state === "failed")) ? "阶段记录"
             : finishedNote ? "精读最终报告" : item.state === "ready" ? "最终报告" : "阶段草稿";
           return <button type="button" key={item.id} aria-label={label + " v" + item.revision} aria-pressed={item.id === selectedId}
             onClick={() => select(previous => ({ ...previous, [run.id]: item.id }))}>{historical ? label + " v" + item.revision
@@ -921,6 +925,10 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
               {!history.length && !selectedCheck && <p>暂无其他版本或核验记录。</p>}
             </section>
           </section>
+          {!v2 && draft && <details>
+            <summary className="wb-stage-failure">残稿 · 截至第 {draft.check.charsStored} 字 · 重试可能再次计费</summary>
+            <pre>{draft.markdown}</pre>
+          </details>}
           {draftText && <details className="wb-saved-draft" open>
             <summary>本次草稿</summary>
             <div className="wb-research-markdown">{renderSafeSkillMarkdown(draftText)}</div>
@@ -997,7 +1005,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
           })}
           <Difference diff={item?.diff}/>
           {v2 && focused === run.id && !run.sourceRedacted && <ResultActions key={failedKey} run={run} slides={slides}
-            artifact={transferable} draft={draft} waiting={["queued","running","failed","partial"].includes(run.state) || !!transitioning}
+            artifact={transferable} draft={draftText ? draft : undefined} draftExpected={!!checks[failedKey]?.charsStored} waiting={["queued","running","failed","partial"].includes(run.state) || !!transitioning}
             downloadDraft={async () => { if (draft && draftText) await downloadDraft(run, draft, draftText); }} />}
         </article>;
       })}

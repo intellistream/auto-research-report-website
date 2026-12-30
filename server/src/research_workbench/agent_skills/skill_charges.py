@@ -37,7 +37,7 @@ def run_charges(store, member, identity, run_id):
         attempts = []
         for stage, attempt, state, billing, cost in db.execute(
             "SELECT stage,attempt,state,billing_state,cost_units FROM agent_skill_stage_attempts "
-            "WHERE run_id=? AND workflow_version=? ORDER BY started_at,stage,attempt",
+            "WHERE run_id=? AND workflow_version=? ORDER BY started_at,rowid",
             (run_id, row["workflow_version"]),
         ):
             if billing == "settled":

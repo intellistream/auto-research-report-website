@@ -307,6 +307,25 @@ it.each(["foreignEvidence", "foreignHistory", "staleVersion", "staleLocator", "m
   expect(props.onOriginal).not.toHaveBeenCalled();
 });
 
+it.each([1,2])("only opens an unambiguous authorized paragraph for a page-less citation (%i segments)", async count => {
+  const props = citationProps();
+  props.evidence[0] = { ...props.evidence[0], displayName: "实验记录.md", kind: "local_file" };
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, state: "ready", evidenceIds: ["authorized"],
+    markdown: "## 无页材料\n结果[材料:authorized]。" });
+  const anchors = Array.from({length: count}, (_,i) => ({ ...props.anchor, locationId: "p-" + i, location: { kind: "text" as const } }));
+  props.feed.items[0].anchors = { [artifact.id]: anchors };
+  render(<WorkbenchSkillRunPanel {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: /实验记录.md .*查看来源/ }));
+  if (count === 1) {
+    expect(screen.getByRole("dialog").textContent).toContain("原文段落");
+    fireEvent.click(screen.getByRole("button", {name:"打开原文"}));
+    expect(props.onOriginal).toHaveBeenCalledWith(anchors[0]);
+  } else {
+    expect(screen.queryByRole("button", {name:"打开原文"})).toBeNull();
+    expect(props.onOriginal).not.toHaveBeenCalled();
+  }
+});
+
 it("numbers page-less history by artifact order and keeps copied Markdown source-readable through recheck", async () => {
   const props = citationProps();
   const id = "12345678-1234-1234-1234-123456789abc";
@@ -407,7 +426,7 @@ it.each(["failed", "partial"] as const)("disables PPTX and paragraph revision fo
   render(<WorkbenchSkillRunPanel {...props}/>);
   await screen.findByRole("heading", { name: "真实正文" });
   expect((screen.getByRole("button", { name: "PPTX（需完整成稿）" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("link", { name: "Markdown" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: state === "failed" ? "阶段记录 .md" : "Markdown" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
   expect(screen.queryByText("引用段落")).toBeNull();
   expect(screen.getByText(/完成后可导出 PPTX/)).toBeTruthy();
@@ -1099,6 +1118,9 @@ describe("versioned report reader", () => {
     const items = [2, 1, 3].map(revision => ({ id: "report" + revision, kind: "review" as const, revision, state: "partial" as const }));
     const live = { ...partial, state: "running" as const, skillKey: "review_diagnosis" as const, artifacts: items };
     expect(groupSkillOutputs(live).primary?.revision).toBe(3);
+    const notes = items.map(item => ({ ...item, kind: "reading_note" as const }));
+    expect(groupSkillOutputs({ ...live, skillKey: "paper_reading", state: "completed",
+      artifacts: [notes[2], { ...notes[0], state: "ready" }] }).primary?.revision).toBe(2);
     expect(groupSkillOutputs({ ...live, artifacts: [items[2], { ...items[1], state: "ready" }, { ...items[0], state: "ready" }] }).primary?.revision).toBe(2);
     render(standalone(server({ run: { ...live, artifacts: [] } }).api));
     const summary = await screen.findByRole("button", { name: "溯源与详情" });
@@ -1651,7 +1673,9 @@ describe("current results and recovery", () => {
     render(standalone(api));
     await waitFor(() => expect(reads).toBe(1));
     if (mode === "truncated") {
+      await screen.findByText(/本次草稿暂不可用/);
       expect(screen.queryByText("下载草稿 .md")).toBeNull();
+      expect(screen.queryByRole("link", {name:/Markdown|阶段记录/})).toBeNull();
     } else {
       const button = await screen.findByRole("button", {name:/下载草稿/});
       expect(screen.queryByRole("link", {name:"Markdown"})).toBeNull();

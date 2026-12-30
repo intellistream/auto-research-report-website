@@ -48,13 +48,16 @@ export function ResumeAction({ retry, receipt, onResume, disabled, stage }: {
 }
 
 export type SavedDraft = { markdown: string; readableUntil: number; check: StageVerification };
-export function ResultActions({ run, artifact, slides, draft, downloadDraft, waiting }: {
-  run: SkillRunView; artifact?: SkillArtifact; slides: boolean; draft?: SavedDraft;
+export function ResultActions({ run, artifact, slides, draft, draftExpected, downloadDraft, waiting }: {
+  run: SkillRunView; artifact?: SkillArtifact; slides: boolean; draft?: SavedDraft; draftExpected: boolean;
   downloadDraft: () => Promise<void>; waiting: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, report] = useState(false);
-  const path = artifact && "/api/agent/skill-runs/" + encodeURIComponent(run.id)
+  // A failed attempt and the last successful stage are different documents.
+  const failed = run.state === "failed";
+  const missing = failed && draftExpected && !draft;
+  const path = !missing && artifact && "/api/agent/skill-runs/" + encodeURIComponent(run.id)
     + "/artifacts/" + encodeURIComponent(artifact.id) + "/export?revision=" + artifact.revision;
   if (!path && !draft && !waiting) return null;
   const reason = run.state === "completed" ? "当前版本未通过成稿核验" :
@@ -62,13 +65,13 @@ export function ResultActions({ run, artifact, slides, draft, downloadDraft, wai
     run.skillKey === "paper_reading" ? "报告和组会提纲完成后可导出 PPTX" : "需完整成稿才能导出 PPTX";
   return <footer className="wb-result-actions" aria-label="导出格式">
     {error && <small role="alert">草稿已更新或不可用，请刷新后重试。</small>}
-    {!slides && <small>{reason}</small>}
+    {!slides && <small>{missing && "本次草稿暂不可用。"}{reason}</small>}
     {draft ? <button type="button" disabled={busy} onClick={async () => {
       report(false); setBusy(true);
       try { await downloadDraft(); } catch { report(true); } finally { setBusy(false); }
     }}><Download size={15} aria-hidden="true" />下载草稿 .md</button>
-      : path ? <a download href={path + "&format=md"} aria-label="Markdown" title="已下载的文件无法远程收回">
-        <FileText size={15} aria-hidden="true" />Markdown</a>
+      : path ? <a download href={path + "&format=md"} title="已下载的文件无法远程收回">
+        <FileText size={15} aria-hidden="true" />{failed ? "阶段记录 .md" : "Markdown"}</a>
       : <button disabled type="button">Markdown</button>}
     {slides && path ? <a download href={path + "&format=pptx"} aria-label="PPTX" className="wb-slide-export" title="已下载的文件无法远程收回">
       <Presentation size={16} aria-hidden="true" />导出 PPTX</a>
