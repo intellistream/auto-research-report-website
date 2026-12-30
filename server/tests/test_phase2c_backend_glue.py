@@ -1458,18 +1458,49 @@ def test_cold_rewrite_crash_preserves_independent_message(
     replace = session_service.os.replace
     finish = session_service.SessionService._finish_rewrite
     crashed = False
+    snapshots = []
+    root = env.kb.data_dir / "private-agents" / OWNER
+    intent_path = root / "cold" / ".rewrite-intents" / (session_b + ".json")
+
+    def crash_snapshot():
+        # Both hooks still hold the deletion's cold lock. Raw SQLite reads must
+        # not enter the public checkout gate, which can itself recover rewrites.
+        intent = json.loads(intent_path.read_text())
+        staged = path.with_name(intent["staged_name"])
+        return dict(
+            database_sha256=raw_rows(
+                root / "agent_kb.sqlite3",
+                "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?",
+                (session_b,),
+            )[0]["cold_sha256"],
+            archive_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            durable_intent=intent,
+            private_intent=json.loads(
+                raw_rows(
+                    root / "agent_kb.sqlite3",
+                    "SELECT cursor FROM note_sync_cursors WHERE source_app=?",
+                    ("@session-v1:rewrite:" + session_b,),
+                )[0]["cursor"]
+            ),
+            staged_exists=staged.exists(),
+            staged_sha256=hashlib.sha256(staged.read_bytes()).hexdigest()
+            if staged.exists()
+            else None,
+        )
 
     def crash_after_replace(src, dst, **kwargs):
         nonlocal crashed
         replace(src, dst, **kwargs)
         if crash_stage == "replaced" and dst == session_b + ".jsonl.gz" and not crashed:
             crashed = True
+            snapshots.append(crash_snapshot())
             raise RuntimeError("injected crash after archive replacement")
 
     def crash_after_prepare(worker, owner, intent):
         nonlocal crashed
         if crash_stage == "prepared" and intent["session_id"] == session_b and not crashed:
             crashed = True
+            snapshots.append(crash_snapshot())
             raise RuntimeError("injected crash after private prepare commit")
         return finish(worker, owner, intent)
 
@@ -1477,19 +1508,37 @@ def test_cold_rewrite_crash_preserves_independent_message(
     monkeypatch.setattr(session_service.SessionService, "_finish_rewrite", crash_after_prepare)
     deletion = f"/api/agent/sessions/{env.session}"
     error(env.request("DELETE", deletion), 500, "internal_error")
-    assert crashed
-    # Inspect crash state below the public read-before-replay recovery gate.
-    assert (
-        raw_rows(
-            env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3",
+    assert crashed is True
+    assert len(snapshots) == 1
+    snapshot = snapshots[0]
+    intent = snapshot["durable_intent"]
+    assert intent == snapshot["private_intent"]
+    assert intent["session_id"] == session_b
+    assert intent["cold_storage_key"] == old["cold_storage_key"]
+    assert intent["old_sha256"] == snapshot["database_sha256"] == old["cold_sha256"]
+    assert intent["new_sha256"] != old["cold_sha256"]
+    if crash_stage == "replaced":
+        assert snapshot["archive_sha256"] == intent["new_sha256"]
+        assert snapshot["staged_exists"] is False
+        assert snapshot["staged_sha256"] is None
+    else:
+        assert snapshot["archive_sha256"] == old["cold_sha256"]
+        assert snapshot["staged_exists"] is True
+        assert snapshot["staged_sha256"] == intent["new_sha256"]
+    # After the request releases its lock, idle workers may legally recover.
+    # Take a coherent read under the cold lock without triggering that recovery:
+    # accept only the captured crash state or the exact committed new generation.
+    with session_service._cold_operations_lock(env.kb, OWNER):
+        current_sha = raw_rows(
+            root / "agent_kb.sqlite3",
             "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?",
             (session_b,),
         )[0]["cold_sha256"]
-        == old["cold_sha256"]
-    )
-    assert (hashlib.sha256(path.read_bytes()).hexdigest() != old["cold_sha256"]) == (
-        crash_stage == "replaced"
-    )
+        archive_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert (current_sha, archive_sha) in {
+            (snapshot["database_sha256"], snapshot["archive_sha256"]),
+            (intent["new_sha256"], intent["new_sha256"]),
+        }
     with env.kb.connection(OWNER) as db:
         assert db.execute(
             "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
@@ -1515,12 +1564,12 @@ def test_cold_rewrite_crash_preserves_independent_message(
         m["body"] for m in detail.json()["messages"]
     ]
     assert SECRET.encode() not in gzip.decompress(path.read_bytes())
-    assert (
-        env.runtime.session(OWNER, session_b)["cold_sha256"]
-        == hashlib.sha256(path.read_bytes()).hexdigest()
-    )
+    final_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert env.runtime.session(OWNER, session_b)["cold_sha256"] == final_sha
+    assert final_sha != old["cold_sha256"]
     assert path.stat().st_mode & 0o777 == 0o600
     assert not list(path.parent.glob("*.tmp"))
+    assert not intent_path.exists()
     with env.kb.connection(OWNER) as db:
         assert not db.execute(
             "SELECT 1 FROM note_sync_cursors WHERE source_app LIKE '@session-v1:%'"

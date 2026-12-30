@@ -284,7 +284,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}
         onStartNewSession={failure.code === "usage_pending" ? props.onStartNewSession : undefined}
-        onRefresh={state.composer.pendingStart?.failure === failure ? undefined : () => props.onRefreshFailure(failure)} disabled={props.busy || props.recoveryBusy || props.memberRole === "viewer"}
+        onRefresh={state.composer.pendingStart?.failure === failure || (!failure.sessionId && !state.activeSessionId) ? undefined : () => props.onRefreshFailure(failure)} disabled={props.busy || props.recoveryBusy || failure.verifying || props.memberRole === "viewer"}
         onRetryUncertainTurn={failure.operationKind === "turn" && failure.category === "status_unknown" && (failure.sessionId || state.composer.pendingStart?.failure === failure) && !failure.inspected && !streaming
           ? () => props.onRetryUncertainTurn(failure.sessionId) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
