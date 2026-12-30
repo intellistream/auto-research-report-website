@@ -207,7 +207,9 @@ def test_first_receipt_never_admits_or_starts_even_during_execution(env, monkeyp
             assert (await api.post(path, json=body)).status_code == 400
             denied = await api.post(path, json=body, headers=key | {"X-CSRF-Token": "bad"})
             assert denied.status_code == 403
-            assert (await check()).status_code == 409
+            missing = await check()
+            assert missing.status_code == 404
+            assert missing.json()["detail"]["code"] == "receipt_not_found"
             assert counts(env) == (0, 0, 0, 0, 0)
             reserve.assert_not_called()
             created, racing = await asyncio.gather(
@@ -267,7 +269,9 @@ def test_first_receipt_after_expiry_preserves_release(env):
             }
             assert row["state"] == "released" and row["charged_turn"] == 0
             assert row["reserved_tokens"] == row["reserved_cost_nusd"] == 0
-    assert observe(client(env, OTHER), body).status_code == 409
+    missing = observe(client(env, OTHER), body)
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "receipt_not_found"
     assert counts(env) == (1, 0, 1, 1, 1)
 
 
@@ -289,7 +293,9 @@ def test_first_receipt_rechecks_after_session_projection(env, monkeypatch, legac
             )
         return observe(api, body)
 
-    assert lookup().status_code == 409
+    missing = lookup()
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "receipt_not_found"
     assert counts(env) == (0, 0, 0, 0, 0)
     turn = ask(api, body=body).json()["turn"]
     tid = turn["turnId"]

@@ -400,6 +400,138 @@ async function chatReady() {
   await waitFor(() => expect(composer().disabled).toBe(false));
   await flush();
 }
+describe("offline admission and receipt clarity", () => {
+  const contexts = ["/research?project=p1", "/research?project=p1&session=s1"];
+  it.each(contexts.flatMap(path => [false, true].map(skill => ({ path, skill }))))(
+    "blocks a new offline operation with an editable draft and no SDK/fetch: $path skill=$skill", async ({ path, skill }) => {
+      const composerDraftStore = createComposerDraftStore(), view = show(path, { composerDraftStore }); await ready();
+      if (skill) {
+        searchMention("检索笔记"); fireEvent.click(await screen.findByRole("option", { name: "@检索笔记" }));
+      }
+      fireEvent.change(composer(), { target: { value: "离线前保留的问题" } });
+      const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      const first = vi.spyOn(WorkbenchAgentApi.prototype, "startConversation"), followup = vi.spyOn(WorkbenchAgentApi.prototype, "createTurn");
+      await flush(); fetcher.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+      expect(fetcher).not.toHaveBeenCalled(); expect(first).not.toHaveBeenCalled(); expect(followup).not.toHaveBeenCalled();
+      expect(composer().value).toBe("离线前保留的问题"); expect(composer().disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false);
+      const card = screen.getByRole("alert");
+      expect(card.getAttribute("data-category")).toBe("not_sent");
+      expect(within(card).getByText("费用状态：未扣费（请求未提交）")).toBeTruthy();
+      expect(card.textContent).toContain("本次请求未提交，未产生模型预算扣费");
+      expect(within(card).queryByText("@自动检索")).toBeNull();
+      if (skill) expect(within(card).getByText("@检索笔记")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
+      fireEvent.change(composer(), { target: { value: "恢复后由用户编辑的问题" } });
+      view.unmount(); await flush();
+      const saved = composerDraftStore.read(composerDraftStore.epoch())!;
+      expect(saved.pendingTurns.size).toBe(0);
+      expect(saved.parkedDrafts.every(item => item.composer.pendingStart === undefined)).toBe(true);
+      online.mockReturnValue(true); await flush();
+      expect(fetcher).not.toHaveBeenCalled();
+      show(path, { composerDraftStore }); await ready();
+      expect(composer().value).toBe("恢复后由用户编辑的问题");
+      expect(first).not.toHaveBeenCalled(); expect(followup).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => expect(turnPosts()).toHaveLength(1)); await flush();
+      expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("恢复后由用户编辑的问题");
+      expect(screen.queryByText("费用状态：未扣费（请求未提交）")).toBeNull();
+      expect(first.mock.calls.length + followup.mock.calls.length).toBe(1);
+    });
+  const results = [
+    { status: 404, code: "receipt_not_found", conclusion: "暂未在服务端查到该请求记录；因可能存在延迟到达，暂不能排除已受理风险，原问题已保留，请稍后再次核实。" },
+    { status: 409, code: "idempotency_conflict", conclusion: "原提交标记与服务端记录或请求范围不一致，已保持锁定以防重复执行，请勿重复发送。" },
+    { status: 409, code: "state_conflict", conclusion: "原请求尚未完成启动或状态暂不可恢复，核实不会触发重新执行，请稍后再查。" },
+    { status: 404, code: "not_found", conclusion: "本次核实失败，尚未确认原请求状态，原问题已保留，请稍后再次核实。" },
+    { status: 500, code: "internal_error", conclusion: "本次核实失败，尚未确认原请求状态，原问题已保留，请稍后再次核实。" },
+    { status: 0, code: "network_error", conclusion: "本次核实失败，尚未确认原请求状态，原问题已保留，请稍后再次核实。" },
+  ];
+  it.each(contexts.flatMap(path => results.map(result => ({ path, ...result }))))(
+    "renders the safe lookup conclusion while retaining the exact operation: $path $code", async ({ path, status, code, conclusion }) => {
+      const pending = deferred<Response>();
+      intercept = route => route.endsWith("/turns") ? Promise.reject(new TypeError("network"))
+        : route.endsWith("/turn-receipt") ? pending.promise : undefined;
+      show(path); await ready();
+      fireEvent.change(composer(), { target: { value: "原始待核问题" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      const verify = await screen.findByRole("button", { name: "核实原请求" });
+      expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
+      expect(screen.queryByText("@自动检索")).toBeNull();
+      const original = turnPosts()[0][1]!, key = new Headers(original.headers).get("Idempotency-Key");
+      const checks = () => calls(/\/turn-receipt$/, "POST");
+      const first = !path.includes("session=");
+      if (first) {
+        expect(screen.getByRole("alert").textContent).not.toContain("请先刷新");
+        expect(screen.queryByRole("button", { name: "刷新状态" })).toBeNull();
+      } else expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
+      fireEvent.click(verify); fireEvent.click(verify);
+      await waitFor(() => expect(checks()).toHaveLength(1));
+      expect((verify as HTMLButtonElement).disabled).toBe(true);
+      expect(verify.getAttribute("aria-busy")).toBe("true");
+      if (status) await act(async () => pending.resolve(json({ detail: { code, message: "PRIVATE_LOOKUP_DETAIL" } }, status)));
+      else await act(async () => pending.reject(new TypeError("PRIVATE_LOOKUP_DETAIL")));
+      await waitFor(() => expect(screen.getByText(conclusion)).toBeTruthy());
+      expect(screen.getByText("费用状态：待核实（暂无法确认是否扣费）")).toBeTruthy();
+      expect(screen.queryByText("费用状态：未扣费（请求未提交）")).toBeNull();
+      expect(document.body.textContent).not.toContain("PRIVATE_LOOKUP_DETAIL");
+      expect(composer().disabled).toBe(true); expect(composer().value).toBe("原始待核问题");
+      expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "核实原请求" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.queryByRole("button", { name: /解除锁定|重新发送|明确重试/ })).toBeNull();
+      if (first) expect(screen.getByRole("alert").textContent).not.toContain("请先刷新");
+      intercept = route => route.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
+      expect(turnPosts()).toHaveLength(1); expect(checks()).toHaveLength(2); expect(channels).toHaveLength(0);
+      for (const [, init] of checks()) {
+        expect(init?.body).toBe(original.body);
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+      }
+      expect(composer().disabled).toBe(true);
+    });
+  it.each(contexts)("never relabels an in-flight failure as unsent after going offline: %s", async path => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    intercept = route => {
+      if (route.endsWith("/turns")) { online.mockReturnValue(false); return Promise.reject(new TypeError("ERR_INTERNET_DISCONNECTED")); }
+      if (route.endsWith("/turn-receipt")) return json({ detail: { code: "receipt_not_found" } }, 404);
+    };
+    show(path); await ready(); fireEvent.change(composer(), { target: { value: "发送在途断网" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    const original = turnPosts()[0][1]!;
+    fireEvent.click(verify); await flush();
+    expect(screen.getByText(results[3].conclusion)).toBeTruthy();
+    expect(calls(/\/turn-receipt$/, "POST")).toHaveLength(0);
+    expect(composer().disabled).toBe(true);
+    expect(screen.getByText("费用状态：待核实（暂无法确认是否扣费）")).toBeTruthy();
+    expect(screen.queryByText("费用状态：未扣费（请求未提交）")).toBeNull();
+    online.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
+    const lookup = calls(/\/turn-receipt$/, "POST")[0][1]!;
+    expect(lookup.body).toBe(original.body);
+    expect(new Headers(lookup.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
+    expect(turnPosts()).toHaveLength(1); expect(composer().disabled).toBe(true);
+  });
+  it.each(contexts)("allows another explicit verification after unmounting an in-flight lookup: %s", async path => {
+    const composerDraftStore = createComposerDraftStore(), pending = deferred<Response>();
+    intercept = route => route.endsWith("/turns") ? Promise.reject(new TypeError("network"))
+      : route.endsWith("/turn-receipt") ? pending.promise : undefined;
+    const view = show(path, { composerDraftStore }); await ready();
+    fireEvent.change(composer(), { target: { value: "切页时保留原提交" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核实原请求" }));
+    await waitFor(() => expect(calls(/\/turn-receipt$/, "POST")).toHaveLength(1));
+    view.unmount(); await flush();
+    intercept = route => route.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
+    show(path, { composerDraftStore });
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    await waitFor(() => expect((verify as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(verify); await screen.findByText(results[0].conclusion);
+    expect(calls(/\/turn-receipt$/, "POST")).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
+    expect(composer().disabled).toBe(true); expect(composer().value).toBe("切页时保留原提交");
+  });
+});
 function openSources() { if (!screen.queryByRole("dialog", { name: "使用范围" })) fireEvent.click(screen.getByRole("button", { name: "使用范围" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
 function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
@@ -861,7 +993,7 @@ describe("issue 273 cross-route drafts", () => {
       const result = { session: mode === "wrong-project" ? { ...details.s1, studyId: "p2" } : details.s1,
         turn: mode === "unknown" ? { ...turn, state: "unknown" } : mode === "late" || mode === "wrong-project" ? { ...turn, state: "running" } : turn };
       await act(async () => pending.resolve(mode === "unsupported" ? json({}, 404) : mode === "missing"
-        ? json({ detail: { code: "idempotency_conflict" } }, 409) : json(result)));
+        ? json({ detail: { code: "receipt_not_found" } }, 404) : json(result)));
       await flush();
       if (mode === "late") expect(composer().value).toBe("另一项目草稿");
       else if (terminal) {
@@ -937,11 +1069,11 @@ describe("issue 273 cross-route drafts", () => {
     showRoute("/research?project=p1&session=s1"); await ready();
     fireEvent.change(composer(), { target: { value: "发送状态未知的草稿" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
     fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
     intercept = path => path.endsWith("/turn-receipt") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
@@ -964,7 +1096,7 @@ describe("issue 273 cross-route drafts", () => {
       await screen.findByRole("button", { name: "核实原请求" });
     } else {
       intercept = path => path.endsWith("/turn-receipt") ? mode === "unsupported" ? json({}, 404)
-        : mode === "missing" ? json({ detail: { code: "idempotency_conflict" } }, 409)
+        : mode === "missing" ? json({ detail: { code: "receipt_not_found" } }, 404)
         : json(mode === "unknown" ? { ...turn, state: "unknown" } : turn) : undefined;
       fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     }
@@ -1027,14 +1159,14 @@ describe("issue 273 cross-route drafts", () => {
     intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
     cards = cards.map(card => ({ ...card, status: "confirmed", jobId: "j1" }));
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
     await screen.findByRole("region", { name: "研究进度" });
     expect(composer().value).toBe("需要核实的研究问题");
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull());
     expect(composer().value).toBe("");
     expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
   });
@@ -1046,7 +1178,7 @@ describe("issue 273 cross-route drafts", () => {
     intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
     cards = cards.map(card => ({ ...card, status: "confirmed", jobId: "j1" }));
     fireEvent.click(screen.getByRole("button", { name: "测试工作台首页" })); await ready();
@@ -1585,7 +1717,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
         return json({ detail: { code: "quota_exceeded" } }, 429);
       };
       fireEvent.click(button("发送"));
-      await screen.findByRole("heading", { name: scenario === "quota" ? "达到使用上限" : "已提交，正在确认" });
+      await screen.findByRole("heading", { name: scenario === "quota" ? "达到使用上限" : "发送结果待确认" });
     }
     openSources(); fireEvent.click(button("关闭使用范围"));
     expect(snapshot()).toEqual(draft);
@@ -2353,19 +2485,19 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
         if (outcome !== "confirmed") intercept = path => path.endsWith("/confirm") ? Promise.reject(new TypeError("lost")) : undefined;
         fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
         if (outcome === "confirmed") await screen.findByRole("region", { name: "研究进度" });
-        else await screen.findByRole("heading", { name: "已提交，正在确认" });
+        else await screen.findByRole("heading", { name: "发送结果待确认" });
       }
       if (outcome === "remount") {
         view.unmount();
         show(undefined, { composerDraftStore }); await ready();
         expect(composer().value).toBe("另一个问题");
-        expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+        expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
       }
       if (outcome === "reconciled") {
         cards = [researchCard({ status: "confirmed", jobId: "j-confirmed" })];
         fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
         await screen.findByRole("region", { name: "研究进度" });
-        await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull());
       }
       await removeReportAndSend(outcome === "untouched" ? 0 : 1);
     });
@@ -2373,7 +2505,7 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     await researchFromComposer();
     intercept = path => path.endsWith("/confirm") ? Promise.reject(new TypeError("lost")) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     const remove = screen.getByRole("button", { name: "移除技能：深度研究" }) as HTMLButtonElement;
     expect(remove.disabled).toBe(false);
     fireEvent.click(remove);
@@ -2390,7 +2522,7 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：A 第一对话" }));
     fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "新名称" } });
     fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     const reads = calls(path, "GET").length;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await ready();
     expect(calls(path, "GET")).toHaveLength(reads + 1);
@@ -2717,7 +2849,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it("never renders untrusted thinking strings or raw reasoning fields", async () => {
     show(); const channel = await send();
     await emit(channel, "thinking.delta", { phase: "planning", status: "in_progress", reasoning: "RAW_PRIVATE_CHAIN_OF_THOUGHT<script>" });
-    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(document.body.textContent).not.toContain("RAW_PRIVATE_CHAIN_OF_THOUGHT");
+    await screen.findByRole("heading", { name: "发送结果待确认" }); expect(document.body.textContent).not.toContain("RAW_PRIVATE_CHAIN_OF_THOUGHT");
     expect(document.querySelector(".wb-agent-thinking-card")).toBeNull(); expect(turnPosts()).toHaveLength(1);
   });
   it("calls POST /turns/{id}/cancel exactly once and immediately stops the stream", async () => {
@@ -2743,13 +2875,13 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     show(undefined, { streamClient: client }); const first = await send(); await emit(first, "message.delta", { messageId: "a1", text: "已接收的回答" });
     intercept = path => path.endsWith("/events") ? json({ detail: { code: "stream_resume_unavailable", message: "已有执行无法续接" } }, 409) : undefined;
     await act(async () => first.close()); await screen.findByText(/连接中断，正在按已接收事件恢复当前执行/); await act(async () => retry.resolve());
-    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(screen.getByText(/已提交，正在确认状态。连接暂时无法恢复/)).toBeTruthy();
+    await screen.findByRole("heading", { name: "发送结果待确认" }); expect(screen.getByText(/已提交，正在确认状态。连接暂时无法恢复/)).toBeTruthy();
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(2); expect(calls("/api/agent/turns/t1/events")[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t1:1" });
     expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull(); expect(composer().disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(1); expect(confirmations()).toHaveLength(0);
   });
   it.each([
-    ["not_sent", "未提交，可重试", 400, "validation_failed", "重新发送"], ["status_unknown", "已提交，正在确认", 0, "network_error", null],
+    ["not_sent", "未提交，可重试", 400, "validation_failed", "重新发送"], ["status_unknown", "发送结果待确认", 0, "network_error", null],
     ["execution_failed", "失败", 500, "tool_failed", null], ["quota_exceeded", "达到使用上限", 429, "quota_exceeded", null],
     ["quota_exceeded", "达到使用上限", 429, "site_budget_exhausted", null],
   ] as const)("distinguishes %s and offers only safe actions", (category, title, status, code, action) => {
@@ -2772,7 +2904,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it("a dispatched POST network failure is status_unknown, preserves draft, and offers no resend", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? Promise.reject(new TypeError("connection lost")) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "状态未知的私密草稿" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(composer().value).toBe("状态未知的私密草稿");
+    await screen.findByRole("heading", { name: "发送结果待确认" }); expect(composer().value).toBe("状态未知的私密草稿");
     expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
   });
 });
@@ -3777,20 +3909,20 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it.each([500, 502, 503, 408])("keeps dispatched HTTP %s turn writes unknown through refresh without a second charge", async status => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "internal_error", message: "persistence failed after reservation" } }, status) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "仅提交一次的研究问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     expect(screen.queryByRole("heading", { name: "失败" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^(重新发送|明确重试)$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
     const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"); expect(originalKey).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     // Even matching persisted content cannot identify which request owns the key.
     details.s1.messages.push({ messageId: "persisted-user", turnId: "reserved-turn", sessionId: "s1", role: "user", body: "仅提交一次的研究问题", sourceRefs: [], createdAt: stamp });
     turns["reserved-turn"] = recoveryTurn({ turnId: "reserved-turn", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("仅提交一次的研究问题"); expect(screen.getAllByText("仅提交一次的研究问题").length).toBeGreaterThan(0);
     expect(turnPosts()).toHaveLength(1); expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
@@ -3801,10 +3933,10 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it("retains an uncertain turn across navigation until authoritative recovery with the original key", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "uncertain draft" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByRole("heading", { name: "已提交，正在确认" }); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByRole("heading", { name: "发送结果待确认" }); await flush();
     expect(composer().disabled).toBe(true);
     details.s1.messages.push({ messageId: "recovered", turnId: "recovered", sessionId: "s1", role: "user", body: "uncertain draft", sourceRefs: [], createdAt: stamp });
     turns.recovered = recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" });
@@ -3813,7 +3945,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     intercept = path => path.endsWith("/turn-receipt") ? json(turns.recovered) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(channels).toHaveLength(0); // The idempotent receipt is already terminal.
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
     expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
   });
@@ -3821,13 +3953,13 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     show(); const channel = await send();
     await emit(channel, "error", { code: "internal_error", message: "server reported execution failed", retryable: true });
     await emit(channel, "turn.completed", { status: "failed", settlementState: "settled" });
-    expect(screen.getByRole("heading", { name: "失败" })).toBeTruthy(); expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "失败" })).toBeTruthy(); expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull();
   });
   it.each(["confirmed", "rejected", "expired", "deleted", "pending_confirmation", "confirming", "exact-tool-call"] as const)("reconciles a lost research confirmation response: %s", async status => {
     cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("response lost after confirm")) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("heading", { name: "发送结果待确认" });
     expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
     expect(composer().disabled).toBe(false); expect(screen.queryByRole("button", { name: /^(重新发送|明确重试)$/ })).toBeNull();
     const confirmed = researchCard({ status: "confirmed", jobId: "j-confirmed" });
@@ -3835,10 +3967,10 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     if (status === "exact-tool-call") intercept = path => path === "/api/agent/tool-calls/call1" ? json(confirmed) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     if (status === "confirming") {
-      expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
       expect(screen.getByText("正在确认研究状态")).toBeTruthy();
     } else {
-      expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false);
+      expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull(); expect(composer().disabled).toBe(false);
       if (status === "pending_confirmation") expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false);
       else expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy();
       if (status === "confirmed" || status === "exact-tool-call") expect(screen.getByText("已确认，等待调度")).toBeTruthy();
@@ -3871,23 +4003,23 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     cards = [researchCard(), researchCard({ callId: "other-call", query: "另一个研究问题" })];
     show(); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
     intercept = path => path === "/api/agent/tool-calls/call1/confirm" ? Promise.reject(new TypeError("lost")) : undefined;
-    fireEvent.click(screen.getAllByRole("button", { name: "开始研究" })[0]); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getAllByRole("button", { name: "开始研究" })[0]); await screen.findByRole("heading", { name: "发送结果待确认" });
     const buttons = screen.getAllByRole("button", { name: "开始研究" }) as HTMLButtonElement[];
     expect(buttons.map(button => button.disabled)).toEqual([true, false]); fireEvent.click(buttons[1]); await screen.findByRole("region", { name: "研究进度" });
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(false);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy(); expect(composer().disabled).toBe(false);
     const channel = await send("继续其他问题"); await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     cards = cards.map(card => card.callId === "call1" ? { ...card, status: "confirmed", jobId: "j-confirmed" } : card);
-    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull());
     expect(composer().disabled).toBe(false); expect(confirmations()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
   });
   it("keeps a turn unknown when authoritative reconciliation fails", async () => {
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "unknown write" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    await screen.findByRole("heading", { name: "发送结果待确认" });
     intercept = path => path === "/api/agent/sessions/s1/research-cards" ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull(); expect(turnPosts()).toHaveLength(1);
   });
 
@@ -3938,7 +4070,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
   async function uncertainTurn() {
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "保留我的未确认草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "发送结果待确认" });
   }
   function confirmButton(query: string) {
     const region = screen.getAllByRole("region", { name: "深度研究确认" }).find(card =>
@@ -3952,7 +4084,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     turns["other-turn"] = recoveryTurn({ turnId: "other-turn", sessionId: "s1", state: status === "unavailable" ? "completed" : status === "reserved" ? "prepared" : status });
     if (status === "unavailable") intercept = path => path === "/api/agent/turns/other-turn" ? json({ detail: { code: "internal_error" } }, 503) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(composer().value).toBe("保留我的未确认草稿"); expect(calls("/api/agent/turns/other-turn")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     if (status === "prepared" || status === "reserved") {
@@ -3968,7 +4100,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     intercept = path => path.endsWith(kind === "turn" ? "/turns" : "/confirm") ? Promise.reject(new DOMException("transport aborted", "AbortError")) : undefined;
     if (kind === "turn") { fireEvent.change(composer(), { target: { value: "中断的请求" } }); fireEvent.click(screen.getByRole("button", { name: "发送" })); }
     else { await screen.findByRole("region", { name: "深度研究确认" }); fireEvent.click(confirmButton(cards[0].query)); }
-    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
+    await screen.findByRole("heading", { name: "发送结果待确认" }); expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
 
     expect(kind === "turn" ? composer().disabled : confirmButton(cards[0].query).disabled).toBe(true);
   });
@@ -4003,27 +4135,27 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     cards = [researchCard({ query: "问题甲" }), researchCard({ callId: "call2", query: "问题乙" })];
     show(); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: path.includes("call2") && status === 422 ? "invalid_request" : "internal_error" } }, path.includes("call2") ? status : 500) : undefined;
-    fireEvent.click(confirmButton("问题甲")); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(confirmButton("问题甲")); await screen.findByRole("heading", { name: "发送结果待确认" });
     fireEvent.click(confirmButton("问题乙")); await flush();
-    expect(screen.getAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 2 : 1);
+    expect(screen.getAllByRole("heading", { name: "发送结果待确认" })).toHaveLength(status === 500 ? 2 : 1);
     expect(confirmButton("问题甲").disabled).toBe(true); expect(confirmButton("问题乙").disabled).toBe(status === 500);
     if (status === 422) expect(screen.getByRole("heading", { name: "未提交，可重试" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
     fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
-    expect(screen.getAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 2 : 1);
+    expect(screen.getAllByRole("heading", { name: "发送结果待确认" })).toHaveLength(status === 500 ? 2 : 1);
     expect(confirmButton("问题甲").disabled).toBe(true);
     fireEvent.click(screen.getAllByRole("button", { name: "刷新状态" })[0]); await flush();
     expect(confirmButton("问题甲").disabled).toBe(false); expect(confirmButton("问题乙").disabled).toBe(status === 500);
-    expect(screen.queryAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 1 : 0);
+    expect(screen.queryAllByRole("heading", { name: "发送结果待确认" })).toHaveLength(status === 500 ? 1 : 0);
     expect(confirmations()).toHaveLength(2);
   });
   it("recognizes authoritative rollback with historical confirmStartedAt and allows explicit confirmation of the same call", async () => {
     cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
-    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "发送结果待确认" });
     cards = [researchCard({ confirmStartedAt: 1700000000, lastErrorCode: "active_job_limit" })]; intercept = undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(confirmButton(cards[0].query).disabled).toBe(false);
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull(); expect(confirmButton(cards[0].query).disabled).toBe(false);
     expect(screen.getByText("上次请求未能执行，请核对后重试。")).toBeTruthy();
     fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("region", { name: "研究进度" });
     expect(confirmations()).toHaveLength(2);
@@ -4033,14 +4165,14 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
   it.each([404, 410, 500])("requires manual dismissal only after authoritative missing-card status %s", async status => {
     cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
-    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "发送结果待确认" });
     cards = []; intercept = path => path === "/api/agent/tool-calls/call1" ? json({ detail: { code: status === 404 ? "not_found" : status === 410 ? "content_gone" : "internal_error" } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     if (status !== 500) {
 
       fireEvent.click(screen.getByRole("button", { name: "我已核对并关闭提示" }));
-      expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
     } else expect(screen.queryByRole("button", { name: "我已核对并关闭提示" })).toBeNull();
     expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
   });
@@ -4085,7 +4217,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     if (withSkill) {
       searchMention("检索笔记"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
     }
-    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "发送结果待确认" });
     return create;
   }
   function persisted(turnId: string, body = "原始请求", references: StructuredReferenceChip[] = []) {
@@ -4110,7 +4242,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(original[2]?.idempotencyKey);
     expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().value).toBe("");
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull(); expect(composer().value).toBe("");
     expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
   });
   it("retains the original key and input when another tab completes an identical request", async () => {
@@ -4126,7 +4258,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(calls("/api/agent/usage").length).toBeGreaterThan(usageReads);
     expect(calls("/api/agent/sessions/s1").length).toBeGreaterThan(detailReads);
     expect(calls("/api/agent/sessions/s1/research-cards").length).toBeGreaterThan(cardReads);
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(1);
     intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
@@ -4136,7 +4268,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(receiptPosts()[0][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(receiptPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
     expect(composer().disabled).toBe(false);
@@ -4155,7 +4287,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(receiptPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("原始请求");
     expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
@@ -4165,7 +4297,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(screen.queryByRole("button", { name: /解除锁定/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     const turn: AgentTurn = recoveryTurn({ turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" });
     turns.t1 = turn;
     intercept = path => path.endsWith("/turn-receipt") ? json(turn, 201) : undefined;
@@ -4177,7 +4309,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
       expect(init?.body).toBe(originalPost?.body); expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(originalKey);
     }
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
-    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
     expect(composer().value).toBe(""); expect(channels[0].turnId).toBe("t1");
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
@@ -4202,7 +4334,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     const create = await uncertainRequest();
     intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
-    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
@@ -4476,7 +4608,7 @@ describe("Issue 190 immutable selected skill badges", () => {
     };
     const view = show(); await ready(); chooseSkill("检索笔记");
     fireEvent.change(composer(), { target: { value: "持久技能问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    const heading = await screen.findByRole("heading", { name: category === "not_sent" ? "未提交，可重试" : "已提交，正在确认" });
+    const heading = await screen.findByRole("heading", { name: category === "not_sent" ? "未提交，可重试" : "发送结果待确认" });
     const card = heading.closest(".wb-agent-failure-card") as HTMLElement;
     expect(within(card).getByLabelText("技能：检索笔记")).toBeTruthy();
     if (category === "not_sent") chooseSkill("拆解报告");
@@ -5084,7 +5216,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
   it("refreshes a known active turn after a connection failure without creating a request", async () => {
     const turn = seed({ state: "running" }); let rejectConnection = true;
     intercept = path => path === turn.eventsUrl && rejectConnection ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
-    show(); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    show(); await screen.findByRole("heading", { name: "发送结果待确认" });
     fireEvent.change(composer(), { target: { value: "不得另建请求" } }); expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     rejectConnection = false; fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
     await waitFor(() => expect(channels).toHaveLength(1)); expect(channels[0].turnId).toBe(turn.turnId);

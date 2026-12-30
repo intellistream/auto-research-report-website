@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
-import { ResearchProgressCard } from "./WorkbenchAgentToolCard";
-import type { AgentSSEEvent, AgentTurn, ResearchCard } from "./workbench-agent-contracts";
-import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
+import { AgentFailureCard, ResearchProgressCard } from "./WorkbenchAgentToolCard";
+import { AgentApiError, type AgentSSEEvent, type AgentTurn, type ResearchCard } from "./workbench-agent-contracts";
+import { agentFailure, receiptFailure, requestedTurnSkill, agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseAgentSSEFrame, streamAgentTurn } from "./workbench-agent-stream";
 
 beforeAll(prepareConversation);
@@ -14,6 +14,30 @@ const at = "2026-12-19T00:00:00Z";
 const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,
   settlementState: "pending", lastEventId: null, eventsUrl: "/api/agent/turns/t/events", createdAt: at, completedAt: null,
   userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, requestedSkill: null };
+describe("local failure request category and receipt metadata", () => {
+  it.each([
+    { input: { message: "Q", tool: "auto_retrieval" as const, arguments: { automatic: true } }, badge: null },
+    { input: { message: "Q", tool: "auto_retrieval" as const }, badge: "@自动检索" },
+    { input: { message: "Q", tool: "note_lookup" as const }, badge: "@检索笔记" },
+  ])("keeps automatic QA distinct from explicit skill failures: $badge", ({ input, badge }) => {
+    const failure = { ...agentFailure(new AgentApiError("network", "network_error", 0, { write: true })), requestedSkill: requestedTurnSkill(input) };
+    render(<AgentFailureCard failure={failure} onRetryUncertainTurn={noop} />);
+    if (badge) expect(screen.getByText(badge)).toBeTruthy();
+    else expect(screen.queryByText("@自动检索")).toBeNull();
+  });
+  it.each([
+    ["receipt_not_found", "not_found_yet"], ["idempotency_conflict", "conflict"], ["state_conflict", "not_started"],
+    ["not_found", "error"], ["internal_error", "error"], ["offline", "error"], ["PRIVATE_CODE", "error"],
+  ] as const)("retains the original failure and only records safe lookup metadata for %s", (code, status) => {
+    const original = { ...agentFailure(new AgentApiError("network", "network_error", 0, { write: true })),
+      key: "turn:new", idempotencyKey: "original-key", verifying: true };
+    const updated = receiptFailure(original, new AgentApiError("PRIVATE_LOOKUP_DETAIL", code, 404, { dispatched: false }));
+    expect(updated).toMatchObject({ key: original.key, idempotencyKey: original.idempotencyKey,
+      category: "status_unknown", code: "network_error", canResendDraft: false, inspected: false, verifying: false, receiptLookupStatus: status });
+    expect(updated.receiptLookupCode).toBe(status === "error" ? undefined : code);
+    expect(updated.message).not.toContain("PRIVATE_LOOKUP_DETAIL");
+  });
+});
 function start() {
   let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", projectId: "p", sessionId: "s" });
   state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: {

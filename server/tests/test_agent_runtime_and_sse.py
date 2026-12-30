@@ -5050,9 +5050,13 @@ def test_receipt_only_never_reserves_or_starts_a_turn(env, monkeypatch):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
         ) as client:
-            assert (await client.post(path, json=body, headers=verify)).status_code == 409
+            missing = await client.post(path, json=body, headers=verify)
+            assert missing.status_code == 404
+            assert missing.json()["detail"]["code"] == "receipt_not_found"
             receipt = f"/api/agent/sessions/{session}/turn-receipt"
-            assert (await client.post(receipt, json=body, headers=key)).status_code == 409
+            missing = await client.post(receipt, json=body, headers=key)
+            assert missing.status_code == 404
+            assert missing.json()["detail"]["code"] == "receipt_not_found"
             assert (await client.post(receipt, json=body)).status_code == 400
             denied = await client.post(
                 receipt, json=body, headers={**key, "X-CSRF-Token": "invalid"}

@@ -37,7 +37,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, receiptFailure, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, receiptFailure, requestedTurnSkill, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
@@ -1839,6 +1839,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || !(retryInput?.message ?? draft).trim()) return;
     const submitted = retryInput ?? composerInput(selected.composer, draft);
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      dispatch({ type: "SET_FAILURE", failure: {
+        ...agentFailure(new AgentApiError("当前处于离线状态，本次请求未提交，未产生模型预算扣费；恢复网络后可再次点击发送", "offline", 0, { dispatched: false, write: true })),
+        key: `turn:${selected.activeSessionId || "new"}`, operationKind: "turn", requestedSkill: requestedTurnSkill(submitted),
+        sessionId: selected.activeSessionId || undefined, projectId: selected.activeProjectId,
+      } });
+      return;
+    }
     if (usagePaused(selected, submitted)) return;
     if (blockDisabledSources(submitted.references ?? [])) return;
     if (!retryInput && materials.isResolving()) {
@@ -1878,7 +1886,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       const idempotencyKey = crypto.randomUUID(), projectId = selected.activeProjectId;
       return submitFirstTurn({ idempotencyKey, projectId, input, requestFingerprint: JSON.stringify(input), failure: {
         ...agentFailure(new AgentApiError("发送结果尚未确认。", "network_error", 0, { write: true })),
-        key: "turn:new", operationKind: "turn", requestedSkill: input.tool ?? null, projectId, idempotencyKey,
+        key: "turn:new", operationKind: "turn", requestedSkill: requestedTurnSkill(input), projectId, idempotencyKey,
       } }, "send");
     }
     await perform(async signal => {
@@ -1888,7 +1896,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       const operation = { idempotencyKey: crypto.randomUUID(), sessionId, projectId: current.current.activeProjectId, input, baselineTurnIds: new Set(current.current.sessionDetail?.messages.map(message => message.turnId) || []), checkedTerminalTurnIds: new Set<string>(),
         requestFingerprint: JSON.stringify(input) };
       const failure: AgentFailureRecord = { ...agentFailure(new AgentApiError("发送结果尚未确认，请刷新会话状态。", "network_error", 0, { write: true })),
-        key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId,
+        key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: requestedTurnSkill(input), sessionId,
         projectId: operation.projectId, idempotencyKey: operation.idempotencyKey };
       pendingTurnOpRef.current.set(sessionId, { ...operation, failure });
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
@@ -1900,7 +1908,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       await acceptTurn(turn, input, true);
     }, error => {
       const sessionId = current.current.activeSessionId, operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : undefined;
-      const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId: sessionId || undefined, ...(operation ? {
+      const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: requestedTurnSkill(input), sessionId: sessionId || undefined, ...(operation ? {
         sessionId: operation.sessionId, projectId: operation.projectId, idempotencyKey: operation.idempotencyKey,
       } : {}) };
       if (operation) {
@@ -1910,10 +1918,24 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       dispatch({ type: "TURN_FAILURE", failure });
     });
   }
+  async function verifyTurnReceipt(operation: PendingFirstTurn | PendingTurnOperation, verify: () => Promise<void>) {
+    if (writeLock.current || operation.failure.verifying) return;
+    operation.failure = { ...operation.failure, verifying: true };
+    dispatch({ type: "SET_FAILURE", failure: operation.failure });
+    try { await verify(); }
+    finally {
+      const pending = "sessionId" in operation ? pendingTurnOpRef.current.get(operation.sessionId) : current.current.composer.pendingStart;
+      if (operation.failure.verifying) {
+        // Parked drafts can still share this transient record after unmount.
+        operation.failure.verifying = false;
+        if (pending === operation) dispatch({ type: "SET_FAILURE", failure: operation.failure });
+      }
+    }
+  }
   async function retryUncertainTurn(sessionId?: string) {
     if (!sessionId) {
       const pending = current.current.composer.pendingStart;
-      if (pending) await submitFirstTurn(pending, "observe");
+      if (pending) await verifyTurnReceipt(pending, () => submitFirstTurn(pending, "observe"));
       return;
     }
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
@@ -1926,7 +1948,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     // Only look up the original receipt, never submit the current composer.
     if ((materials.loading || materials.pending) && (operation.input.references?.length !== 0
       || operation.input.excludedFileIds?.length || selected.composer.references.length)) return;
-    await perform(async signal => {
+    await verifyTurnReceipt(operation, () => perform(async signal => {
       readVersions.current.detail++;
       const turn = await request(next => agentApi.createTurn(operation.sessionId, operation.input, { idempotencyKey: operation.idempotencyKey, receiptOnly: true, signal: next }), signal);
       if (turn.sessionId !== sessionId || !["running", "completed", "failed", "cancelled"].includes(turn.state)) throw new AgentApiError("原请求尚未启动。", "state_conflict", 409);
@@ -1937,7 +1959,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     }, error => {
       operation.failure = receiptFailure(operation.failure, error);
       dispatch({ type: "SET_FAILURE", failure: operation.failure });
-    });
+    }));
   }
   function turnUncertain() {
     const selected = current.current;

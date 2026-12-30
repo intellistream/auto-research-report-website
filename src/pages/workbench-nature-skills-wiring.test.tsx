@@ -1872,12 +1872,12 @@ it("does not discard a newer session draft or pending turn when an older index a
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.change(input(), { target: { value: "新会话未决消息" } });
   fireEvent.click(await readyRecoveryButton("发送"));
-  await screen.findByRole("heading", { name: "已提交，正在确认" });
+  await screen.findByRole("heading", { name: "发送结果待确认" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   fireEvent.click(screen.getByRole("button", { name: "跳到一" }));
   await act(async () => { release(json({ projects, sessions: [sessions[0]], nextCursor: null })); });
   fireEvent.click(screen.getByRole("button", { name: "跳到二" }));
-  await screen.findByRole("heading", { name: "已提交，正在确认" });
+  await screen.findByRole("heading", { name: "发送结果待确认" });
   expect(input().value).toBe("新会话未决消息");
   expect(input().disabled).toBe(true);
   fireEvent.click(await readyRecoveryButton("核实原请求"));
