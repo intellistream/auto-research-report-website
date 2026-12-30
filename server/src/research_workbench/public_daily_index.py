@@ -26,6 +26,27 @@ class DailyEntry:
     pointer: str
     roles: tuple[str | None, ...] = ()
     original_title: str = ""
+    setup_indices: tuple[int, ...] = ()
+    legacy_roles: tuple[str | None, ...] = ()
+
+
+def _legacy_role(parts):
+    # Recover only labels from the v1 exporter. The body still comes from the sealed projection.
+    label = re.split("[：:]", _text(parts).lstrip(), 1)
+    if len(label) == 2:
+        return {"优化方法": "method", "效果与边界": "effect_and_boundary"}.get(label[0])
+    return None
+
+
+def _setup_indices(entry):
+    before = [row for row in entry["supplements"] if row["position"] == "before"]
+    after = [row for row in entry["supplements"] if row["position"] == "after"]
+    # v2_entry_rows contains the three narrative paragraphs between the two sets.
+    return tuple(
+        i
+        for i, row in enumerate(before + [{}] * 3 + after)
+        if row.get("kind") == "experiment_setup"
+    )
 
 
 def daily_entries(report):
@@ -70,6 +91,10 @@ def daily_entries(report):
                 if report.get("schemaVersion") == 2
                 else (),
                 original_title,
+                _setup_indices(entry) if report.get("schemaVersion") == 2 else (),
+                tuple(_legacy_role(row) for row in entry.get("paragraphs", []))
+                if report.get("schemaVersion") == 1
+                else (),
             )
 
 
