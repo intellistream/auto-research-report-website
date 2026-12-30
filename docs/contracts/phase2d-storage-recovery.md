@@ -190,7 +190,7 @@ Snapshots contain no SQL or content.
 
 The exact table names and independent markers are in
 [the v5 addendum](personal-agent-v5-addendum.md#51-精确表集合与独立版本命名空间):
-20-table legacy / 24-table workspace baselines, 36 control-plane v4 tables, and
+20-table legacy / 24-table workspace baselines, 37 current control-plane v4 tables (including the versioned turn-void extension), and
 19 private business tables (the original 15 plus four versioned silent-memory v2 tables),
 plus one FTS5 virtual and four shadow tables. The memory migration has its own
 `agent_memory_schema` marker; see [silent-memory v2](../silent-auto-memory-v2.md).

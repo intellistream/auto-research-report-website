@@ -114,7 +114,7 @@ Notes `visibility` 必为 private；highlight 或 note 至少一项非空。
 Legacy website baseline 为 **20 表**，pre-local-auth compatibility 为减去
 `wb_auth_local_credentials` 的 **19 表**。PR #111 workspace baseline 为
 `EXPECTED_WEBSITE_TABLES` **24 表**，pre-local-auth variant 为 **23 表**。
-Control-Plane v4 的当前精确集合为 **36 表**。
+Control-Plane v4 的当前精确集合为 **37 表**。
 
 | 独立版本 | 权威标记 | v4 迁移后 |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Private KB | `agent_kb_meta.schema_version` | 每个 owner 独立为 1 |
 | SQLite database-wide | `PRAGMA user_version` | 保留原值，禁止改写 |
 
-36 个 Control-Plane 表按职责分组如下：
+37 个 Control-Plane 表按职责分组如下：
 
 | 分组 | 精确表名 |
 | --- | --- |
@@ -134,10 +134,10 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Research（8） | `wb_research_meta`, `wb_research_studies`, `wb_research_jobs`, `wb_research_keys`, `wb_research_usage`, `wb_research_tombstones`, `wb_research_audit`, `wb_research_deliveries` |
 | Catalog（3） | `wb_research_reports`, `wb_research_artifacts`, `wb_artifact_operations` |
 | Workspace（4） | `wb_workspace_meta`, `wb_research_independent_roots`, `wb_research_conversations`, `wb_research_conversation_jobs` |
-| Agent / integration（12） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts` |
+| Agent / integration（13） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts`, `wb_agent_turn_void_tombstones` |
 
 每个 owner 的 Private KB（不含独立研究扩展）当前为 **28 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
-共 33 个 SQLite table entries，另有 36 个 Control-Plane 表。历史基线为 19 个业务表
+共 33 个 SQLite table entries，另有 37 个 Control-Plane 表。历史基线为 19 个业务表
 （原 15 个加静默记忆 v2 的 4 个辅助表）。#174 本地文献增加 8 个独立表，对话引用增加 1 个表。
 
 ```text
@@ -183,14 +183,14 @@ FTS5 虚拟表为 `kb_nodes_fts`；四个 shadow 表为 `kb_nodes_fts_data`、
 后添加角色/epoch/12 表，foreign_key_check 必须为空才提交；finally 恢复 foreign_keys=ON。
 缺 Archive marker、非 3、未知表、symlink 或坏 FK 一律整体回滚。
 有效 v4 重入仅 mode=ro 校验，数据库字节不变，不覆盖 viewer/maintainer 或已有 epoch。
-独立 verifier 必须核验 36 表、各独立版本、完整 v4 列定义、基线必需列、
+独立 verifier 必须核验 37 表、各独立版本、完整 v4 列定义、基线必需列、
 默认值、CHECK、UNIQUE、索引及 FK。Workbench marker 只允许缺失（旧基线）或 `'4'`；
 任何其他值必须在写入前拒绝。DB 与 sidecars 经目录 fd、O_NOFOLLOW、单链接与权限校验，
 打开后核验 SQLite 实际 fd 与 stat 记录的 inode 一致。只 pin 父目录 fd；已有 DB、
 -wal、-shm、-journal 一律用 dir_fd + follow_symlinks=False 的 stat 检查，禁止额外
 open/close 这些文件，以免释放进程内 SQLite POSIX record locks。新 private DB 仅以
 O_CREAT|O_EXCL|O_NOFOLLOW 创建；竞争失败后回到 stat。通过 /proc/self/fd 的
-fstat/readlink 核验 SQLite 已有 fd，不自行打开数据库。所有 36 表均核验 CHECK、FK、
+fstat/readlink 核验 SQLite 已有 fd，不自行打开数据库。所有 37 表均核验 CHECK、FK、
 UNIQUE 与命名索引；旧 archive fixture 缺失的后加索引、study owner 唯一键及 jobs
 复合 owner FK 在离线迁移内补齐，保留原列顺序与所有行，v4 重验不再豁免。
 
@@ -374,7 +374,7 @@ memory consent/undo；notes version/tombstones；30d cutoff 与主动删除全�
 
 ## #174 本地文献的增量契约
 
-Control-Plane 保持 36 表，站点上传限额保存在 `wb_runtime_meta` 的
+Control-Plane 保持 37 表，站点上传限额保存在 `wb_runtime_meta` 的
 `@local-files:limits:v1`。Private KB 仍使用 schema v1 标记；本地文件子系统由
 `local_file_storage_schema` 标记存储版本 2，首次访问时事务安装或迁移上述八个独立表。
 `agent_session_materials` 按会话和引用 ID 保存所选资料的指针，随会话物理删除而级联清理。
@@ -474,3 +474,27 @@ answerSourceCatalog继续使用完整resourceId；模型返回编号后，现有
 公开检索入口对每项URL使用既有public_url规则核验，再记录合法结果与来源。非法入口
 只移除自身；全部非法时沿用无有效结果处理。权限、供应方错误和账务异常继续传播，不能
 归并成链接校验失败。请求字节由实际紧凑UTF-8 HTTP JSON核算，不扩大默认上限。
+
+### 未受理提交作废扩展（#494 第二步）
+
+显式写接口为 `POST /api/agent/turn-receipt/void`（首轮）与
+`POST /api/agent/sessions/{sessionId}/turn-receipt/void`（已有会话）。两者携带原
+`Idempotency-Key` 和原 input 快照，沿用登录、CSRF、写权限及材料校验；已有会话
+还必须显式提供 `studyId`（可为 `null`），并与当前会话及墓碑的项目范围一致。
+成功响应严格只有四字段：
+
+```json
+{"status":"not_admitted_final","chargeStatus":"not_charged","amountNusd":"0","safeToRestore":true}
+```
+
+该决议不包含普通 turn 的 `turnId`、`sessionId` 或 `settlementState`。已有任何
+账本行返回 `409 turn_already_admitted`，不能按未受理作废；迟到的提交命中墓碑
+返回 `409 turn_submission_voided`。只读回执命中同范围墓碑也返回此码；同 key 的
+摘要、会话、项目或授权版本不符返回 `409 idempotency_conflict`，当前会话归属
+变化等状态冲突返回 `409 state_conflict`。所有冲突均保持前端锁定并继续核实。
+`404 receipt_not_found` 只是查无记录的当时快照，绝不自动解锁；即使已明确查到
+作废标记，用户仍须显式点击恢复操作并取得上述完整权威决议，之后不会自动发送。
+
+独立版本 `wb_runtime_meta.agent_turn_void_schema_version=1` 在同一控制库写事务中安装墓碑表及两个不可变触发器；Workbench 主版本仍为 4，其他版本和 user_version 不变。完整旧 v4（36 表且没有扩展标记）只读验证仍接受，正式迁移及打开 live store 时在准入前原子升级到 37 表。表、标记、摘要约束、主键索引、触发器不完整或被篡改时拒绝验证，不修复备份。
+
+墓碑仅保存 owner、key/request 摘要、session/study 范围、授权版本和时间。它永久拒绝原 key 准入，不保存正文，不参与扣费，不允许更新、删除或过期清理。普通账本的任何既有行均阻止未受理作废。备份与恢复保留墓碑和扩展版本；升级后禁止回滚到无法识别或执行墓碑守卫的旧程序，不能通过删表降级。

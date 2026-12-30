@@ -258,7 +258,7 @@ def test_lossless_real_baselines_and_byte_identical_reentry(tmp_path, version):
     )
     result = migrate_control_plane_to_v4(path, clock=lambda: NOW)
     assert result.upgraded and result.status.tables == EXPECTED_WEBSITE_V4_TABLES
-    assert len(CONTROL_PLANE_V4_TABLES) == 12
+    assert len(CONTROL_PLANE_V4_TABLES) == 13
     assert EXPECTED_WEBSITE_V4_TABLES == EXPECTED_WEBSITE_TABLES | CONTROL_PLANE_V4_TABLES
     assert ARCHIVE_SCHEMA_VERSION == 3
     assert EXPECTED_WEBSITE_TABLES == LEGACY_WEBSITE_TABLES | WORKSPACE_TABLES

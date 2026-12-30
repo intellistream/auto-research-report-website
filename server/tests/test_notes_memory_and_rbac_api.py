@@ -609,10 +609,10 @@ def test_read_only_policy_applies_to_existing_notes_credentials(api):
     assert api.request("GET", item_path("new-integrated"), pat=pat).status_code == 404
 
 
-@pytest.mark.parametrize("version,table_count", [(1, 19), (2, 20), (3, 20), (4, 32), (4, 36)])
+@pytest.mark.parametrize("version,table_count", [(1, 19), (2, 20), (3, 20), (4, 33), (4, 37)])
 def test_startup_accepts_exact_real_schema_without_writes(database_factory, version, table_count):
     database = database_factory(version)
-    if version == 4 and table_count == 32:
+    if version == 4 and table_count == 33:
         with closing(sqlite3.connect(database)) as db, db:
             for table in WORKSPACE_TABLES:
                 db.execute(f"DROP TABLE {table}")
@@ -620,7 +620,7 @@ def test_startup_accepts_exact_real_schema_without_writes(database_factory, vers
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert len(tables) == table_count
         assert tables == (
-            EXPECTED_WEBSITE_V4_TABLES - (WORKSPACE_TABLES if table_count == 32 else set())
+            EXPECTED_WEBSITE_V4_TABLES - (WORKSPACE_TABLES if table_count == 33 else set())
             if version == 4
             else EXPECTED_WEBSITE_TABLES
             - WORKSPACE_TABLES
@@ -2482,7 +2482,7 @@ def test_archive_gate_exact_legacy_and_workspace_sets(database_factory, version,
     elif workspace and version != 4:
         _workspace_tables(path)
     with closing(sqlite3.connect(path)) as db:
-        expected = {1: 19, 3: 20, 4: 32}[version] + (4 if workspace else 0)
+        expected = {1: 19, 3: 20, 4: 33}[version] + (4 if workspace else 0)
         assert (
             db.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
             == expected

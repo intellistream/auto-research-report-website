@@ -814,6 +814,9 @@ def resolve_layout(data, *, revocation_dir=None, artifact_root=None):
 
 def version_inventory(data):
     with _open_control(data / "workbench.sqlite3", readonly=True) as db:
+        from .control_schema import TURN_VOID_SCHEMA_VERSION, verify_turn_void_schema
+
+        has_turn_void = verify_turn_void_schema(db)
         value = dict(
             workbench=db.execute(
                 "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
@@ -824,6 +827,8 @@ def version_inventory(data):
             user_version=db.execute("PRAGMA user_version").fetchone()[0],
             private_kb={},
         )
+        if has_turn_void:
+            value["agent_turn_void"] = TURN_VOID_SCHEMA_VERSION
     for owner, path in databases(data)[1:]:
         with _open_control(path, readonly=True) as db:
             row = db.execute(
@@ -1075,6 +1080,11 @@ def verify_candidate(data, *, revocation_dir=None, artifact_root=None):
             tree_files(root)
     verify_control_plane_v4(data / "workbench.sqlite3")
     with _open_control(data / "workbench.sqlite3", readonly=True) as control:
+        from .control_schema import verify_turn_void_schema
+
+        # Validate the exact table, digest constraints, primary-key index and
+        # immutable triggers without migrating or repairing a backup candidate.
+        verify_turn_void_schema(control)
         if control.execute(
             "SELECT 1 FROM wb_artifact_operations WHERE kind='purge' AND state!='complete' LIMIT 1"
         ).fetchone():

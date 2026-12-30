@@ -237,7 +237,9 @@ def test_control_verification_store_and_startup_through_execute_only(unprivilege
         ancestor.mkdir(mode=0o700)
         path = database(ancestor)
         with execute_only(ancestor):
-            assert len(control.verify_control_plane_v4(path).tables) == 36
+            assert (
+                control.verify_control_plane_v4(path).tables == control.EXPECTED_WEBSITE_V4_TABLES
+            )
             with ControlPlaneStore(path).connection() as db:
                 assert db.execute("PRAGMA schema_version").fetchone()[0] > 0
             with pytest.MonkeyPatch.context() as patch:
@@ -349,7 +351,7 @@ def test_root_owned_execute_only_chain_can_skip_unwatchable_ancestors(unprivileg
         current_baseline(path)
         path.chmod(0o600)
         migrate_control_plane_to_v4(path)
-        assert len(control.verify_control_plane_v4(path).tables) == 36
+        assert control.verify_control_plane_v4(path).tables == control.EXPECTED_WEBSITE_V4_TABLES
         pool = UserKBConnectionPool(path.parent)
         try:
             with pool.acquire(OWNER):

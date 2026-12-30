@@ -78,7 +78,7 @@ def verify(
                     expected_tables = module.EXPECTED_WEBSITE_V4_TABLES
                     module.verify_control_plane_v4(data / "workbench.sqlite3")
                 c.require(
-                    c.tables(conn) == expected_tables and len(expected_tables) == 36,
+                    c.tables(conn) == expected_tables,
                     "v4_table_set",
                 )
                 row = conn.execute(

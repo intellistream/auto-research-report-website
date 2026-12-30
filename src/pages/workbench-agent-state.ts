@@ -48,13 +48,16 @@ export interface AgentFailureRecord {
   callId?: string; sessionId?: string; projectId?: string | null; idempotencyKey?: string;
   requestedSkill?: AgentSkillName | null;
   verifying?: boolean;
-  receiptLookupStatus?: "not_found_yet" | "conflict" | "not_started" | "error";
-  receiptLookupCode?: "receipt_not_found" | "idempotency_conflict" | "state_conflict";
+  voiding?: boolean;
+  voidError?: "turn_already_admitted" | "idempotency_conflict" | "state_conflict" | "error";
+  receiptLookupStatus?: "not_found_yet" | "voided" | "conflict" | "not_started" | "error";
+  receiptLookupCode?: "receipt_not_found" | "turn_submission_voided" | "idempotency_conflict" | "state_conflict";
 }
 export function requestedTurnSkill(input: CreateAgentTurnInput): AgentSkillName | null {
   return input.tool === "auto_retrieval" && input.arguments?.automatic === true ? null : input.tool ?? null;
 }
 export const RECEIPT_LOOKUP_MESSAGES = {
+  voided: "服务端已确认原提交标记作废，请点击「作废原提交并恢复草稿」完成恢复。",
   not_found_yet: "暂未在服务端查到该请求记录；因可能存在延迟到达，暂不能排除已受理风险，原问题已保留，请稍后再次核实。",
   conflict: "原提交标记与服务端记录或请求范围不一致，已保持锁定以防重复执行，请勿重复发送。",
   not_started: "原请求尚未完成启动或状态暂不可恢复，核实不会触发重新执行，请稍后再查。",
@@ -91,11 +94,21 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
 export function receiptFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
   // A failed lookup says nothing about whether the original write arrived.
   const receiptLookupCode = error instanceof AgentApiError
-    && (error.code === "receipt_not_found" || error.code === "idempotency_conflict" || error.code === "state_conflict") ? error.code : undefined;
+    && (error.code === "receipt_not_found" || error.code === "turn_submission_voided" || error.code === "idempotency_conflict" || error.code === "state_conflict") ? error.code : undefined;
   const receiptLookupStatus = receiptLookupCode === "receipt_not_found" ? "not_found_yet"
-    : receiptLookupCode === "idempotency_conflict" ? "conflict" : receiptLookupCode === "state_conflict" ? "not_started" : "error";
+    : receiptLookupCode === "turn_submission_voided" ? "voided" : receiptLookupCode === "idempotency_conflict" ? "conflict" : receiptLookupCode === "state_conflict" ? "not_started" : "error";
   return { ...original, inspected: false, canResendDraft: false, verifying: false, receiptLookupStatus, receiptLookupCode,
     message: RECEIPT_LOOKUP_MESSAGES[receiptLookupStatus] };
+}
+
+export function canVoidTurnSubmission(failure: AgentFailureRecord): boolean {
+  return failure.category === "status_unknown" && failure.operationKind === "turn"
+    && (failure.receiptLookupStatus === "not_found_yet" || failure.receiptLookupStatus === "voided");
+}
+export function voidTurnFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
+  const code = error instanceof AgentApiError ? error.code : "error";
+  const voidError = code === "turn_already_admitted" || code === "idempotency_conflict" || code === "state_conflict" ? code : "error";
+  return { ...original, category: "status_unknown", canResendDraft: false, inspected: false, voiding: false, voidError };
 }
 
 export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;

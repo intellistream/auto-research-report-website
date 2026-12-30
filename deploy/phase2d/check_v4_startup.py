@@ -8,6 +8,7 @@ from pathlib import Path
 def main():
     try:
         from research_workbench.agent_storage.control_schema import (
+            EXPECTED_WEBSITE_V4_TABLES,
             verify_control_plane_v4,
         )
 
@@ -18,9 +19,9 @@ def main():
         if (root / "private-agents").stat().st_mode & 0o777 != 0o700:
             raise ValueError
         status = verify_control_plane_v4(root / "workbench.sqlite3")
-        if len(status.tables) != 36:
+        if status.tables != EXPECTED_WEBSITE_V4_TABLES:
             raise ValueError
-        print(json.dumps({"ok": True, "table_count": 36, "schema_version": 4}))
+        print(json.dumps({"ok": True, "table_count": len(status.tables), "schema_version": 4}))
         return 0
     except Exception:
         print('{"ok":false,"error":"v4_startup_check"}', file=sys.stderr)

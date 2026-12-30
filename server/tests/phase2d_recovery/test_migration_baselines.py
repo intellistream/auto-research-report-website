@@ -47,7 +47,7 @@ def test_real_baselines_preserve_rows_constraints_and_versions(
         }
     result = migrate_control_plane_to_v4(path, clock=lambda: NOW)
     assert result.upgraded and result.baseline_table_count == (24 if workspace else 20)
-    assert len(result.status.tables) == 36
+    assert len(result.status.tables) == 37
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (user_version,)
         assert db.execute("SELECT version FROM wb_auth_schema").fetchall() == [(3,)]
@@ -78,7 +78,7 @@ def test_pre_v3_auth_baselines(tmp_path, auth_version, workspace):
         user_version=42,
     )
     result = migrate_control_plane_to_v4(path)
-    assert result.upgraded and len(result.status.tables) == 36
+    assert result.upgraded and len(result.status.tables) == 37
     assert result.baseline_table_count == (24 if workspace else 20) - int(auth_version == 1)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (42,)

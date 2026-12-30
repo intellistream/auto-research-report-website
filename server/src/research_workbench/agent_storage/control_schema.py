@@ -50,6 +50,9 @@ LEGACY_WEBSITE_TABLES = getattr(archive_contract, "LEGACY_WEBSITE_TABLES", EXPEC
 WORKSPACE_SCHEMA = getattr(research_schema, "WORKSPACE_SCHEMA", "")
 
 WORKBENCH_SCHEMA_VERSION = 4
+TURN_VOID_SCHEMA_VERSION = 1
+TURN_VOID_SCHEMA_KEY = "agent_turn_void_schema_version"
+TURN_VOID_TABLE = "wb_agent_turn_void_tombstones"
 AGENT_CALL_WRITE_OFF_PREFIX = "agent_call_writeoff:v1:"
 UNVERIFIABLE_WRITE_OFF_ERROR = "cancelled_usage_unverifiable"
 # Preserve the original CHECK-constrained call state and its unknown usage.
@@ -68,6 +71,7 @@ CONTROL_PLANE_V4_TABLES = frozenset(
         "wb_agent_meta",
         "wb_project_settings",
         "wb_agent_usage_ledger",
+        TURN_VOID_TABLE,
         "wb_agent_calls",
         "wb_agent_stream_leases",
         "wb_agent_stream_attempts",
@@ -231,6 +235,82 @@ CREATE TABLE wb_integration_receipts (
 );
 """
 
+# Durable, content-free admission fences. Never expire or remove these records:
+# an old HTTP submission can still arrive after a restart or backup restore.
+TURN_VOID_DDL = """
+CREATE TABLE wb_agent_turn_void_tombstones (
+ owner_user_id TEXT NOT NULL, idempotency_digest TEXT NOT NULL,
+ request_digest TEXT NOT NULL, session_id TEXT, study_id TEXT,
+ authz_version INTEGER NOT NULL CHECK(typeof(authz_version)='integer' AND authz_version>=1),
+ created_at REAL NOT NULL,
+ PRIMARY KEY(owner_user_id,idempotency_digest),
+ CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'),
+ CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*')
+);
+"""
+TURN_VOID_TRIGGERS = (
+    "CREATE TRIGGER wb_agent_turn_void_no_update BEFORE UPDATE ON wb_agent_turn_void_tombstones "
+    "BEGIN SELECT RAISE(ABORT,'turn_void_immutable'); END",
+    "CREATE TRIGGER wb_agent_turn_void_no_delete BEFORE DELETE ON wb_agent_turn_void_tombstones "
+    "BEGIN SELECT RAISE(ABORT,'turn_void_immutable'); END",
+)
+BASE_CONTROL_DDL = CONTROL_DDL
+CONTROL_DDL += TURN_VOID_DDL
+
+
+def verify_turn_void_schema(db):
+    """Read-only validation, including complete pre-extension v4 backups."""
+    marker = db.execute(
+        "SELECT value FROM wb_runtime_meta WHERE key=?", (TURN_VOID_SCHEMA_KEY,)
+    ).fetchone()
+    present = TURN_VOID_TABLE in _tables(db)
+    triggers = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
+    names = {sql.split()[2] for sql in TURN_VOID_TRIGGERS}
+    if not present and marker is None and not names & triggers.keys():
+        return False
+    if not present or marker is None or marker[0] != str(TURN_VOID_SCHEMA_VERSION):
+        raise ControlSchemaError("incomplete turn void schema")
+    with closing(sqlite3.connect(":memory:")) as expected:
+        _execute_schema(expected, TURN_VOID_DDL)
+        for sql in TURN_VOID_TRIGGERS:
+            expected.execute(sql)
+        for read in (_column_definitions, _indexes, _foreign_keys):
+            if read(db, TURN_VOID_TABLE) != read(expected, TURN_VOID_TABLE):
+                raise ControlSchemaError("invalid turn void schema")
+        sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE name=?", (TURN_VOID_TABLE,)
+        ).fetchone()[0]
+        if _checks(sql) != _checks(TURN_VOID_DDL):
+            raise ControlSchemaError("invalid turn void constraints")
+        actual = {
+            name
+            for name, _ in db.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?",
+                (TURN_VOID_TABLE,),
+            )
+        }
+        if actual != names or any(
+            _sql_tokens(triggers.get(sql.split()[2], "")) != _sql_tokens(sql)
+            for sql in TURN_VOID_TRIGGERS
+        ):
+            raise ControlSchemaError("invalid turn void triggers")
+    return True
+
+
+def _install_turn_void_schema(db):
+    if verify_turn_void_schema(db):
+        return False
+    _execute_schema(db, TURN_VOID_DDL)
+    for sql in TURN_VOID_TRIGGERS:
+        db.execute(sql)
+    db.execute(
+        "INSERT INTO wb_runtime_meta(key,value) VALUES(?,?)",
+        (TURN_VOID_SCHEMA_KEY, str(TURN_VOID_SCHEMA_VERSION)),
+    )
+    verify_turn_void_schema(db)
+    return True
+
+
 _AUTH_MEMBERS = """CREATE TABLE wb_auth_members_v4_upgrade (
  user_id TEXT PRIMARY KEY,
  auth_provider TEXT NOT NULL DEFAULT 'github' CHECK(auth_provider IN ('github','local')),
@@ -387,6 +467,8 @@ ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0
 def _verify_definitions(db, auth_version, *, v4, workspace=False):
     contract = _schema_contract(auth_version, v4, workspace)
     for table, (columns, checks, indexes, fks) in contract.items():
+        if table == TURN_VOID_TABLE and table not in _tables(db):
+            continue  # Complete pre-extension v4; upgraded before live writes.
         actual = _column_definitions(db, table)
         if table == "wb_project_settings" and "use_global_memory" in actual:
             # The only accepted legacy difference is the old default. The
@@ -1084,7 +1166,11 @@ def _open_control(database_path, *, readonly=False, shareable=False):
 
 def _verify(db):
     tables = _tables(db)
-    if tables != EXPECTED_WEBSITE_V4_TABLES:
+    has_void = verify_turn_void_schema(db)
+    expected = (
+        EXPECTED_WEBSITE_V4_TABLES if has_void else EXPECTED_WEBSITE_V4_TABLES - {TURN_VOID_TABLE}
+    )
+    if tables != expected:
         raise ControlSchemaError("unexpected Control-Plane table set")
     _verify_definitions(db, 3, v4=True, workspace=bool(WORKSPACE_TABLES))
     if "wb_workspace_meta" in EXPECTED_WEBSITE_TABLES:
@@ -1129,13 +1215,16 @@ def migrate_control_plane_to_v4(database_path, *, clock: Callable[[], float] = t
         with _open_control(path, readonly=True) as db:
             marker = _workbench_marker(db)
             if marker == "4":
-                return ControlPlaneMigrationResult(
-                    False,
-                    _verify(db),
-                    len(_tables(db)),
-                    db.execute("SELECT count(*) FROM wb_auth_sessions").fetchone()[0],
-                )
-            _verify_baseline(db)
+                status = _verify(db)
+                if TURN_VOID_TABLE in status.tables:
+                    return ControlPlaneMigrationResult(
+                        False,
+                        status,
+                        len(status.tables),
+                        db.execute("SELECT count(*) FROM wb_auth_sessions").fetchone()[0],
+                    )
+            else:
+                _verify_baseline(db)
         with _open_control(path) as db:
             db.execute("PRAGMA foreign_keys=OFF")
             with writer_attempt(db):
@@ -1143,10 +1232,12 @@ def migrate_control_plane_to_v4(database_path, *, clock: Callable[[], float] = t
                     tables = _tables(db)
                     marker = _workbench_marker(db)
                     if marker == "4":
+                        _verify(db)
+                        upgraded = _install_turn_void_schema(db)
                         status = _verify(db)
-                        db.rollback()
+                        db.commit()
                         return ControlPlaneMigrationResult(
-                            False,
+                            upgraded,
                             status,
                             len(tables),
                             db.execute("SELECT count(*) FROM wb_auth_sessions").fetchone()[0],
@@ -1224,9 +1315,10 @@ def migrate_control_plane_to_v4(database_path, *, clock: Callable[[], float] = t
                         (clock(),),
                     )
                     _upgrade_research_constraints(db)
-                    for ddl in CONTROL_DDL.split(";"):
+                    for ddl in BASE_CONTROL_DDL.split(";"):
                         if ddl.strip():
                             db.execute(ddl)
+                    _install_turn_void_schema(db)
                     db.execute("UPDATE wb_auth_schema SET version=?", (AUTH_SCHEMA_VERSION,))
                     db.execute(
                         "INSERT INTO wb_runtime_meta(key,value) VALUES('workbench_schema_version','4') ON CONFLICT(key) DO UPDATE SET value=excluded.value"
@@ -1366,6 +1458,7 @@ class ControlPlaneStore:
 
     def __init__(self, database_path, *, clock=time, revocation_dir: Pathish | None = None):
         verify_control_plane_v4(database_path)
+        migrate_control_plane_to_v4(database_path, clock=clock)
         self.database_path, self.clock = _path(database_path), clock
         self.revocation_dir = revocation_dir
         self.connections = None
@@ -1781,13 +1874,20 @@ class ControlPlaneStore:
         with self.transaction() as db:
             self._member(db, owner_user_id, authz_version, write=True)
             meta = self._meta(db, owner_user_id)
+            if db.execute(
+                "SELECT 1 FROM wb_agent_turn_void_tombstones WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner_user_id, idempotency_digest),
+            ).fetchone():
+                raise ControlStoreError("turn_submission_voided", 409)
             old = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE owner_user_id=? AND idempotency_digest=?",
                 (owner_user_id, idempotency_digest),
             ).fetchone()
             if old:
-                if old["request_digest"] != request_digest or (
-                    session_id is not None and old["session_id"] != session_id
+                if (
+                    old["request_digest"] != request_digest
+                    or (session_id is not None and old["session_id"] != session_id)
+                    or old["authz_version"] != authz_version
                 ):
                     raise IdempotencyConflictError()
                 return dict(old)
@@ -1839,6 +1939,77 @@ class ControlPlaneStore:
                     "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
                 ).fetchone()
             )
+
+    def void_unadmitted_agent_turn(
+        self,
+        owner_user_id,
+        session_id,
+        *,
+        idempotency_digest,
+        request_digest,
+        study_id,
+        authz_version,
+        authorize_scope,
+    ):
+        """Admission and voiding serialize on the same SQLite BEGIN IMMEDIATE.
+
+        The callback verifies current private session/project and login scope
+        under this writer, using the existing control -> private lock order.
+        No reservation, quota release or private content write is permitted.
+        """
+        with self.transaction() as db:
+            self._member(db, owner_user_id, authz_version, write=True)
+            self._meta(db, owner_user_id)
+            row = db.execute(
+                "SELECT * FROM wb_agent_usage_ledger WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner_user_id, idempotency_digest),
+            ).fetchone()
+            if row:
+                if (
+                    row["request_digest"] != request_digest
+                    or (session_id is not None and row["session_id"] != session_id)
+                    or row["authz_version"] != authz_version
+                ):
+                    raise IdempotencyConflictError()
+                authorize_scope(db)
+                raise ControlStoreError("turn_already_admitted", 409)
+            old = db.execute(
+                "SELECT * FROM wb_agent_turn_void_tombstones WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner_user_id, idempotency_digest),
+            ).fetchone()
+            if old:
+                if any(
+                    old[name] != value
+                    for name, value in (
+                        ("session_id", session_id),
+                        ("study_id", study_id),
+                        ("request_digest", request_digest),
+                        ("authz_version", authz_version),
+                    )
+                ):
+                    raise IdempotencyConflictError()
+            authorize_scope(db)
+            if not old:
+                db.execute(
+                    "INSERT INTO wb_agent_turn_void_tombstones "
+                    "(owner_user_id,idempotency_digest,request_digest,session_id,study_id,authz_version,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        owner_user_id,
+                        idempotency_digest,
+                        request_digest,
+                        session_id,
+                        study_id,
+                        authz_version,
+                        self.clock(),
+                    ),
+                )
+        return dict(
+            status="not_admitted_final",
+            chargeStatus="not_charged",
+            amountNusd="0",
+            safeToRestore=True,
+        )
 
     def extend_turn_reservation(
         self, turn_id, *, additional_tokens=0, additional_cost_nusd=0, db=None

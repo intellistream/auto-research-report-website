@@ -17,7 +17,7 @@ wb_workspace_meta wb_research_independent_roots wb_research_conversations wb_res
 wb_agent_meta wb_project_settings wb_agent_usage_ledger wb_agent_calls
 wb_agent_stream_leases wb_agent_stream_attempts wb_agent_outbox
 wb_external_integrations wb_integration_bindings wb_notes_tokens
-wb_integration_nonces wb_integration_receipts
+wb_integration_nonces wb_integration_receipts wb_agent_turn_void_tombstones
 """.split()
 )
 PRIVATE_BUSINESS_TABLES = set(
@@ -56,7 +56,7 @@ RESEARCH_TABLES = {
 
 def test_exact_control_private_and_fts_tables_match_documented_contract(control, private):
     private.create_session(OWNER)
-    assert len(CONTROL_TABLES) == 36 and len(PRIVATE_BUSINESS_TABLES) == 28
+    assert len(CONTROL_TABLES) == 37 and len(PRIVATE_BUSINESS_TABLES) == 28
     assert set(EXPECTED_WEBSITE_V4_TABLES) == CONTROL_TABLES
     with control.connection() as db:
         assert {
@@ -92,5 +92,5 @@ def test_exact_control_private_and_fts_tables_match_documented_contract(control,
         for table in CONTROL_TABLES | PRIVATE_BUSINESS_TABLES | PRIVATE_FTS_TABLES
     )
     assert (
-        "36" in text and "19" in text and "28 个业务表" in text and "kb_nodes_fts_content" in text
+        "37" in text and "19" in text and "28 个业务表" in text and "kb_nodes_fts_content" in text
     )

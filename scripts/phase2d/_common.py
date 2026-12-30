@@ -61,7 +61,7 @@ wb_workspace_meta wb_research_independent_roots wb_research_conversations
 wb_research_conversation_jobs wb_agent_meta wb_project_settings wb_agent_usage_ledger
 wb_agent_calls wb_agent_stream_leases wb_agent_stream_attempts wb_agent_outbox
 wb_external_integrations wb_integration_bindings wb_notes_tokens wb_integration_nonces
-wb_integration_receipts
+wb_integration_receipts wb_agent_turn_void_tombstones
 """.split()
 )
 

@@ -197,6 +197,33 @@ class AgentLedgerManager:
                 "WHERE owner_user_id=? AND idempotency_digest=?",
                 (owner, key_digest),
             ).fetchone()
+            tombstone = db.execute(
+                "SELECT * FROM wb_agent_turn_void_tombstones WHERE owner_user_id=? AND idempotency_digest=?",
+                (owner, key_digest),
+            ).fetchone()
+            if tombstone:
+                if (
+                    tombstone["session_id"] != session_id
+                    or tombstone["request_digest"] != body_digest
+                    or tombstone["authz_version"] != epoch
+                    or (first is not None and tombstone["study_id"] != first.study_id)
+                ):
+                    raise fail("idempotency_conflict")
+                if not first:
+                    with self.kb_store.connection(owner) as private:
+                        session = _writable_session(self.kb_store, private, session_id)
+                        if session["study_id"] != tombstone["study_id"]:
+                            raise fail("idempotency_conflict")
+                        if (
+                            session["study_id"] is not None
+                            and not db.execute(
+                                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=? "
+                                "AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones WHERE kind='study' AND object_id=?)",
+                                (session["study_id"], owner, session["study_id"]),
+                            ).fetchone()
+                        ):
+                            raise fail("not_found")
+                raise fail("turn_submission_voided")
         if not row:
             raise fail(missing)
         if (
@@ -206,6 +233,47 @@ class AgentLedgerManager:
         ):
             raise fail("idempotency_conflict")
         return dict(row)
+
+    def void_turn(
+        self,
+        owner,
+        session_id,
+        body,
+        key,
+        epoch,
+        *,
+        login,
+        first=None,
+        validate_scope,
+        expected_study_id=None,
+    ):
+        key_digest, body_digest = request_digests(session_id, body, key, first=first)
+        study_id = first.study_id if first else None
+        if not first:
+            with self.kb_store.connection(owner) as private:
+                _writable_session(self.kb_store, private, session_id)
+            study_id = expected_study_id
+
+        def authorize_scope(control):
+            scope = first or SessionScope(study_id, login)
+            scope.authorize(self, control, owner, epoch)
+            if not first:
+                with self.kb_store.connection(owner) as private:
+                    active = _writable_session(self.kb_store, private, session_id)
+                    if active["study_id"] != study_id:
+                        raise fail("state_conflict")
+            validate_scope()
+
+        return self.control_call(
+            self.control_store.void_unadmitted_agent_turn,
+            owner,
+            session_id,
+            idempotency_digest=key_digest,
+            request_digest=body_digest,
+            study_id=study_id,
+            authz_version=epoch,
+            authorize_scope=authorize_scope,
+        )
 
     def check_receipt_scope(self, owner, session_id, study_id):
         with self.kb_store.connection(owner) as db:

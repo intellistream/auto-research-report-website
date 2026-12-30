@@ -2,13 +2,12 @@ import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import { stageLabel } from "./workbench-job-stages";
 import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
-import { useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import { agentTurnErrorMessage, projectAgentDiagnostics } from "./workbench-agent-contracts";
-import { RefreshCw } from "lucide-react";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, StructuredReferenceChip, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import WorkbenchDeepResearchMaterials from "./WorkbenchDeepResearchMaterials";
 import { isDeepMaterialReference, type DeepMaterialsClient, type DeepMaterialsState } from "./workbench-deep-materials";
@@ -17,43 +16,57 @@ import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-s
 import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
-const WorkbenchMemoryProposal = deferredPanel(() => import("./WorkbenchMemoryProposal"), "正在读取记忆建议");
-
-export function AgentRecoveryActions({ code, turnId, traceId, fallback, codeLabel = "错误码", disabled, refreshDisabled = disabled,
-  onStartNewSession, onRefresh, refreshLabel = "刷新状态", showDiagnostics = true, children }: {
-  code?: unknown; turnId?: unknown; traceId?: unknown; fallback?: string; codeLabel?: string;
-  disabled?: boolean; refreshDisabled?: boolean; onStartNewSession?: () => void; onRefresh?: () => void;
-  refreshLabel?: string; showDiagnostics?: boolean; children?: ReactNode;
-}) {
-  const diagnostics = projectAgentDiagnostics({ code, turnId, traceId }, fallback);
-  const [result, setResult] = useState("");
-  const [copying, setCopying] = useState(false);
-  async function copyFeedback() {
-    if (copying || disabled) return;
-    setCopying(true);
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText([`code=${diagnostics.code}`, ...(diagnostics.turnId ? [`turnId=${diagnostics.turnId}`] : []),
-        ...(diagnostics.traceId ? [`traceId=${diagnostics.traceId}`] : [])].join("\n"));
-      setResult("反馈信息已复制");
-    } catch { setResult("复制失败，请手动选取上方编号。"); }
-    finally { setCopying(false); }
-  }
+type RecoveryModule = typeof import("./workbench-agent-void-submission");
+type RecoveryProps = AgentFailureCardProps | NoteLookupCardProps | import("./workbench-agent-void-submission").RecoveryActionProps;
+let recoveryFlight: Promise<RecoveryModule> | undefined, recoveryAttempt = 0;
+export const submissionRecovery = {
+  ready: undefined as RecoveryModule | undefined,
+  async import(): Promise<RecoveryModule> {
+    // Only use the build's same-origin, hashed preload URL, never an error message.
+    const link = recoveryAttempt++ && document.head.querySelector<HTMLLinkElement>('link[href*="/workbench-agent-void-submission-"]');
+    const url = link ? new URL(link.href) : undefined;
+    return url && url.origin === location.origin && /\/assets\/workbench-agent-void-submission-[\w-]+\.js$/.test(url.pathname) && !url.search
+      ? import(/* @vite-ignore */ `${url.href.split("#")[0]}#recovery-${recoveryAttempt}`) as Promise<RecoveryModule>
+      : import("./workbench-agent-void-submission");
+  },
+  async load(): Promise<RecoveryModule> {
+    if (submissionRecovery.ready) return submissionRecovery.ready;
+    return recoveryFlight ??= submissionRecovery.import().then(module => {
+      recoveryFlight = undefined;
+      return submissionRecovery.ready = module;
+    }, error => { recoveryFlight = undefined; throw error; });
+  },
+};
+function RecoveryControls(props: RecoveryProps) {
+  const [module, setModule] = useState(submissionRecovery.ready), [failed, setFailed] = useState(false);
+  const [attempt, retry] = useReducer(value => value + 1, 0);
+  const Page = (module ?? submissionRecovery.ready)?.default;
+  useEffect(() => {
+    if (Page) return;
+    let active = true;
+    setFailed(false);
+    void submissionRecovery.load().then(value => { if (active) setModule(value); }, () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [Page, attempt]);
+  if (Page) return <Page {...props} />;
+  const retryControl = failed && <button onClick={retry}>重新加载辅助操作</button>;
+  if ("page" in props) return retryControl;
+  const failure = "failure" in props ? props.failure : undefined;
+  const disabled = props.disabled || failure?.verifying || failure?.voiding;
+  const label = "refreshLabel" in props ? props.refreshLabel : failure && failure.code !== "usage_pending" && failure.category !== "status_unknown" ? "刷新查看状态" : "刷新状态";
+  // These controls never depend on an auxiliary chunk or a full-page reload.
   return <>
-    <div className="wb-agent-turn-actions">{children}
-      {onStartNewSession && <button type="button" disabled={disabled} onClick={onStartNewSession}>新建对话继续提问</button>}
-      {onRefresh && <button type="button" className="wb-agent-refresh-answer" aria-label={refreshLabel} title="刷新状态" disabled={refreshDisabled} onClick={onRefresh}>
-        <RefreshCw size={14} aria-hidden />刷新状态</button>}
-    </div>
-    {showDiagnostics && <div className="wb-agent-turn-diagnostics" aria-label="反馈诊断信息">
-      <span>{codeLabel}：<code>{diagnostics.code}</code></span>
-      {diagnostics.turnId && <span>任务编号：<code>{diagnostics.turnId}</code></span>}
-      {diagnostics.traceId && <span>追踪编号：<code>{diagnostics.traceId}</code></span>}
-      <button type="button" disabled={copying || disabled} onClick={() => void copyFeedback()}>复制反馈信息</button>
-      {result && <span role="status">{result}</span>}
-    </div>}
+    {"children" in props && props.children}
+    {props.onStartNewSession && <button disabled={props.disabled} onClick={props.onStartNewSession}>新建对话继续提问</button>}
+    {props.onRefresh && <button disabled={"refreshDisabled" in props ? props.refreshDisabled ?? props.disabled : props.disabled} onClick={props.onRefresh} aria-label={label}>刷新状态</button>}
+    {"onRetryUncertainTurn" in props && props.onRetryUncertainTurn && <button disabled={disabled} aria-busy={failure?.verifying || undefined} onClick={props.onRetryUncertainTurn}>核实原请求</button>}
+    {"onVoidSubmission" in props && props.onVoidSubmission && <button disabled={disabled} aria-busy={failure?.voiding || undefined} onClick={props.onVoidSubmission}>{failure?.voiding ? "正在作废原提交…" : "作废原提交并恢复草稿"}</button>}
+    {retryControl}
   </>;
 }
+export const AgentRecoveryActions = Object.assign(RecoveryControls, { preload: () => submissionRecovery.load().catch(() => undefined) });
+const SubmissionRecoveryControls = AgentRecoveryActions;
+const WorkbenchMemoryProposal = deferredPanel(() => import("./WorkbenchMemoryProposal"), "正在读取记忆建议");
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
@@ -85,23 +98,10 @@ export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport
     </li>)}</ul>
   </details>;
 }
-export function NoteLookupCard({ page, disabled, onNext, onReference }: {
+export interface NoteLookupCardProps {
   page: NoteLookupPage; disabled?: boolean; onNext?: () => void; onReference?: (id: string) => void;
-}) {
-  return <section className="wb-agent-retrieval-card" aria-label="本人笔记检索结果">
-    <h3>本页匹配 {page.returnedNotes} 条笔记</h3>
-    <p className="wb-agent-meta">本页已检查 {page.scannedNotes} 条候选；页数和结果会随笔记更新而变化。</p>
-    {!page.notes.length && <p>{page.hasMore ? "本页没有匹配，仍有笔记尚未检索。" : "本次查询未找到更多匹配笔记。"}</p>}
-    <ul>{page.notes.map(note => <li key={note.noteId}>
-      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{note.note_markdown || "（此笔记没有补充文字）"}</p>
-      {note.sourceArchived ? <p>原文已归档，仅展示保留的本人笔记。</p> : note.highlight_text && <blockquote style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{note.highlight_text}</blockquote>}
-      {note.textTruncated && <p className="wb-agent-meta">内容较长，本次仅展示部分文本。</p>}
-      {onReference && <button disabled={disabled} onClick={() => onReference(note.noteId)}>引用这条笔记提问</button>}
-    </li>)}</ul>
-    {page.hasMore && onNext && <button disabled={disabled} onClick={onNext}>准备检索下一页</button>}
-    {page.hasMore && <p className="wb-agent-meta">继续检索会准备新的提问，点击发送后才执行。</p>}
-  </section>;
 }
+export const NoteLookupCard = AgentRecoveryActions;
 
 export interface ResearchConfirmCardProps {
   materialsClient?: DeepMaterialsClient; materialReferences?: StructuredReferenceChip[]; materialsProjectId?: string | null; sessionId?: string;
@@ -240,7 +240,9 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     {onRefresh && <button onClick={onRefresh}>刷新研究状态</button>}
   </section>;
 }
-export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, onStartNewSession, turnId, disabled }: { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
+export type AgentFailureCardProps = { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; onVoidSubmission?: () => void; disabled?: boolean };
+export function AgentFailureCard(props: AgentFailureCardProps) {
+  const { failure, onRefresh, onRetryUncertainTurn } = props;
   const titles = { not_sent: "未提交，可重试", status_unknown: "发送结果待确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
   const guidance = onRefresh ? "请先刷新查看状态。" : onRetryUncertainTurn ? "请点击「核实原请求」确认状态。" : "请稍后查看原请求状态。";
   const message = failure.receiptLookupStatus ? RECEIPT_LOOKUP_MESSAGES[failure.receiptLookupStatus]
@@ -252,16 +254,8 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
     {failure.category === "status_unknown" && <><p>费用状态：待核实（暂无法确认是否扣费）</p><p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费。</p></>}
     {failure.category === "not_sent" && failure.code === "offline" && <p>费用状态：未扣费（请求未提交）</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
-    {failure.retryAfterSeconds !== undefined && <p>建议等待 {failure.retryAfterSeconds} 秒后再操作。</p>}
-    {failure.code !== "usage_pending" && failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}
     {failure.awaitingVerification && <p>已受理的请求仍在核验，系统不会自动重发。</p>}
-    <AgentRecoveryActions code={failure.code} turnId={turnId || failure.turnId} traceId={failure.traceId} disabled={disabled}
-      onStartNewSession={onStartNewSession} onRefresh={onRefresh}
-      refreshLabel={failure.code === "usage_pending" || failure.category === "status_unknown" ? "刷新状态" : "刷新查看状态"} />
-    {onDismiss && <button disabled={disabled} onClick={onDismiss}>{failure.operationKind === "turn" ? "我已核对会话记录，解除锁定" : "我已核对并关闭提示"}</button>}
-    {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重新核对研究请求</button>}
-    {failure.verifying && <p role="status">正在核实原请求…</p>}
-    {onRetryUncertainTurn && <button disabled={disabled || failure.verifying} aria-busy={failure.verifying || undefined} onClick={onRetryUncertainTurn}>核实原请求</button>}
+    <SubmissionRecoveryControls {...props} />
   </section>;
 }
 export function AgentMemoryProposalCard({ renderMemoryProposal, ...props }: WorkbenchMemoryProposalProps & { renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode }) {

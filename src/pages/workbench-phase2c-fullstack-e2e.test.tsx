@@ -293,9 +293,9 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(document.querySelector(".wb-agent-workspace")).toBeNull(); expect(jar.requests(/^\/api\/agent\//)).toHaveLength(0);
     expect(jar.requests(/^\/auth\/local\/login$/, "POST")[0]).toMatchObject({ status: 200 });
   });
-  it("authenticates v4 on a real 36-table SQLite >= 3.42.0 database and lazily reads nested JSON through mounted React", async () => {
+  it("authenticates v4 on a real 37-table SQLite >= 3.42.0 database and lazily reads nested JSON through mounted React", async () => {
     const [major, minor] = (v4.sqliteVersion ?? "").split(".").map(Number);
-    expect(v4.tableCount).toBe(36); expect(major > 3 || (major === 3 && minor >= 42)).toBe(true); expect((await api.session()).member.authz_version).toBeGreaterThan(0);
+    expect(v4.tableCount).toBe(37); expect(major > 3 || (major === 3 && minor >= 42)).toBe(true); expect((await api.session()).member.authz_version).toBeGreaterThan(0);
     mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(LIVE_UI_TIMEOUT);
     await screen.findByRole("article", { name: "结构化报告" }); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);
     await click("查看原版");

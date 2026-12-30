@@ -13,7 +13,7 @@ tracebacks into tickets or terminal transcripts.
   by `archive_backup.py` from `archive_contract.py`. Its presence blocks generation;
   it is **not a substitute for stopping every writer or denying ingress**.
 * The production v3 fixture has 20 tables. Workspace adds four and Control Plane
-  adds twelve: the candidate must have the exact 36-table set. Migration uses
+  adds thirteen (including the versioned turn-void tombstone): the candidate must have the exact current 37-table set. Migration uses
   `migrate_control_plane_to_v4`, which retains Archive v3 and Auth v3 identities.
 * `wb_agent_meta` is keyed by owner, not configuration key. Six quota **columns**
   are seeded with INSERT OR IGNORE for every existing member: 100 turns/day,
