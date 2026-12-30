@@ -750,15 +750,30 @@ def cancellation_page(files, env, monkeypatch):
     route = page_route(files)
     request = Request(
         dict(
-            type="http", method="GET", path=target(file), scheme="https",
+            type="http",
+            method="GET",
+            path=target(file),
+            scheme="https",
             server=("workbench.sage.org.ai", 443),
-            query_string=urlencode(context(files, file)).encode(), app=files[0].app,
-            headers=[(k.lower().encode(), v.encode()) for k, v in harness.harness.headers(env).items()],
+            query_string=urlencode(context(files, file)).encode(),
+            app=files[0].app,
+            headers=[
+                (k.lower().encode(), v.encode()) for k, v in harness.harness.headers(env).items()
+            ],
         )
     )
     case = SimpleNamespace(
-        file=file, release=threading.Event(), sources=[], inputs=[], outputs=[], closed=[],
-        workers=[], callbacks=[], failures=[], limiter=None, real_extract=api.extract_page,
+        file=file,
+        release=threading.Event(),
+        sources=[],
+        inputs=[],
+        outputs=[],
+        closed=[],
+        workers=[],
+        callbacks=[],
+        failures=[],
+        limiter=None,
+        real_extract=api.extract_page,
     )
     descriptors = SourceDescriptors(case.sources, monkeypatch)
     case.descriptors = descriptors
@@ -981,10 +996,16 @@ def test_queued_cancellation_closes_unclaimed_input_without_gc(cancellation_page
 def test_page_input_stays_raw_and_sentinel_survives_success(cancellation_page, files):
     case = cancellation_page
     tree = ast.parse(inspect.getsource(api.build_local_files_router))
-    produce = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce")
+    produce = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce"
+    )
     assert not any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "fdopen" for node in ast.walk(produce)
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fdopen"
+        for node in ast.walk(produce)
     )
     response = files[0].get(target(case.file), params=context(files, case.file))
     assert response.status_code == 200, response.text
