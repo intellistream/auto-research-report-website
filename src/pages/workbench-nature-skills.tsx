@@ -577,7 +577,7 @@ export function useWorkbenchNatureSkills(options: Options) {
             : page ? JSON.stringify([fileId, item.pinnedRevision, page]) : "local:" + fileId,
           kind:"local_file", fileId, evidenceId:item.id, pinnedRevision:item.pinnedRevision, parseVersion:item.pinnedRevision,label,locationId:locationId??undefined,page:page??undefined
         } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
-        return <label key={item.id}><input type="checkbox" checked={!!selected}
+        return <label className="wb-material-choice" key={item.id}><input type="checkbox" checked={!!selected}
           disabled={loading || preparing || !options.canWrite || !available || (publicDisabled && !selected)} onChange={event => {
             if (selectionLease.current !== lease || !available || loading || preparing || !options.canWrite) return;
             if (publicDisabled && (!selected || event.target.checked)) return;
@@ -718,6 +718,10 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }
   const recoveryDisabled = preparing || !options.canWrite || !available || !options.recoveryReady;
+  const priorRoute = pending?.skill === "method_design" && !feed.options.signal.aborted
+    ? feed.items.filter(row => row.projectId === projectId && row.sessionId === sessionId
+      && row.skillKey === "problem_definition" && !row.intent && row.state === "completed")
+      .sort((a, b) => b.createdAt - a.createdAt)[0] : undefined;
   const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retryMatches ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，可能启动尚未创建的任务。请先查看研究任务记录。</p>
     <button type="button" disabled={recoveryDisabled} onClick={() => void start(retry)}>重试原确认</button>
@@ -733,11 +737,15 @@ export function useWorkbenchNatureSkills(options: Options) {
       <strong>本次引用 {selectedCards.length} 条项目判断</strong>
       {selectedCards.map(card => <JudgmentSummary key={card.id} card={card}/>)}
     </div>}
+    {priorRoute?.routeDecision && <p role="alert" className="wb-research-warning">
+      本会话最近的问题卡建议{priorRoute.routeDecision === "withdraw" ? "撤回原问题" : "先补充证据"}。
+      如沿用该问题，建议先核对问题卡。确认后会独立运行方法设计并使用模型预算。
+    </p>}
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available
       || !!options.materials && !(outstanding?.manifestId === pending.preview.manifestId && outstanding.payload.requestKey === pending.requestKey)
         && ((!options.materials.ready && !options.routineRevalidating) || pending.materialsVersion !== options.materials.version)}
       rebuildDisabled={!options.canWrite || !available}
-      feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
+      feeSummary="模型调用按实际用量结算。生成失败也可能产生费用，重试前会再次确认。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,
           payload: { skillKey: pending.skill, workflowVersion: pending.preview.workflowVersion ?? "v1", expectedDigest: pending.preview.scopeDigest,

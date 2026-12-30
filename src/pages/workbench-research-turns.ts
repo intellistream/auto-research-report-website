@@ -5,6 +5,7 @@ import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workb
 import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
 export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode" | "judgmentRefs" | "judgmentsNeedReview"> & {
+  routeDecision?: "supplement" | "withdraw";
   scopeDigest?: string;
   runId: string; createdAt: number; summary: string; stage: string | null;
   intent?: ResearchTurnInput["intent"] | "follow_up"; ref?: ResearchReference; accepted?: string; provisional?: boolean;

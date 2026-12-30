@@ -484,7 +484,8 @@ def build_prompt(stage):
                 if stage.stage.stageKey == "causal_chain_reading"
                 else (
                     "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
-                    "正文引用格式示例 [a1b2c3d4e5f60718]；必须换成真实 sid，不要自创 [L pN] 等简写或占位符。"
+                    "每条文献事实后用方括号包住本包原样的 16 位 sid。编号逐个复制，不加材料前缀、文件名或页码。"
+                    "格式示例 [a1b2c3d4e5f60718] 必须替换。不要沿用上一步编号、缩写或编造编号。没有对应原文时只写证据缺口。"
                     "不自行填写页码。数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；缺条件时标未核实，不能跨配置拼接。"
                     "材料阅读提示只用于核查，不必逐项复述扫描统计。引用和附录仍须使用规定的编号。"
                     "欲指控论文缺少消融实验或某类负载，必须对照材料阅读提示中的扫描页码及图表目录回查。"
@@ -679,7 +680,12 @@ _HEADING_NUMBER = re.compile(
 def normalize_heading(title):
     """Match numbered or Setext H2/H3 labels without changing stored Markdown."""
     title = re.sub(r"[ \t]+#+[ \t]*$", "", str(title).strip())
-    return _HEADING_NUMBER.sub("", title).strip()
+    # A model may style a required heading. Normalize matching pairs only,
+    # keeping the original Markdown and rejecting missing or reordered sections.
+    title = _HEADING_NUMBER.sub("", title).strip()
+    if len(title) > 4 and title[:2] in ("**", "__") and title.endswith(title[:2]):
+        title = _HEADING_NUMBER.sub("", title[2:-2].strip()).strip()
+    return title
 
 
 def _h2_sections(visible):

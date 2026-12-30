@@ -1,3 +1,4 @@
+import { budgetText } from "./workbench-skill-charges";
 import { coverageReason, historyReuseNotice, previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
@@ -130,7 +131,7 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
     </div> : manifest && <>
       {previous && preview && <ScopeComparison previous={previous} current={previewScope(preview)} />}
       {preview?.workflowVersion === "research-v2" && <p>{historyReuseNotice}</p>}
-      {preview && <p>预计最多调用 {preview.estimatedMaxCalls} 次</p>}
+      {preview && <p>预计最多调用 {preview.estimatedMaxCalls} 次 · {budgetText(preview.budget)}</p>}
       <p className="wb-question">{manifest.query}</p>
       {local && <>
         <p>可读正文 {readable} 条 · 仅作线索 {clues} 条 · 略过 {labels.length - readable - clues} 条</p>

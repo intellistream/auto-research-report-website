@@ -1,4 +1,5 @@
-import { Files, FileText } from "lucide-react";
+import { BookOpen, ClipboardCheck, Files, FlaskConical, ScanSearch } from "lucide-react";
+import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
 import { useId, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProjectMaterialActions } from "./WorkbenchProjectMaterials";
 import { useReaderIntent } from "./useReaderIntent";
@@ -25,6 +26,7 @@ export type ResearchArtifactsData = ResearchArtifactsScope & {
 };
 export type ResearchArtifactsSlotContext = ResearchArtifactsScope & { epoch: ProjectEpochToken };
 export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & ProjectMaterialActions & {
+  onChooseSkill?: (skill: NatureSkillKey) => void;
   onDeepResearchDraft?: WorkbenchSkillRunPanelProps["onDeepResearchDraft"];
   data?: ResearchArtifactsData;
   feed?: import("./workbench-research-turns").ResearchFeed;
@@ -49,7 +51,7 @@ export type ResearchArtifactsTab = (typeof tabs)[number];
 export function WorkbenchResearchArtifactsPanel(props: WorkbenchResearchArtifactsPanelProps) {
   return <ArtifactsPanel key={JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0])} {...props} />;
 }
-function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, onDeepResearchDraft, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
+function ArtifactsPanel({ onChooseSkill, feed, onOriginal, onCitationEvidenceNeeded, onQuote, onDeepResearchDraft, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
   renderReportPanel, renderMarkdown, reportFocused, onShowRun, citationEvidence, onInvalidated,
   activeTab, onTabChange, status, headerActions, ...materials }: WorkbenchResearchArtifactsPanelProps) {
   const [localTab, setLocalTab] = useState<ResearchArtifactsTab>("当前成果");
@@ -79,7 +81,6 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, o
   const showingReport = tab === "当前成果" && !showRun && !!report;
   return <aside className="wb-research-artifacts" aria-label="项目科研产物" data-project-id={projectId}>
     <header className="wb-artifacts-header" data-header-row="primary" data-report-focused={showingReport}>
-    {!showingReport && <h2><FileText size={16} aria-hidden="true" /><span>研究成果</span></h2>}
     <div className="wb-research-tabs" role="tablist" aria-label="科研产物导航">{tabs.map((label, index) => <button
       key={label} {...(index === 1 ? intent : {})} aria-label={label} type="button" role="tab" id={`${id}-tab-${index}`} aria-controls={`${id}-panel-${index}`}
       aria-selected={tab === label} tabIndex={tab === label ? 0 : -1} onClick={() => setTab(label)}
@@ -98,7 +99,14 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, o
         {report && <div className="wb-active-report" hidden={showRun}>{report}</div>}
         {!report && !hasRun && <div className="wb-artifact-guide">
           <Files size={30} strokeWidth={1.35} aria-hidden="true" />
-          <span>暂无研究成果</span>
+          <strong>暂无研究成果</strong>
+          {onChooseSkill && canWrite && <div className="wb-start-skills">
+            {([["paper_reading", BookOpen], ["review_diagnosis", ClipboardCheck], ["problem_definition", ScanSearch],
+              ["method_design", FlaskConical]] as const).map(([key, Icon]) =>
+              <button type="button" key={key} onClick={() => onChooseSkill(key)}>
+                <Icon size={16} aria-hidden="true" />{NATURE_SKILLS[key].label}
+              </button>)}
+          </div>}
           <button type="button" {...intent} onClick={() => setTab("项目资料")}>查看项目资料</button>
         </div>}
         {hasRun && !showRun && <button type="button" onClick={onShowRun}>查看本会话成果</button>}

@@ -92,6 +92,9 @@ def test_publication(runs, paper, enabled, go, env, case):
                 (rid,),
             )
         run = fx.lib.wf.get(runs, run).json()
+    history = call(runs, "GET", f"/api/agent/sessions/{run['sessionId']}/research-turns").json()
+    item = next(item for item in history["items"] if item["runId"] == rid)
+    assert item.get("routeDecision") == {"补充": "supplement", "撤回": "withdraw"}.get(case)
     aid = run["artifacts"][-1]
     expected = "ready" if case == "full" else "partial"
     assert aid["state"] == expected

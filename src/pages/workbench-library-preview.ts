@@ -11,6 +11,7 @@ export type PreviewFile = {
   visualPendingPages: number[]; unreadablePages: number[];
 };
 export type LibraryPreview = {
+  budget?: import("./workbench-skill-charges").ModelBudget;
   view: MaterialManifestView; files: PreviewFile[]; manifestId: string; revision: number;
   workflowVersion?: "research-v2"; scopeDigest: string; estimatedMaxCalls: number; expiresAt: number;
 };

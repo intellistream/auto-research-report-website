@@ -29,7 +29,7 @@ async function checkReaderLayers(page: Page, width: number, results: unknown[]) 
     if (await workspace.getAttribute("data-reader-open") !== "true") await page.getByRole("button", {name:"查看成果",exact:true}).last().click();
     await page.locator(".wb-skill-artifact:visible .wb-research-markdown").waitFor();
   };
-  for (const path of ["details-content", "details-toggle", "details-reader", "导出", "原页", "章节目录", "引用段落"]) {
+  for (const path of ["details-content", "details-toggle", "details-reader", "原页", "章节目录", "引用段落"]) {
     await reopen();
     let trigger;
     if (path.startsWith("details")) {
@@ -56,7 +56,7 @@ async function checkReaderLayers(page: Page, width: number, results: unknown[]) 
     results.push({name:"Escape layer regression",width,path,firstReaderOpen:true,firstFocus,focusReturned:true,innerClosed:true,secondReaderOpen:width >= 1280,secondComposerFocus:width < 1280});
   }
   await reopen();
-  for (const input of ["mouse", "keyboard"]) for (const [from,to] of [["原页","导出"],["导出","原页"],["章节目录","引用段落"],["引用段落","章节目录"]]) {
+  for (const input of ["mouse", "keyboard"]) for (const [from,to] of [["原页","引用段落"],["引用段落","原页"],["章节目录","引用段落"],["引用段落","章节目录"]]) {
     const open = async (label: string) => {
       const summary = tools.locator("summary").filter({hasText:new RegExp("^" + label + "$")});
       if (input === "mouse") await summary.click();
@@ -410,10 +410,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         results.push({width,height,state,rows});
       }
       expect(await body.locator("button.wb-citation").count()).toBe(long ? 257 : 3);
-      await page.locator(".wb-export-menu > summary:visible").click();
+      const footer = page.locator(".wb-result-actions:visible");
+      const initialBottom = await footer.evaluate(el => el.getBoundingClientRect().bottom);
+      expect(initialBottom).toBeLessThanOrEqual(height);
+      await page.locator(".wb-research-tabpanel:has(.wb-skill-runs)").evaluate(el => { el.scrollTop = 220; });
+      expect(await footer.evaluate(el => el.getBoundingClientRect().bottom)).toBeCloseTo(initialBottom, 0);
+      await page.locator(".wb-research-tabpanel:has(.wb-skill-runs)").evaluate(el => { el.scrollTop = 0; });
       if (state !== "completed") {
         expect(await page.getByRole("button",{name:"PPTX（需完整成稿）"}).isDisabled()).toBe(true);
-        expect(await page.getByText(/仅完整成稿支持逐段定点修订/).count()).toBeGreaterThan(0);
+        expect(await footer.getByText(/可导出 PPTX/).count()).toBe(1);
       }
       if (state === "billing") {
         const warning = page.getByText("费用待核销，已禁止自动重跑", {exact:true});
@@ -423,7 +428,6 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       }
       expect(await page.getByRole("link", {name:"Markdown",exact:true}).getAttribute("href")).toContain("format=md");
       if (state === "completed") expect(await page.getByRole("link", {name:"PPTX",exact:true}).getAttribute("href")).toContain("format=pptx");
-      await page.locator(".wb-export-menu > summary:visible").click();
       await page.screenshot({path:path.join(evidenceDir,`panel-${caseName}.png`)});
       if (state === "completed") {
         const workspace = page.locator(".wb-agent-workspace"), detailsToggle = page.getByRole("button", {name:"溯源与详情",exact:true});
@@ -456,7 +460,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         await citation.click(); await popup.waitFor();
         await body.locator("button.wb-citation").nth(1).click();
         expect(await popup.count()).toBe(1);
-        await page.locator(".wb-export-menu > summary:visible").click();
+        await page.locator(".wb-quote-menu > summary:visible").click();
         expect(await popup.count()).toBe(0);
         await citation.focus(); await page.keyboard.press("Space"); await popup.waitFor();
         expect(await page.locator(".wb-reading-tools details[open]:visible").count()).toBe(0);
@@ -647,7 +651,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("structured diagnosti
         expect(await notice.getAttribute("data-tone")).toBe(status === "single_source_scope" ? "neutral" : "warning");
         expect(await notice.evaluate(node => !!node.closest(".wb-research-markdown"))).toBe(false);
         expect(await notice.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(36);
-        await page.locator(".wb-export-menu > summary:visible").click();
+        await page.locator(".wb-result-actions:visible a").first().focus();
         await notice.click();
         expect(await page.locator(".wb-reading-tools details[open]").count()).toBe(0);
         expect(await page.getByRole("region", { name: "核验与历史版本" }).evaluate(node => node === document.activeElement)).toBe(true);

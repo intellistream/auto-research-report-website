@@ -492,6 +492,22 @@ def history(store, actor, sid, cursor):
                         "append_ablation",
                     ):
                         item["diff"] = change(db, row, cp, store.clock())[0]
+                if (
+                    not info
+                    and view.skillKey == "problem_definition"
+                    and view.state == "completed"
+                    and refs
+                    and refs[-1].state == "partial"
+                ):
+                    # Use the server's gate decision, never infer intent from generated prose.
+                    record = db.execute(
+                        "SELECT json_extract(body_json,'$.readLimitations[0]') "
+                        "FROM agent_skill_artifacts WHERE artifact_id=? AND run_id=? "
+                        "AND revision=? AND state='partial' AND readable_until>?",
+                        (refs[-1].id, rid, refs[-1].revision, store.clock()),
+                    ).fetchone()
+                    if record and record[0] in route_gate.PAUSED:
+                        item["routeDecision"] = route_gate.PAUSED[record[0]]
                 item["anchors"] = {}
                 for record in db.execute(
                     "SELECT id,body_json FROM research_dossier WHERE run_id=?", (rid,)
@@ -509,6 +525,20 @@ def history(store, actor, sid, cursor):
                                     parseVersion=location["parseVersion"],
                                     locationId=location["locationId"],
                                     location=dict(kind="pdf", page=page),
+                                ),
+                            )
+                        elif (
+                            source.startswith("local_file:")
+                            and not page
+                            and location.get("locationId")
+                        ):
+                            anchors.setdefault(
+                                (source, location["locationId"]),
+                                dict(
+                                    fileId=source[11:],
+                                    parseVersion=location["parseVersion"],
+                                    locationId=location["locationId"],
+                                    location=dict(kind="text"),
                                 ),
                             )
                     item["anchors"][record[0]] = list(anchors.values())

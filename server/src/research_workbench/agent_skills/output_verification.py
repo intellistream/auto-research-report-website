@@ -673,6 +673,26 @@ def parse_research_citations(markdown, spans, *, materials=None, include_materia
         consumed = end
         if not include_material:
             continue
+        # Accept a complete, unambiguous span pasted into the material form.
+        # An explicit page, conflicting material ID or unknown key must still
+        # pass the ordinary material validator; never guess from a prefix.
+        sid = key.casefold()
+        span = spans.get(sid)
+        if (
+            not error
+            and atoms == [None]
+            and re.fullmatch(r"[a-f0-9]{16}", sid)
+            and key not in sources
+            and key not in aliases
+            and span
+            and span.get("text", "").strip()
+            and span.get("evidenceId")
+            and len(sources.get(span["evidenceId"], {})) == 1
+        ):
+            value = _citation_text(span, sid)
+            record(start, end, sid, value, None)
+            edits.append((start, end, value))
+            continue
         values = []
         for atom in atoms or [None]:
             identity = aliases.get(key, key)

@@ -269,6 +269,12 @@ def test_short_and_one_extra(runs, env, paper, go, enabled, pages, extra):
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert maximum == len(go.calls) == 3 + extra
     assert run["state"] == "completed", run
+    receipt = call(runs, "GET", f"/api/agent/skill-runs/{run['id']}/charges").json()
+    assert (receipt["runId"], receipt["revision"]) == (run["id"], run["revision"])
+    attempts = receipt["attempts"]
+    assert [a["stage"] for a in attempts] == go.calls
+    assert all(a["status"] == "settled" and a["amountNusd"].isdigit() for a in attempts)
+    assert len(go.calls) == maximum
     assert [a["kind"] for a in run["artifacts"] if a["state"] == "ready"] == [
         "ppt_outline",
         "reading_note",

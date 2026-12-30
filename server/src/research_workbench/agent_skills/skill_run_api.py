@@ -23,7 +23,7 @@ from ..research_contracts import (
 )
 from ..scheduling import native_capacity
 from ..service_router import ServiceRouter
-from . import paper_dossier, slide_export, stage_record
+from . import paper_dossier, skill_charges, slide_export, stage_record
 from . import research_turns as turns
 from .artifact_store import ArtifactStore
 from .material_manifest_api import ConfirmManifest
@@ -441,6 +441,13 @@ def build_skill_run_router(
         )
         response.headers["X-Artifact-Chars"] = str(length)
         return result
+
+    @router.get("/skill-runs/{runId}/charges")
+    async def charges(runId: str, request: Request, member=Depends(member_dependency)):
+        parameters(request, set())
+        return await asyncio.to_thread(
+            skill_charges.run_charges, store, member, await identity(request, member), runId
+        )
 
     @router.get("/skill-runs/{runId}/verification")
     @router.get("/skill-runs/{runId}/stage-content")

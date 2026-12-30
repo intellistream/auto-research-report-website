@@ -22,7 +22,10 @@ function SkillHeading({ item }: { item: ResearchItem }) {
   const artifactsKnown = Array.isArray(item.artifactRefs) && item.artifactRefs.every(artifact =>
     artifact && typeof artifact === "object" && ["ready", "partial", "revoked"].includes(artifact.state));
   const artifacts = artifactsKnown ? item.artifactRefs.filter(artifact => artifact.state !== "revoked") : [];
-  const partial = artifacts.filter(artifact => artifact.state === "partial").length;
+  // A superseded draft is history, never another unfinished deliverable.
+  const ready = new Set(artifacts.filter(artifact => artifact.state === "ready").map(artifact => artifact.kind));
+  const count = !artifactsKnown ? "产物状态待同步" : ready.size ? String(ready.size) + " 项成果"
+    : artifacts.length ? "已有阶段记录" : ["queued", "running"].includes(item.state) ? "" : "尚无产物";
   const date = new Date(item.createdAt * 1000);
   return <>
     <header className="wb-turn-heading">
@@ -41,7 +44,7 @@ function SkillHeading({ item }: { item: ResearchItem }) {
     {!item.provisional && !question.missing && question.possiblyTruncated &&
       <small className="wb-turn-question-label">原问题节选（历史接口最多返回前 120 字，完整内容可能已截断）</small>}
     <div className="wb-turn-meta">
-      <span>{!artifactsKnown ? "产物状态待同步" : artifacts.length ? `${artifacts.length} 项产物${partial ? `（${partial} 项待完善）` : ""}` : "尚无产物"}</span>
+      {count && <span>{count}</span>}
       {!item.provisional && item.createdAt > 0 && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>发起于 {createdTime.format(date)}</time>}
     </div>
   </>;
@@ -198,7 +201,6 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite, owner }
     {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
       ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
     {billingPending && <p role="alert">费用待核销（系统不会自动重发），实际费用暂未知。</p>}
-    {item.state !== "completed" && <p>仅完整成稿支持逐段定点修订，避免误入普通聊天读不到底稿。</p>}
     {item.state === "completed" && item.intent && !!item.spanIds?.length && <small>依据已授权原文 {item.spanIds.length} 段</small>}
     <button type="button" onClick={() => { feed.focus(item.runId); open(); }}>查看{displayIntent === "ask" || displayIntent === "challenge" ? "答复" : "成果"}</button>
     <Difference diff={item.diff}/>

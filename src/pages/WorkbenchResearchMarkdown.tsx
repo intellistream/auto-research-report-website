@@ -18,10 +18,12 @@ function citationInfo(token: string, context: CitationContext) {
   const anchor = target?.anchor;
   const located = !material?.noFixedPage && anchor?.location?.kind === "pdf" && anchor.location.page === page
     && Number.isSafeInteger(page) && page! > 0 && !!anchor.locationId && !!anchor.parseVersion;
+  const segment = material?.noFixedPage && page === undefined && anchor?.location?.kind === "text"
+    && !!anchor.locationId && !!anchor.parseVersion;
   if (!material && !located) return;
   return { number: material?.number ?? target?.number ?? 1,
     displayName: material?.displayName ?? target?.displayName ?? target!.label,
-    page: material?.noFixedPage ? undefined : page, noFixedPage: material?.noFixedPage, anchor: located ? anchor : undefined };
+    page: material?.noFixedPage ? undefined : page, noFixedPage: material?.noFixedPage, anchor: located || segment ? anchor : undefined };
 }
 
 // Account for every scrolling/clipping ancestor, not just the viewport.
@@ -204,7 +206,7 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
     const value = citationInfo(token, context);
     if (!value) return <sup className="wb-citation-ref" key={key}><span className="wb-citation" aria-label="来源不可用">[?]</span></sup>;
     const label = `[${value.number}${value.page ? ", p." + value.page : ""}]`;
-    const location = value.noFixedPage || !value.page ? "无固定页码" : "第 " + value.page + " 页";
+    const location = value.anchor?.location?.kind === "text" ? "原文段落" : value.noFixedPage || !value.page ? "无固定页码" : "第 " + value.page + " 页";
     return <sup className="wb-citation-ref" key={key}><button type="button" className="wb-citation"
       aria-label={`${value.displayName} · ${location}，查看来源`} aria-haspopup="dialog" aria-expanded="false"
       onMouseEnter={cancelClose} onMouseMove={event => open(token, event.currentTarget, "hover")} onMouseLeave={later}
@@ -221,7 +223,7 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
     className="wb-citation-popover" popover={native ? "manual" : undefined} data-native={native} role="dialog" aria-label={`来源 [${info.number}]`}
     onMouseEnter={cancelClose} onMouseLeave={later}>
     <strong>[{info.number}] {info.displayName}</strong>
-    <p>{info.noFixedPage || !info.page ? "无固定页码" : `第 ${info.page} 页`}{!info.anchor && " · 定位暂不可用"}</p>
+    <p>{info.anchor?.location?.kind === "text" ? "原文段落" : info.noFixedPage || !info.page ? "无固定页码" : `第 ${info.page} 页`}{!info.anchor && " · 定位暂不可用"}</p>
     {info.anchor && context.onOriginal && <button type="button" onClick={() => { close(); context.onOriginal?.(info.anchor!); }}>打开原文</button>}
     <button type="button" aria-label="关闭来源" onClick={() => close(true)}>关闭</button>
   </div>, document.body)}</>;
