@@ -184,7 +184,7 @@ class AgentLedgerManager:
         return dict(row)
 
     def turn_receipt(
-        self, owner, session_id, body, key, epoch, *, first=None, missing="idempotency_conflict"
+        self, owner, session_id, body, key, epoch, *, first=None, missing="receipt_not_found"
     ):
         key_digest, body_digest = request_digests(session_id, body, key, first=first)
         with self.control_store.connection() as db:

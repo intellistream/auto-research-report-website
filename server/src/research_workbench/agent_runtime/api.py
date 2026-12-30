@@ -623,7 +623,7 @@ def build_agent_runtime_router(
                     key,
                     epoch,
                     first=first,
-                    missing="usage_pending" if paused else "idempotency_conflict",
+                    missing="usage_pending" if paused else "receipt_not_found",
                 )
                 status = worker.turn_payload(owner, row["turn_id"])
                 authenticate(detached, member, write=True)

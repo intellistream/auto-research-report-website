@@ -47,7 +47,19 @@ export interface AgentFailureRecord {
   operationKind?: "turn" | "research_confirm" | "research_reject" | "research_draft" | "research_supersede";
   callId?: string; sessionId?: string; projectId?: string | null; idempotencyKey?: string;
   requestedSkill?: AgentSkillName | null;
+  verifying?: boolean;
+  receiptLookupStatus?: "not_found_yet" | "conflict" | "not_started" | "error";
+  receiptLookupCode?: "receipt_not_found" | "idempotency_conflict" | "state_conflict";
 }
+export function requestedTurnSkill(input: CreateAgentTurnInput): AgentSkillName | null {
+  return input.tool === "auto_retrieval" && input.arguments?.automatic === true ? null : input.tool ?? null;
+}
+export const RECEIPT_LOOKUP_MESSAGES = {
+  not_found_yet: "暂未在服务端查到该请求记录；因可能存在延迟到达，暂不能排除已受理风险，原问题已保留，请稍后再次核实。",
+  conflict: "原提交标记与服务端记录或请求范围不一致，已保持锁定以防重复执行，请勿重复发送。",
+  not_started: "原请求尚未完成启动或状态暂不可恢复，核实不会触发重新执行，请稍后再查。",
+  error: "本次核实失败，尚未确认原请求状态，原问题已保留，请稍后再次核实。",
+};
 export function classifyAgentFailure(status: number, code: string, options: { dispatched?: boolean; write?: boolean } = {}): AgentFailureCategory {
   if (code.startsWith("daily_limit") || code === "active_job_limit") return "quota_exceeded";
   if (options.write && (status === 408 || ["timeout", "request_timeout"].includes(code))) return "status_unknown";
@@ -78,10 +90,12 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
 
 export function receiptFailure(original: AgentFailureRecord, error: unknown): AgentFailureRecord {
   // A failed lookup says nothing about whether the original write arrived.
-  return { ...original, inspected: false, canResendDraft: false,
-    message: error instanceof AgentApiError && error.code === "state_conflict"
-      ? "原请求尚未启动。核实不会开始执行，请稍后刷新状态。"
-      : "尚未查到原请求的结果。草稿已保留，请稍后再次核实。" };
+  const receiptLookupCode = error instanceof AgentApiError
+    && (error.code === "receipt_not_found" || error.code === "idempotency_conflict" || error.code === "state_conflict") ? error.code : undefined;
+  const receiptLookupStatus = receiptLookupCode === "receipt_not_found" ? "not_found_yet"
+    : receiptLookupCode === "idempotency_conflict" ? "conflict" : receiptLookupCode === "state_conflict" ? "not_started" : "error";
+  return { ...original, inspected: false, canResendDraft: false, verifying: false, receiptLookupStatus, receiptLookupCode,
+    message: RECEIPT_LOOKUP_MESSAGES[receiptLookupStatus] };
 }
 
 export interface LocalResearchDraft { projectId: string; query: string; days: ResearchDays; estimatedDurationBasis?: string | null;

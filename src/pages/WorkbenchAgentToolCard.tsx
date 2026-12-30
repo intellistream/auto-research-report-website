@@ -12,7 +12,7 @@ import { RefreshCw } from "lucide-react";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, StructuredReferenceChip, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import WorkbenchDeepResearchMaterials from "./WorkbenchDeepResearchMaterials";
 import { isDeepMaterialReference, type DeepMaterialsClient, type DeepMaterialsState } from "./workbench-deep-materials";
-import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type AgentToolCallState, type LocalResearchDraft } from "./workbench-agent-state";
+import { THINKING_PHASE_LABELS, RESEARCH_DAYS, RECEIPT_LOOKUP_MESSAGES, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type AgentToolCallState, type LocalResearchDraft } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
@@ -241,13 +241,16 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
   </section>;
 }
 export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, onStartNewSession, turnId, disabled }: { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
-  const titles = { not_sent: "未提交，可重试", status_unknown: "已提交，正在确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
-  const message = failure.code === "usage_pending" ? agentTurnErrorMessage("usage_pending") : failure.category === "status_unknown" && failure.code === "rate_limited"
+  const titles = { not_sent: "未提交，可重试", status_unknown: "发送结果待确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
+  const guidance = onRefresh ? "请先刷新查看状态。" : onRetryUncertainTurn ? "请点击「核实原请求」确认状态。" : "请稍后查看原请求状态。";
+  const message = failure.receiptLookupStatus ? RECEIPT_LOOKUP_MESSAGES[failure.receiptLookupStatus]
+    : failure.code === "usage_pending" ? agentTurnErrorMessage("usage_pending") : failure.category === "status_unknown" && failure.code === "rate_limited"
     ? "原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。"
-    : failure.category === "status_unknown" ? "已提交，正在确认状态。请先刷新查看结果，避免重复提交。" : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
+    : failure.category === "status_unknown" ? `暂时无法确认发送结果。${guidance}` : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category} data-failure-key={failure.key}><h3>{titles[failure.category]}</h3><p>{message}</p>
     <AgentSkillBadge skill={failure.requestedSkill} />
-    {failure.category === "status_unknown" && <p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费；请先刷新查看状态。</p>}
+    {failure.category === "status_unknown" && <><p>费用状态：待核实（暂无法确认是否扣费）</p><p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费。</p></>}
+    {failure.category === "not_sent" && failure.code === "offline" && <p>费用状态：未扣费（请求未提交）</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
     {failure.retryAfterSeconds !== undefined && <p>建议等待 {failure.retryAfterSeconds} 秒后再操作。</p>}
     {failure.code !== "usage_pending" && failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}
@@ -257,7 +260,8 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
       refreshLabel={failure.code === "usage_pending" || failure.category === "status_unknown" ? "刷新状态" : "刷新查看状态"} />
     {onDismiss && <button disabled={disabled} onClick={onDismiss}>{failure.operationKind === "turn" ? "我已核对会话记录，解除锁定" : "我已核对并关闭提示"}</button>}
     {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重新核对研究请求</button>}
-    {onRetryUncertainTurn && <button disabled={disabled} onClick={onRetryUncertainTurn}>核实原请求</button>}
+    {failure.verifying && <p role="status">正在核实原请求…</p>}
+    {onRetryUncertainTurn && <button disabled={disabled || failure.verifying} aria-busy={failure.verifying || undefined} onClick={onRetryUncertainTurn}>核实原请求</button>}
   </section>;
 }
 export function AgentMemoryProposalCard({ renderMemoryProposal, ...props }: WorkbenchMemoryProposalProps & { renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode }) {
