@@ -249,6 +249,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.lane == 'unit' && 2 || 1 }}
       - name: Verify the upstream generation run
         if: steps.request.outputs.publish_report == 'true'
         env:
@@ -327,6 +328,11 @@ jobs:
         if: matrix.lane == 'package' || matrix.lane == 'all'
         run: '"$RUNNER_TEMP/backend-venv/bin/python" -m unittest discover -s scripts'
       - run: npm ci
+      - name: Check new CSS dimensions against the PR base
+        if: github.event_name == 'pull_request' && matrix.lane == 'unit'
+        env:
+          SAGE_DESIGN_BASE: ${{ github.event.pull_request.base.sha }}
+        run: npm run lint:design
       - run: npm test
         if: matrix.lane == 'unit' || matrix.lane == 'all'
         env:
