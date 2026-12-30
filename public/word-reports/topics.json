@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-28",
-        "days": 68,
-        "prs": 1788,
-        "distinctPrs": 1751,
-        "calendarDays": 68,
+        "lastDay": "2026-12-29",
+        "days": 69,
+        "prs": 1815,
+        "distinctPrs": 1778,
+        "calendarDays": 69,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-28",
+        "dailyThrough": "2026-12-29",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,82 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 108,
-          "runtime": 40,
-          "verification": 54
+          "verification": 56,
+          "methods": 110,
+          "runtime": 40
         },
         "byRepository": {
-          "vllm-ascend": 79,
-          "vllm": 123
+          "vllm": 125,
+          "vllm-ascend": 81
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 202
+        "total": 206
       },
       "coverage": {
-        "days": 68,
+        "days": 69,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-28",
-        "prs": 1788
+        "lastDay": "2026-12-29",
+        "prs": 1815
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-29",
+          "label": "verification",
+          "method": "rule",
+          "number": "V15",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "初始化时查询 AITER 的形状规划器，确认验证可能使用的所有查询长度均原生支持 96 头，才省去补齐，并让专用解码预热采用相同形状。仅面向 gfx950、FP8 KV 和 96 头；实测查询长度为 3–6，缺少规划器或不支持的形状保持原路径。",
+          "title": "让 FP8 草稿验证直接使用 96 个注意力头，省去补齐",
+          "url": "https://github.com/vllm-project/vllm/pull/64969",
+          "version": "c8445364850cc9b09d0b806240e93e654faa34df8305eea2ec9978641888baab",
+          "workId": "github:vllm-project/vllm#64969"
+        },
+        {
+          "day": "2026-12-29",
+          "label": "methods",
+          "method": "rule",
+          "number": "V16",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "将 XQA 纳入可原地更新元数据的后端：各步推进序列长度，复用固定块表和 GPU 切片视图，使后续草稿步骤共享一次元数据构建与图重放。解码上下文并行以及退回原生解码的配置不启用。",
+          "title": "让 XQA 多步草稿解码复用元数据并合并图重放",
+          "url": "https://github.com/vllm-project/vllm/pull/68196",
+          "version": "c8445364850cc9b09d0b806240e93e654faa34df8305eea2ec9978641888baab",
+          "workId": "github:vllm-project/vllm#68196"
+        },
+        {
+          "day": "2026-12-29",
+          "label": "verification",
+          "method": "rule",
+          "number": "A7",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "在模型运行器 V2 中加入 MegaTree：NPU 按预算构造候选树，注意力与 GDN 状态沿分支验证，再压缩被接受路径的 KV 和隐藏状态；融合解码输入准备并支持图捕获。",
+          "title": "用树状草稿让昇腾一次验证多条续写",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+          "version": "c8445364850cc9b09d0b806240e93e654faa34df8305eea2ec9978641888baab",
+          "workId": "github:vllm-project/vllm-ascend#23324"
+        },
+        {
+          "day": "2026-12-29",
+          "label": "methods",
+          "method": "rule",
+          "number": "A8",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "在 A3 为 DFlashDraftModel 启用既有 FA3 选择检查，让目标层与草稿层分别选后端，并复用已捕获地址上的设备端元数据更新；DFlash2 保持原路径。",
+          "title": "让 A3 的 DFlash 在设备端更新注意力调度",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/27476",
+          "version": "c8445364850cc9b09d0b806240e93e654faa34df8305eea2ec9978641888baab",
+          "workId": "github:vllm-project/vllm-ascend#27476"
+        },
         {
           "day": "2026-12-28",
           "label": "methods",
