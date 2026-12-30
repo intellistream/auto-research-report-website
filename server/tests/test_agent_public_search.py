@@ -5,7 +5,7 @@ import importlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 import test_phase2b_fault_matrix_e2e as matrix
@@ -86,6 +86,19 @@ def test_daily_and_topic_matches_have_replayable_exact_coordinates(publication):
     for row in result["results"]:
         assert resolver.resolve(row["target"])["highlightText"] == row["text"]
     assert not result["truncated"]
+
+
+def _frozen_files(files):
+    return MappingProxyType({key: MappingProxyType(dict(value)) for key, value in files.items()})
+
+
+def test_prepared_search_accepts_frozen_live_snapshot_metadata(publication):
+    add_topic_page(publication)
+    publication.files = _frozen_files(publication.files)
+    resolver = prepare(publication)
+    result = search_publications(resolver, "重复")
+    assert result["results"]
+    assert result["scannedDocuments"] == result["totalDocuments"]
 
 
 def test_unavailable_corrupt_and_empty_are_distinct(publication):
