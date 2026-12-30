@@ -1,8 +1,6 @@
 import { useResearchTurns } from "./workbench-research-turns";
-import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
-import { JudgmentSummary, SkillJudgmentPicker } from "./WorkbenchSkillJudgments";
 import { currentCard, eligible, judgmentChanged, relationIds, refsFor, sameRefs, sameSelection } from "./workbench-skill-judgments";
 import { NATURE_SKILLS, natureSkillRequest, type NatureSkillKey } from "./workbench-agent-skills";
 import { isManifestRebuildError } from "./workbench-material-manifest-api";
@@ -21,6 +19,18 @@ import type { FalsifiableJudgmentCard, ProjectEvidenceItem, WriteJudgment } from
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
+
+// An empty workspace has no research runs to render or operate on.
+const WorkbenchResearchTurn = deferredPanel(
+  async () => ({ default: (await import("./WorkbenchResearchTurn")).WorkbenchResearchTurn }), "正在读取研究任务",
+);
+const judgments = () => import("./WorkbenchSkillJudgments");
+const JudgmentSummary = deferredPanel(
+  async () => ({ default: (await judgments()).JudgmentSummary }), "正在读取项目判断",
+);
+const SkillJudgmentPicker = deferredPanel(
+  async () => ({ default: (await judgments()).SkillJudgmentPicker }), "正在读取项目判断",
+);
 
 const manifest = () => import("./WorkbenchMaterialManifestCard");
 const WorkbenchMaterialManifestCard = deferredPanel(
