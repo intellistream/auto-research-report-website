@@ -1,4 +1,5 @@
 import { abortable, abortError, sleepWithAbort } from "../abort";
+import { browserExplicitlyOffline } from "./workbench-agent-http";
 import "./workbench-base.css";
 import "./workbench.css";
 import "./workbench-agent.css";
@@ -1839,7 +1840,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!sessionConfirmed(selected) || foreignPendingProject() !== undefined) return;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || !(retryInput?.message ?? draft).trim()) return;
     const submitted = retryInput ?? composerInput(selected.composer, draft);
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (browserExplicitlyOffline()) {
       dispatch({ type: "SET_FAILURE", failure: {
         ...agentFailure(new AgentApiError("当前处于离线状态，本次请求未提交，未产生模型预算扣费；恢复网络后可再次点击发送", "offline", 0, { dispatched: false, write: true })),
         key: `turn:${selected.activeSessionId || "new"}`, operationKind: "turn", requestedSkill: requestedTurnSkill(submitted),
@@ -1920,15 +1921,19 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }
   async function verifyTurnReceipt(operation: PendingFirstTurn | PendingTurnOperation, verify: () => Promise<void>) {
     if (writeLock.current || operation.failure.verifying) return;
+    const { composerPage, draftId } = current.current;
     operation.failure = { ...operation.failure, verifying: true };
     dispatch({ type: "SET_FAILURE", failure: operation.failure });
     try { await verify(); }
     finally {
-      const pending = "sessionId" in operation ? pendingTurnOpRef.current.get(operation.sessionId) : current.current.composer.pendingStart;
+      const selected = current.current;
+      const active = selected.activeProjectId === operation.projectId && ("sessionId" in operation
+        ? selected.activeSessionId === operation.sessionId && pendingTurnOpRef.current.get(operation.sessionId) === operation
+        : !selected.activeSessionId && selected.composerPage === composerPage && selected.draftId === draftId && selected.composer.pendingStart === operation);
       if (operation.failure.verifying) {
         // Parked drafts can still share this transient record after unmount.
         operation.failure.verifying = false;
-        if (pending === operation) dispatch({ type: "SET_FAILURE", failure: operation.failure });
+        if (active) dispatch({ type: "SET_FAILURE", failure: operation.failure });
       }
     }
   }

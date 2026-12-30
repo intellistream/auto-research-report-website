@@ -500,6 +500,12 @@ describe("offline admission and receipt clarity", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     const verify = await screen.findByRole("button", { name: "核实原请求" });
     const original = turnPosts()[0][1]!;
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.keyDown(composer(), { key: "Enter", code: "Enter" });
+    fireEvent.submit(composer().closest("form")!); await flush();
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "发送结果待确认" })).toBeTruthy();
+    expect(screen.queryByText("费用状态：未扣费（请求未提交）")).toBeNull();
     fireEvent.click(verify); await flush();
     expect(screen.getByText(results[3].conclusion)).toBeTruthy();
     expect(calls(/\/turn-receipt$/, "POST")).toHaveLength(0);
@@ -531,6 +537,69 @@ describe("offline admission and receipt clarity", () => {
     expect(calls(/\/turn-receipt$/, "POST")).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("切页时保留原提交");
   });
+});
+describe("receipt verification context isolation (PR526 Fix1)", () => {
+  function DraftNavigation() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate("/research?project=p1&draft=new")}>测试切换新草稿</button>;
+  }
+  const destinations = [
+    { first: false, destination: "session" },
+    { first: true, destination: "session" },
+    { first: true, destination: "project" },
+    { first: true, destination: "new-draft" },
+  ];
+  it.each(destinations.flatMap(context => ["missing", "network", "running"].map(result => ({ ...context, result }))))(
+    "keeps a pending receipt local to its original editor: first=$first destination=$destination result=$result", async ({ first, destination, result }) => {
+      intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("original response lost")) : undefined;
+      render(<MemoryRouter initialEntries={[first ? "/research?project=p1" : "/research?project=p1&session=s1"]}><Harness /><DraftNavigation /></MemoryRouter>); await ready();
+      const question = "原编辑器的待核问题", draft = "新编辑器的可发送草稿";
+      fireEvent.change(composer(), { target: { value: question } });
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      const verify = await screen.findByRole("button", { name: "核实原请求" });
+      const original = turnPosts()[0][1]!, key = new Headers(original.headers).get("Idempotency-Key");
+      const pending = deferred<Response>(), failureKey = first ? "turn:new" : "turn:s1";
+      const checks = () => calls(/\/turn-receipt$/, "POST");
+      intercept = path => path.endsWith("/turn-receipt") ? pending.promise : undefined;
+      fireEvent.click(verify);
+      await waitFor(() => expect(checks()).toHaveLength(1));
+      expect((verify as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: destination === "session" ? "A 第二对话" : destination === "project" ? "Project B" : "测试切换新草稿" }));
+      await chatReady();
+      expect(screen.getByTestId("location").textContent).toContain(destination === "session" ? "session=s2" : destination === "project" ? "project=p2" : "draft=new");
+      fireEvent.change(composer(), { target: { value: draft } });
+      const assertCurrentEditor = () => {
+        expect(document.querySelector(`[data-failure-key="${failureKey}"]`)).toBeNull();
+        expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
+        expect(composer().value).toBe(draft); expect(composer().disabled).toBe(false);
+        expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false);
+        expect(within(screen.getByLabelText("对话记录")).queryByText(question)).toBeNull();
+        expect(channels).toHaveLength(0); expect(turnPosts()).toHaveLength(1);
+      };
+      // Check before settling the old fetch: cancellation itself must not publish
+      // the old editor's failure into the newly selected context.
+      assertCurrentEditor();
+      if (result === "network") await act(async () => pending.reject(new TypeError("late network failure")));
+      else await act(async () => pending.resolve(result === "missing"
+        ? json({ detail: { code: "receipt_not_found" } }, 404)
+        : json(first ? { session: details.s1, turn: recoveryTurn() } : recoveryTurn())));
+      await flush(); assertCurrentEditor();
+      expect(details.s2.messages).toHaveLength(0);
+      intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: first ? "Project A" : "A 第一对话" }));
+      const retry = await screen.findByRole("button", { name: "核实原请求" });
+      await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+      expect(composer().value).toBe(question); expect(composer().disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(retry);
+      await screen.findByText(/暂未在服务端查到该请求记录/);
+      expect(checks()).toHaveLength(2); expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+      for (const [, init] of checks()) {
+        expect(init?.body).toBe(original.body);
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+      }
+      expect(composer().disabled).toBe(true);
+    });
 });
 function openSources() { if (!screen.queryByRole("dialog", { name: "使用范围" })) fireEvent.click(screen.getByRole("button", { name: "使用范围" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }

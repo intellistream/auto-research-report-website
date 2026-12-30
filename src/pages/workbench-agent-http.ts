@@ -9,6 +9,10 @@ export interface AgentClientOptions {
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   xhrFactory?: () => XMLHttpRequest;
 }
+export function browserExplicitlyOffline(): boolean {
+  try { return typeof navigator !== "undefined" && navigator.onLine === false; }
+  catch { return false; }
+}
 export function agentPathId(value: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$/.test(value)) {
     throw new AgentApiError("Invalid resource identifier.", "invalid_request", 400, { dispatched: false });
@@ -183,7 +187,7 @@ export class AgentHttpClient {
           check();
           if (!confirmed) throw new AgentApiError("登录状态已变化，请确认后重试。", "session_changed", 0, { dispatched: false, write });
         }
-        if (typeof navigator !== "undefined" && navigator.onLine === false)
+        if (method === "POST" && /^\/api\/agent\/(?:sessions\/[^/]+\/)?(?:turns|turn-receipt)$/.test(path) && browserExplicitlyOffline())
           throw new AgentApiError("当前处于离线状态，请恢复网络后重试。", "offline", 0, { dispatched: false, write });
         dispatched = true;
         const init = { method, headers, body, signal: life.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
