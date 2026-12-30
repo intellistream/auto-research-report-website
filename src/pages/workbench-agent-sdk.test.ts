@@ -1242,6 +1242,14 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     expect(JSON.stringify(input)).toBe(before);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it.each(["decompose_report", "compare_reports", "report_section_reader"] as const)(
+    "supplies empty arguments for %s when report chips are referenced", async tool => {
+      const fetcher = fetchMock().mockResolvedValue(json(turn, 201)), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+      const input: CreateAgentTurnInput = { message: "Read referenced report", tool, references };
+      await api.createTurn(session.sessionId, input, { idempotencyKey: "report-turn" });
+      expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ ...input, arguments: {} });
+    },
+  );
   it("does not add optional fields to a plain message turn", async () => {
     const fetcher = fetchMock().mockResolvedValue(json(turn)), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
     await api.createTurn(session.sessionId, { message: "Hello" }, { idempotencyKey: "plain-turn" });

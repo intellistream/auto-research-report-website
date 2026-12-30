@@ -1760,6 +1760,21 @@ def test_research_draft_requires_confirmation_and_never_enqueues(env, caplog):
     asyncio.run(scenario())
 
 
+def test_research_draft_preserves_auth_failure(env):
+    async def scenario():
+        runtime = service(env)
+        context, _ = context_for(env, runtime)
+        context.state.authz_version = 0
+        with pytest.raises(AgentRuntimeError) as caught:
+            await runtime.skills.research_query_draft(
+                context, PRIVATE, 30, studyId=env.studies[OWNER]
+            )
+        assert (caught.value.code, caught.value.status_code) == ("authz_stale", 401)
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "url",
     [

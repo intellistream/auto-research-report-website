@@ -99,6 +99,21 @@ def test_note_result_is_answered_without_model_and_deleted_notes_disappear(env):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("query", [None, 1, []])
+def test_note_query_type_is_invalid_input(env, query):
+    async def run():
+        runtime = service(env)
+        try:
+            context, _ = context_for(env, runtime)
+            with pytest.raises(AgentRuntimeError) as caught:
+                await runtime.skills.note_lookup(context, query=query)
+            assert caught.value.code == "invalid_request" and caught.value.status_code == 400
+        finally:
+            await runtime.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("args", [{"offset": -1}, {"offset": True}, {"limit": 0}, {"limit": 51}])
 def test_note_page_bounds_are_enforced(env, args):
     async def run():

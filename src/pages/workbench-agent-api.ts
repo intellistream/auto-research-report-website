@@ -246,8 +246,8 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   }
   createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<AgentTurn> {
     // These tools resolve report IDs from the chips. Omitting arguments makes the
-    // server default to { query: message }, which neither report tool accepts.
-    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports";
+    // server default to { query: message }, which none of these report tools accepts.
+    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports" || input.tool === "report_section_reader";
     const body = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
       ? { ...input, arguments: {} } : input;
     const { receiptOnly, ...write } = options;

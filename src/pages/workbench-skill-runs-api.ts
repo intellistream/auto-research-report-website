@@ -300,10 +300,13 @@ export class WorkbenchSkillRunsApi {
           if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost"
             || (code === "manifest_revoked" && !confirmation)))
             options.onInvalidated?.({ reason: "source_revoked", runId });
-          else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
+          // Viewer write denial, CSRF and origin rejection are not content
+          // revocation; keep the panel intact. Other 403s still fail closed.
+          else if (error.status === 403
+            && !["viewer_read_only", "csrf_failed", "origin_rejected"].includes(error.code))
+            options.onInvalidated?.({ reason: "not_found", runId });
+          else if (error.status === 410) options.onInvalidated?.({ reason: "not_found", runId });
         }
-        if (runId && (method === "POST" || path === root(runId)) && error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable"))
-          options.onInvalidated?.({ reason: "not_found", runId });
         throw error;
       }
       finally { network.abort(); signal.removeEventListener("abort", abortNetwork); }

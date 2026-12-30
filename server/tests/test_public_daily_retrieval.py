@@ -13,6 +13,7 @@ from test_agent_runtime_and_sse import OWNER, context_for, service
 from research_workbench.agent_runtime import SkillOutput
 from research_workbench.agent_runtime.answer_llm import deterministic_answer
 from research_workbench.agent_runtime.public_daily import PublishedDailySearch
+from research_workbench.agent_runtime.sse import AgentRuntimeError
 from research_workbench.public_content_source import SourceResolutionError
 
 env = runtime_tests.env
@@ -109,6 +110,20 @@ def test_chat_queries_retrieve_published_entries_instead_of_old_misses(
         assert all(hit["day"] and hit["title"] and hit["url"] for hit in output.data["hits"])
         if only_public or "日报" in query:
             private.assert_not_called()
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("query", [None, 1, []])
+def test_public_query_type_is_invalid_input(env, published, query):
+    async def scenario():
+        runtime = service(env, public_daily_provider=published)
+        context, _ = context_for(env, runtime)
+        env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_public_daily=True)
+        with pytest.raises(AgentRuntimeError) as caught:
+            await runtime.skills.public_daily_search(context, query)
+        assert caught.value.code == "invalid_request" and caught.value.status_code == 400
         await runtime.aclose()
 
     asyncio.run(scenario())

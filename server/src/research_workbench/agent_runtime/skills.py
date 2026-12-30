@@ -170,7 +170,16 @@ class SkillRuntime:
                 SkillSpec(
                     "report_section_reader",
                     self.report_section_reader,
-                    frozenset({"resourceId", "sectionId", "jsonPointer", "offset", "limit"}),
+                    frozenset(
+                        {
+                            "resourceId",
+                            "sectionId",
+                            "jsonPointer",
+                            "reportVersion",
+                            "offset",
+                            "limit",
+                        }
+                    ),
                 ),
                 SkillSpec(
                     "decompose_report",
@@ -1363,7 +1372,10 @@ class SkillRuntime:
         ):
             chip = reports[0]
             if tool == "report_section_reader":
-                arguments.update(resourceId=chip["reportId"])
+                arguments.update(
+                    resourceId=chip["reportId"],
+                    reportVersion=chip["reportVersion"],
+                )
                 arguments.update(
                     {"jsonPointer": chip["jsonPointer"]}
                     if "jsonPointer" in chip
@@ -1622,7 +1634,14 @@ class SkillRuntime:
 
     @_storage_skill
     def report_section_reader(
-        self, context, resourceId, sectionId=None, jsonPointer=None, offset=0, limit=50
+        self,
+        context,
+        resourceId,
+        sectionId=None,
+        jsonPointer=None,
+        reportVersion=None,
+        offset=0,
+        limit=50,
     ):
         if not self.settings(context)["use_reports"]:
             raise SkillNotAllowedError()
@@ -1630,38 +1649,84 @@ class SkillRuntime:
             raise fail("invalid_request")
         kb, owner = self.service.kb_store, context.owner_user_id
         sections, provenance = [], {}
-        selected = None
-        if jsonPointer is not None:
+        resolved = None
+        try:
             resolved = self.service.references.report(
                 owner,
                 resource_id=resourceId,
+                version=reportVersion,
                 json_pointer=jsonPointer,
-                node_id=sectionId,
+                section_id=sectionId,
                 context=context,
             )
-            selected = {row["id"] for row in resolved["selected"]}
-            for row in resolved["nodes"]:
-                if row["parent_id"] in selected:
-                    selected.add(row["id"])
-        with kb.connection(owner) as db:
-            source = db.execute(
-                "SELECT * FROM kb_sources WHERE source_type='report' AND (source_key=? OR source_id=?)",
-                (resourceId, resourceId),
-            ).fetchone()
-            if source is None:
-                raise fail("not_found")
-            _, source_archived = self.service.journal.verify_sources(
-                owner, (source["source_key"],), excerpt=False, session_id=context.session_id, db=db
-            )
-            # Section chips resolve to routing nodes; their paragraphs live below
-            # them. Restrict recursion to this report and authorize every row.
-            for row in db.execute(
-                "WITH RECURSIVE section_nodes(id) AS ("
-                "SELECT id FROM kb_nodes WHERE source_id=? AND (? IS NULL OR node_id=?) "
-                "UNION SELECT n.id FROM kb_nodes n JOIN section_nodes p ON n.parent_id=p.id WHERE n.source_id=?"
-                ") SELECT n.* FROM kb_nodes n JOIN section_nodes s ON n.id=s.id ORDER BY n.id",
-                (source["source_key"], sectionId, sectionId, source["source_key"]),
+        except AgentRuntimeError as error:
+            if reportVersion is not None or jsonPointer is not None or error.code != "not_found":
+                raise
+            # Legacy/synthetic report nodes can exist in kb_sources without a
+            # research report catalog row; preserve their local read path.
+        source_key = resolved["source"]["source_key"] if resolved is not None else None
+        selected = None
+        if resolved is not None:
+            if (
+                jsonPointer is not None
+                or sectionId is not None
+                or resourceId
+                not in (resolved["source"]["source_id"], resolved["source"]["source_key"])
             ):
+                selected = {row["id"] for row in resolved["selected"]}
+        resource_root = None
+        with kb.connection(owner) as db:
+            if resolved is None:
+                source = db.execute(
+                    "SELECT s.*, n.node_id AS matched_node_id "
+                    "FROM kb_sources s "
+                    "LEFT JOIN kb_nodes n ON n.source_id=s.source_key AND n.node_id=? "
+                    "WHERE s.source_type='report' AND (s.source_key=? OR s.source_id=? OR n.node_id=?)",
+                    (resourceId, resourceId, resourceId, resourceId),
+                ).fetchone()
+                if source is None:
+                    raise fail("not_found")
+                source_key = source["source_key"]
+                if resourceId == source["matched_node_id"]:
+                    resource_root = resourceId
+            else:
+                source = db.execute(
+                    "SELECT * FROM kb_sources WHERE source_type='report' AND source_key=?",
+                    (source_key,),
+                ).fetchone()
+                if source is None:
+                    raise fail("not_found")
+            _, source_archived = self.service.journal.verify_sources(
+                owner,
+                (source_key,),
+                excerpt=False,
+                session_id=context.session_id,
+                db=db,
+            )
+            rows = db.execute(
+                "SELECT * FROM kb_nodes WHERE source_id=? ORDER BY id", (source_key,)
+            ).fetchall()
+            if resolved is None and (resource_root is not None or sectionId is not None):
+                selected = {
+                    row["id"]
+                    for row in rows
+                    if (resource_root is None or row["node_id"] == resource_root)
+                    and (sectionId is None or row["node_id"] == sectionId)
+                }
+                if not selected:
+                    raise fail("not_found")
+            if selected is not None:
+                # Section chips resolve to routing nodes; include descendants below
+                # each selected node while authorization is still checked per row.
+                changed = True
+                while changed:
+                    changed = False
+                    for row in rows:
+                        if row["parent_id"] in selected and row["id"] not in selected:
+                            selected.add(row["id"])
+                            changed = True
+            # Restrict to this report and authorize every released row.
+            for row in rows:
                 if selected is not None and row["id"] not in selected:
                     continue
                 if not row["body"]:
@@ -1708,8 +1773,10 @@ class SkillRuntime:
     def _read_notes(self, context, query, noteId, offset, limit):
         from .context_work import check_cancelled
 
-        if not self.settings(context)["use_notes"] or not isinstance(query, str):
+        if not self.settings(context)["use_notes"]:
             raise SkillNotAllowedError()
+        if not isinstance(query, str):
+            raise fail("invalid_request")
         self._page_arguments(offset, limit)
         if len(query) > 4000 or (noteId is not None and not isinstance(noteId, str)):
             raise fail("invalid_request")
@@ -1845,8 +1912,10 @@ class SkillRuntime:
 
     async def public_daily_search(self, context, query, *, catalog_only=False):
         settings = await context.run_sync(lambda ctx: ctx.runtime.settings(ctx), content=False)
-        if not settings["use_public_daily"] or not isinstance(query, str):
+        if not settings["use_public_daily"]:
             raise SkillNotAllowedError()
+        if not isinstance(query, str):
+            raise fail("invalid_request")
         if not query.strip() or len(query) > 4000:
             raise fail("invalid_request")
         provider = self.service.public_daily_provider
@@ -2153,11 +2222,21 @@ class SkillRuntime:
             if inspect.isawaitable(card):
                 card = await card
         except ResearchSkillError as error:
-            if error.code in {"forbidden", "not_found"}:
-                raise fail(error.code) from None
-            if error.code == "invalid_input":
-                raise fail("invalid_request") from None
-            raise fail("tool_failed") from None
+            code = {
+                "invalid_input": "invalid_request",
+                "content_gone": "source_deleted",
+                "confirmation_mismatch": "state_conflict",
+                "manifest_rebuild_required": "state_conflict",
+                "confirmation_expired": "state_conflict",
+                "confirmation_rejected": "state_conflict",
+                "already_confirmed": "state_conflict",
+                "unauthenticated": "unauthenticated",
+                "authz_stale": "authz_stale",
+                "forbidden": "forbidden",
+                "not_found": "not_found",
+                "idempotency_conflict": "idempotency_conflict",
+            }.get(error.code)
+            raise fail(code or "tool_failed") from None
         context.call_id = card["callId"]
         return await context.run_sync(
             lambda ctx: ctx.runtime._pending_card(ctx, card), content=False

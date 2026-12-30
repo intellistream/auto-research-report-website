@@ -120,6 +120,20 @@ describe("PR-5 SkillRun HTTP contract", () => {
     expect(onInvalidated).not.toHaveBeenCalled();
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
+  it.each([
+    [403, "viewer_read_only", "resumeSkillRun"], [403, "csrf_failed", "resumeSkillRun"],
+    [500, "internal_error", "getSkillRun"],
+  ] as const)("keeps the panel for transient or permission error %s / %s", async (status, code, operation) => {
+    const { api } = setup(json({ detail: { code } }, status));
+    const onInvalidated = vi.fn();
+    const failure = await (operation === "getSkillRun"
+      ? api.getSkillRun("run-A", { onInvalidated })
+      : api.resumeSkillRun("run-A", { expectedRevision: 5, requestKey: "retry" }, { onInvalidated })
+    ).catch(error => error);
+    expect(failure).toMatchObject({ status, code });
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(skillRunErrorMessage(failure)).not.toContain("已清除");
+  });
   it.each(["unknown_pending", "billing_reconciliation_required"])("honestly blocks billing state %s", code => {
     expect(isSkillRunBillingPending(code)).toBe(true);
     expect(skillRunErrorMessage(new AgentApiError("private diagnostic", code, 409))).toContain("费用待核销，已禁止自动重跑");
