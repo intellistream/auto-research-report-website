@@ -1,12 +1,18 @@
 """Single-page source transport: real PDFs, unchanged authorization and bounded fallback."""
 
+import ast
 import asyncio
+import gc
+import inspect
 import json
 import os
 import threading
+import weakref
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from uuid import uuid4
 
+import anyio
 import pymupdf
 import pytest
 import test_local_files as harness
@@ -17,6 +23,8 @@ from research_workbench.local_files import api, page_transport
 
 OWNER = harness.OWNER
 env, files, no_network = harness.env, harness.files, harness.no_network
+START_TIMEOUT = 30
+CANCEL_TIMEOUT = 1
 
 
 def document(*, special=False):
@@ -484,8 +492,9 @@ def test_slow_responses_hold_slots_until_artifacts_are_closed(files, env):
     assert files[0].get(target(file), params=context(files, file)).status_code == 200
 
 
+@pytest.mark.parametrize("cancel", ["task", "scope", "repeated", "before_return"])
 def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
-    files, env, monkeypatch
+    files, env, monkeypatch, cancel
 ):
     _, file = published(files)
     route = page_route(files)
@@ -504,37 +513,227 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
         )
     )
     started, release, done = threading.Event(), threading.Event(), threading.Event()
+    output_closed = threading.Event()
     failures = []
+    sources, worker_fds, output_fds = [], [], []
+    inputs = SourceDescriptors(sources, monkeypatch)
+    outputs = []
     real = api.extract_page
+    run_sync = api.to_thread.run_sync
+    original_descriptor = files[1].original_descriptor
+    output_close = page_transport.PageOutput.close
+
+    def opened(*args, **kwargs):
+        source, info = original_descriptor(*args, **kwargs)
+        sources.append(source)
+        return source, info
+
+    def closed(output):
+        descriptor = output.descriptor
+        output_close(output)
+        if descriptor in output_fds:
+            output_closed.set()
+
+    def extracted(descriptor, *args, **kwargs):
+        output = real(descriptor, *args, **kwargs)
+        output_fds.append(output.descriptor)
+        outputs.append(weakref.ref(output))
+        return output
 
     def delayed(descriptor, *args, **kwargs):
-        started.set()
+        worker_fds.append(descriptor)
         try:
-            assert release.wait(5)
+            # Also cancel with an anonymous output and slot already owned by
+            # the worker, before the request can pick up its returned result.
+            output = extracted(descriptor, *args, **kwargs) if cancel == "before_return" else None
+            started.set()
+            assert release.wait(START_TIMEOUT)
             assert os.fstat(descriptor).st_size == file["byteLength"]
-            return real(descriptor, *args, **kwargs)
+            return output if output is not None else extracted(descriptor, *args, **kwargs)
         except BaseException as error:
             failures.append(error)
             raise
-        finally:
-            done.set()
+
+    async def tracked(work, *args, **kwargs):
+        if getattr(work, "__name__", None) != "work":
+            return await run_sync(work, *args, **kwargs)
+
+        def finished():
+            try:
+                return work()
+            finally:
+                done.set()
+
+        return await run_sync(finished, *args, **kwargs)
 
     monkeypatch.setattr(api, "extract_page", delayed)
+    monkeypatch.setattr(api.to_thread, "run_sync", tracked)
+    monkeypatch.setattr(files[1], "original_descriptor", opened)
+    monkeypatch.setattr(page_transport.PageOutput, "close", closed)
 
     async def exercise():
-        task = asyncio.create_task(route.endpoint(file["fileId"], "2", request, env.members[OWNER]))
+        scopes, cancellations = [], []
+
+        async def scoped_request():
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                try:
+                    return await route.endpoint(file["fileId"], "2", request, env.members[OWNER])
+                except asyncio.CancelledError:
+                    cancellations.append(True)
+                    raise
+
+        task = asyncio.create_task(
+            scoped_request()
+            if cancel == "scope"
+            else route.endpoint(file["fileId"], "2", request, env.members[OWNER])
+        )
         try:
-            assert await asyncio.to_thread(started.wait, 5)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            assert await asyncio.to_thread(started.wait, START_TIMEOUT)
+            if cancel == "scope":
+                scopes[0].cancel()
+            else:
+                for _ in range(3 if cancel == "repeated" else 1):
+                    task.cancel()
+            done_set, _ = await asyncio.wait((task,), timeout=CANCEL_TIMEOUT)
+            assert task in done_set
+            assert not done.is_set()
+            if cancel == "scope":
+                assert await task is None
+                assert scopes[0].cancelled_caught and cancellations == [True]
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert len(sources) == 1 and sources[0].closed
+            assert len(worker_fds) == 1
+            assert os.fstat(worker_fds[0]).st_size == file["byteLength"]
         finally:
             release.set()
-        assert await asyncio.to_thread(done.wait, 5)
-        await asyncio.sleep(0)
+            try:
+                assert await asyncio.to_thread(done.wait, START_TIMEOUT)
+            finally:
+                try:
+                    finished, _ = await asyncio.wait((task,), timeout=START_TIMEOUT)
+                    assert task in finished
+                    if task.cancelled():
+                        with pytest.raises(asyncio.CancelledError):
+                            await task
+                    else:
+                        response = task.result()
+                        if response is not None:
+                            response.close()
+                finally:
+                    assert await asyncio.to_thread(output_closed.wait, START_TIMEOUT)
 
-    asyncio.run(exercise())
-    assert not failures
+    try:
+        asyncio.run(exercise())
+        assert not failures
+        assert len(output_fds) == len(inputs.records) == 1
+        inputs.assert_closed()
+        for reference in outputs:
+            output = reference()
+            assert output is None or output.descriptor is None
+        acquired = 0
+        try:
+            for _ in range(2):
+                assert page_transport._PAGE_SLOTS.acquire(blocking=False)
+                acquired += 1
+        finally:
+            for _ in range(acquired):
+                page_transport._PAGE_SLOTS.release()
+    finally:
+        inputs.finish()
+
+
+class SourceDescriptors:
+    """Observe source dup ownership and atomically reuse closed FDs as sentinels."""
+
+    def __init__(self, sources, monkeypatch):
+        self.records = []
+        self._active = True
+        self._lock = threading.Lock()
+        self._close = os.close
+        self._sentinel = os.open(os.devnull, os.O_RDONLY)
+        self._identity = self.identity(self._sentinel)
+        self._gc_enabled = gc.isenabled()
+        duplicate = os.dup
+
+        def tracked_dup(descriptor):
+            result = duplicate(descriptor)
+            if not self._active:
+                return result
+            # Request-side duplication runs in the event loop; output creation
+            # runs in the worker. Match the actual live source as well.
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return result
+            if any(not source.closed and source.fileno() == descriptor for source in sources):
+                with self._lock:
+                    self.records.append(
+                        SimpleNamespace(fd=result, closes=0, identity=self.identity(result))
+                    )
+            return result
+
+        def tracked_close(descriptor):
+            if not self._active:
+                self._close(descriptor)
+                return
+            with self._lock:
+                record = next((record for record in self.records if record.fd == descriptor), None)
+                if record is not None:
+                    record.closes += 1
+                    if record.closes == 1:
+                        # dup2 atomically closes the owned source and reuses
+                        # its number. No other thread can steal an open/close
+                        # gap, and a later close will damage this sentinel.
+                        os.dup2(self._sentinel, descriptor, inheritable=False)
+                        return
+            self._close(descriptor)
+
+        monkeypatch.setattr(api.os, "dup", tracked_dup)
+        monkeypatch.setattr(api.os, "close", tracked_close)
+        gc.disable()
+
+    @staticmethod
+    def identity(descriptor):
+        info = os.fstat(descriptor)
+        return info.st_dev, info.st_ino, info.st_mode, info.st_rdev
+
+    def assert_open(self):
+        for record in self.records:
+            assert record.closes == 0
+            assert self.identity(record.fd) == record.identity
+
+    def assert_closed(self):
+        assert self.identity(self._sentinel) == self._identity
+        for record in self.records:
+            assert record.closes == 1
+            assert self.identity(record.fd) == self._identity
+
+    def finish(self):
+        try:
+            # Pressure assertions have finished and request tasks/retained
+            # exceptions have left their scope. Detect delayed finalizer closes.
+            gc.collect()
+            self.assert_closed()
+        finally:
+            self._active = False
+            try:
+                for record in self.records:
+                    try:
+                        identity = self.identity(record.fd)
+                    except OSError:
+                        continue
+                    if identity in {self._identity, record.identity}:
+                        self._close(record.fd)
+            finally:
+                self._close(self._sentinel)
+                if self._gc_enabled:
+                    gc.enable()
+
+
+def assert_page_slots_free():
     acquired = 0
     try:
         for _ in range(2):
@@ -543,3 +742,289 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
     finally:
         for _ in range(acquired):
             page_transport._PAGE_SLOTS.release()
+
+
+@pytest.fixture
+def cancellation_page(files, env, monkeypatch):
+    _, file = published(files)
+    route = page_route(files)
+    request = Request(
+        dict(
+            type="http",
+            method="GET",
+            path=target(file),
+            scheme="https",
+            server=("workbench.sage.org.ai", 443),
+            query_string=urlencode(context(files, file)).encode(),
+            app=files[0].app,
+            headers=[
+                (k.lower().encode(), v.encode()) for k, v in harness.harness.headers(env).items()
+            ],
+        )
+    )
+    case = SimpleNamespace(
+        file=file,
+        release=threading.Event(),
+        sources=[],
+        inputs=[],
+        outputs=[],
+        closed=[],
+        workers=[],
+        callbacks=[],
+        failures=[],
+        limiter=None,
+        real_extract=api.extract_page,
+    )
+    descriptors = SourceDescriptors(case.sources, monkeypatch)
+    case.descriptors = descriptors
+    case.inputs = descriptors.records
+    original_descriptor = files[1].original_descriptor
+    run_sync, output_close = api.to_thread.run_sync, page_transport.PageOutput.close
+
+    def opened(*args, **kwargs):
+        source, info = original_descriptor(*args, **kwargs)
+        case.sources.append(source)
+        return source, info
+
+    def output_closed(output):
+        descriptor = output.descriptor
+        try:
+            output_close(output)
+        finally:
+            if descriptor is not None:
+                case.closed.append(id(output))
+
+    async def tracked(work, *args, **kwargs):
+        if getattr(work, "__name__", None) != "work":
+            return await run_sync(work, *args, **kwargs)
+        worker = SimpleNamespace(started=threading.Event(), done=threading.Event())
+        case.workers.append(worker)
+        case.callbacks.append(work)
+
+        def finished():
+            worker.started.set()
+            try:
+                result = work()
+                assert result is None  # Future must never own the output.
+                return None
+            except BaseException as error:
+                case.failures.append(error)
+                raise
+            finally:
+                worker.done.set()
+
+        if case.limiter is not None:
+            kwargs["limiter"] = case.limiter
+        return await run_sync(finished, *args, **kwargs)
+
+    def call():
+        return route.endpoint(file["fileId"], "2", request, env.members[OWNER])
+
+    case.call = call
+    monkeypatch.setattr(files[1], "original_descriptor", opened)
+    monkeypatch.setattr(api.to_thread, "run_sync", tracked)
+    monkeypatch.setattr(page_transport.PageOutput, "close", output_closed)
+    try:
+        yield case
+    finally:
+        case.release.set()
+        try:
+            for worker in case.workers:
+                if worker.started.is_set():
+                    assert worker.done.wait(START_TIMEOUT)
+        finally:
+            try:
+                for reference in case.outputs:
+                    output = reference()
+                    if output is not None:
+                        output.close()
+            finally:
+                descriptors.finish()
+
+
+@pytest.mark.parametrize("cancel", ["scope", "task", "unconsumed"])
+@pytest.mark.parametrize("stage", ["before_output", "before_return"])
+def test_retained_cancellations_release_outputs_without_gc(
+    cancellation_page, files, monkeypatch, cancel, stage
+):
+    case = cancellation_page
+
+    async def exercise():
+        ready = [threading.Event(), threading.Event()]
+        lock = threading.Lock()
+        scopes, errors, tasks = [], [], []
+        next_worker = 0
+
+        def extract(descriptor, *args, **kwargs):
+            nonlocal next_worker
+            with lock:
+                index = next_worker
+                next_worker += 1
+
+            def make():
+                output = case.real_extract(descriptor, *args, **kwargs)
+                case.outputs.append(weakref.ref(output))
+                return output
+
+            output = make() if stage == "before_return" else None
+            ready[index].set()
+            assert case.release.wait(START_TIMEOUT)
+            assert os.fstat(descriptor).st_size == case.file["byteLength"]
+            return output if output is not None else make()
+
+        async def scoped():
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                try:
+                    return await case.call()
+                except asyncio.CancelledError as error:
+                    errors.append(error)
+                    raise
+
+        monkeypatch.setattr(api, "extract_page", extract)
+        try:
+            for started in ready:
+                tasks.append(asyncio.create_task(scoped() if cancel == "scope" else case.call()))
+                assert await asyncio.to_thread(started.wait, START_TIMEOUT)
+            for scope in scopes:
+                scope.cancel()
+            if cancel != "scope":
+                for task in tasks:
+                    task.cancel()
+            done, _ = await asyncio.wait(tasks, timeout=CANCEL_TIMEOUT)
+            assert len(done) == 2
+            assert not any(worker.done.is_set() for worker in case.workers)
+            if cancel == "task":
+                for task in tasks:
+                    try:
+                        await task
+                    except asyncio.CancelledError as error:
+                        errors.append(error)
+            assert cancel == "unconsumed" or len(errors) == 2
+            assert all(source.closed for source in case.sources)
+            assert len(case.inputs) == 2
+            case.descriptors.assert_open()
+            case.release.set()
+            for worker in case.workers:
+                assert await asyncio.to_thread(worker.done.wait, START_TIMEOUT)
+            assert not gc.isenabled()
+            assert len(case.outputs) == len(case.closed) == 2
+            for reference in case.outputs:
+                output = reference()
+                assert output is None or output.descriptor is None
+            case.descriptors.assert_closed()
+            assert not case.failures
+            assert_page_slots_free()
+            # Keep errors and the unconsumed tasks alive through a real GET.
+            monkeypatch.setattr(api, "extract_page", case.real_extract)
+            response = files[0].get(target(case.file), params=context(files, case.file))
+            assert response.status_code == 200, response.text
+            assert response.content.startswith(b"%PDF")
+            assert len(tasks) == 2
+            assert cancel == "unconsumed" or all(error.__traceback__ for error in errors)
+            case.descriptors.assert_closed()
+            assert_page_slots_free()
+        finally:
+            case.release.set()
+            try:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                for worker in case.workers:
+                    if worker.started.is_set():
+                        assert await asyncio.to_thread(worker.done.wait, START_TIMEOUT)
+
+    asyncio.run(exercise())
+
+
+def test_queued_cancellation_closes_unclaimed_input_without_gc(cancellation_page, monkeypatch):
+    case = cancellation_page
+
+    async def exercise():
+        limiter = anyio.CapacityLimiter(1)
+        case.limiter = limiter
+        queued = asyncio.Event()
+        acquire = type(limiter).acquire_on_behalf_of
+        errors = []
+
+        async def waiting(current, borrower):
+            if current is limiter:
+                queued.set()
+            await acquire(current, borrower)
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("An abandoned queued callback must not extract")
+
+        monkeypatch.setattr(api, "extract_page", forbidden)
+        task = None
+        try:
+            async with limiter:
+                monkeypatch.setattr(type(limiter), "acquire_on_behalf_of", waiting)
+                task = asyncio.create_task(case.call())
+                await asyncio.wait_for(queued.wait(), START_TIMEOUT)
+                assert limiter.statistics().tasks_waiting == 1
+                task.cancel()
+                done, _ = await asyncio.wait((task,), timeout=CANCEL_TIMEOUT)
+                assert task in done
+                try:
+                    await task
+                except asyncio.CancelledError as error:
+                    errors.append(error)
+                assert len(errors) == 1 and errors[0].__traceback__
+                assert not gc.isenabled()
+                assert len(case.inputs) == 1
+                case.descriptors.assert_closed()
+                assert all(source.closed for source in case.sources)
+                assert not any(worker.started.is_set() for worker in case.workers)
+            # Simulate dispatch racing with cancellation after queue release.
+            assert await asyncio.to_thread(case.callbacks[0]) is None
+            assert case.inputs[0].closes == 1
+            case.descriptors.assert_closed()
+            assert not case.outputs and not case.failures
+            assert_page_slots_free()
+        finally:
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
+def test_page_input_stays_raw_and_sentinel_survives_success(cancellation_page, files):
+    case = cancellation_page
+    tree = ast.parse(inspect.getsource(api.build_local_files_router))
+    produce = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce"
+    )
+    assert not any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fdopen"
+        for node in ast.walk(produce)
+    )
+    response = files[0].get(target(case.file), params=context(files, case.file))
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF")
+    assert len(case.inputs) == 1
+    case.descriptors.assert_closed()
+    assert_page_slots_free()
+
+
+def test_dup_failure_preserves_independent_sentinel(cancellation_page, monkeypatch):
+    case = cancellation_page
+
+    def broken(descriptor):
+        raise OSError("source duplication failed")
+
+    monkeypatch.setattr(api.os, "dup", broken)
+    with pytest.raises(OSError, match="source duplication failed"):
+        asyncio.run(case.call())
+    assert not case.inputs and not case.workers
+    assert all(source.closed for source in case.sources)
+    case.descriptors.assert_closed()
+    assert_page_slots_free()
