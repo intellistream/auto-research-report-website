@@ -477,8 +477,8 @@ def build_prompt(stage):
                 "没有新增事实时，正文写明具体缺口和需要回查的原文。然后再附完整闭合的 research JSON 附录。"
             )
         citation_rule = (
-            "句末照抄本包16位sid，如 [a1b2c3d4e5f60718]，勿加材料前缀、文件名或占位符。"
-            if stage.skillKey in ("problem_definition", "method_design")
+            "句末照抄本包 16 位 sid，如 [a1b2c3d4e5f60718]，勿加材料前缀、文件名或占位符。"
+            if stage.stage.stageKey in ("route_card_drafting", "minimal_experiment_plan")
             else "正文引用格式示例 [a1b2c3d4e5f60718]；必须换成真实 sid，不要自创 [L pN] 等简写或占位符。"
         )
         system += (

@@ -266,6 +266,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     await close?.();
   });
   const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false, fix: "" })));
+  cases.push({width:320,height:780,state:"failed",long:false,confirmation:false,fix:""});
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false, fix: "" })));
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true, fix: "" })));
   cases.push(...["keyboard", "missing", "show-throws", "hide-throws", "layers", "scroll"].map(fix => ({width:1280,height:800,state:"completed",long:false,confirmation:false,fix})));
@@ -396,6 +397,8 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       expect(metrics.overflow).toBe(0); expect(metrics.paneOverflow).toBe(0); expect(metrics.bodyOverflow).toBe(0);
       expect(metrics.tableOverflow).toBeGreaterThan(0);
       expect(metrics.top).toBeLessThan(height / 2);
+      const controls = page.locator(".wb-artifacts-header .wb-run-heading:visible");
+      expect(await controls.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0);
       if (state === "completed") {
         const rows = await page.locator('[data-header-row]:visible').evaluateAll(elements => elements.map(el => {
           const box = el.getBoundingClientRect(); return { row: el.getAttribute("data-header-row"), top: box.top, height: box.height };

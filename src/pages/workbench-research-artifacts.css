@@ -491,3 +491,14 @@ details[open] > .wb-condition::after { content: " −"; }
   .wb-skill-run .wb-result-actions :is(a,button) { flex: 1 1 auto; min-height: 42px; padding-inline: 8px; }
   .wb-artifacts-header .wb-run-heading select { width: 60px; min-width: 0; }
 }
+/* Move the run controls together when the two icon buttons would overlap them. */
+@container (max-width: 345px) {
+  .wb-artifacts-header { flex-wrap: wrap; }
+  .wb-artifacts-run-controls { order: 1; flex-basis: 100%; }
+  .wb-artifacts-header .wb-details-toggle { margin-inline-start: auto; }
+}
+@container (max-width: 380px) {
+  .wb-artifacts-header:has(.wb-run-heading select) { flex-wrap: wrap; }
+  .wb-artifacts-run-controls:has(.wb-run-heading select) { order: 1; flex-basis: 100%; }
+  .wb-artifacts-header .wb-run-heading select { max-width: none; }
+}
