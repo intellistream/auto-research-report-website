@@ -16,6 +16,7 @@ import stat
 import threading
 import time
 import zlib
+from collections.abc import Mapping
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -823,9 +824,10 @@ def verify_stream(stream, size, sha256, *, reason="file_hash"):
 
 
 def verify_file(root, name, expected):
-    validate_schema(expected, _FILE)
-    with os.fdopen(root.open(name, size=expected["size"]), "rb") as stream:
-        verify_stream(stream, expected["size"], expected["sha256"])
+    metadata = dict(expected) if isinstance(expected, Mapping) else expected
+    validate_schema(metadata, _FILE)
+    with os.fdopen(root.open(name, size=metadata["size"]), "rb") as stream:
+        verify_stream(stream, metadata["size"], metadata["sha256"])
 
 
 def validate_encodings(root, files, encodings):

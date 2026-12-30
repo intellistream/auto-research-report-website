@@ -2029,3 +2029,86 @@ def test_v2_executable_feedback_is_rejected(tmp_path):
     (root / "feedback-pages/index.json").chmod(0o755)
     with pytest.raises(ReleaseValidationError, match="file_mode"):
         validate_snapshot(root, sid)
+
+
+def test_live_reports_v2_frozen_snapshot_drives_prepared_public_and_daily_search(tmp_path):
+    from types import MappingProxyType
+
+    from research_workbench.agent_runtime.public_daily import PublishedDailySearch
+    from research_workbench.daily_report_contract import derived_paragraphs
+    from research_workbench.public_content_search import PublicationIndex, search_publications
+    from research_workbench.public_content_source import PublicSourceResolver, SourceResolutionError
+
+    reports = tmp_path / "reports"
+    sentinel = "zebrasentinelkv"
+
+    def synthetic(data, manifest):
+        report = json.loads(data[DAILY])
+        entry = {
+            "kind": "entry",
+            "number": "P1",
+            "title": "Synthetic daily paper",
+            "workId": "github:example/synthetic#1",
+            "structured": {
+                "problem": f"{sentinel} KV cache 碎片化浪费显存",
+                "method": "分页 KV 缓存管理",
+                "effect_and_boundary": "同延迟下提高吞吐，适用边界待核实",
+            },
+            "supplements": [],
+            "source_links": [{"label": "example", "url": "https://example.org/paper"}],
+        }
+        entry["paragraphs"] = derived_paragraphs(entry)
+        report["sections"] = [{"key": "papers", "title": "Papers", "blocks": [entry]}]
+        report["counts"] = {"upstream": 0, "ascend": 0, "papers": 1}
+        data[DAILY] = json_bytes(report)
+        catalog = json.loads(data["word-reports/catalog.json"])
+        catalog["days"][DAY]["versions"][0]["counts"] = report["counts"]
+        data["word-reports/catalog.json"] = json_bytes(catalog)
+
+    sid, root = v2_snapshot_build(reports, mutate=synthetic)
+    activate(reports, sid)
+    prepared = []
+
+    def prepare(snapshot):
+        if snapshot is None:
+            return None
+        index = PublicationIndex.build(
+            snapshot.files,
+            lambda path: PublicSourceResolver.read_document(snapshot.root, snapshot.files, path),
+        )
+        prepared.append(index)
+        return SimpleNamespace(search=index)
+
+    manager = LiveReportsManager(reports, prepare_reader=prepare)
+    manager.initialize()
+    try:
+        lease = manager.acquire()
+        try:
+            assert type(lease.files) is MappingProxyType
+            assert type(lease.files[DAILY]) is MappingProxyType
+            assert isinstance(lease.reader.search, PublicationIndex)
+            assert [entry.title for entry in lease.reader.search.daily[DAILY]] == [
+                "Synthetic daily paper"
+            ]
+        finally:
+            lease.release()
+        assert len(prepared) == 1
+
+        resolver = PublicSourceResolver(live_manager=lambda: manager)
+        public = search_publications(resolver, sentinel)
+        assert public["results"]
+        assert any(row["target"]["dailyReportId"].startswith("daily:") for row in public["results"])
+        daily = PublishedDailySearch(SimpleNamespace(live_reports=manager))
+        result = daily.search(sentinel)
+        assert result["coverage"]["status"] == "ready"
+        assert [row["title"] for row in result["results"]] == ["Synthetic daily paper"]
+
+        # A post-activation byte change must be rejected even though the prepared
+        # index and its frozen metadata still exist in memory.
+        (root / DAILY).write_bytes((root / DAILY).read_bytes() + b" ")
+        with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+            search_publications(resolver, sentinel)
+        with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+            daily.search(sentinel, cancelled=threading.Event())
+    finally:
+        manager.close()

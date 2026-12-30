@@ -3,7 +3,7 @@ import hashlib
 import json
 import threading
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -48,6 +48,23 @@ def test_real_published_december_fifth_pr_is_searchable(published):
     assert hit["day"] == "2026-12-05"
     assert hit["url"] == "https://github.com/vllm-project/vllm/pull/67510"
     assert hit["reportUrl"] == "/#/reports/2026-12-05?section=V6"
+
+
+def test_published_search_accepts_frozen_live_snapshot_metadata(published):
+    website = SimpleNamespace(
+        directory=published.website.directory,
+        files=MappingProxyType(
+            {key: MappingProxyType(dict(value)) for key, value in published.website.files.items()}
+        ),
+        live_reports=None,
+    )
+    prepared = {name: None for name in published.website.files if name.endswith("/report.json")}
+    website.reader = SimpleNamespace(
+        fallback=SimpleNamespace(search=SimpleNamespace(daily=prepared))
+    )
+    result = PublishedDailySearch(website).search("Prefill")
+    assert result["coverage"]["status"] == "ready"
+    assert result["results"]
 
 
 def test_keyword_and_empty_results_explain_coverage(published):
