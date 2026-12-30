@@ -136,3 +136,54 @@ def test_legacy_label_uses_only_the_sealed_body():
     )
     groups = evidence(entry, "current", {0: "实测 910B2。", 1: "实测 GB200。"})
     assert len(groups) == 1 and groups[0]["facts"]["device"][0]["value"] == "910b2"
+
+
+def test_transfer_precedes_statistic_even_outside_first_three():
+    rows = [
+        ("方法。", "实测平均耗时降低。", ""),
+        ("方法。", "未披露设备。", ""),
+        ("仅支持 CUDA。", "实测 Qwen3.5。", ""),
+        ("方法。", "昇腾 A3 实测 Qwen3.5。", ""),
+    ]
+    idx = frozen(rows)
+    tags = dict(backend="ascend", device="910b2", model="qwen3.5", statistic="mean")
+    result = idx.query(LookupRequest(keywords="attention kernel", conditions=tags, limit=1))
+    first = result["sources"][0]
+    assert first["id"].endswith("#4")
+    assert first["match"]["matched"] == ["backend", "model"]
+    assert first["match"]["different"] == ["device"]
+    assert first["match"]["grade"] == "transfer"
+    assert [s["id"].split("#")[-1] for s in query(idx, None)["sources"]] == ["1", "2", "3"]
+
+
+def test_missing_evidence_and_conflicts_are_last_resort():
+    rows = [
+        ("仅支持 CUDA。", "实测 Qwen3.5。", ""),
+        ("方法。", "未披露设备。", ""),
+        ("方法。", "昇腾 A3 实测。", ""),
+    ]
+    items = query(frozen(rows), target)["sources"]
+    assert [s["match"]["grade"] for s in items] == ["transfer", "unknown", "conflict"]
+    assert items[-1]["match"]["conflict"] == ["backend"]
+    assert query(frozen(rows[:1]), target)["sources"][0]["match"]["grade"] == "conflict"
+
+
+def test_choose_closest_single_experiment_not_the_statistic_sentence():
+    idx = frozen([("方法。", "实测平均耗时降低。另一组实测 H100、Qwen3.5。", "")])
+    match = query(idx, dict(device="910b2", model="qwen3.5", statistic="mean"))["sources"][0][
+        "match"
+    ]
+    assert match["matched"] == ["model"]
+    assert match["different"] == ["device"]
+    assert match["unknown"] == ["statistic"]
+
+
+def test_workload_overlap_beats_incidental_mean():
+    rows = [
+        ("方法。", "实测平均耗时降低。", ""),
+        ("方法。", "实测输入长度 8192。", ""),
+    ]
+    tags = dict(input_tokens=[8192, 16383], statistic="mean")
+    first = query(frozen(rows), tags)["sources"][0]
+    assert first["id"].endswith("#2")
+    assert first["match"]["partial"] == ["input_tokens"]

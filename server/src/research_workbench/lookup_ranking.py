@@ -97,7 +97,45 @@ def compare(field, condition, wanted):
     return "partial"
 
 
-def assessment(groups, wanted, version, pointer):
+_IDENTITY = {"device", "model"}
+_WORKLOAD = {"pattern", "input_tokens", "output_tokens", "concurrency"}
+_CONTEXT = _WORKLOAD | {"backend", "architecture", "mechanism", "objective"}
+
+
+def _proximity(marks, wanted, title_hits):
+    """Prefer evidence about the target over incidental reporting conventions."""
+    hit = set(marks["matched"])
+    different = set(marks["different"])
+    overlap = set(marks["partial"])
+    identity = len(hit & _IDENTITY)
+    context = len(hit & _CONTEXT)
+    workload_overlap = len(overlap & _WORKLOAD)
+    # A statistic alone is not evidence for the same optimization problem.
+    # A different measured setting can still inform a transfer.
+    if marks["conflict"]:
+        tier = 0
+    elif hit == wanted.keys():
+        tier = 4
+    elif identity:
+        tier = 3
+    elif context or workload_overlap or title_hits:
+        tier = 2
+    else:
+        tier = 1
+    return (
+        tier,
+        identity,
+        context,
+        workload_overlap,
+        title_hits,
+        -len(different & (_IDENTITY | _CONTEXT)),
+        len(hit - {"statistic"}) - len(different),
+        -len(marks["ambiguous"]),
+        "statistic" in hit,
+    )
+
+
+def assessment(groups, wanted, version, pointer, *, title_hits=0):
     # An explicit prerequisite applies to the work. Measurements stay in a single group.
     required = {}
     for g in groups:
@@ -136,8 +174,6 @@ def assessment(groups, wanted, version, pointer):
         soft = len(marks["different"])
         hits = len(marks["matched"])
         maybe = len(marks["partial"])
-        # A conflicting observation is still transferable; it cannot outrank a
-        # consistent match. No unreported premise is counted as satisfied.
         if hard:
             grade = "conflict"
         elif soft:
@@ -146,7 +182,7 @@ def assessment(groups, wanted, version, pointer):
             grade = "review"
         else:
             grade = "unknown"
-        score = (not hard, hits - soft + 0.5 * maybe, -soft, hits, -len(marks["ambiguous"]))
+        score = _proximity(marks, wanted, title_hits)
         return score, dict(
             schema=SCHEMA,
             grade=grade,
