@@ -936,17 +936,77 @@ def test_fix3_page_mentions_keep_soft_diagnostics(monkeypatch, raw):
 
 
 def test_fix3_repeated_short_formula_scan_has_bounded_linear_growth():
-    from research_workbench.agent_skills.output_verification import _mask_math
+    import subprocess
+    import sys
+    from pathlib import Path
+    from textwrap import dedent
 
-    durations = []
-    for size in (20000, 80000):
-        raw = "$x$ " * (size // 4)
-        start = monotonic()
-        for _ in range(3):
-            masked = _mask_math(raw)
-        durations.append((monotonic() - start) / 3)
-        assert len(masked) == len(raw)
-    assert durations[1] < 1 and durations[1] <= durations[0] * 8 + 0.02
+    # Collection leaves a large shared heap; measure only the real scanner in a
+    # fresh interpreter, independent of pytest's GC pauses and worker scheduling.
+    benchmark = dedent(
+        r"""
+        import gc
+        import json
+        import sys
+        import time
+        from pathlib import Path
+        from statistics import median
+
+        source = Path(sys.argv[1]).resolve()
+        sys.path.insert(0, str(source))
+        from research_workbench.agent_skills import output_verification
+        from research_workbench.agent_skills.output_verification import _mask_math
+
+        module = str(Path(output_verification.__file__).resolve())
+        assert module == str(source / "research_workbench/agent_skills/output_verification.py"), module
+        texts = {size: "$x$ " * (size // 4) for size in (20_000, 80_000)}
+        expected = {size: "\0\0\0 " * (size // 4) for size in texts}
+        for size, text in texts.items():
+            for _ in range(3):
+                assert _mask_math(text) == expected[size], (sys.version, module, size)
+
+        cpu = {size: [] for size in texts}
+        wall = {size: [] for size in texts}
+        gc_was_enabled = gc.isenabled()
+        gc.collect()
+        try:
+            gc.disable()
+            for round_number in range(7):
+                sizes = (20_000, 80_000) if round_number % 2 == 0 else (80_000, 20_000)
+                for size in sizes:
+                    text = texts[size]
+                    cpu_start = time.process_time()
+                    wall_start = time.perf_counter()
+                    masked = _mask_math(text)
+                    wall_elapsed = time.perf_counter() - wall_start
+                    cpu_elapsed = time.process_time() - cpu_start
+                    cpu[size].append(cpu_elapsed)
+                    wall[size].append(wall_elapsed)
+                    assert masked == expected[size], (sys.version, module, size)
+        finally:
+            if gc_was_enabled:
+                gc.enable()
+            else:
+                gc.disable()
+
+        median_cpu = {size: median(samples) for size, samples in cpu.items()}
+        median_wall = {size: median(samples) for size, samples in wall.items()}
+        diagnostics = dict(
+            python=sys.version, module=module, cpu_samples=cpu, wall_samples=wall,
+            median_cpu=median_cpu, median_wall=median_wall,
+            cpu_ratio=median_cpu[80_000] / median_cpu[20_000],
+            wall_ratio=median_wall[80_000] / median_wall[20_000],
+        )
+        print(json.dumps(diagnostics), flush=True)
+        assert median_cpu[80_000] <= median_cpu[20_000] * 8 + 0.02, diagnostics
+        assert median_wall[80_000] < 5.0, diagnostics
+        """
+    )
+    subprocess.run(
+        [sys.executable, "-c", benchmark, str(Path(__file__).resolve().parents[1] / "src")],
+        check=True,
+        timeout=60,
+    )
 
 
 @pytest.mark.parametrize("skill", WORKFLOWS)
