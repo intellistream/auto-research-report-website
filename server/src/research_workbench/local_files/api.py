@@ -8,6 +8,7 @@ import threading
 import weakref
 from urllib.parse import quote
 
+from anyio import to_thread
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
@@ -20,7 +21,7 @@ from ..blocking import drain_thread
 from ..service_router import ServiceRouter
 from .catalog import composer_files
 from .errors import fail
-from .page_transport import extract_page, page_unavailable
+from .page_transport import PageOutput, extract_page, page_unavailable
 from .service import LocalFileService, uuid_value
 
 
@@ -430,17 +431,53 @@ def build_local_files_router(
             # A cancelled HTTP task may stop awaiting its thread. Give that
             # thread an independently owned duplicate, so closing the request's
             # FD cannot make a delayed child inherit an unrelated reused FD.
-            original = os.fdopen(os.dup(descriptor), "rb")
+            worker_source_fd: int | None = os.dup(source.fileno())
+            ownership = threading.Lock()
+            abandoned = False
+            handoff_output: PageOutput | None = None
 
             def work():
+                nonlocal worker_source_fd, handoff_output
+                with ownership:
+                    if abandoned:
+                        return None
+                    local_fd, worker_source_fd = worker_source_fd, None
                 try:
-                    return extract_page(original.fileno(), page_no, probe=probe)
+                    extracted = extract_page(local_fd, page_no, probe=probe)
+                    try:
+                        with ownership:
+                            if not abandoned:
+                                handoff_output, extracted = extracted, None
+                    finally:
+                        if extracted is not None:
+                            extracted.close()
                 finally:
-                    original.close()
+                    if local_fd is not None:
+                        os.close(local_fd)
+                # A retained cancellation traceback can keep AnyIO's Future
+                # alive. Never give that Future ownership of a PageOutput.
+                return None
 
-            # If abandoned, PageOutput's finalizer also closes its anonymous
-            # output and releases the slot when the worker's result is dropped.
-            return await run_in_threadpool(work)
+            # Keep cancellation prompt even with AnyIO 4.17+ waiting by default.
+            # Explicitly reclaim unclaimed input and output on either side of
+            # the handoff, without depending on traceback release or GC.
+            try:
+                await to_thread.run_sync(work, abandon_on_cancel=True)
+            except BaseException:
+                with ownership:
+                    abandoned = True
+                    unclaimed_fd, worker_source_fd = worker_source_fd, None
+                    discard_output, handoff_output = handoff_output, None
+                try:
+                    if discard_output is not None:
+                        discard_output.close()
+                finally:
+                    if unclaimed_fd is not None:
+                        os.close(unclaimed_fd)
+                raise
+            with ownership:
+                result, handoff_output = handoff_output, None
+            return result
 
         def revalidate():
             authenticate(request, member)
