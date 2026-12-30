@@ -477,6 +477,24 @@ answerSourceCatalog继续使用完整resourceId；模型返回编号后，现有
 
 ### 未受理提交作废扩展（#494 第二步）
 
+显式写接口为 `POST /api/agent/turn-receipt/void`（首轮）与
+`POST /api/agent/sessions/{sessionId}/turn-receipt/void`（已有会话）。两者携带原
+`Idempotency-Key` 和原 input 快照，沿用登录、CSRF、写权限及材料校验；已有会话
+还必须显式提供 `studyId`（可为 `null`），并与当前会话及墓碑的项目范围一致。
+成功响应严格只有四字段：
+
+```json
+{"status":"not_admitted_final","chargeStatus":"not_charged","amountNusd":"0","safeToRestore":true}
+```
+
+该决议不包含普通 turn 的 `turnId`、`sessionId` 或 `settlementState`。已有任何
+账本行返回 `409 turn_already_admitted`，不能按未受理作废；迟到的提交命中墓碑
+返回 `409 turn_submission_voided`。只读回执命中同范围墓碑也返回此码；同 key 的
+摘要、会话、项目或授权版本不符返回 `409 idempotency_conflict`，当前会话归属
+变化等状态冲突返回 `409 state_conflict`。所有冲突均保持前端锁定并继续核实。
+`404 receipt_not_found` 只是查无记录的当时快照，绝不自动解锁；即使已明确查到
+作废标记，用户仍须显式点击恢复操作并取得上述完整权威决议，之后不会自动发送。
+
 独立版本 `wb_runtime_meta.agent_turn_void_schema_version=1` 在同一控制库写事务中安装墓碑表及两个不可变触发器；Workbench 主版本仍为 4，其他版本和 user_version 不变。完整旧 v4（36 表且没有扩展标记）只读验证仍接受，正式迁移及打开 live store 时在准入前原子升级到 37 表。表、标记、摘要约束、主键索引、触发器不完整或被篡改时拒绝验证，不修复备份。
 
 墓碑仅保存 owner、key/request 摘要、session/study 范围、授权版本和时间。它永久拒绝原 key 准入，不保存正文，不参与扣费，不允许更新、删除或过期清理。普通账本的任何既有行均阻止未受理作废。备份与恢复保留墓碑和扩展版本；升级后禁止回滚到无法识别或执行墓碑守卫的旧程序，不能通过删表降级。

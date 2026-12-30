@@ -230,7 +230,7 @@ def snapshot(*roots):
     }
 
 
-def test_upgrade_dry_run_preserves_source_and_36_table_contract(state, tmp_path):
+def test_upgrade_dry_run_preserves_source_and_current_table_contract(state, tmp_path):
     before = snapshot(state["data"], state["revocations"], state["config"])
     receipt_file = tmp_path / "upgrade.json"
     receipt = cli("upgrade", state, "--dry-run", "--receipt", receipt_file)
@@ -243,7 +243,7 @@ def test_upgrade_dry_run_preserves_source_and_36_table_contract(state, tmp_path)
         expected={"members": 4, "admins": 4, "local_creds": 1, "audit_rows": 32},
     )
     assert verified["ok"], verified
-    assert verified["summary"]["table_count"] == 36
+    assert verified["summary"]["table_count"] == len(schema.EXPECTED_WEBSITE_V4_TABLES)
     with sql(stage / "data/workbench.sqlite3") as conn:
         assert conn.execute("SELECT count(*) FROM wb_agent_meta").fetchone()[0] == 4
         for row in conn.execute("SELECT " + ",".join(c.QUOTAS) + " FROM wb_agent_meta"):
@@ -1535,6 +1535,27 @@ def runtime_upgrade_args(state, *, dry_run=False):
         python=None,
         source_commit="a" * 40,
     )
+
+
+def test_verified_current_candidate_reaches_repair_and_failure_preserves_block(state, monkeypatch):
+    """Exercise the post-verify failure boundary without requiring root/chown."""
+    calls = []
+
+    def repair(roots):
+        assert roots
+        calls.append("repair")
+        raise c.Refused("synthetic_ownership_failure")
+
+    monkeypatch.setattr(c, "inherit_runtime_ownership", repair)
+    monkeypatch.setattr(c, "service", lambda args, action: calls.append(action) or {})
+    receipt = upgrade.run(runtime_upgrade_args(state))
+    assert not receipt["ok"]
+    assert calls == ["stop", "repair"]
+    assert (state["data"] / c.BLOCK).exists()
+    verified = next(step for step in receipt["steps"] if step["name"] == "verify_candidate")
+    assert verified["status"] == "ok"
+    assert verified["details"]["table_count"] == len(schema.EXPECTED_WEBSITE_V4_TABLES)
+    assert receipt["steps"][-1]["name"] == "release_quiesce"
 
 
 @pytest.mark.parametrize("dry", [False, True])

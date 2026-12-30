@@ -1493,13 +1493,13 @@ def test_23_v3_and_v4_dual_mode_real_create_app_lifespan_compatibility(
     worlds, version, workspace, monkeypatch, caplog
 ):
     env = worlds(version=version, workspace=workspace, agent_outbox_poll_interval=0.01)
-    assert env.initial_table_count == (20 if version == 3 else 32) + 4 * workspace
+    assert env.initial_table_count == (20 if version == 3 else 33) + 4 * workspace
     # ResearchStore has always installed PR #111's workspace tables at startup.
     # Preserve that v3 behavior while testing both accepted input layouts.
     with closing(sqlite3.connect(env.path)) as db:
         assert db.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[
             0
-        ] == (24 if version == 3 else 36)
+        ] == (24 if version == 3 else 37)
     assert env.request("GET", "/api/session").status_code == 200
     assert env.request("GET", "/api/research/studies").status_code == 200
     assert env.client.get("/readyz").status_code == 200

@@ -9,6 +9,7 @@ export type ProjectKnowledgeSettings = { "use_reports": boolean; "use_notes": bo
 export type ProjectSettingsPatch = { "use_reports"?: boolean; "use_notes"?: boolean; "use_global_memory"?: boolean; "use_public_daily"?: boolean; };
 export type RenameSession = { "title": string; };
 export type SessionDeleted = { "sessionId": string; "deleted": true; };
+export type TurnVoidDecision = { "status": "not_admitted_final"; "chargeStatus": "not_charged"; "amountNusd": "0"; "safeToRestore": true; };
 export type WorkspacePage = { "projects": Array<WorkspaceProject>; "sessions": Array<AgentSession>; "nextCursor": (string | null); };
 export type WorkspaceProject = { "id": string; "name": string; "description": string; "createdAt": string; "updatedAt": string; "expiresAt"?: (string | null); "reportCount": number; "activeJobCount": number; };
 export type WorkspaceQuery = { "cursor"?: string; "search"?: string; "sessionId"?: string; "projectId"?: string; };
@@ -35,6 +36,12 @@ export class WorkspaceClient extends AgentHttpClient {
   }
   protected moveSessionRequest(session_id: string, body: MoveSession, options: Options<AgentSession>) {
     return this.request<AgentSession>(`/api/agent/sessions/${agentPathId(session_id)}/project`, { ...options, method: "PATCH", body });
+  }
+  protected voidTurnSubmissionRequest(session_id: string, options: Options<TurnVoidDecision>) {
+    return this.request<TurnVoidDecision>(`/api/agent/sessions/${agentPathId(session_id)}/turn-receipt/void`, { ...options, method: "POST" });
+  }
+  protected voidFirstTurnSubmissionRequest(options: Options<TurnVoidDecision>) {
+    return this.request<TurnVoidDecision>(`/api/agent/turn-receipt/void`, { ...options, method: "POST" });
   }
   protected getWorkspaceRequest(options: Options<WorkspacePage>) {
     return this.request<WorkspacePage>(`/api/agent/workspace`, { ...options, method: "GET" });

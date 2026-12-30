@@ -75,13 +75,17 @@ def _absolute_without_symlinks(value):
 def _verify_compatible_control_plane(path, actual):
     from .agent_storage import control_schema
 
-    if actual == control_schema.EXPECTED_WEBSITE_V4_TABLES:
+    if actual in (
+        control_schema.EXPECTED_WEBSITE_V4_TABLES,
+        control_schema.EXPECTED_WEBSITE_V4_TABLES - {control_schema.TURN_VOID_TABLE},
+    ):
         # Includes workspace structure verification once PR #111 is installed.
         control_schema.verify_control_plane_v4(path)
         return
     # Only the table-set extension differs. Retain every v4 structure and data
     # check, without mutating the database or the verifier's global constants.
     with control_schema._open_control(control_schema._path(path), readonly=True) as db:
+        control_schema.verify_turn_void_schema(db)
         control_schema._verify_definitions(db, 3, v4=True)
         for table, expected in (("wb_research_meta", 3), ("wb_auth_schema", 3)):
             if list(db.execute(f"SELECT version FROM {table}")) != [(expected,)]:
@@ -162,10 +166,18 @@ def require_archive_schema(database, *, website=False):
                     raise ArchiveMigrationRequired("complete Workspace v1 required")
                 if workbench_versions == [("4",)]:
                     # control_schema imports the v3 constants above.
-                    from .agent_storage.control_schema import EXPECTED_WEBSITE_V4_TABLES
+                    from .agent_storage.control_schema import (
+                        EXPECTED_WEBSITE_V4_TABLES,
+                        TURN_VOID_TABLE,
+                    )
 
                     base = EXPECTED_WEBSITE_V4_TABLES - WORKSPACE_TABLES
-                    if actual not in (base, base | WORKSPACE_TABLES):
+                    if actual not in (
+                        base,
+                        base | WORKSPACE_TABLES,
+                        base - {TURN_VOID_TABLE},
+                        (base | WORKSPACE_TABLES) - {TURN_VOID_TABLE},
+                    ):
                         raise ArchiveMigrationRequired("unexpected v4 website table set")
                     verify_v4 = True
                 elif actual not in (

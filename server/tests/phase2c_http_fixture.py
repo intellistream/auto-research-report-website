@@ -22,6 +22,7 @@ from test_local_auth_and_migration import QuietDispatcher
 from test_notes_memory_and_rbac_api import OfflineGitHub, _build_baseline
 from test_research_skill_and_outbox import CONFIG, World, report_data
 
+from research_workbench.agent_storage import EXPECTED_WEBSITE_V4_TABLES
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig
 from research_workbench.auth.passwords import hash_password
@@ -280,7 +281,7 @@ async def serve(root, version, *, web_dir=None):
                         count = db.execute(
                             "SELECT count(*) FROM sqlite_master WHERE type='table'"
                         ).fetchone()[0]
-                    assert count == 36
+                    assert count == len(EXPECTED_WEBSITE_V4_TABLES)
                     catalog = fixture.rows(
                         "SELECT report_id,report_version FROM wb_research_reports"
                     )

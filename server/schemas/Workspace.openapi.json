@@ -170,6 +170,39 @@
         "title": "SessionDeleted",
         "type": "object"
       },
+      "TurnVoidDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "amountNusd": {
+            "const": "0",
+            "title": "Amountnusd",
+            "type": "string"
+          },
+          "chargeStatus": {
+            "const": "not_charged",
+            "title": "Chargestatus",
+            "type": "string"
+          },
+          "safeToRestore": {
+            "const": true,
+            "title": "Safetorestore",
+            "type": "boolean"
+          },
+          "status": {
+            "const": "not_admitted_final",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "chargeStatus",
+          "amountNusd",
+          "safeToRestore"
+        ],
+        "title": "TurnVoidDecision",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -735,6 +768,63 @@
           }
         },
         "summary": "Move Session"
+      }
+    },
+    "/api/agent/sessions/{session_id}/turn-receipt/void": {
+      "post": {
+        "operationId": "voidTurnSubmission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnVoidDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Void Turn"
+      }
+    },
+    "/api/agent/turn-receipt/void": {
+      "post": {
+        "operationId": "voidFirstTurnSubmission",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnVoidDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Void First Turn"
       }
     },
     "/api/agent/workspace": {
