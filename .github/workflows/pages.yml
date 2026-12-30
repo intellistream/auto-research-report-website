@@ -41,6 +41,7 @@ jobs:
     outputs:
       backend_suite: ${{ steps.diff.outputs.backend_suite }}
       workbench_only: ${{ steps.diff.outputs.workbench_only }}
+      design_css: ${{ steps.diff.outputs.design_css }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,11 +59,13 @@ jobs:
           git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
           suite=web
           workbench=true
+          design_css=false
           while IFS= read -r -d '' path; do
             case "$path" in
               # Backend claims tests read this component directly.
               src/pages/WorkbenchResearchMarkdown.tsx) suite=full ;;
-              src/*.ts|src/*.tsx|src/*.css) ;;
+              src/*.css) design_css=true ;;
+              src/*.ts|src/*.tsx) ;;
               # Published reader data is also consumed by Python. Keep the
               # corresponding backend checks even on a mixed UI + data diff.
               public/feedback-pages/index.json|public/feedback-pages/release.json|\
@@ -78,6 +81,7 @@ jobs:
             esac
           done < "$RUNNER_TEMP/changed"
           if [[ -s "$RUNNER_TEMP/changed" ]]; then
+            echo "design_css=$design_css" >> "$GITHUB_OUTPUT"
             echo "backend_suite=$suite" >> "$GITHUB_OUTPUT"
             echo "workbench_only=$workbench" >> "$GITHUB_OUTPUT"
           fi
@@ -207,6 +211,8 @@ jobs:
     needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      CHECK_DESIGN_CSS: ${{ github.event_name == 'pull_request' && matrix.lane == 'unit' && needs.scope.outputs.design_css != 'false' }}
     strategy:
       matrix:
         lane: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["all"]' || '["unit", "reader", "package"]') }}
@@ -249,7 +255,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ matrix.lane == 'unit' && 2 || 1 }}
+          fetch-depth: ${{ env.CHECK_DESIGN_CSS == 'true' && 2 || 1 }}
       - name: Verify the upstream generation run
         if: steps.request.outputs.publish_report == 'true'
         env:
@@ -329,7 +335,7 @@ jobs:
         run: '"$RUNNER_TEMP/backend-venv/bin/python" -m unittest discover -s scripts'
       - run: npm ci
       - name: Check new CSS dimensions against the PR base
-        if: github.event_name == 'pull_request' && matrix.lane == 'unit'
+        if: env.CHECK_DESIGN_CSS == 'true'
         env:
           SAGE_DESIGN_BASE: ${{ github.event.pull_request.base.sha }}
         run: npm run lint:design

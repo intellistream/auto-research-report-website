@@ -11,6 +11,22 @@ test("design CSS checks new declarations without charging for identical existing
   assert.equal(additions(old, ".other { gap: 8px }").length, 1);
 });
 
+test("reformatting preserves the legacy budget without merging different selectors", () => {
+  const before = "@media (width:600px) { .a .b, .c>.d { margin: 0  4px; width: min(8rem,100%) } }";
+  const formatted = "@media (width: 600px) { .a .b,\n  .c > .d { margin: 0 4px; width: min(8rem, 100%) } }";
+  assert.deepEqual(additions(before, formatted), []);
+  assert.equal(additions(before, formatted.replace(".a .b", ".a.b")).length, 2);
+});
+
+test("ignore zero, token names and 1px boxes but check offsets and token fallbacks", () => {
+  const css = `.x {
+    width: 1px; block-size: 1px; padding: 0px -0.0rem; gap: var(--gap-8px);
+    margin: -1px; padding: 1px; height: calc(100% - 2px); gap: var(--gap-8px, 9px);
+  }`;
+  assert.deepEqual(additions("", css).map(hit => hit.declaration),
+    ["margin: -1px", "padding: 1px", "height: calc(100% - 2px)", "gap: var(--gap-8px, 9px)"]);
+});
+
 test("design CSS checks logical spacing, font, corner and control dimensions", () => {
   const css = `.card {
     margin-inline: 0 -.25rem; padding: var(--pad) 3px; row-gap: 2em;

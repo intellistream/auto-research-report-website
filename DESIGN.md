@@ -77,9 +77,10 @@ npm run check:design -- --dark reader
 npm run check:design -- --path /topics/aclgraph --ready ".topic-detail-header"
 ```
 
-省略页面名覆盖 home、archive、reader、topics、spec、workloads、mods、assistant。工具启动本地 Vite，以匿名访客检查主站样式，在 320、390、768、1024、1280、1440px 截首屏。打开 `.qa/design/` 下本次的 PNG 和 `report.json`，逐张检查下方清单。新路由用能证明真实内容已加载的选择器。登录态、滚动后和交互中的界面需另行验证，使用合成数据，截图不入库。
+省略页面名覆盖 home、archive、reader、topics、spec、workloads、mods、assistant。工具启动本地 Vite，以匿名访客检查主站样式，在 320、390、768、1024、1280、1440px 截首屏。按 `.qa/design/` 下本次 `report.json` 的视口记录逐张查看 PNG，核对下方清单。新路由用能证明真实内容已加载的选择器。自定义路由不沿用预置页面的豁免，遇到遮挡需对照改前截图确认。登录态、滚动后和交互中的界面需另行验证，使用合成数据，截图不入库。
 
-- `npm run lint:design` 对比当前工作区与 main 的共同祖先，含未跟踪的 src CSS。可用 `SAGE_DESIGN_BASE` 指定已有基准分支。Website 的 PR 检查自动对比目标提交，截图复核在本地执行。新增 px、rem、em 尺寸声明失败。内联样式、变量定义和图表几何需人工复核。
+- `npm run lint:design` 对比当前工作区与 main 的共同祖先，含未跟踪的 `src/**/*.css`。改名先用 `git mv`，让 Git 识别原文件。可用 `SAGE_DESIGN_BASE` 指定基准。涉及样式的 PR 在 unit 中对比目标提交，截图只在本地执行。
+- 新增间距、字号、圆角、宽高中的 px、rem、em 常量会被拦截，包括变量回退值。允许零值，以及分隔线、视觉隐藏元素使用的单独 1px 宽高。内联样式、变量定义和图表几何需人工复核。
 - 页面未就绪、运行异常、整页横向溢出超过 1px 或新增遮挡会使检查失败。触控和品牌截断提示需结合截图复核。已复核的遮挡逐项登记在 [known.txt](scripts/design/known.txt)，加 `--strict` 也会拦截这些问题。修复时删对应项，禁止自动刷新基线。
 - 看到本次引入的问题直接修复并重跑。提交说明写明页面、视口、复核结果和未测范围。截图用于观察，不做整页像素匹配。
 

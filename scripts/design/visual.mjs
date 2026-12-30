@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
@@ -24,7 +24,7 @@ if (path !== undefined || ready !== undefined) {
   routes.custom = [path, ready];
   positionals.push("custom");
 }
-const names = positionals.length ? positionals : Object.keys(routes);
+const names = positionals.length ? [...new Set(positionals)] : Object.keys(routes);
 for (const name of names) if (!Object.hasOwn(routes, name)) throw Error("Unknown page: " + name);
 const groups = [
   [[320, 720], [390, 844], [768, 1024]],
@@ -32,8 +32,10 @@ const groups = [
 ];
 const baseline = (await readFile(new URL("./known.txt", import.meta.url), "utf8")).trim().split(/\r?\n/);
 const theme = dark ? "dark" : "light";
-const dir = ".qa/design/" + theme + (names.length === Object.keys(routes).length && !path ? "" : "-" + names.join("-"));
+const suffix = path ? "-custom-" + encodeURIComponent(path) : positionals.length ? "-" + names.join("-") : "";
+const dir = ".qa/design/" + theme + suffix;
 await mkdir(dir, { recursive: true });
+await rm(dir + "/report.json", { force: true });
 Object.assign(process.env, { VITE_WORKBENCH_MODE: "enabled", VITE_BASE_PATH: "/", RESEARCH_API_PROXY: "" });
 const server = await createServer({ logLevel: "error", server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
 const results = [];
@@ -63,7 +65,7 @@ try {
             await page.setViewportSize({ width, height });
             await page.locator(selector).first().waitFor({ timeout: 15000 });
             // Notes arrive asynchronously and move the first row down on narrow pages.
-            if (["topics", "reader", "spec"].includes(name)) {
+            if (name === "reader" || route === "/topics" || route.startsWith("/topics/")) {
               await page.locator(".public-notes-tab").first().waitFor({ timeout: 10000 });
             }
             await page.locator('html[data-edition="workbench"][data-theme="' + theme + '"]').waitFor();
@@ -71,14 +73,16 @@ try {
               await document.fonts.ready;
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             });
-            Object.assign(result, await page.evaluate(inspect));
           } catch (e) {
             result.errors.push({ rule: "render", message: e.message });
           }
           await page.screenshot({ path: dir + "/" + id + ".png", animations: "disabled" });
+          // Measure after the screenshot has finished finite CSS transitions.
+          if (!result.errors.length) Object.assign(result, await page.evaluate(inspect));
           result.errors.push(...runtime.splice(0));
-          classify(id, result.errors, baseline);
+          classify(id, result.errors, path ? [] : baseline);
           for (const e of result.errors) console.log(e.known ? "KNOWN" : "FAIL", id, JSON.stringify(e));
+          if (result.errors.some(e => e.rule === "render")) break;
         }
       } finally {
         await page.close();
@@ -89,7 +93,7 @@ try {
   const errors = results.flatMap(r => r.errors);
   const known = errors.filter(e => e.known).length;
   const warnings = results.flatMap(r => r.warnings).length;
-  console.log(dir, results.length, "views,", known, "known,", errors.length - known, "new,", warnings, "warnings");
+  console.log(dir, results.length, "views,", known, "known,", errors.length - known, "unlisted,", warnings, "warnings");
   if (errors.length > (strict ? 0 : known)) process.exitCode = 1;
 } finally {
   await browser?.close();
