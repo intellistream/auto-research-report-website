@@ -46,6 +46,7 @@ import { parseAgentResearchParams, researchPath, validSectionParam } from "./wor
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
+import { submissionRecovery } from "./WorkbenchAgentToolCard";
 import WorkbenchAgentConversation, { prepareConversation } from "./WorkbenchAgentConversation";
 import WorkbenchAgentComposer, { SelectionSuggestions } from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
@@ -1977,10 +1978,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!operation || operation.failure.verifying || operation.failure.voiding) return;
     // perform takes the shared write lock before the module starts loading.
     await perform(async signal => {
-      const { voidSubmission } = await import("./workbench-agent-void-submission");
+      const { voidSubmission } = await submissionRecovery.load();
+      if (signal.aborted || !canWrite()) return;
       await voidSubmission(selected, operation, sessionId, () => current.current,
         () => alive.current && !cleared.current, pendingTurnOpRef.current, sessionConfirmed,
-        request, agentApi, dispatch, setComposerNotice, focusComposer, signal);
+        request, agentApi, dispatch, setComposerNotice, focusComposer, signal, canWrite);
     }, error => {
       const next = current.current;
       if (!alive.current || cleared.current || next.activeProjectId !== selected.activeProjectId

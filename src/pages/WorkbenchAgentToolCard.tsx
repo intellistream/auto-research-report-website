@@ -2,7 +2,7 @@ import WorkbenchResearchScope from "./WorkbenchResearchScope";
 import { stageLabel } from "./workbench-job-stages";
 import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
-import { useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import type { NoteLookupPage } from "./agent-note-results";
@@ -16,9 +16,56 @@ import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-s
 import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
-const SubmissionRecoveryControls = deferredPanel(() => import("./workbench-agent-void-submission"), "正在读取请求恢复操作");
-export const AgentRecoveryActions = SubmissionRecoveryControls;
-
+type RecoveryModule = typeof import("./workbench-agent-void-submission");
+type RecoveryProps = AgentFailureCardProps | NoteLookupCardProps | import("./workbench-agent-void-submission").RecoveryActionProps;
+let recoveryFlight: Promise<RecoveryModule> | undefined, recoveryAttempt = 0;
+export const submissionRecovery = {
+  ready: undefined as RecoveryModule | undefined,
+  async import(): Promise<RecoveryModule> {
+    // Only use the build's same-origin, hashed preload URL, never an error message.
+    const link = recoveryAttempt++ && document.head.querySelector<HTMLLinkElement>('link[href*="/workbench-agent-void-submission-"]');
+    const url = link ? new URL(link.href) : undefined;
+    return url && url.origin === location.origin && /\/assets\/workbench-agent-void-submission-[\w-]+\.js$/.test(url.pathname) && !url.search
+      ? import(/* @vite-ignore */ `${url.href.split("#")[0]}#recovery-${recoveryAttempt}`) as Promise<RecoveryModule>
+      : import("./workbench-agent-void-submission");
+  },
+  async load(): Promise<RecoveryModule> {
+    if (submissionRecovery.ready) return submissionRecovery.ready;
+    return recoveryFlight ??= submissionRecovery.import().then(module => {
+      recoveryFlight = undefined;
+      return submissionRecovery.ready = module;
+    }, error => { recoveryFlight = undefined; throw error; });
+  },
+};
+function RecoveryControls(props: RecoveryProps) {
+  const [module, setModule] = useState(submissionRecovery.ready), [failed, setFailed] = useState(false);
+  const [attempt, retry] = useReducer(value => value + 1, 0);
+  const Page = (module ?? submissionRecovery.ready)?.default;
+  useEffect(() => {
+    if (Page) return;
+    let active = true;
+    setFailed(false);
+    void submissionRecovery.load().then(value => { if (active) setModule(value); }, () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [Page, attempt]);
+  if (Page) return <Page {...props} />;
+  const retryControl = failed && <button onClick={retry}>重新加载辅助操作</button>;
+  if ("page" in props) return retryControl;
+  const failure = "failure" in props ? props.failure : undefined;
+  const disabled = props.disabled || failure?.verifying || failure?.voiding;
+  const label = "refreshLabel" in props ? props.refreshLabel : failure && failure.code !== "usage_pending" && failure.category !== "status_unknown" ? "刷新查看状态" : "刷新状态";
+  // These controls never depend on an auxiliary chunk or a full-page reload.
+  return <>
+    {"children" in props && props.children}
+    {props.onStartNewSession && <button disabled={props.disabled} onClick={props.onStartNewSession}>新建对话继续提问</button>}
+    {props.onRefresh && <button disabled={"refreshDisabled" in props ? props.refreshDisabled ?? props.disabled : props.disabled} onClick={props.onRefresh} aria-label={label}>刷新状态</button>}
+    {"onRetryUncertainTurn" in props && props.onRetryUncertainTurn && <button disabled={disabled} aria-busy={failure?.verifying || undefined} onClick={props.onRetryUncertainTurn}>核实原请求</button>}
+    {"onVoidSubmission" in props && props.onVoidSubmission && <button disabled={disabled} aria-busy={failure?.voiding || undefined} onClick={props.onVoidSubmission}>{failure?.voiding ? "正在作废原提交…" : "作废原提交并恢复草稿"}</button>}
+    {retryControl}
+  </>;
+}
+export const AgentRecoveryActions = Object.assign(RecoveryControls, { preload: () => submissionRecovery.load().catch(() => undefined) });
+const SubmissionRecoveryControls = AgentRecoveryActions;
 const WorkbenchMemoryProposal = deferredPanel(() => import("./WorkbenchMemoryProposal"), "正在读取记忆建议");
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
@@ -51,23 +98,10 @@ export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport
     </li>)}</ul>
   </details>;
 }
-export function NoteLookupCard({ page, disabled, onNext, onReference }: {
+export interface NoteLookupCardProps {
   page: NoteLookupPage; disabled?: boolean; onNext?: () => void; onReference?: (id: string) => void;
-}) {
-  return <section className="wb-agent-retrieval-card" aria-label="本人笔记检索结果">
-    <h3>本页匹配 {page.returnedNotes} 条笔记</h3>
-    <p className="wb-agent-meta">本页已检查 {page.scannedNotes} 条候选；页数和结果会随笔记更新而变化。</p>
-    {!page.notes.length && <p>{page.hasMore ? "本页没有匹配，仍有笔记尚未检索。" : "本次查询未找到更多匹配笔记。"}</p>}
-    <ul>{page.notes.map(note => <li key={note.noteId}>
-      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{note.note_markdown || "（此笔记没有补充文字）"}</p>
-      {note.sourceArchived ? <p>原文已归档，仅展示保留的本人笔记。</p> : note.highlight_text && <blockquote style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{note.highlight_text}</blockquote>}
-      {note.textTruncated && <p className="wb-agent-meta">内容较长，本次仅展示部分文本。</p>}
-      {onReference && <button disabled={disabled} onClick={() => onReference(note.noteId)}>引用这条笔记提问</button>}
-    </li>)}</ul>
-    {page.hasMore && onNext && <button disabled={disabled} onClick={onNext}>准备检索下一页</button>}
-    {page.hasMore && <p className="wb-agent-meta">继续检索会准备新的提问，点击发送后才执行。</p>}
-  </section>;
 }
+export const NoteLookupCard = AgentRecoveryActions;
 
 export interface ResearchConfirmCardProps {
   materialsClient?: DeepMaterialsClient; materialReferences?: StructuredReferenceChip[]; materialsProjectId?: string | null; sessionId?: string;

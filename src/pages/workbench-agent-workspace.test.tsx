@@ -19,7 +19,7 @@ import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
 import { isSafeHttpUrl } from "../shell/safe-http-url";
 import { formatNusd } from "./WorkbenchAgentUsage";
-import { AgentFailureCard, ResearchConfirmCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
+import { AgentFailureCard, ResearchConfirmCard, ThinkingPhaseCard, submissionRecovery } from "./WorkbenchAgentToolCard";
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
 import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
@@ -383,10 +383,10 @@ const voidPosts = () => calls(/\/turn-receipt\/void$/, "POST");
 describe("explicit unadmitted submission void and draft restoration", () => {
   const decision = { status: "not_admitted_final", chargeStatus: "not_charged", amountNusd: "0", safeToRestore: true };
   const label = "作废原提交并恢复草稿", question = "保持原问题快照";
-  async function unknown(first: boolean, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}) {
+  async function unknown(first: boolean, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}, rendered?: (view: ReturnType<typeof show>) => void) {
     intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost acknowledgement"))
       : path.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
-    show(first ? "/research?project=p1" : "/research?project=p1&session=s1", overrides); await ready();
+    const view = show(first ? "/research?project=p1" : "/research?project=p1&session=s1", overrides); rendered?.(view); await ready();
     fireEvent.change(composer(), { target: { value: question } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     const verify = await screen.findByRole("button", { name: "核实原请求" });
@@ -463,6 +463,79 @@ describe("explicit unadmitted submission void and draft restoration", () => {
     await act(async () => pending.resolve(json(decision)));
     await waitFor(() => expect(composer().disabled).toBe(false));
     expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([true, false].flatMap(first => [true, false].map(remount => ({ first, remount }))))(
+    "retains synchronous original-request controls after exhausted resource retries: first=$first remount=$remount", async ({ first, remount }) => {
+      const module = await submissionRecovery.load(), composerDraftStore = createComposerDraftStore();
+      submissionRecovery.ready = undefined;
+      const load = vi.spyOn(submissionRecovery, "import").mockRejectedValue(new TypeError("resource retries exhausted"));
+      const persist = vi.spyOn(Storage.prototype, "setItem"), cookie = vi.spyOn(document, "cookie", "set");
+      const originalIdb = globalThis.indexedDB, open = vi.fn();
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: { open } });
+      try {
+        const original = await unknown(first, { composerDraftStore });
+        await screen.findByRole("button", { name: "重新加载辅助操作" });
+        locked(original);
+        fireEvent.click(screen.getByRole("button", { name: label }));
+        await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(1));
+        await waitFor(() => expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(false));
+        expect(voidPosts()).toHaveLength(0); locked(original);
+        if (remount) {
+          const attempts = load.mock.calls.length;
+          cleanup(); await flush();
+          show(first ? "/research?project=p1" : "/research?project=p1&session=s1", { composerDraftStore });
+          await screen.findByRole("button", { name: "核实原请求" });
+          await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(attempts));
+          await screen.findByRole("button", { name: "重新加载辅助操作" });
+          locked(original);
+        }
+        load.mockResolvedValue(module);
+        fireEvent.click(screen.getByRole("button", { name: "重新加载辅助操作" }));
+        await screen.findByRole("button", { name: "复制反馈信息" });
+        fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+        await waitFor(() => expect(calls(/\/turn-receipt$/, "POST").length).toBeGreaterThan(1));
+        await screen.findByRole("button", { name: label });
+        locked(original);
+        intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+        fireEvent.click(screen.getByRole("button", { name: label }));
+        await waitFor(() => expect(composer().disabled).toBe(false));
+        expect(composer().value).toBe(question); expect(voidPosts()).toHaveLength(1);
+        const key = new Headers(original.headers).get("Idempotency-Key")!;
+        for (const [, init] of [...calls(/\/turn-receipt$/, "POST"), ...voidPosts()]) expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+        expect(new Headers(voidPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(key);
+        expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+        for (const args of [...persist.mock.calls, ...cookie.mock.calls]) {
+          expect(JSON.stringify(args)).not.toContain(question); expect(JSON.stringify(args)).not.toContain(key);
+        }
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        cleanup(); submissionRecovery.ready = module;
+        Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: originalIdb });
+      }
+    });
+  it.each([true, false])("rechecks the latest write permission after an import and permits the same-key explicit retry: first=%s", async first => {
+    const composerDraftStore = createComposerDraftStore();
+    let view!: ReturnType<typeof show>;
+    const original = await unknown(first, { composerDraftStore }, value => { view = value; });
+    const module = await submissionRecovery.load(), pending = deferred<typeof module>();
+    submissionRecovery.ready = undefined;
+    const load = vi.spyOn(submissionRecovery, "import").mockReturnValue(pending.promise);
+    intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    const rerender = (available: boolean) => view.rerender(<MemoryRouter initialEntries={[first ? "/research?project=p1" : "/research?project=p1&session=s1"]}><Harness overrides={{ composerDraftStore, available }} /></MemoryRouter>);
+    rerender(false);
+    expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => pending.resolve(module)); await flush();
+    expect(voidPosts()).toHaveLength(0); locked(original);
+    rerender(true);
+    await waitFor(() => expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(voidPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(composer().value).toBe(question);
+    expect(new Headers(voidPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
+    expect(JSON.parse(String(voidPosts()[0][1]?.body))).toEqual({ ...JSON.parse(String(original.body)), studyId: "p1" });
   });
   it.each([true, false])("retains the original locked operation after unmount during void and permits an explicit retry: first=%s", async first => {
     const composerDraftStore = createComposerDraftStore();
