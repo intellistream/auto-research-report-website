@@ -5,6 +5,7 @@ import { AgentHttpClient } from "./workbench-agent-http";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const auth = { getCsrfToken: () => "synthetic-csrf" };
+const voidDecision = { status: "not_admitted_final", chargeStatus: "not_charged", amountNusd: "0", safeToRestore: true };
 const turn = {
   turnId: "turn-a", sessionId: "session-a", state: "running", eventsUrl: "/api/agent/turns/turn-a/events",
   errorCode: null, retryable: false, settlementState: "pending", lastEventId: null,
@@ -93,4 +94,42 @@ it.each(["missing", "undefined", "derived"])("treats %s online information as un
   await expect(api.createTurn("session-a", { message: "Synthetic question" }, { idempotencyKey: "original-key" }))
     .rejects.toMatchObject({ code: "network_error", failureCategory: "status_unknown" });
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])("voids only the original snapshot with strict decision parsing: first=%s", async first => {
+  const network = { onLine: false };
+  vi.stubGlobal("navigator", network);
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify(voidDecision)));
+  const api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });
+  const input = { message: "Original synthetic question", references: [] }, options = { idempotencyKey: "original-key" };
+  const send = () => api.voidTurnSubmission(first ? { studyId: "project-a" } : { sessionId: "session-a", studyId: "project-a" }, input, options);
+  await expect(send()).rejects.toMatchObject({ code: "offline", failureCategory: "not_sent" });
+  expect(fetcher).not.toHaveBeenCalled();
+  network.onLine = true;
+  await expect(send()).resolves.toEqual(voidDecision);
+  const [path, init] = fetcher.mock.calls[0];
+  expect(path).toBe(first ? "/api/agent/turn-receipt/void" : "/api/agent/sessions/session-a/turn-receipt/void");
+  expect(init?.method).toBe("POST");
+  expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("original-key");
+  expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe("synthetic-csrf");
+  expect(JSON.parse(String(init?.body))).toEqual({ ...input, studyId: "project-a" });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it.each([true, false].flatMap(first => [
+  {}, { ...voidDecision, status: "not_found_yet" }, { ...voidDecision, chargeStatus: "pending" },
+  { ...voidDecision, amountNusd: 0 }, { ...voidDecision, amountNusd: "00" },
+  { ...voidDecision, safeToRestore: "true" }, { ...voidDecision, safeToRestore: false },
+  { ...voidDecision, turnId: "fabricated-turn" },
+].map(value => ({ first, value }))))("rejects malformed void decisions without retry: first=$first value=$value", async ({ first, value }) => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify(value)));
+  const api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });
+  await expect(api.voidTurnSubmission(first ? { studyId: null } : { sessionId: "session-a", studyId: "project-a" }, { message: "original" }, { idempotencyKey: "same-key" }))
+    .rejects.toMatchObject({ code: "invalid_response" });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it("matches the original report-tool wire normalization when voiding", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(voidDecision)));
+  const api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });
+  await api.voidTurnSubmission({ sessionId: "session-a", studyId: "project-a" }, { message: "Original", tool: "decompose_report", references: [{ kind: "report", id: "report-a", label: "Report", reportId: "report-a" }] }, { idempotencyKey: "original" });
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).arguments).toEqual({});
 });

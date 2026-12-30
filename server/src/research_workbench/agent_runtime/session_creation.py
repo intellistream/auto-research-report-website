@@ -18,8 +18,9 @@ class SessionScope:
         if (
             self.study_id is not None
             and not control.execute(
-                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                (self.study_id, owner),
+                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones WHERE kind='study' AND object_id=?)",
+                (self.study_id, owner, self.study_id),
             ).fetchone()
         ):
             raise fail("not_found")

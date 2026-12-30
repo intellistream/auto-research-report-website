@@ -31,14 +31,14 @@ import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { createDeepMaterialManifest, deepMaterialError, loadDeepMaterialChoices, type DeepMaterialsClient } from "./workbench-deep-materials";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
-  AgentApiError, agentTurnErrorMessage, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError,
+  AgentApiError, agentTurnErrorMessage, projectAgentDiagnostics, createAgentAuthProvider, isAgentAbortError, isTurnVoidDecision,
   type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type CreateAgentTurnInput, type MemoryClientLike, type NotesClientLike,
   type ProjectKnowledgeSettings, type ResearchCard, type StructuredReferenceChip,
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
 } from "./workbench-agent-contracts";
 import {
   mergeMessagePage, compareHistoryTime,
-  agentFailure, receiptFailure, requestedTurnSkill, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, receiptFailure, canVoidTurnSubmission, voidTurnFailure, requestedTurnSkill, agentWorkspaceReducer, collectComposerDrafts, conflictingSessionProject, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type PendingFirstTurn, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
@@ -1920,7 +1920,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     });
   }
   async function verifyTurnReceipt(operation: PendingFirstTurn | PendingTurnOperation, verify: () => Promise<void>) {
-    if (writeLock.current || operation.failure.verifying) return;
+    if (writeLock.current || operation.failure.verifying || operation.failure.voiding) return;
     const { composerPage, draftId } = current.current;
     operation.failure = { ...operation.failure, verifying: true };
     dispatch({ type: "SET_FAILURE", failure: operation.failure });
@@ -1970,6 +1970,47 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     const selected = current.current;
     return !!selected.activeTurn?.failure?.awaitingVerification || !!selected.composer.pendingStart || Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
       || (!!selected.activeSessionId && pendingTurnOpRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId);
+  }
+  async function voidUncertainTurn(sessionId?: string) {
+    const selected = current.current;
+    const operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : selected.composer.pendingStart;
+    if (!operation || !sessionConfirmed(selected) || !canVoidTurnSubmission(operation.failure)
+      || writeLock.current || operation.failure.verifying || operation.failure.voiding
+      || selected.activeSessionId !== (sessionId ?? null) || operation.projectId !== selected.activeProjectId
+      || JSON.stringify(operation.input) !== operation.requestFingerprint || isTurnStreaming(selected.activeTurn)) return;
+    const { composerPage, draftId, activeProjectId, activeSessionId } = selected;
+    const stillCurrent = () => {
+      const next = current.current;
+      return alive.current && !cleared.current && next.activeProjectId === activeProjectId
+        && next.activeSessionId === activeSessionId && next.composerPage === composerPage && next.draftId === draftId
+        && (sessionId ? pendingTurnOpRef.current.get(sessionId) === operation : next.composer.pendingStart === operation);
+    };
+    operation.failure = { ...operation.failure, voiding: true, voidError: undefined };
+    dispatch({ type: "SET_FAILURE", failure: operation.failure });
+    try {
+      await perform(async signal => {
+        const scope = { ...(sessionId ? { sessionId } : {}), studyId: operation.projectId };
+        const decision = await request(next => agentApi.voidTurnSubmission(scope, operation.input,
+          { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
+        // Check again even when an injected SDK bypasses transport parsing.
+        if (!isTurnVoidDecision(decision)) throw new AgentApiError("作废结果无效。", "invalid_response", 200);
+        if (!stillCurrent()) throw abortError();
+        if (sessionId) pendingTurnOpRef.current.delete(sessionId);
+        dispatch({ type: "CLEAR_FAILURE", key: operation.failure.key });
+        dispatch({ type: "PATCH", patch: { composer: { ...current.current.composer, text: operation.input.message, pendingStart: undefined } } });
+        setComposerNotice("原提交已作废，未受理且未产生模型预算扣费；原问题已恢复，可确认后重新点击发送。");
+        focusComposer();
+      }, error => {
+        if (!stillCurrent()) return;
+        operation.failure = voidTurnFailure(operation.failure, error);
+        dispatch({ type: "SET_FAILURE", failure: operation.failure });
+      });
+    } finally {
+      if (operation.failure.voiding) {
+        operation.failure.voiding = false;
+        if (stillCurrent()) dispatch({ type: "SET_FAILURE", failure: operation.failure });
+      }
+    }
   }
   function hasActiveServerTurn() { return current.current.sessionDetail?.turns?.some(turn => ["prepared", "running"].includes(turn.state)) === true; }
   async function retryTerminalTurn(turnId: string) {
@@ -2886,6 +2927,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => { if (sessionConfirmed(current.current)) void refreshStatus(failure.key); }}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
+          onVoidSubmission={sessionId => void voidUncertainTurn(sessionId)}
           retryUsagePaused={input => usagePaused(state, input)}
           retryMaterials={materials.error || materials.conflict ? "blocked"
             : materials.loading || materials.pending || !materials.ready ? "syncing" : "ready"}

@@ -379,6 +379,160 @@ describe("deep material manifest binding in the workspace", () => {
 
 const turnPosts = () => calls(/\/agent(?:\/sessions\/[^/]+)?\/turns$/, "POST");
 const receiptPosts = () => calls(/\/sessions\/[^/]+\/turn-receipt$/, "POST");
+const voidPosts = () => calls(/\/turn-receipt\/void$/, "POST");
+describe("explicit unadmitted submission void and draft restoration", () => {
+  const decision = { status: "not_admitted_final", chargeStatus: "not_charged", amountNusd: "0", safeToRestore: true };
+  const label = "作废原提交并恢复草稿", question = "保持原问题快照";
+  async function unknown(first: boolean) {
+    intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost acknowledgement"))
+      : path.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
+    show(first ? "/research?project=p1" : "/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: question } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+    fireEvent.click(verify);
+    await screen.findByRole("button", { name: label });
+    return turnPosts()[0][1]!;
+  }
+  function locked(original: RequestInit) {
+    expect(composer().disabled).toBe(true); expect(composer().value).toBe(question);
+    expect(screen.getByText("费用状态：待核实（暂无法确认是否扣费）")).toBeTruthy();
+    expect(screen.queryByText(/原提交已作废，未受理且未产生模型预算扣费/)).toBeNull();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    for (const [, init] of voidPosts()) {
+      expect(JSON.parse(String(init?.body))).toEqual({ ...JSON.parse(String(original.body)), studyId: "p1" });
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
+    }
+  }
+  it.each([true, false])("restores only after explicit authoritative void and uses a fresh key on the next explicit send: first=%s", async first => {
+    const original = await unknown(first);
+    expect(composer().disabled).toBe(true);
+    intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(composer().value).toBe(question);
+    expect(screen.getByText(/原提交已作废，未受理且未产生模型预算扣费/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(voidPosts()).toHaveLength(1);
+    expect(JSON.parse(String(voidPosts()[0][1]?.body))).toEqual({ ...JSON.parse(String(original.body)), studyId: "p1" });
+    expect(new Headers(voidPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
+    fireEvent.change(composer(), { target: { value: "修改后明确发送" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(2));
+    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).not.toBe(new Headers(original.headers).get("Idempotency-Key"));
+    expect(JSON.parse(String(turnPosts()[1][1]?.body)).message).toBe("修改后明确发送");
+  });
+  it.each([true, false])("keeps an eligible unknown submission locked when void is clicked offline: first=%s", async first => {
+    const original = await unknown(first);
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await screen.findByText(/本次作废未能确认/); locked(original);
+    expect(voidPosts()).toHaveLength(0);
+    online.mockReturnValue(true);
+    intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(voidPosts()).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+  const failures = ["turn_already_admitted", "idempotency_conflict", "state_conflict", "404", "500", "network", "json", "invalid-decision"];
+  it.each([true, false].flatMap(first => failures.map(failure => ({ first, failure }))))(
+    "never unlocks or claims no charge after a failed void: first=$first failure=$failure", async ({ first, failure }) => {
+      const original = await unknown(first);
+      intercept = path => path.endsWith("/turn-receipt/void") ? failure === "network" ? Promise.reject(new TypeError("lost"))
+        : failure === "json" ? new Response("{broken", { status: 200 })
+        : failure === "invalid-decision" ? json({ ...decision, safeToRestore: false })
+        : failure === "404" || failure === "500" ? json({ detail: { code: "not_found", message: "UNTRUSTED_SERVER_TEXT" } }, Number(failure))
+        : json({ detail: { code: failure, message: "UNTRUSTED_SERVER_TEXT" } }, 409) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      await waitFor(() => expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(false));
+      locked(original); expect(voidPosts()).toHaveLength(1);
+      expect(document.body.textContent).not.toContain("UNTRUSTED_SERVER_TEXT");
+      if (failure === "turn_already_admitted") expect(screen.getByText(/服务端已查到原请求记录，无法按未受理作废/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "核实原请求" })).toBeTruthy();
+    });
+  it.each([true, false])("prevents double void and concurrent verification: first=%s", async first => {
+    await unknown(first);
+    const pending = deferred<Response>();
+    intercept = path => path.endsWith("/turn-receipt/void") ? pending.promise : undefined;
+    const button = screen.getByRole("button", { name: label });
+    fireEvent.click(button); fireEvent.click(button);
+    await waitFor(() => expect(voidPosts()).toHaveLength(1));
+    expect((screen.getByRole("button", { name: "核实原请求" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => pending.resolve(json(decision)));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("preserves an existing usage_pending guard after restoring the editable question", async () => {
+    await unknown(false);
+    details.s1.usageBlocked = true;
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await chatReady();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByRole("button", { name: label });
+    await screen.findByText(/上一轮请求的费用仍待核对/);
+    intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(composer().value).toBe(question);
+    expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(composer(), { key: "Enter", code: "Enter" });
+    fireEvent.submit(composer().closest("form")!); await flush();
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+    expect(screen.getByText(/上一轮请求的费用仍待核对/)).toBeTruthy();
+  });
+  it.each([true, false])("allows explicit idempotent close-out after a voided read-only receipt: first=%s", async first => {
+    const original = await unknown(first);
+    intercept = path => path.endsWith("/turn-receipt") ? json({ detail: { code: "turn_submission_voided" } }, 409)
+      : path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+    await screen.findByText(/服务端已确认原提交标记作废/); locked(original);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    expect(turnPosts()).toHaveLength(1);
+  });
+  function DraftNavigation() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate("/research?project=p1&draft=new")}>测试切换作废新草稿</button>;
+  }
+  const destinations = [{ first: false, destination: "session" }, { first: false, destination: "project" },
+    { first: true, destination: "session" }, { first: true, destination: "project" }, { first: true, destination: "new-draft" }];
+  it.each(destinations.flatMap(context => ["success", "conflict", "network"].map(result => ({ ...context, result }))))(
+    "isolates void completion and cleanup from another editor: first=$first destination=$destination result=$result", async ({ first, destination, result }) => {
+      intercept = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost"))
+        : path.endsWith("/turn-receipt") ? json({ detail: { code: "receipt_not_found" } }, 404) : undefined;
+      render(<MemoryRouter initialEntries={[first ? "/research?project=p1" : "/research?project=p1&session=s1"]}><Harness /><DraftNavigation /></MemoryRouter>); await ready();
+      fireEvent.change(composer(), { target: { value: question } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      fireEvent.click(await screen.findByRole("button", { name: "核实原请求" }));
+      const original = turnPosts()[0][1]!, pending = deferred<Response>();
+      intercept = path => path.endsWith("/turn-receipt/void") ? pending.promise : undefined;
+      fireEvent.click(await screen.findByRole("button", { name: label }));
+      await waitFor(() => expect(voidPosts()).toHaveLength(1));
+      fireEvent.click(screen.getByRole("button", { name: destination === "session" ? "A 第二对话" : destination === "project" ? "Project B" : "测试切换作废新草稿" }));
+      await chatReady(); fireEvent.change(composer(), { target: { value: "B 页面草稿" } });
+      const assertOther = () => {
+        expect(composer().value).toBe("B 页面草稿"); expect(composer().disabled).toBe(false);
+        expect(screen.queryByRole("heading", { name: "发送结果待确认" })).toBeNull();
+        expect(screen.queryByText(/原提交已作废，未受理且未产生模型预算扣费|本次作废未能确认/)).toBeNull();
+        expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(0);
+      };
+      assertOther();
+      if (result === "network") await act(async () => pending.reject(new TypeError("late failure")));
+      else await act(async () => pending.resolve(result === "success" ? json(decision) : json({ detail: { code: "idempotency_conflict" } }, 409)));
+      await flush(); assertOther();
+      intercept = path => path.endsWith("/turn-receipt/void") ? json(decision) : undefined;
+      fireEvent.click(screen.getByRole("button", { name: first ? "Project A" : "A 第一对话" }));
+      const retry = await screen.findByRole("button", { name: label });
+      await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+      expect(composer().value).toBe(question); expect(composer().disabled).toBe(true);
+      fireEvent.click(retry); await waitFor(() => expect(composer().disabled).toBe(false));
+      expect(voidPosts()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
+      for (const [, init] of voidPosts()) {
+        expect(JSON.parse(String(init?.body))).toEqual({ ...JSON.parse(String(original.body)), studyId: "p1" });
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(new Headers(original.headers).get("Idempotency-Key"));
+      }
+    });
+});
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
 const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;

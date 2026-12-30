@@ -9,7 +9,7 @@ import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, projectAgentDiagnostics, agentTurnRequestCategory, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { compareHistoryTime, isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
+import { canVoidTurnSubmission, compareHistoryTime, isTurnStreaming, liveTurnContentUnavailable, turnAnswerUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import { deferredPanel, DeferredSection } from "./WorkbenchDeferredPanel";
@@ -37,6 +37,7 @@ export interface WorkbenchAgentConversationProps {
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
   onRetryUncertainTurn: (sessionId?: string) => void;
+  onVoidSubmission?: (sessionId?: string) => void;
   composerTurnId?: string;
   retryUsagePaused?: (input: NonNullable<AgentTurn["retryInput"]>) => boolean;
   retryMaterials?: "syncing" | "blocked" | "ready";
@@ -287,6 +288,8 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         onRefresh={state.composer.pendingStart?.failure === failure || (!failure.sessionId && !state.activeSessionId) ? undefined : () => props.onRefreshFailure(failure)} disabled={props.busy || props.recoveryBusy || failure.verifying || props.memberRole === "viewer"}
         onRetryUncertainTurn={failure.operationKind === "turn" && failure.category === "status_unknown" && (failure.sessionId || state.composer.pendingStart?.failure === failure) && !failure.inspected && !streaming
           ? () => props.onRetryUncertainTurn(failure.sessionId) : undefined}
+        onVoidSubmission={canVoidTurnSubmission(failure) && !streaming && props.onVoidSubmission
+          && (failure.sessionId || state.composer.pendingStart?.failure === failure) ? () => props.onVoidSubmission?.(failure.sessionId) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
       {props.privateResearchCards}

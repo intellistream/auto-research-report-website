@@ -161,3 +161,10 @@ class NotChargedReceipt(_ReceiptBase):
 ChargeReceipt = Annotated[
     PendingOrUnavailableReceipt | ChargedReceipt | NotChargedReceipt, Field(discriminator="status")
 ]
+
+
+class TurnVoidDecision(Wire):
+    status: Literal["not_admitted_final"]
+    chargeStatus: Literal["not_charged"]
+    amountNusd: Literal["0"]
+    safeToRestore: Literal[True]

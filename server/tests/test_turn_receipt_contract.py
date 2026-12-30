@@ -15,6 +15,7 @@ from research_workbench.agent_runtime.engine import AgentRuntimeService
 from research_workbench.agent_runtime.ledger import AgentLedgerManager, request_digests
 from research_workbench.agent_runtime.session_creation import SessionScope
 from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
+from research_workbench.agent_storage.control_schema import TURN_VOID_DDL
 
 BODY = {
     "message": "Synthetic question",
@@ -37,10 +38,12 @@ class MemoryControl:
           INSERT INTO wb_agent_meta VALUES('owner','ready');
           CREATE TABLE wb_research_studies(id,owner_user_id);
           INSERT INTO wb_research_studies VALUES('project','owner');
+          CREATE TABLE wb_research_tombstones(kind,object_id);
           CREATE TABLE wb_agent_usage_ledger(
             turn_id,session_id,request_digest,authz_version,owner_user_id,idempotency_digest
           );
         """)
+        self.db.executescript(TURN_VOID_DDL)
 
     @contextmanager
     def connection(self):

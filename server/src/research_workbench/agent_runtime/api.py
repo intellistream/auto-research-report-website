@@ -493,10 +493,28 @@ def build_agent_runtime_router(
     async def turn_receipt(session_id: str, request: Request, member=Depends(member_dependency)):
         return await submit_turn(session_id, request, member, receipt_only=True)
 
-    async def submit_turn(session_id, request, member, *, receipt_only=False):
+    @router.post(
+        "/turn-receipt/void",
+        operation_id="voidFirstTurnSubmission",
+        response_model=wire.TurnVoidDecision,
+    )
+    async def void_first_turn(request: Request, member=Depends(member_dependency)):
+        return await submit_turn(None, request, member, void_only=True)
+
+    @router.post(
+        "/sessions/{session_id}/turn-receipt/void",
+        operation_id="voidTurnSubmission",
+        response_model=wire.TurnVoidDecision,
+    )
+    async def void_turn(session_id: str, request: Request, member=Depends(member_dependency)):
+        return await submit_turn(session_id, request, member, void_only=True)
+
+    async def submit_turn(session_id, request, member, *, receipt_only=False, void_only=False):
         owner, epoch, login = await authenticate_async(
             request, member, session_id=session_id, write=session_id is None
         )
+        if request.query_params:
+            raise fail("invalid_request")
         keys = request.headers.getlist("idempotency-key")
         if len(keys) != 1:
             raise fail("invalid_request")
@@ -508,10 +526,17 @@ def build_agent_runtime_router(
             raise fail("invalid_request")
         receipt_only = receipt_only or bool(legacy)
         fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
-        if session_id is None:
+        if session_id is None or void_only:
             fields.add("studyId")
         body = await strict_body(request, fields, {"message"})
         first = None
+        expected_study = None
+        if void_only and session_id is not None:
+            if "studyId" not in body:
+                raise fail("invalid_request")
+            expected_study = body.pop("studyId")
+            if expected_study is not None:
+                text_field(expected_study, maximum=200)
         if session_id is None:
             study = body.pop("studyId", None)
             if study is not None:
@@ -603,6 +628,42 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
+            if void_only:
+
+                def validate_scope():
+                    # Recheck live sources under the same writer as the fence;
+                    # do not allow changed material versions to authorize unlock.
+                    if "references" in normalized:
+                        resolved = worker.references.resolve(
+                            owner,
+                            normalized["references"],
+                            current_files=automatic,
+                            context=SkillContext(worker.skills, snapshot),
+                        )
+                        if resolved != normalized["references"]:
+                            raise fail("version_conflict")
+                    if (
+                        versions is not None
+                        and worker.references.snapshot_arguments(
+                            owner, normalized.get("tool"), normalized.get("arguments", {})
+                        )
+                        != versions
+                    ):
+                        raise fail("version_conflict")
+                    if authenticate(detached, member, write=True) != (owner, epoch, login):
+                        raise fail("authz_stale")
+
+                return worker.ledger.void_turn(
+                    owner,
+                    session_id,
+                    normalized,
+                    key,
+                    epoch,
+                    login=login,
+                    first=first,
+                    validate_scope=validate_scope,
+                    expected_study_id=expected_study,
+                ), None
             guard_usage = automatic and not first and worker.answer_generator is not None
 
             def check_new_turn(db):
@@ -666,6 +727,8 @@ def build_agent_runtime_router(
             return row, None
 
         row, session = await context_work(service, pending, reserve_local)
+        if void_only:
+            return row
         turn = dict(
             turnId=row["turn_id"],
             sessionId=row["session_id"],

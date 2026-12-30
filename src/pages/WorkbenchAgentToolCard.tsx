@@ -240,7 +240,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     {onRefresh && <button onClick={onRefresh}>刷新研究状态</button>}
   </section>;
 }
-export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, onStartNewSession, turnId, disabled }: { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
+export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, onVoidSubmission, onStartNewSession, turnId, disabled }: { onStartNewSession?: () => void; turnId?: string; failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; onVoidSubmission?: () => void; disabled?: boolean }) {
   const titles = { not_sent: "未提交，可重试", status_unknown: "发送结果待确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
   const guidance = onRefresh ? "请先刷新查看状态。" : onRetryUncertainTurn ? "请点击「核实原请求」确认状态。" : "请稍后查看原请求状态。";
   const message = failure.receiptLookupStatus ? RECEIPT_LOOKUP_MESSAGES[failure.receiptLookupStatus]
@@ -248,6 +248,9 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
     ? "原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。"
     : failure.category === "status_unknown" ? `暂时无法确认发送结果。${guidance}` : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category} data-failure-key={failure.key}><h3>{titles[failure.category]}</h3><p>{message}</p>
+    {failure.voidError && <p>{failure.voidError === "turn_already_admitted" ? agentTurnErrorMessage("turn_already_admitted")
+      : failure.voidError === "idempotency_conflict" || failure.voidError === "state_conflict" ? "原提交标记或请求范围不一致，暂不能恢复草稿；请继续核实原请求。"
+      : "本次作废未能确认，原问题仍保持锁定，费用待核实；请恢复网络后核实或再次确认作废。"}</p>}
     <AgentSkillBadge skill={failure.requestedSkill} />
     {failure.category === "status_unknown" && <><p>费用状态：待核实（暂无法确认是否扣费）</p><p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费。</p></>}
     {failure.category === "not_sent" && failure.code === "offline" && <p>费用状态：未扣费（请求未提交）</p>}
@@ -261,7 +264,8 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
     {onDismiss && <button disabled={disabled} onClick={onDismiss}>{failure.operationKind === "turn" ? "我已核对会话记录，解除锁定" : "我已核对并关闭提示"}</button>}
     {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重新核对研究请求</button>}
     {failure.verifying && <p role="status">正在核实原请求…</p>}
-    {onRetryUncertainTurn && <button disabled={disabled || failure.verifying} aria-busy={failure.verifying || undefined} onClick={onRetryUncertainTurn}>核实原请求</button>}
+    {onRetryUncertainTurn && <button disabled={disabled || failure.verifying || failure.voiding} aria-busy={failure.verifying || undefined} onClick={onRetryUncertainTurn}>核实原请求</button>}
+    {onVoidSubmission && <button disabled={disabled || failure.verifying || failure.voiding} aria-busy={failure.voiding || undefined} onClick={onVoidSubmission}>{failure.voiding ? "正在作废原提交…" : "作废原提交并恢复草稿"}</button>}
   </section>;
 }
 export function AgentMemoryProposalCard({ renderMemoryProposal, ...props }: WorkbenchMemoryProposalProps & { renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode }) {

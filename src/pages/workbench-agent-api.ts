@@ -10,7 +10,7 @@ import {
   retrievalStates, isAnswerKind, projectAgentDiagnostics, agentRequestCategory, agentTurnRequestCategory, AgentApiError, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
   type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
-  type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
+  type StructuredReferenceChip, type AgentSkillName, type TurnEvidence, isTurnVoidDecision, type TurnVoidDecision,
 } from "./workbench-agent-contracts";
 
 function stringIds(value: unknown): string[] {
@@ -254,6 +254,16 @@ export class WorkbenchAgentApi extends WorkspaceClient {
     const route = receiptOnly ? "turn-receipt" : "turns";
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/${route}`, { method: "POST", body, ...write,
       parse: value => normalizeAgentTurn(value, sessionId) });
+  }
+  voidTurnSubmission(scope: { sessionId?: string; studyId: string | null }, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<TurnVoidDecision> {
+    const existing = "sessionId" in scope;
+    const path = existing ? `/api/agent/sessions/${agentPathId(scope.sessionId!)}/turn-receipt/void` : "/api/agent/turn-receipt/void";
+    // Match createTurn's canonical wire input without changing its tool branch.
+    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports";
+    const normalized = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
+      ? { ...input, arguments: {} } : input;
+    return this.request(path, { method: "POST", body: { ...(existing ? normalized : input), studyId: scope.studyId }, ...options,
+      parse: value => { if (!isTurnVoidDecision(value)) throw new Error("Invalid void decision"); return value; } });
   }
   getTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
     return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });

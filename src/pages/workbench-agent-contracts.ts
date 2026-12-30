@@ -136,6 +136,8 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   authz_stale: "权限已更新，请重新登录。", forbidden: "当前无权执行此操作。", not_found: "请求或资料已不可用。",
   idempotency_conflict: "原请求正在核对，请刷新状态。", stream_conflict: "当前连接较多，请刷新状态。",
   receipt_not_found: "暂未查到原请求记录，请稍后再次核实。",
+  turn_submission_voided: "原提交已作废，请明确恢复草稿。",
+  turn_already_admitted: "服务端已查到原请求记录，无法按未受理作废；请点击核实原请求查看状态。",
   offline: "当前处于离线状态，请恢复网络后重试。",
   stream_resume_unavailable: "执行状态已恢复，部分过程无法回放", stream_start_timeout: "连接未能及时建立，请重新提交请求。",
   site_budget_exhausted: "全站试用额度暂不可用，请稍后重试或联系管理员", quota_exceeded: "当前可用额度不足，请查看用量或联系管理员。",
@@ -147,6 +149,19 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   cancelled: "已取消，未记录更细原因",
   local_file_context_too_large: "所选内容超出本轮可处理范围，请缩小页码或问题范围；如勾选了多份文件，可适当减少选中文件。",
 };
+
+export interface TurnVoidDecision {
+  status: "not_admitted_final";
+  chargeStatus: "not_charged";
+  amountNusd: "0";
+  safeToRestore: true;
+}
+export function isTurnVoidDecision(value: unknown): value is TurnVoidDecision {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const decision = value as Record<string, unknown>;
+  return Object.keys(decision).length === 4 && decision.status === "not_admitted_final"
+    && decision.chargeStatus === "not_charged" && decision.amountNusd === "0" && decision.safeToRestore === true;
+}
 export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
