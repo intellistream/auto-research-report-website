@@ -303,19 +303,26 @@ class LookupIndex:
                 continue
             # Newest matching edition per item, then title relevance and recency.
             selected[row.work] = row
+
         # Retain only the latest matching edition of each work. Never resurrect
         # an older implementation because its historical measurements fit better.
+        def title_hits(row):
+            return sum(term in row.heading for term in terms)
+
         matches = {}
         if body.conditions:
             wanted = body.conditions.normalized()
             matches = {
-                row.work: assessment(row.groups, wanted, row.version, row.pointer)
+                row.work: assessment(
+                    row.groups, wanted, row.version, row.pointer, title_hits=title_hits(row)
+                )
                 for row in selected.values()
             }
 
         def ranking(row):
-            context = matches[row.work][0] if matches else ()
-            return (*context, sum(term in row.heading for term in terms), row.day)
+            if matches:
+                return matches[row.work][0], row.day
+            return title_hits(row), row.day
 
         ranked = sorted(selected.values(), key=ranking, reverse=True)
         sources = []
