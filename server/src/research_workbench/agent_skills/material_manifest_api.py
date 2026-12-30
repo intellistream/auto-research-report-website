@@ -45,7 +45,13 @@ def build_material_manifest_router(
 
     @router.post("/sessions/{sessionId}/research-materials/preview", status_code=201)
     async def preview(sessionId: str, request: Request, member=Depends(member_dependency)):
-        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
+        actor = await run_in_threadpool(
+            service.authenticate,
+            request,
+            member,
+            write=True,
+            write_denial="viewer_read_only",
+        )
         parameters(request, set())
         fields = set(PreviewRequest.model_fields)
         body = PreviewRequest.model_validate(
@@ -59,7 +65,13 @@ def build_material_manifest_router(
         response_model=MaterialManifestView,
     )
     async def create(sessionId: str, request: Request, member=Depends(member_dependency)):
-        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
+        actor = await run_in_threadpool(
+            service.authenticate,
+            request,
+            member,
+            write=True,
+            write_denial="viewer_read_only",
+        )
         parameters(request, set())
         raw = await strict_body(
             request,
@@ -76,7 +88,13 @@ def build_material_manifest_router(
     async def confirm(
         sessionId: str, manifestId: str, request: Request, member=Depends(member_dependency)
     ):
-        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
+        actor = await run_in_threadpool(
+            service.authenticate,
+            request,
+            member,
+            write=True,
+            write_denial="viewer_read_only",
+        )
         parameters(request, set())
         fields = set(ConfirmManifest.model_fields)
         body = ConfirmManifest.model_validate(await strict_body(request, fields, fields))

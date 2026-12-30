@@ -77,7 +77,12 @@ def project_dependency(service: ProjectStore, member_dependency):
         projectId: str, request: Request, member=Depends(member_dependency)
     ) -> ProjectScope:
         write = request.method not in {"GET", "HEAD"}
-        actor = service.authenticate(request, member, write=write)
+        actor = service.authenticate(
+            request,
+            member,
+            write=write,
+            write_denial="viewer_read_only" if write else "forbidden",
+        )
         return service.open_project(actor, projectId, write=write)
 
     return Depends(project_scope)

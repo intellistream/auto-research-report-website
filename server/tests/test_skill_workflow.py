@@ -656,7 +656,9 @@ def test_viewer_write_forged_owner_stale_epoch_unconfirmed_and_tampered_manifest
         skillKey="paper_reading", workflowVersion="v1", manifestId=view["id"], requestKey="write"
     )
     url = f"/api/agent/sessions/{runs.session}/skill-runs"
-    assert pins.call(runs, "POST", url, owner=VIEWER, json=body).status_code == 403
+    viewer_denied = pins.call(runs, "POST", url, owner=VIEWER, json=body)
+    assert viewer_denied.status_code == 403
+    assert viewer_denied.json()["detail"]["code"] == "viewer_read_only"
     assert pins.call(runs, "POST", url, json=body | {"ownerId": OWNER}).status_code == 422
     unconfirmed = mm.draft(runs, mode="local_skill")
     assert (

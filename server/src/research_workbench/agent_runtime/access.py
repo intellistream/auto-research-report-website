@@ -9,7 +9,7 @@ from ..auth.models import AuthConfig
 from ..auth.security import check_csrf, cookie, fingerprint
 from ..request_timing import measure
 from .ledger import AgentLedgerManager, member_field
-from .sse import fail
+from .sse import AgentRuntimeError, fail
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +20,7 @@ class AgentAccess:
     auth_config: AuthConfig | None
 
     @measure("auth_db_ms")
-    def authenticate(self, request, member, *, write=False, stream=False):
+    def authenticate(self, request, member, *, write=False, stream=False, write_denial="forbidden"):
         owner = member_field(member, "user_id")
         if not isinstance(owner, str):
             raise fail("unauthenticated")
@@ -55,7 +55,8 @@ class AgentAccess:
                     token,
                     allow_same_origin_fetch_get=stream,
                 )
-            except HTTPException:
+            except HTTPException as error:
+                code = error.detail.get("code") if isinstance(error.detail, dict) else None
                 if stream:
                     expected = (
                         config.workbench_origin if config else str(request.base_url).rstrip("/")
@@ -65,12 +66,19 @@ class AgentAccess:
                         if request.headers.getlist("origin") != [expected]
                         else "csrf_rejected"
                     )
+                    raise fail("forbidden") from None
+                if write_denial == "viewer_read_only" and code in {
+                    "csrf_failed",
+                    "origin_rejected",
+                }:
+                    raise AgentRuntimeError(403, code) from None
                 raise fail("forbidden") from None
         authoritative = self.ledger.authorize(
             owner,
             member_field(member, "authz_version", None),
             write=write,
             auth_session_hash=session_hash,
+            write_denial=write_denial,
         )
         # CurrentMember.role is intentionally not an authorization authority.
         request.state.agent_authz_version = authoritative["authz_version"]

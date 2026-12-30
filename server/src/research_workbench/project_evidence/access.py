@@ -36,7 +36,14 @@ class ProjectStore:
         return scope
 
     def _authorize(self, control, owner, epoch, session_hash, project, *, write=False):
-        self.ledger.authorize(owner, epoch, write=write, auth_session_hash=session_hash, db=control)
+        self.ledger.authorize(
+            owner,
+            epoch,
+            write=write,
+            auth_session_hash=session_hash,
+            db=control,
+            write_denial="viewer_read_only" if write else "forbidden",
+        )
         try:
             self.research._study(control, owner, project)
         except ResearchError:

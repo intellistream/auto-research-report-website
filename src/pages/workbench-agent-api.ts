@@ -233,10 +233,18 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.deleteSessionRequest(sessionId, { signal });
   }
+  private turnBody(input: CreateAgentTurnInput): CreateAgentTurnInput {
+    // These tools resolve report IDs from the chips. Omitting arguments makes the
+    // server default args based on the selected tool; the report tools still need
+    // an explicit empty object so the server can fill them from references.
+    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports" || input.tool === "report_section_reader";
+    return reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
+      ? { ...input, arguments: {} } : input;
+  }
   startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<{ session: AgentSession; turn: AgentTurn }> {
     const { receiptOnly, ...write } = options;
     return this.request(receiptOnly ? "/api/agent/turn-receipt" : "/api/agent/turns", {
-      method: "POST", body: { ...input, studyId }, ...write, parse: value => {
+      method: "POST", body: { ...this.turnBody(input), studyId }, ...write, parse: value => {
         if (!agentObject(value)) throw new Error("Invalid conversation receipt");
         const session = parseSession(value.session);
         if (session.studyId !== studyId || session.archivedAt != null) throw new Error("Conversation scope changed");
@@ -245,11 +253,7 @@ export class WorkbenchAgentApi extends WorkspaceClient {
     });
   }
   createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions & { receiptOnly?: boolean }): Promise<AgentTurn> {
-    // These tools resolve report IDs from the chips. Omitting arguments makes the
-    // server default to { query: message }, which none of these report tools accepts.
-    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports" || input.tool === "report_section_reader";
-    const body = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
-      ? { ...input, arguments: {} } : input;
+    const body = this.turnBody(input);
     const { receiptOnly, ...write } = options;
     const route = receiptOnly ? "turn-receipt" : "turns";
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/${route}`, { method: "POST", body, ...write,

@@ -189,7 +189,11 @@ async def _retrieve(host, state, body):
     query = body["message"]
     state.excluded_file_ids = tuple(body.get("excludedFileIds", ()))
     tool = body.get("tool", "kb_decision_search")
-    arguments = body.get("arguments", {"query": query})
+    arguments = (
+        body["arguments"]
+        if "arguments" in body
+        else host.skills.registry.default_arguments(tool, query)
+    )
 
     def prepare(worker, snapshot):
         # Exclude any identity the user is replacing before resolving inputs.

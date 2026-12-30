@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import sys
 import threading
 from contextlib import ExitStack, contextmanager
@@ -1365,30 +1366,82 @@ class SkillRuntime:
     def reference_arguments(tool, arguments, references):
         arguments = dict(arguments)
         reports = [chip for chip in references if chip["kind"] in {"report", "section"}]
-        if (
-            tool in {"decompose_report", "report_section_reader"}
-            and reports
-            and not any(key in arguments for key in ("reportId", "resourceId"))
-        ):
-            chip = reports[0]
-            if tool == "report_section_reader":
-                arguments.update(
-                    resourceId=chip["reportId"],
-                    reportVersion=chip["reportVersion"],
-                )
-                arguments.update(
-                    {"jsonPointer": chip["jsonPointer"]}
-                    if "jsonPointer" in chip
-                    else {"sectionId": chip["nodeId"]}
-                )
-            else:
-                arguments.update(
-                    resourceId=chip["reportId"] if "jsonPointer" in chip else chip["nodeId"],
-                    reportVersion=chip["reportVersion"],
-                )
-                if "jsonPointer" in chip:
-                    arguments["jsonPointer"] = chip["jsonPointer"]
-        elif tool == "compare_reports" and not any(
+        if tool in {"decompose_report", "report_section_reader"}:
+            chip = None
+            explicit_ids = [key for key in ("reportId", "resourceId") if key in arguments]
+            if reports:
+                if explicit_ids:
+                    matched = [
+                        candidate
+                        for candidate in reports
+                        if any(
+                            isinstance(arguments[key], str)
+                            and arguments[key]
+                            in {
+                                candidate.get("reportId"),
+                                candidate.get("nodeId"),
+                                candidate.get("sectionId"),
+                            }
+                            for key in explicit_ids
+                        )
+                    ]
+                    if matched:
+                        if len({item.get("reportVersion") for item in matched}) > 1:
+                            raise fail("version_conflict")
+                        chip = matched[0]
+                else:
+                    chip = reports[0]
+            if chip is not None:
+                if not explicit_ids:
+                    if (
+                        tool == "report_section_reader"
+                        or "jsonPointer" in chip
+                        or "jsonPointer" in arguments
+                    ):
+                        arguments["resourceId"] = chip["reportId"]
+                    else:
+                        arguments["resourceId"] = chip.get("nodeId", chip.get("sectionId"))
+                if "reportVersion" in arguments:
+                    version = arguments["reportVersion"]
+                    if not isinstance(version, str) or not version.strip():
+                        raise fail("invalid_request")
+                    if chip.get("reportVersion") is not None and version != chip["reportVersion"]:
+                        raise fail("version_conflict")
+                elif "reportVersion" in chip:
+                    arguments["reportVersion"] = chip["reportVersion"]
+                if tool == "report_section_reader":
+                    explicit_locations = {
+                        key: arguments[key]
+                        for key in ("jsonPointer", "sectionId")
+                        if key in arguments
+                    }
+                    if explicit_locations:
+                        locators = {
+                            chip[key]
+                            for key in ("jsonPointer", "sectionId", "nodeId")
+                            if isinstance(chip.get(key), str)
+                        }
+                        if locators and any(
+                            isinstance(value, str) and value not in locators
+                            for value in explicit_locations.values()
+                        ):
+                            raise fail("invalid_request")
+                    elif "jsonPointer" in chip:
+                        arguments["jsonPointer"] = chip["jsonPointer"]
+                    elif "sectionId" in chip:
+                        arguments["sectionId"] = chip["sectionId"]
+                    elif "nodeId" in chip:
+                        arguments["sectionId"] = chip["nodeId"]
+                elif "jsonPointer" in chip:
+                    if (
+                        "jsonPointer" in arguments
+                        and arguments["jsonPointer"] != chip["jsonPointer"]
+                    ):
+                        raise fail("invalid_request")
+                    if "jsonPointer" not in arguments:
+                        arguments["jsonPointer"] = chip["jsonPointer"]
+            return arguments
+        if tool == "compare_reports" and not any(
             key in arguments for key in ("reportIds", "resourceIds")
         ):
             arguments["reportIds"] = list(dict.fromkeys(chip["reportId"] for chip in reports))
@@ -1632,6 +1685,35 @@ class SkillRuntime:
             },
         )
 
+    def _legacy_report_source(self, owner, resource_id):
+        if not isinstance(resource_id, str) or not resource_id.strip() or len(resource_id) > 300:
+            return None
+        with self.service.kb_store.connection(owner) as db:
+            source = db.execute(
+                "SELECT s.source_key,s.source_id "
+                "FROM kb_sources s "
+                "LEFT JOIN kb_nodes n ON n.source_id=s.source_key AND n.node_id=? "
+                "WHERE s.source_type='report' AND (s.source_key=? OR s.source_id=? OR n.node_id=?)",
+                (resource_id, resource_id, resource_id, resource_id),
+            ).fetchone()
+        if source is None:
+            return None
+        report_id = source["source_id"]
+        if isinstance(report_id, str) and re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            report_id,
+        ):
+            with self.service.control_store.connection() as control:
+                if (
+                    control.execute(
+                        "SELECT 1 FROM wb_research_reports WHERE report_id=?",
+                        (report_id.lower(),),
+                    ).fetchone()
+                    is not None
+                ):
+                    return None
+        return source
+
     @_storage_skill
     def report_section_reader(
         self,
@@ -1660,20 +1742,27 @@ class SkillRuntime:
                 context=context,
             )
         except AgentRuntimeError as error:
-            if reportVersion is not None or jsonPointer is not None or error.code != "not_found":
+            if (
+                reportVersion is not None
+                or jsonPointer is not None
+                or error.code not in {"not_found", "invalid_request"}
+            ):
                 raise
             # Legacy/synthetic report nodes can exist in kb_sources without a
-            # research report catalog row; preserve their local read path.
+            # research report catalog row; preserve only that local read path.
+            if self._legacy_report_source(owner, resourceId) is None:
+                raise
         source_key = resolved["source"]["source_key"] if resolved is not None else None
         selected = None
-        if resolved is not None:
-            if (
-                jsonPointer is not None
-                or sectionId is not None
-                or resourceId
-                not in (resolved["source"]["source_id"], resolved["source"]["source_key"])
-            ):
-                selected = {row["id"] for row in resolved["selected"]}
+        if resolved is not None and (
+            jsonPointer is not None
+            or sectionId is not None
+            or resourceId not in (resolved["source"]["source_id"], resolved["source"]["source_key"])
+        ):
+            selected = {row["id"] for row in resolved["selected"]}
+        resolved_nodes = (
+            {row["node_id"] for row in resolved["nodes"]} if resolved is not None else None
+        )
         resource_root = None
         with kb.connection(owner) as db:
             if resolved is None:
@@ -1706,6 +1795,17 @@ class SkillRuntime:
             rows = db.execute(
                 "SELECT * FROM kb_nodes WHERE source_id=? ORDER BY id", (source_key,)
             ).fetchall()
+            if resolved is not None:
+                expected_version = resolved["report"]["report_version"]
+                current_source = db.execute(
+                    "SELECT source_version FROM kb_sources WHERE source_key=?", (source_key,)
+                ).fetchone()
+                if current_source is None or current_source["source_version"] != expected_version:
+                    raise fail("version_conflict")
+                current = self.service.references._catalog(owner, resolved["report"]["report_id"])
+                if current["report_version"] != expected_version:
+                    raise fail("version_conflict")
+                rows = [row for row in rows if row["node_id"] in resolved_nodes]
             if resolved is None and (resource_root is not None or sectionId is not None):
                 selected = {
                     row["id"]

@@ -90,7 +90,15 @@ class ArtifactStore(MaterialManifestStore):
     binds_route_identity = True
 
     def identity(self, request, member, *, write=False, stream=False):
-        return RunIdentity(*self.authenticate(request, member, write=write, stream=stream))
+        return RunIdentity(
+            *self.authenticate(
+                request,
+                member,
+                write=write,
+                stream=stream,
+                write_denial="viewer_read_only" if write else "forbidden",
+            )
+        )
 
     @staticmethod
     def run_row(db, identity):

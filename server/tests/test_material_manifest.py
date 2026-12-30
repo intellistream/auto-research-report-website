@@ -338,12 +338,9 @@ def test_other_accounts_including_admin_cannot_read_private_manifests(manifests,
 
 def test_viewer_own_project_write_and_cross_project_evidence_session(manifests, env):
     session = env.kb.create_session(VIEWER, study_id=env.studies[VIEWER])
-    assert (
-        create(
-            manifests, [], owner=VIEWER, session=session, projectId=env.studies[VIEWER]
-        ).status_code
-        == 403
-    )
+    denied = create(manifests, [], owner=VIEWER, session=session, projectId=env.studies[VIEWER])
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "viewer_read_only"
     project = pins.second_project(env)
     other_pin = pins.pin(manifests, project)
     assert create(manifests, [selection(other_pin)]).status_code == 404
@@ -374,16 +371,15 @@ def test_auth_sessions_csrf_epoch_member_and_deleted_context(manifests, env):
     body = dict(
         projectId=env.studies[OWNER], query="q", days=1, selections=[], mode="deep_research"
     )
-    assert (
-        pins.call(
-            manifests,
-            "POST",
-            f"/api/agent/sessions/{manifests.session}/material-manifests",
-            headers={"X-CSRF-Token": "forged"},
-            json=body,
-        ).status_code
-        == 403
+    forged = pins.call(
+        manifests,
+        "POST",
+        f"/api/agent/sessions/{manifests.session}/material-manifests",
+        headers={"X-CSRF-Token": "forged"},
+        json=body,
     )
+    assert forged.status_code == 403
+    assert forged.json()["detail"]["code"] == "csrf_failed"
     with env.control.transaction() as db:
         db.execute("UPDATE wb_auth_members SET authz_version=2 WHERE user_id=?", (OWNER,))
     assert read(manifests, view).status_code == 401

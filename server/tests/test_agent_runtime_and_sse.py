@@ -38,6 +38,7 @@ from research_workbench.agent_runtime import (
     SkillSpec,
     build_agent_runtime_router,
 )
+from research_workbench.agent_runtime.answer_llm import deterministic_answer
 from research_workbench.agent_runtime.ledger import request_digests
 from research_workbench.agent_runtime.reference_contract import public_url
 from research_workbench.agent_runtime.sse import (
@@ -5121,3 +5122,58 @@ def test_receipt_only_never_reserves_or_starts_a_turn(env, monkeypatch):
         await runtime.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("query", [None, 1, []])
+def test_note_query_type_is_invalid_input(env, query):
+    async def run():
+        runtime = service(env)
+        try:
+            context, _ = context_for(env, runtime)
+            with pytest.raises(AgentRuntimeError) as caught:
+                await runtime.skills.note_lookup(context, query=query)
+            assert caught.value.code == "invalid_request" and caught.value.status_code == 400
+        finally:
+            await runtime.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("query", [None, 1, []])
+def test_public_query_type_is_invalid_input(env, query):
+    async def run():
+        runtime = service(env)
+        try:
+            context, _ = context_for(env, runtime)
+            env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_public_daily=True)
+            with pytest.raises(AgentRuntimeError) as caught:
+                await runtime.skills.public_daily_search(context, query)
+            assert caught.value.code == "invalid_request" and caught.value.status_code == 400
+        finally:
+            await runtime.aclose()
+
+    asyncio.run(run())
+
+
+def test_section_reader_deterministic_answer_bounds_and_filters_malformed_sections():
+    output = SkillOutput(
+        {
+            "sections": [
+                None,
+                "bad",
+                {"text": None},
+                {"text": 3},
+                {"text": "A" * 25_000},
+                {"text": "tail"},
+            ]
+        }
+    )
+    answer = deterministic_answer(output, "report_section_reader")
+    assert answer["text"] == "A" * 20_000
+    assert answer["answerKind"] == "retrieval_only"
+    empty = deterministic_answer(
+        SkillOutput({"sections": [None, {"text": None}, {"text": 3}]}),
+        "report_section_reader",
+    )
+    assert empty["text"] == "No readable report sections were found."
+    assert "answerKind" not in empty

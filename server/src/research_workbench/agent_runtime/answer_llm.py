@@ -955,10 +955,21 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
         text = json_line(evidence.data)
         has_material = bool(evidence.data)
     elif tool == "report_section_reader":
-        sections = [item for item in evidence.data.get("sections", []) if item.get("text")]
+        raw_sections = evidence.data.get("sections")
+        sections = (
+            [
+                item["text"]
+                for item in raw_sections
+                if isinstance(item, dict)
+                and isinstance(item.get("text"), str)
+                and item["text"].strip()
+            ]
+            if isinstance(raw_sections, list)
+            else []
+        )
         has_material = bool(sections)
         if sections:
-            text = "\n\n".join(item["text"] for item in sections)
+            text = "\n\n".join(sections)[:20_000]
         else:
             text = "No readable report sections were found."
     selected = evidence.data.get("selectedContent", {}).get("items", [])
