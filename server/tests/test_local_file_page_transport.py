@@ -1,7 +1,9 @@
 """Single-page source transport: real PDFs, unchanged authorization and bounded fallback."""
 
+import ast
 import asyncio
 import gc
+import inspect
 import json
 import os
 import threading
@@ -514,18 +516,12 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
     output_closed = threading.Event()
     failures = []
     sources, worker_fds, output_fds = [], [], []
-    inputs, outputs = [], []
+    inputs = SourceDescriptors(sources, monkeypatch)
+    outputs = []
     real = api.extract_page
-    fdopen = api.os.fdopen
     run_sync = api.to_thread.run_sync
     original_descriptor = files[1].original_descriptor
     output_close = page_transport.PageOutput.close
-
-    def input_opened(*args, **kwargs):
-        source = fdopen(*args, **kwargs)
-        if kwargs.get("closefd") is True:
-            inputs.append(source)
-        return source
 
     def opened(*args, **kwargs):
         source, info = original_descriptor(*args, **kwargs)
@@ -572,7 +568,6 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
 
     monkeypatch.setattr(api, "extract_page", delayed)
     monkeypatch.setattr(api.to_thread, "run_sync", tracked)
-    monkeypatch.setattr(api.os, "fdopen", input_opened)
     monkeypatch.setattr(files[1], "original_descriptor", opened)
     monkeypatch.setattr(page_transport.PageOutput, "close", closed)
 
@@ -630,23 +625,112 @@ def test_cancelled_request_keeps_worker_source_fd_valid_and_discards_output(
                 finally:
                     assert await asyncio.to_thread(output_closed.wait, START_TIMEOUT)
 
-    asyncio.run(exercise())
-    assert not failures
-    assert len(output_fds) == 1
-    # File objects identify the actual owned handles even if another thread
-    # has already reused their numeric descriptors.
-    assert len(inputs) == 1 and inputs[0].closed
-    for reference in outputs:
-        output = reference()
-        assert output is None or output.descriptor is None
-    acquired = 0
     try:
-        for _ in range(2):
-            assert page_transport._PAGE_SLOTS.acquire(blocking=False)
-            acquired += 1
+        asyncio.run(exercise())
+        assert not failures
+        assert len(output_fds) == len(inputs.records) == 1
+        inputs.assert_closed()
+        for reference in outputs:
+            output = reference()
+            assert output is None or output.descriptor is None
+        acquired = 0
+        try:
+            for _ in range(2):
+                assert page_transport._PAGE_SLOTS.acquire(blocking=False)
+                acquired += 1
+        finally:
+            for _ in range(acquired):
+                page_transport._PAGE_SLOTS.release()
     finally:
-        for _ in range(acquired):
-            page_transport._PAGE_SLOTS.release()
+        inputs.finish()
+
+
+class SourceDescriptors:
+    """Observe source dup ownership and atomically reuse closed FDs as sentinels."""
+
+    def __init__(self, sources, monkeypatch):
+        self.records = []
+        self._active = True
+        self._lock = threading.Lock()
+        self._close = os.close
+        self._sentinel = os.open(os.devnull, os.O_RDONLY)
+        self._identity = self.identity(self._sentinel)
+        self._gc_enabled = gc.isenabled()
+        duplicate = os.dup
+
+        def tracked_dup(descriptor):
+            result = duplicate(descriptor)
+            if not self._active:
+                return result
+            # Request-side duplication runs in the event loop; output creation
+            # runs in the worker. Match the actual live source as well.
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return result
+            if any(not source.closed and source.fileno() == descriptor for source in sources):
+                with self._lock:
+                    self.records.append(
+                        SimpleNamespace(fd=result, closes=0, identity=self.identity(result))
+                    )
+            return result
+
+        def tracked_close(descriptor):
+            if not self._active:
+                self._close(descriptor)
+                return
+            with self._lock:
+                record = next((record for record in self.records if record.fd == descriptor), None)
+                if record is not None:
+                    record.closes += 1
+                    if record.closes == 1:
+                        # dup2 atomically closes the owned source and reuses
+                        # its number. No other thread can steal an open/close
+                        # gap, and a later close will damage this sentinel.
+                        os.dup2(self._sentinel, descriptor, inheritable=False)
+                        return
+            self._close(descriptor)
+
+        monkeypatch.setattr(api.os, "dup", tracked_dup)
+        monkeypatch.setattr(api.os, "close", tracked_close)
+        gc.disable()
+
+    @staticmethod
+    def identity(descriptor):
+        info = os.fstat(descriptor)
+        return info.st_dev, info.st_ino, info.st_mode, info.st_rdev
+
+    def assert_open(self):
+        for record in self.records:
+            assert record.closes == 0
+            assert self.identity(record.fd) == record.identity
+
+    def assert_closed(self):
+        assert self.identity(self._sentinel) == self._identity
+        for record in self.records:
+            assert record.closes == 1
+            assert self.identity(record.fd) == self._identity
+
+    def finish(self):
+        try:
+            # Pressure assertions have finished and request tasks/retained
+            # exceptions have left their scope. Detect delayed finalizer closes.
+            gc.collect()
+            self.assert_closed()
+        finally:
+            self._active = False
+            try:
+                for record in self.records:
+                    try:
+                        identity = self.identity(record.fd)
+                    except OSError:
+                        continue
+                    if identity in {self._identity, record.identity}:
+                        self._close(record.fd)
+            finally:
+                self._close(self._sentinel)
+                if self._gc_enabled:
+                    gc.enable()
 
 
 def assert_page_slots_free():
@@ -676,27 +760,16 @@ def cancellation_page(files, env, monkeypatch):
         file=file, release=threading.Event(), sources=[], inputs=[], outputs=[], closed=[],
         workers=[], callbacks=[], failures=[], limiter=None, real_extract=api.extract_page,
     )
-    original_descriptor, fdopen = files[1].original_descriptor, api.os.fdopen
+    descriptors = SourceDescriptors(case.sources, monkeypatch)
+    case.descriptors = descriptors
+    case.inputs = descriptors.records
+    original_descriptor = files[1].original_descriptor
     run_sync, output_close = api.to_thread.run_sync, page_transport.PageOutput.close
 
     def opened(*args, **kwargs):
         source, info = original_descriptor(*args, **kwargs)
         case.sources.append(source)
         return source, info
-
-    def input_opened(*args, **kwargs):
-        source = fdopen(*args, **kwargs)
-        if kwargs.get("closefd") is True:
-            record = SimpleNamespace(file=source, closes=0)
-            close = source.close
-
-            def closed():
-                record.closes += 1
-                close()
-
-            monkeypatch.setattr(source, "close", closed)
-            case.inputs.append(record)
-        return source
 
     def output_closed(output):
         descriptor = output.descriptor
@@ -734,11 +807,8 @@ def cancellation_page(files, env, monkeypatch):
 
     case.call = call
     monkeypatch.setattr(files[1], "original_descriptor", opened)
-    monkeypatch.setattr(api.os, "fdopen", input_opened)
     monkeypatch.setattr(api.to_thread, "run_sync", tracked)
     monkeypatch.setattr(page_transport.PageOutput, "close", output_closed)
-    enabled = gc.isenabled()
-    gc.disable()
     try:
         yield case
     finally:
@@ -754,13 +824,7 @@ def cancellation_page(files, env, monkeypatch):
                     if output is not None:
                         output.close()
             finally:
-                try:
-                    for record in case.inputs:
-                        if not record.file.closed:
-                            record.file.close()
-                finally:
-                    if enabled:
-                        gc.enable()
+                descriptors.finish()
 
 
 @pytest.mark.parametrize("cancel", ["scope", "task", "unconsumed"])
@@ -823,7 +887,8 @@ def test_retained_cancellations_release_outputs_without_gc(
                         errors.append(error)
             assert cancel == "unconsumed" or len(errors) == 2
             assert all(source.closed for source in case.sources)
-            assert all(not record.file.closed for record in case.inputs)
+            assert len(case.inputs) == 2
+            case.descriptors.assert_open()
             case.release.set()
             for worker in case.workers:
                 assert await asyncio.to_thread(worker.done.wait, START_TIMEOUT)
@@ -832,7 +897,7 @@ def test_retained_cancellations_release_outputs_without_gc(
             for reference in case.outputs:
                 output = reference()
                 assert output is None or output.descriptor is None
-            assert all(record.file.closed and record.closes == 1 for record in case.inputs)
+            case.descriptors.assert_closed()
             assert not case.failures
             assert_page_slots_free()
             # Keep errors and the unconsumed tasks alive through a real GET.
@@ -842,6 +907,7 @@ def test_retained_cancellations_release_outputs_without_gc(
             assert response.content.startswith(b"%PDF")
             assert len(tasks) == 2
             assert cancel == "unconsumed" or all(error.__traceback__ for error in errors)
+            case.descriptors.assert_closed()
             assert_page_slots_free()
         finally:
             case.release.set()
@@ -894,12 +960,13 @@ def test_queued_cancellation_closes_unclaimed_input_without_gc(cancellation_page
                 assert len(errors) == 1 and errors[0].__traceback__
                 assert not gc.isenabled()
                 assert len(case.inputs) == 1
-                assert case.inputs[0].file.closed and case.inputs[0].closes == 1
+                case.descriptors.assert_closed()
                 assert all(source.closed for source in case.sources)
                 assert not any(worker.started.is_set() for worker in case.workers)
             # Simulate dispatch racing with cancellation after queue release.
             assert await asyncio.to_thread(case.callbacks[0]) is None
             assert case.inputs[0].closes == 1
+            case.descriptors.assert_closed()
             assert not case.outputs and not case.failures
             assert_page_slots_free()
         finally:
@@ -911,32 +978,32 @@ def test_queued_cancellation_closes_unclaimed_input_without_gc(cancellation_page
     asyncio.run(exercise())
 
 
-def test_fdopen_failure_closes_raw_input_duplicate(cancellation_page, monkeypatch):
+def test_page_input_stays_raw_and_sentinel_survives_success(cancellation_page, files):
     case = cancellation_page
-    fdopen, close = api.os.fdopen, api.os.close
-    failed, closed = [], []
+    tree = ast.parse(inspect.getsource(api.build_local_files_router))
+    produce = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce")
+    assert not any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fdopen" for node in ast.walk(produce)
+    )
+    response = files[0].get(target(case.file), params=context(files, case.file))
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF")
+    assert len(case.inputs) == 1
+    case.descriptors.assert_closed()
+    assert_page_slots_free()
 
-    def broken(descriptor, *args, **kwargs):
-        if kwargs.get("closefd") is True:
-            failed.append(descriptor)
-            raise OSError("input wrapper failed")
-        return fdopen(descriptor, *args, **kwargs)
 
-    def recorded(descriptor):
-        close(descriptor)
-        if descriptor in failed:
-            closed.append(descriptor)
+def test_dup_failure_preserves_independent_sentinel(cancellation_page, monkeypatch):
+    case = cancellation_page
 
-    monkeypatch.setattr(api.os, "fdopen", broken)
-    monkeypatch.setattr(api.os, "close", recorded)
-    try:
-        with pytest.raises(OSError, match="input wrapper failed"):
-            asyncio.run(case.call())
-        assert len(failed) == 1 and closed == failed
-        assert not case.inputs and not case.workers
-        assert all(source.closed for source in case.sources)
-        assert_page_slots_free()
-    finally:
-        for descriptor in failed:
-            if descriptor not in closed:
-                close(descriptor)
+    def broken(descriptor):
+        raise OSError("source duplication failed")
+
+    monkeypatch.setattr(api.os, "dup", broken)
+    with pytest.raises(OSError, match="source duplication failed"):
+        asyncio.run(case.call())
+    assert not case.inputs and not case.workers
+    assert all(source.closed for source in case.sources)
+    case.descriptors.assert_closed()
+    assert_page_slots_free()

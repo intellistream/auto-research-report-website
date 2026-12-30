@@ -431,25 +431,19 @@ def build_local_files_router(
             # A cancelled HTTP task may stop awaiting its thread. Give that
             # thread an independently owned duplicate, so closing the request's
             # FD cannot make a delayed child inherit an unrelated reused FD.
-            duplicate = os.dup(source.fileno())
-            try:
-                worker_original = os.fdopen(duplicate, "rb", closefd=True)
-            except BaseException:
-                os.close(duplicate)
-                raise
+            worker_source_fd: int | None = os.dup(source.fileno())
             ownership = threading.Lock()
-            abandoned = input_claimed = False
+            abandoned = False
             handoff_output: PageOutput | None = None
 
             def work():
-                nonlocal input_claimed, worker_original, handoff_output
+                nonlocal worker_source_fd, handoff_output
                 with ownership:
                     if abandoned:
                         return None
-                    input_claimed = True
-                    local_input, worker_original = worker_original, None
+                    local_fd, worker_source_fd = worker_source_fd, None
                 try:
-                    extracted = extract_page(local_input.fileno(), page_no, probe=probe)
+                    extracted = extract_page(local_fd, page_no, probe=probe)
                     try:
                         with ownership:
                             if not abandoned:
@@ -458,7 +452,8 @@ def build_local_files_router(
                         if extracted is not None:
                             extracted.close()
                 finally:
-                    local_input.close()
+                    if local_fd is not None:
+                        os.close(local_fd)
                 # A retained cancellation traceback can keep AnyIO's Future
                 # alive. Never give that Future ownership of a PageOutput.
                 return None
@@ -471,16 +466,14 @@ def build_local_files_router(
             except BaseException:
                 with ownership:
                     abandoned = True
-                    unclaimed_input = None
-                    if not input_claimed:
-                        unclaimed_input, worker_original = worker_original, None
+                    unclaimed_fd, worker_source_fd = worker_source_fd, None
                     discard_output, handoff_output = handoff_output, None
                 try:
                     if discard_output is not None:
                         discard_output.close()
                 finally:
-                    if unclaimed_input is not None:
-                        unclaimed_input.close()
+                    if unclaimed_fd is not None:
+                        os.close(unclaimed_fd)
                 raise
             with ownership:
                 result, handoff_output = handoff_output, None
