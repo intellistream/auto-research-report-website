@@ -20,7 +20,8 @@ it("separates locator rate from support and translates every warning", () => {
   expect(verificationSummary({ ...projection, located: 0, atoms: 0 })).toContain("无引文");
   for (const code of ["empty_output", "provider_error", "output_length", "transport_limit", "source_revoked",
     "lease_lost", "billing_unknown", "store_failed", "citation_syntax", "unknown_alias", "page_outside_packet",
-    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified", "literal_sid", "packet_budget_exhausted"])
+    "ambiguous_locator", "missing_citation", "heading_missing", "subheading_missing", "ppt_pages_invalid", "ppt_points_invalid", "thin_section", "visual_unverified", "literal_sid", "packet_budget_exhausted",
+    "reading_grounding_missing", "research_json_incomplete", "research_json_invalid", "research_json_ambiguous", "research_json_repaired"])
     expect(verificationMessages.get(code)).toMatch(/[一-龥]/);
 });
 it("explains minimum packet capacity and keeps billing recovery separate", () => {
@@ -42,6 +43,21 @@ it("shows a translated packet error in the expanded details", async () => {
   const label = await screen.findByText("异常标识");
   expect(label.parentElement?.textContent).toContain(verificationMessages.get("packet_budget_exhausted"));
   expect(label.parentElement?.textContent).not.toContain("packet_budget_exhausted");
+});
+it.each([
+  ["research_json_incomplete", "附录 JSON 未闭合"],
+  ["subheading_missing", "三级标题不完整"],
+  ["reading_grounding_missing", "核心机制或实验结论缺少可定位引文"],
+] as const)("shows the specific format reason for stage_output_invalid (%s)", async (code, message) => {
+  const run = { ...skillRunPartialFixture, workflowVersion: "research-v2", state: "failed", completedStages: [], artifacts: [], errorCode: "stage_output_invalid" };
+  const api = {
+    getSkillRun: async () => run,
+    getVerification: async () => ({ ...projection, finish: "stage_output_invalid", charsStored: 120, nextAction: "retry", codes: [{ code, count: 1 }] }),
+    getStageContent: async () => ({ markdown: "残稿正文".repeat(30), readableUntil: Date.now() / 1000 + 60 }),
+    streamSkillRunEvents: () => new Promise(() => {}),
+  } as unknown as WorkbenchSkillRunsApi;
+  render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
+  expect((await screen.findByRole("alert")).textContent).toContain(message);
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };

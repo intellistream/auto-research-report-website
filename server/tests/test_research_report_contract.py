@@ -620,6 +620,54 @@ def test_read_quote_exact_match_and_numeric_fact_gate_without_inotify(
     ) in codes
 
 
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        lambda title: title + "（场景、输入输出与约束）",
+        lambda title: title + "：",
+        lambda title: "**" + title + "（量化依据）**",
+        lambda title: "（1）" + title + "？",
+    ],
+)
+def test_paper_reading_prompt_annotations_in_headings_are_safe(decorate):
+    annotated = fx.fx.nature.body("causal_chain_reading")
+    for heading in (
+        "问题是什么",
+        "为什么重要",
+        "核心想法",
+        "详细设计",
+        "实验设置",
+        "主要结果",
+        "消融与敏感性",
+        "适用边界与反证",
+        "核心结论",
+        "启发与局限",
+    ):
+        annotated = annotated.replace("### " + heading + "\n", "### " + decorate(heading) + "\n")
+    lines = annotated.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.startswith("###") and "主要结果" in line:
+            lines.insert(index + 1, "[材料:evidence p.3] \n")
+            break
+    annotated = "".join(lines)
+    spans = {SID: dict(text="Fixed load.", evidenceId="evidence", page=3)}
+    assert complete_reading(annotated, spans), annotated
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    _, diag = verify(stage, annotated, [dict(evidenceId="evidence", text="Fixed load.", page=3)])
+    assert not {"heading_missing", "subheading_missing"} & {c["code"] for c in diag["codes"]}
+
+
+def test_complete_reading_reports_locatable_failure_reasons():
+    body = fx.fx.nature.body("causal_chain_reading")
+    spans = {SID: {"text": "Fixed load."}}
+    issues = []
+    assert not complete_reading(body, spans, issues=issues)
+    assert issues == [("reading_grounding_missing", 0)]
+    issues = []
+    assert not complete_reading(body.replace("### 详细设计\n", ""), spans, issues=issues)
+    assert issues == [("subheading_missing", 3)]
+
+
 def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
     stage = stage_for("paper_reading", "causal_chain_reading")
     materials = [dict(evidenceId="evidence", text="Fixed load.", page=3)]

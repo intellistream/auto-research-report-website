@@ -145,6 +145,9 @@ export const verificationMessages = new Map(Object.entries({
   store_failed: "保存失败，请勿重复生成", stage_timeout: "本阶段已超时", stage_execution_failed: "阶段执行失败",
   stage_type_invalid: "返回类型错误", stage_cost_invalid: "费用数据无效", stage_output_invalid: "正文格式无效",
   quota_exceeded: "额度不足", stage_admission_denied: "请求未获准发送",
+  research_json_incomplete: "附录 JSON 未闭合", research_json_invalid: "附录 JSON 格式错误",
+  research_json_ambiguous: "附录 JSON 结构不明确", research_json_repaired: "附录 JSON 已安全修复",
+  reading_grounding_missing: "核心机制或实验结论缺少可定位引文",
 }));
 
 export const verificationExplanations = new Map(Object.entries({
@@ -227,7 +230,8 @@ export function verificationNotice(check: StageVerification) {
   const unique = [...new Set(codes)];
   if (!unique.length) return null;
   const high = ["budget_exceeded", "budget_unknown", "output_length", "heading_missing", "empty_output", "transport_limit",
-    "provider_error", "billing_unknown", "source_revoked", "store_failed"];
+    "provider_error", "billing_unknown", "source_revoked", "store_failed", "research_json_incomplete",
+    "research_json_invalid", "reading_grounding_missing"];
   const primary = high.find(code => unique.includes(code)) ?? unique.find(code => code !== "single_source_scope") ?? unique[0];
   return { tone: high.includes(primary) ? "warning" : primary === "single_source_scope" ? "neutral" : "review",
     label: (verificationMessages.get(primary) ?? "待复核 / 请对照原文") + (unique.length > 1 ? " · 另 " + (unique.length - 1) + " 项" : "") };

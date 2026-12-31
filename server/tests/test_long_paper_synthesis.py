@@ -55,7 +55,7 @@ def populate(env, paper, pages, lines):
             )
 
 
-def answer(go, key, *, full_chain=False):
+def answer(go, key, *, full_chain=False, annotated=False):
     excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
     sid = excerpts[0]["sid"]
     if full_chain and key == "minimal_experiment_plan":
@@ -70,7 +70,23 @@ def answer(go, key, *, full_chain=False):
 
         text = card()
     elif key == "causal_chain_reading":
-        text = fx.nature.body(key).replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
+        marker = "### 主要结果（3–5 条带条件数字）\n" if annotated else "### 主要结果\n"
+        text = fx.nature.body(key)
+        if annotated:
+            for heading, annotation in (
+                ("问题是什么", "（场景、输入输出与约束）"),
+                ("为什么重要", "（量化依据）"),
+                ("核心想法", "（一句话机制与条件）"),
+                ("详细设计", "（3–5 条编号设计）"),
+                ("实验设置", "（模型/硬件/负载/基线）"),
+                ("主要结果", "（3–5 条带条件数字）"),
+                ("消融与敏感性", "（各 3–4 条）"),
+                ("适用边界与反证", "（各 3–4 条）"),
+                ("核心结论", "："),
+                ("启发与局限", "（核心结论与启发）"),
+            ):
+                text = text.replace("### " + heading + "\n", "### " + heading + annotation + "\n")
+        text = text.replace(marker, f"{marker}[{sid}] ", 1)
     elif key == "ppt_outline_synthesis":
         pages = {
             "问题与动机": ("标题与定位", "问题是什么", "为什么重要"),
@@ -152,6 +168,54 @@ def test_fourteen_page_text_only_reading_exports_slides(runs, env, paper, go, en
     assert set(ready) == {"reading_note", "ppt_outline"}
     check_slide_file(export(runs, run, ready["reading_note"], "pptx"))
     assert len(go.calls) <= maximum
+    assert go.model_calls == 0
+
+
+def test_annotated_five_part_headings_still_complete_and_export(runs, env, paper, go, enabled):
+    populate(env, paper, 5, 88)
+    set_limit(runs, 100000)
+    go.failure = lambda key: answer(go, key, full_chain=True, annotated=True)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed", (run, go.calls)
+    assert len(go.calls) <= maximum
+    ready = {a["kind"]: a for a in run["artifacts"] if a["state"] == "ready"}
+    assert set(ready) == {"reading_note", "ppt_outline"}
+    check_slide_file(export(runs, run, ready["reading_note"], "pptx"))
+    assert go.model_calls == 0
+
+
+def test_failed_full_reading_keeps_entire_draft_for_export(runs, env, paper, go, enabled):
+    populate(env, paper, 5, 88)
+    set_limit(runs, 100000)
+
+    def respond(key):
+        if key != "causal_chain_reading":
+            return answer(go, key, full_chain=True)
+        packet = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        sid = packet[0]["sid"]
+        body = (
+            fx.nature.body(key).replace("### 主要结果\n", f"### 主要结果\n[{sid}] ", 1)
+            + "\n"
+            + ("详细实验记录与适用条件分析。" * 800)
+        )
+        return fx.nature.response(body + '\n```research\n{"claims":[')
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert (run["state"], run["errorCode"]) == ("failed", "stage_output_invalid"), run
+    root = f"/api/agent/skill-runs/{run['id']}/"
+    check = call(runs, "GET", root + "verification?stage=causal_chain_reading&attempt=1").json()
+    saved = call(runs, "GET", root + "stage-content?stage=causal_chain_reading&attempt=1").json()
+    assert check["finish"] == "stage_output_invalid" and check["charsStored"] == len(
+        saved["markdown"]
+    )
+    assert len(saved["markdown"]) > 5000
+    assert "详细实验记录与适用条件分析。" * 800 in saved["markdown"]
+    assert check["recovery"]["retryRequired"]
+    assert {c["code"] for c in check["codes"]} & {
+        "research_json_incomplete",
+        "research_json_invalid",
+    }
     assert go.model_calls == 0
 
 

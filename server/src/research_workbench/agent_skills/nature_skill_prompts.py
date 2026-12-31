@@ -681,14 +681,28 @@ _HEADING_NUMBER = re.compile(
 )
 
 
+_HEADING_ANNOTATION = re.compile(
+    r"[ \t\u3000]*(?:（[^（）\r\n]{1,120}）|\([^()\r\n]{1,120}\))[ \t\u3000]*$"
+)
+_HEADING_PUNCTUATION = re.compile(r"[ \t\u3000]*[：:？?！!]+$")
+
+
 def normalize_heading(title):
     """Match numbered or Setext H2/H3 labels without changing stored Markdown."""
     title = re.sub(r"[ \t]+#+[ \t]*$", "", str(title).strip())
     # A model may style a required heading. Normalize matching pairs only,
     # keeping the original Markdown and rejecting missing or reordered sections.
-    title = _HEADING_NUMBER.sub("", title).strip()
     if len(title) > 4 and title[:2] in ("**", "__") and title.endswith(title[:2]):
-        title = _HEADING_NUMBER.sub("", title[2:-2].strip()).strip()
+        title = title[2:-2].strip()
+    # Prompt headings often carry explanatory parentheses or trailing
+    # punctuation. Strip only those decorations; never fuzzy-match the title.
+    while True:
+        cleaned = _HEADING_NUMBER.sub("", title).strip()
+        cleaned = _HEADING_PUNCTUATION.sub("", cleaned).strip()
+        cleaned = _HEADING_ANNOTATION.sub("", cleaned).strip()
+        if cleaned == title or not cleaned:
+            break
+        title = cleaned
     return title
 
 

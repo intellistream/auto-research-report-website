@@ -412,6 +412,38 @@ def _research_tail(raw, start):
     return False, pos
 
 
+def _strip_trailing_commas(text):
+    """Remove only syntax-invalid separators before a closing object/array."""
+    pieces, in_string, escaped, index = [], False, False, 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            pieces.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            pieces.append(char)
+            index += 1
+            continue
+        if char == ",":
+            look = index + 1
+            while look < len(text) and text[look] in " \t\r\n":
+                look += 1
+            if look < len(text) and text[look] in "}]":
+                index += 1
+                continue
+        pieces.append(char)
+        index += 1
+    return "".join(pieces)
+
+
 def research_block(raw):
     """Quarantine every research fence, including unfinished provider drafts.
 
@@ -481,11 +513,31 @@ def research_block(raw):
             decoder = json.JSONDecoder(
                 parse_float=str, parse_constant=_invalid_constant, object_pairs_hook=_unique_object
             )
-            data, end = decoder.raw_decode(text)
+            repaired = False
+            data = end = None
+            try:
+                data, end = decoder.raw_decode(text)
+            except ValueError:
+                normalized = _strip_trailing_commas(text)
+                if normalized != text:
+                    try:
+                        data, end = decoder.raw_decode(normalized)
+                        text, repaired = normalized, True
+                    except ValueError:
+                        data = end = None
+                if data is None:
+                    loose = json.JSONDecoder(
+                        parse_float=str,
+                        parse_constant=_invalid_constant,
+                        object_pairs_hook=_unique_object,
+                        strict=False,
+                    )
+                    data, end = loose.raw_decode(text)
+                    repaired = True
             remainder = text[end:].strip()
             if not isinstance(data, dict) or remainder not in ("", "}"):
                 raise ValueError("invalid research object")
-            if remainder:
+            if repaired or remainder:
                 codes.append("research_json_repaired")
         except (ValueError, RecursionError):
             data = {}

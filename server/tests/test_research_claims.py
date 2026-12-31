@@ -652,6 +652,24 @@ def test_truncating_real_appendix_never_exposes_json(name):
         assert claims == [] and "```research" not in body and '"claims"' not in body
 
 
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        '{"claims":[' + json.dumps(claim) + ",]}",
+        '{\n  "claims": [' + json.dumps(claim) + ",]\n}",
+        '{"claims":[' + json.dumps(claim) + '],"note":"line1\nline2"}',
+    ],
+)
+def test_safe_research_json_repairs_preserve_exact_values(encoded):
+    raw = "正文\n```research\n" + encoded + "\n```\n"
+    body, data, codes, recovery = research_block(raw)
+    assert body == "正文" and not recovery["retryRequired"]
+    assert codes == ["research_json_repaired"]
+    assert data["claims"] == [claim]
+    if "note" in data:
+        assert data["note"] == "line1\nline2"
+
+
 def test_repair_only_after_a_complete_verified_object():
     raw = "正文\n```research\n" + json.dumps(dict(claims=[claim])) + "}\n```\n结尾说明"
     warnings = []

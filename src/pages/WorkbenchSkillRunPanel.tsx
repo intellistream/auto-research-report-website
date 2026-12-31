@@ -787,7 +787,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const sourceTitle = !run.sourceRedacted && receipts.length > 0 && evidence.find(source =>
           source.id === receipts[0].evidenceId && source.projectId === run.projectId)?.displayName;
         const codes = checks[failedKey]?.codes.map(c => c.code) ?? [];
-        const diagnostic = ["heading_missing", "subheading_missing", "thin_section", "ppt_pages_invalid", "ppt_points_invalid", "missing_citation"]
+        const diagnostic = ["research_json_incomplete", "research_json_invalid", "research_json_ambiguous",
+          "heading_missing", "subheading_missing", "reading_grounding_missing", "thin_section",
+          "ppt_pages_invalid", "ppt_points_invalid", "missing_citation"]
           .find(code => codes.includes(code)) ?? codes.find(code => code !== run.errorCode && verificationMessages.has(code));
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";

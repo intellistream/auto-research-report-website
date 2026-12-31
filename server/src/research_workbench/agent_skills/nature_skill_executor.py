@@ -43,6 +43,7 @@ from .output_verification import (
     LIMIT,
     complete_reading,
     merge_claim_diagnostics,
+    merge_stage_issues,
     parse_research_citations,
     verify,
 )
@@ -740,6 +741,7 @@ class NatureSkillExecutor:
             claim_diagnostic = {}
             recovery = None
             citations = None
+            reading_issues = []
             method = stage.skillKey == "method_design" and not getattr(stage.stage, "turn", "")
             decision = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
@@ -781,6 +783,7 @@ class NatureSkillExecutor:
                         spans,
                         citations=citations,
                         report_contract_version=stage.reportContractVersion,
+                        issues=reading_issues,
                     )
                 ):
                     finish = "stage_output_invalid"
@@ -813,6 +816,8 @@ class NatureSkillExecutor:
                 diag.update(finish="stage_output_invalid", nextAction="retry")
             # Share verify's bounded, per-code representative retention policy.
             merge_claim_diagnostics(diag, warnings, claim_diagnostic)
+            if reading_issues:
+                merge_stage_issues(diag, reading_issues)
             if method and diag["finish"] == "stop":
                 # A structurally complete design still needs scientific review.
                 diag["nextAction"] = "review"
