@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-29",
-        "days": 69,
-        "prs": 1815,
-        "distinctPrs": 1778,
-        "calendarDays": 69,
+        "lastDay": "2026-12-30",
+        "days": 70,
+        "prs": 1853,
+        "distinctPrs": 1816,
+        "calendarDays": 70,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-29",
+        "dailyThrough": "2026-12-30",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,96 @@
     {
       "counts": {
         "byLabel": {
-          "verification": 56,
-          "methods": 110,
-          "runtime": 40
+          "methods": 112,
+          "runtime": 41,
+          "verification": 58
         },
         "byRepository": {
-          "vllm": 125,
-          "vllm-ascend": 81
+          "vllm": 128,
+          "vllm-ascend": 83
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 206
+        "total": 211
       },
       "coverage": {
-        "days": 69,
+        "days": 70,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-29",
-        "prs": 1815
+        "lastDay": "2026-12-30",
+        "prs": 1853
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-30",
+          "label": "methods",
+          "method": "rule",
+          "number": "V19",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "把 DCP 分片查询扩展到满足对齐要求的单 KV 头注意力，使长预填充按查询分工；为草稿步骤原地更新上下文长度和槽位映射，支持融合多步 CUDA 图，同时取消稀疏索引重映射内核对相关指针对齐的特化。",
+          "title": "为稀疏单键头注意力启用分片查询与草稿图复用",
+          "url": "https://github.com/vllm-project/vllm/pull/77292",
+          "version": "e17f22871e8dce2b2a27c0446296196902c3b80fb6acce87d28cb9812e6b943d",
+          "workId": "github:vllm-project/vllm#77292"
+        },
+        {
+          "day": "2026-12-30",
+          "label": "runtime",
+          "method": "rule",
+          "number": "V20",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "在支持的完整 CUDA 图中提前把路由与专家计算派到侧流，与注意力重叠，完成后再合并。草稿预填充按采样器的最后词元索引跳过未用行，进入解码前清除索引引用；同时复用部分 GDP 状态并调整短投影与稀疏注意力内核。",
+          "title": "让 Nemotron Shortcut 的专家计算与注意力重叠",
+          "url": "https://github.com/vllm-project/vllm/pull/77512",
+          "version": "e17f22871e8dce2b2a27c0446296196902c3b80fb6acce87d28cb9812e6b943d",
+          "workId": "github:vllm-project/vllm#77512"
+        },
+        {
+          "day": "2026-12-30",
+          "label": "methods",
+          "method": "rule",
+          "number": "V21",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "在 NVFP4 KV、SM10x、trtllm-gen 分页后端且支持相应预填充内核时，允许均匀草稿批次进入完整 CUDA 图；非因果变长查询仍不捕获，保留其余配置的原有判定。",
+          "title": "为非因果 NVFP4 草稿启用完整 CUDA 图",
+          "url": "https://github.com/vllm-project/vllm/pull/79062",
+          "version": "e17f22871e8dce2b2a27c0446296196902c3b80fb6acce87d28cb9812e6b943d",
+          "workId": "github:vllm-project/vllm#79062"
+        },
+        {
+          "day": "2026-12-30",
+          "label": "verification",
+          "method": "rule",
+          "number": "A13",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "对打包 BF16、三草稿加锚点、128 维头及规定头数组合，使用单个混合核融合验证与门控 RMSNorm，并收缩启动网格；其他布局回退通用递推。短窗口提交改按头调度，卷积历史压缩跳过冗余原地复制。",
+          "title": "融合 GDN 验证与归一化以减少检查点读取",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/25282",
+          "version": "e17f22871e8dce2b2a27c0446296196902c3b80fb6acce87d28cb9812e6b943d",
+          "workId": "github:vllm-project/vllm-ascend#25282"
+        },
+        {
+          "day": "2026-12-30",
+          "label": "verification",
+          "method": "rule",
+          "number": "A14",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "显式支持七草稿加锚点，扩展八位置 C8 页面选择、批量键索引和稀疏注意力的分页读取；默认仍为五草稿且受检查点限制。最终算子按批次、查询长度和索引宽度分别检查，不再沿用旧的总计 768 行限制。",
+          "title": "扩展 HY4.1 至七个草稿并支持八位置验证",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/28658",
+          "version": "e17f22871e8dce2b2a27c0446296196902c3b80fb6acce87d28cb9812e6b943d",
+          "workId": "github:vllm-project/vllm-ascend#28658"
+        },
         {
           "day": "2026-12-29",
           "label": "verification",
