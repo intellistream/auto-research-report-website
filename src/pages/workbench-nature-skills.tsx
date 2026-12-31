@@ -20,7 +20,6 @@ import type { FalsifiableJudgmentCard, ProjectEvidenceItem } from "./workbench-r
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
-import WorkbenchPublicCardPicker from "./WorkbenchPublicCardPicker";
 
 // An empty workspace has no research runs to render or operate on.
 const WorkbenchResearchTurn = deferredPanel(
@@ -41,6 +40,7 @@ const WorkbenchMaterialManifestCard = deferredPanel(
 const ScopeComparison = deferredPanel(
   async () => ({ default: (await manifest()).ScopeComparison }), "正在加载材料范围",
 );
+const WorkbenchPublicCardPicker = deferredPanel(() => import("./WorkbenchPublicCardPicker"), "正在加载公开论文卡");
 
 type Options = {
   onDeepResearchDraft?: WorkbenchResearchArtifactsPanelProps["onDeepResearchDraft"];
