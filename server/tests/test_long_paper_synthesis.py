@@ -126,8 +126,9 @@ def answer(go, key, *, full_chain=False, annotated=False, inline=False):
         text = "\n".join(lines) + "\n视觉未核查。"
     else:
         text = fx.nature.body(key)
+    tag = "json" if inline and key == "causal_chain_reading" else "research"
     return fx.nature.response(
-        text + f"\n[{sid}]\n```research\n" + json.dumps(dict(claims=[claim])) + "\n```"
+        text + f"\n[{sid}]\n```{tag}\n" + json.dumps(dict(claims=[claim])) + "\n```"
     )
 
 
@@ -198,6 +199,7 @@ def test_five_part_variants_still_complete_and_export(runs, env, paper, go, enab
     assert set(ready) == {"reading_note", "ppt_outline"}
     report = export(runs, run, ready["reading_note"], "md")
     assert report.status_code == 200 and "[材料:" in report.text
+    assert '"spanIds"' not in report.text and '"claims"' not in report.text
     assert ("核心想法一句话——" if inline else "主要结果（3–5 条带条件数字）") in report.text
     assert "适用边界与反证" in report.text and "启发与局限" in report.text
     if inline:

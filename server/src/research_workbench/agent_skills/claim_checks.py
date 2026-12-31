@@ -445,11 +445,36 @@ def _repair_json_layout(text):
     return "".join(pieces)
 
 
-def research_block(raw):
+def _reading_claims_json(text, spans):
+    """Identify a mislabeled final appendix, without consuming ordinary JSON examples."""
+    try:
+        obj = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(obj, dict) or set(obj) != {"claims"} or not isinstance(obj["claims"], list):
+        return False
+    known = False
+    for item in obj["claims"]:
+        if (
+            not isinstance(item, dict)
+            or item.keys() - {"statement", "role", "spanIds", "conditions", "counterSpanIds"}
+            or not isinstance(item.get("statement"), str)
+            or item.get("role") not in ("fact", "hypothesis", "attack", "mechanism", "limitation")
+            or not isinstance(item.get("spanIds"), list)
+            or not item["spanIds"]
+        ):
+            return False
+        for sid in item["spanIds"]:
+            if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{16}", sid):
+                return False
+            known |= sid in spans
+    return known
+
+
+def research_block(raw, *, reading_spans=None):
     """Quarantine every research fence, including unfinished provider drafts.
 
-    Decode exactly one closed object. The only repair allowed is one redundant
-    closing brace after a completely decoded object; no keys/values are invented.
+    Decode exactly one closed object. Repair layout only, never keys or values.
     Ordinary prose after the closing fence is preserved. Offsets refer to raw.
     """
     fence = None
@@ -458,6 +483,8 @@ def research_block(raw):
     pollution = None
     object_end = 0
     abnormal = False
+    relabeled = False
+    end_of_text = len(raw.rstrip())
     for line in raw.splitlines(keepends=True):
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
         if fence:
@@ -467,7 +494,16 @@ def research_block(raw):
                 and len(marker[1]) >= fence[1]
                 and not marker[2].strip()
             ):
-                if fence[2]:
+                if (
+                    reading_spans
+                    and fence[3] == "json"
+                    and not blocks
+                    and offset + len(line) >= end_of_text
+                    and raw[:start].strip()
+                    and _reading_claims_json(raw[content:offset], reading_spans)
+                ):
+                    relabeled = True
+                if fence[2] or relabeled:
                     blocks.append((start, offset + len(line), raw[content:offset], True))
                 fence = None
         elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
@@ -477,7 +513,7 @@ def research_block(raw):
                 pollution = offset
                 break
             abnormal |= research and info != "research"
-            fence = (marker[1][0], len(marker[1]), research)
+            fence = (marker[1][0], len(marker[1]), research, info)
             start, content = offset, offset + len(line)
         elif blocks and offset >= object_end:
             # A second raw research object is not ordinary trailing prose.
@@ -524,7 +560,7 @@ def research_block(raw):
             remainder = text[end:].strip()
             if not isinstance(data, dict) or remainder not in ("", "}"):
                 raise ValueError("invalid research object")
-            if repaired or remainder:
+            if repaired or remainder or relabeled:
                 codes.append("research_json_repaired")
         except (ValueError, RecursionError):
             data = {}
@@ -584,9 +620,10 @@ def extract(
     allow_supplement=False,
     verification=None,
     require_budget=True,
+    parsed_block=None,
 ):
     """Only strictly decoded, individually rechecked proposals enter the dossier."""
-    body, data, codes, recovery = research_block(raw)
+    body, data, codes, recovery = parsed_block or research_block(raw)
     if warnings is None:
         warnings = []
     warnings.extend(codes)

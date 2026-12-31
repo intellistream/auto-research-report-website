@@ -751,7 +751,8 @@ class NatureSkillExecutor:
             decision = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
-                original_body, appendix, _, recovery = research_block(raw)
+                block = research_block(raw, reading_spans=spans if require_reading else None)
+                original_body, appendix, _, recovery = block
                 raw, claims = extract(
                     raw,
                     spans,
@@ -759,6 +760,7 @@ class NatureSkillExecutor:
                     stage.stage.order,
                     len({s["sourceKey"] for s in spans.values()}) == 1,
                     warnings,
+                    parsed_block=block,
                     allow_supplement=planned_read
                     and getattr(receipt, "finish_reason", None) == "stop",
                     verification=claim_diagnostic,

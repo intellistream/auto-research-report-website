@@ -687,6 +687,27 @@ def test_repair_does_not_invent_values_or_accept_bad_json(encoded):
     assert not data and recovery["retryRequired"] and codes == ["research_json_invalid"]
 
 
+def test_only_terminal_reading_claims_with_a_current_sid_recover_json_label():
+    sid = "a" * 16
+    packet = {sid: spans["a"]}
+    data = {"claims": [dict(role="fact", statement="12.6×", spanIds=[sid])]}
+    raw = "报告正文\n```json\n" + json.dumps(data) + "\n```\n"
+    assert research_block(raw) == (raw, {}, [], None)
+    body, parsed, codes, recovery = research_block(raw, reading_spans=packet)
+    assert body == "报告正文" and parsed == data and codes == ["research_json_repaired"]
+    assert not recovery["retryRequired"] and recovery["quarantinedChars"] == len(raw) - 5
+    for example in (
+        raw + "继续分析",
+        raw.replace(sid, "b" * 16),
+        raw.replace("spanIds", "example"),
+        raw.replace('"claims":', '"claims": [], "claims":'),
+        raw.replace("```json", "````text\n```json") + "````",
+        raw.rstrip()[:-3],
+        raw.replace("报告正文", ""),
+    ):
+        assert research_block(example, reading_spans=packet) == (example, {}, [], None)
+
+
 def test_repair_only_after_a_complete_verified_object():
     raw = "正文\n```research\n" + json.dumps(dict(claims=[claim])) + "}\n```\n结尾说明"
     warnings = []
