@@ -86,7 +86,11 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
       </div>}
       </div>}
     </article>)}
-    <div className="wb-file-actions"><button type="button" disabled={busy || loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>上一页文件</button><span>{total} 件</span><button type="button" disabled={busy || loading || offset + 20 >= total} onClick={() => setOffset(offset + 20)}>下一页文件</button></div>
+    {(offset > 0 || total > 20) && <div className="wb-file-actions">
+      <button type="button" disabled={busy || loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>上一页文件</button>
+      <span>{total} 件</span>
+      <button type="button" disabled={busy || loading || offset + 20 >= total} onClick={() => setOffset(offset + 20)}>下一页文件</button>
+    </div>}
     {confirm && <div className="wb-file-confirm" role="alertdialog" aria-modal="false" aria-label={confirm.bindingId ? "确认撤销关联" : "确认删除文件"}>
       <p>{confirm.bindingId ? "撤销这一处关联后，该范围可能无法再打开引用和摘录。其他有效范围继续可用；原件仍占额度。" : "删除文件会撤销所有范围、清理原件和派生摘录并释放额度。历史引用和笔记的来源处将显示“来源已删除”。"}</p>
       <button type="button" disabled={busy} onClick={() => void mutate(signal => confirm.bindingId ? api.unbind(confirm.file.fileId, confirm.bindingId, signal) : api.remove(confirm.file.fileId, signal))}>{confirm.bindingId ? "确认撤销" : "确认删除文件"}</button><button type="button" disabled={busy} onClick={() => setConfirm(undefined)}>取消</button>

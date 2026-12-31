@@ -43,7 +43,7 @@ export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & Proj
   onInvalidated?: (notice: SkillRunInvalidation) => void;
   activeTab?: ResearchArtifactsTab;
   onTabChange?: (tab: ResearchArtifactsTab) => void;
-  status?: ReactNode;
+  projectPicker?: ReactNode;
   headerActions?: ReactNode;
 };
 const tabs = ["当前成果", "项目资料"] as const;
@@ -53,7 +53,7 @@ export function WorkbenchResearchArtifactsPanel(props: WorkbenchResearchArtifact
 }
 function ArtifactsPanel({ onChooseSkill, feed, onOriginal, onCitationEvidenceNeeded, onQuote, onDeepResearchDraft, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
   renderReportPanel, renderMarkdown, reportFocused, onShowRun, citationEvidence, onInvalidated,
-  activeTab, onTabChange, status, headerActions, ...materials }: WorkbenchResearchArtifactsPanelProps) {
+  activeTab, onTabChange, projectPicker, headerActions, ...materials }: WorkbenchResearchArtifactsPanelProps) {
   const [localTab, setLocalTab] = useState<ResearchArtifactsTab>("当前成果");
   const tab = activeTab ?? localTab;
   const setTab = (next: ResearchArtifactsTab) => { setLocalTab(next); onTabChange?.(next); };
@@ -92,7 +92,6 @@ function ArtifactsPanel({ onChooseSkill, feed, onOriginal, onCitationEvidenceNee
     <div className="wb-artifacts-run-controls" ref={setHeadingTarget} />
     {!showingReport && headerActions && <div className="wb-artifacts-header-actions">{headerActions}</div>}
     </header>
-    {status}
     {!matches ? <p role="status">{erased ? "访问已撤销，已清除产物正文与草稿预览。" : "正在等待当前项目的授权数据。"}</p> : tabs.map((label, index) => <div key={label}
       className="wb-research-tabpanel" role="tabpanel" data-report-panel={index === 0 && !showRun && !!report} id={`${id}-panel-${index}`} aria-labelledby={`${id}-tab-${index}`} hidden={tab !== label}>
       {index === 0 && <>
@@ -117,9 +116,9 @@ function ArtifactsPanel({ onChooseSkill, feed, onOriginal, onCitationEvidenceNee
             evidence={citations} runIds={data.runIds} api={skillRunsApi} canWrite={canWrite} renderMarkdown={renderMarkdown} onInvalidated={erase} />
         </div>}
       </>}
-      {index === 1 && (visited || tab === label) &&
+      {index === 1 && (visited || tab === label) && (!projectId ? projectPicker :
         <ProjectMaterials {...materials} onOriginal={onOriginal} projectId={projectId} reportFocused={reportFocused} canWrite={canWrite}
-          evidence={evidence} cards={data.judgments} projection={data.matrix} />}
+          evidence={evidence} cards={data.judgments} projection={data.matrix} />)}
     </div>)}
   </aside>;
 }

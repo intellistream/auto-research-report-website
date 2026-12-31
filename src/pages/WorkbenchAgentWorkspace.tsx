@@ -52,6 +52,7 @@ import WorkbenchAgentComposer, { SelectionSuggestions } from "./WorkbenchAgentCo
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
+import { WorkbenchProjectPicker } from "./WorkbenchProjectPicker";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
 
@@ -388,6 +389,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     canWrite: session.member.role !== "viewer" && !cleared.current,
     ensureSession, request,
     onChooseFiles: () => void dialogs.openFiles("session"),
+    onProjectFileAction: action => {
+      if (!state.activeProjectId || !canWrite() || !contextCurrent()) return;
+      if (action === "upload") void openFileUpload("study", "study");
+      else void dialogs.openFiles("study");
+    },
     onRemoveFile: id => dispatchFileDraft({ type: "COMPOSER", patch: { references: current.current.composer.references.filter(ref => ref.fileId !== id) } }),
     onOpenHistory: () => dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } }),
     pendingOperation: state.activeSessionId && !quarantined ? pendingNatureRef.current.get(state.activeSessionId) : undefined,
@@ -623,7 +629,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     };
   }, [props.onClearMemory, props.composerDraftStore, props.floating, props.scope, wipeAllMemory, dispatch]);
 
+  const requestedMaterials = useRef<string | null>(null);
   const contextChange = useCallback(() => {
+    requestedMaterials.current = null;
     privatePreparations.current.clear(); privatePrepareFlight.current.clear(); problemDraftActions.current.clear();
     contextEpoch.current++; materialSeedSession.current = undefined; verification.current?.abort();
     streamQueue.current?.discard();
@@ -881,6 +889,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   useEffect(() => {
     if (cleared.current) return;
     if (!params.jobId) {
+      // Navigation may commit after SELECT_PROJECT. A project opened from the
+      // picker has no report URL but still needs the materials drawer on mobile.
+      const id = requestedMaterials.current;
+      requestedMaterials.current = null;
+      if (id && id === params.projectId && id === current.current.activeProjectId
+        && !current.current.activeSessionId && props.available) {
+        nature.panelProps.onTabChange?.("项目资料");
+        requestAnimationFrame(() => {
+          if (id === current.current.activeProjectId && current.current.reader.open) {
+            readerRef.current?.querySelector<HTMLButtonElement>('.wb-research-tabs [aria-selected="true"]')?.focus();
+          }
+        });
+        return;
+      }
       // Closing a pane removes the URL coordinate, but retains the mounted
       // report and its scroll position until the project context changes.
       dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
@@ -1056,6 +1078,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       && !selected.activeSessionId && selected.composerPage === "project") return;
     sourceRevoked.current = false;
     contextChange(); dispatch({ type: "SELECT_PROJECT", projectId }); navigateContext(projectId);
+  }
+  function openProjectMaterials(id: string) {
+    selectProject(id);
+    if (current.current.activeProjectId !== id) return;
+    requestedMaterials.current = id;
+    dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
+  }
+  function createProject(name: string, open: (id: string) => void = selectProject) {
+    return perform(async signal => {
+      const project = await request(() => api.createStudy(name, "", crypto.randomUUID()), signal);
+      dispatch({ type: "PATCH", patch: { projects: [...current.current.projects, project] } });
+      invalidateIndex();
+      open(project.id);
+    }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }));
   }
   function selectSession(item: AgentSession): boolean {
     const epoch = generation.current, context = contextEpoch.current;
@@ -2835,10 +2871,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
         onSearch={searchQuery => dispatch({ type: "PATCH", patch: { searchQuery } })} onToggleProject={projectId => dispatch({ type: "TOGGLE_PROJECT", projectId })}
         onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={id => void startNewSession(id)}
-        onCreateProject={name => perform(async signal => {
-          const project = await request(() => api.createStudy(name, "", crypto.randomUUID()), signal);
-          dispatch({ type: "PATCH", patch: { projects: [...current.current.projects, project] } }); invalidateIndex(); selectProject(project.id);
-        }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
+        onCreateProject={createProject}
         onRenameProject={(id, name) => perform(async signal => { const project = await request(() => api.renameStudy(id, name), signal); dispatch({ type: "PATCH", patch: { projects: current.current.projects.map(item => item.id === id ? project : item) } }); invalidateIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onDeleteProject={id => perform(async signal => {
           await request(() => api.deleteStudy(id), signal);
@@ -3006,7 +3039,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       {!props.floating && <>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div>
-        <WorkbenchResearchArtifactsPanel {...nature.panelProps} onChooseSkill={skill => {
+        <WorkbenchResearchArtifactsPanel {...nature.panelProps}
+          projectPicker={<WorkbenchProjectPicker projects={state.projects} pagination={pagination}
+            loading={state.projectsLoading} error={state.projectsError} disabled={!props.available || busy}
+            onRetry={() => void loadIndex()} onOpen={openProjectMaterials} onArchives={props.onArchives}
+            onCreate={canWrite() ? name => createProject(name, openProjectMaterials) : undefined} />}
+          onChooseSkill={skill => {
           if (!canEditComposer()) return;
           cancelEditedPreview();
           dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });

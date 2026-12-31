@@ -1811,6 +1811,54 @@ describe("navigation allowlist across all entry points", () => {
 });
 
 describe("workbench layout and navigation", () => {
+  it("opens materials from an unfiled conversation without moving it, submitting or losing its draft", async () => {
+    show("/research?session=solo"); await ready();
+    fireEvent.change(composer(), { target: { value: "未发出的独立问题" } });
+    openReportPane();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "项目资料" }));
+    expect(panel.queryByRole("combobox")).toBeNull();
+    expect(panel.queryByRole("searchbox")).toBeNull();
+    expect(panel.queryByRole("group", { name: "可证伪判断" })).toBeNull();
+    expect(calls(/\/(evidence|judgments)$/)).toHaveLength(0);
+    fireEvent.click(panel.getByRole("button", { name: "打开项目：Project A" }));
+    await waitFor(() => expect(calls("/api/agent/projects/p1/evidence")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1"));
+    const selected = within(screen.getByRole("tabpanel", { name: "项目资料" }));
+    await selected.findByRole("group", { name: "可证伪判断" });
+    expect(selected.queryByRole("combobox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "独立对话" }));
+    await waitFor(() => expect(composer().value).toBe("未发出的独立问题"));
+    expect(calls(/\/solo\/project$/, "PATCH")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps the mobile materials drawer open when cancelling creation and picking a project", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    show("/research"); await chatReady();
+    fireEvent.click(screen.getByRole("button", { name: "资料" }));
+    const drawer = screen.getByRole("dialog", { name: "报告阅读面板" });
+    fireEvent.click(await within(drawer).findByRole("button", { name: "在资料栏新建项目" }));
+    fireEvent.keyDown(within(drawer).getByRole("textbox", { name: "项目名称" }), { key: "Escape" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "打开项目：Project A" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1"));
+    expect(await screen.findByRole("dialog", { name: "报告阅读面板" })).toBe(drawer);
+    expect(within(drawer).getByRole("tab", { name: "项目资料", selected: true })).toBeTruthy();
+    await waitFor(() => expect(calls("/api/agent/projects/p1/evidence")).toHaveLength(1));
+  });
+  it("creates the first project in the materials tab and opens its collection", async () => {
+    projects = []; sessions = []; jobs = [];
+    show("/research"); await chatReady(); openReportPane();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "项目资料" }));
+    fireEvent.click(await panel.findByRole("button", { name: "在资料栏新建项目" }));
+    fireEvent.change(panel.getByRole("textbox", { name: "项目名称" }), { target: { value: "  推理优化  " } });
+    fireEvent.click(panel.getByRole("button", { name: "创建项目" }));
+    await waitFor(() => expect(calls("/api/agent/projects/p3/evidence")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p3"));
+    expect(screen.getByRole("button", { name: "推理优化" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "项目资料", selected: true })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
   it("disables report operations and references when project reports are excluded", async () => {
     show(); await ready(); fireEvent.click(sourceSwitch("项目报告"));
     await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
@@ -4861,7 +4909,7 @@ describe("memory drawer focus return", () => {
     if (width < 1024) fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement)
       .getByRole("button", { name: "打开项目与对话" }));
     const opener = screen.getByRole("button", { name: "我的记忆" }); opener.focus(); fireEvent.click(opener); await flush();
-    const dialog = screen.getByRole("dialog", { name: "我的记忆" });
+    const dialog = await screen.findByRole("dialog", { name: "我的记忆" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的记忆" })); await flush();
     expect(document.activeElement).toBe(width < 1024 ? input : opener);
@@ -6172,6 +6220,17 @@ describe("separate upload and management routes", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("opens a project-scoped upload from the materials panel without creating a session", async () => {
+    const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
+    openReportPane();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "项目资料" }));
+    fireEvent.click(await panel.findByText("添加资料"));
+    fireEvent.click(panel.getByRole("button", { name: "上传文献" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "上传文献" }));
+    await dialog.findByText("本项目的对话可用 · Project A");
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+  });
   it("uploads project material to the project without creating a conversation", async () => {
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
     openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
@@ -6575,9 +6634,19 @@ describe("issue 242 project report synchronization", () => {
     expect(list.getAllByRole("button")).toHaveLength(2);
     expect(list.getByRole("button", { name: /报告 #1/ })).toBeTruthy();
     expect(list.getByRole("button", { name: /报告 #2/ })).toBeTruthy();
+    const search = screen.getByRole("searchbox", { name: "搜索报告名称" });
+    fireEvent.change(search, { target: { value: "不存在的题目" } });
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(list.getAllByRole("button")).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "同名" } });
     fireEvent.click(screen.getByRole("button", { name: "已归档" }));
-    expect(await screen.findByTestId("archive-arch")).toBeTruthy();
+    const archivedRow = await screen.findByTestId("archive-arch");
     expect(screen.queryByTestId("archive-gone")).toBeNull();
+    expect(screen.getByRole("searchbox", { name: "搜索项目或报告编号" })).toHaveProperty("value", "");
+    fireEvent.click(within(archivedRow).getByText(/Project A/));
+    expect(within(archivedRow).getByRole("button", { name: /删除归档报告 #4/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "在线" }));
+    expect(screen.getByRole("searchbox", { name: "搜索报告名称" })).toHaveProperty("value", "同名");
   });
 
   it("ignores a late terminal research card after leaving its project", async () => {
