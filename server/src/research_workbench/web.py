@@ -92,8 +92,10 @@ PAGE_RECOVERY_EXCLUDED_ROOTS = frozenset(
 def is_recovery_page_path(path):
     """Only extension-less, public-looking page paths get the HTML 404 shell."""
     parts = path.split("/")
-    return bool(parts) and all(part and "." not in part for part in parts) and (
-        parts[0].casefold() not in PAGE_RECOVERY_EXCLUDED_ROOTS
+    return (
+        bool(parts)
+        and all(part and "." not in part for part in parts)
+        and (parts[0].casefold() not in PAGE_RECOVERY_EXCLUDED_ROOTS)
     )
 
 
