@@ -285,9 +285,14 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
     assert read("page", route="/unknown") == {"version": None}
     rows = read("evidence", day=DAY, limit=8)
     assert rows["total"] == 1 and rows["entries"][0]["stage"] == "decode"
-    a, b = [read("archive", query="Alias", offset=n, limit=80) for n in (0, 80)]
-    assert len(a["entries"]) == 80 and b["total"] == a["total"] == 128
-    assert len({e["workId"] for e in a["entries"] + b["entries"]}) == 128
+    a = read("archive", query="Alias", offset=0, limit=80)
+    assert a["total"] == 128 and a["totals"] == {"2026-11-01": 128}
+    assert a["days"] == ["2026-11-01"] and a["offset"] == 0
+    assert len(a["entries"]) == 128
+    assert len({e["workId"] for e in a["entries"]}) == 128
+    assert read("archive", query="Alias", offset=80, limit=80) == a
+    beyond = read("archive", query="Alias", offset=128, limit=80)
+    assert beyond["entries"] == [] and beyond["days"] == [] and beyond["total"] == 128
     for params in (dict(limit=1000), dict(offset=-1), dict(query="x" * 513), dict(owner="x")):
         assert (
             client.post(
@@ -295,6 +300,58 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
             ).status_code
             == 422
         )
+
+
+def test_archive_pages_keep_dates_whole_and_match_issue_totals():
+    days = ["2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
+    entries = [
+        entry(day, "decode", day_index * 100 + n, "KV match")
+        for day_index, day in enumerate(days)
+        for n in range(1, 22)
+    ]
+    files = {
+        REPORTS[0]: encode(
+            dict(
+                schemaVersion=1,
+                days={
+                    day: dict(
+                        current=VERSION,
+                        versions=[
+                            dict(
+                                counts=dict(upstream=21, ascend=0, papers=0),
+                                path=f"{day}/{VERSION}/report.json",
+                                sha256=VERSION,
+                            )
+                        ],
+                    )
+                    for day in days
+                },
+            )
+        ),
+        REPORTS[1]: encode(dict(schemaVersion=1, entries=entries)),
+        REPORTS[2]: encode(dict(schemaVersion=2, topics=[])),
+        PAGES: encode({"/": VERSION}),
+    }
+    index = ReaderIndex(files.__getitem__, labels={"decode": "D"}, related=[])
+
+    def page(offset):
+        return index.archive(
+            month="", repo="", stage="", query="KV", offset=offset, limit=80
+        )
+
+    first = page(0)
+    assert first["total"] == 105 and first["totals"] == {day: 21 for day in days}
+    # A page may not split a date: three dates use 63 entries and the fourth would exceed 80.
+    assert first["days"] == days[:3] and first["offset"] == 0
+    assert len(first["entries"]) == 63
+    assert {row["day"] for row in first["entries"]} == set(first["days"])
+    second = page(first["offset"] + len(first["entries"]))
+    assert second["offset"] == 63 and second["days"] == days[3:]
+    assert len(second["entries"]) == 42
+    assert not set(first["days"]) & set(second["days"])
+    assert set(first["days"] + second["days"]) == set(first["totals"])
+    assert len({row["workId"] for row in first["entries"] + second["entries"]}) == 105
+    assert page(second["offset"] + len(second["entries"]))["entries"] == []
 
 
 def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reader):

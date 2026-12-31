@@ -58,18 +58,45 @@ export async function offline(reader: Publication, query: ReaderQuery, signal: A
     return { entries: entries.slice(offset, offset + limit), total: entries.length, chapter };
   }
   const totals: Record<string, number> = {};
+  const byDay = new Map<string, IndexedPR[]>();
   const repo = query.repo === "vllm" || query.repo === "ascend" ? sources[query.repo].workId : "";
-  const matches = rows.filter(e => {
-    if (query.month && !e.day.startsWith(query.month)) return false;
-    if (repo && !e.workId.startsWith(repo + "#")) return false;
+  for (const e of rows) {
+    if (query.month && !e.day.startsWith(query.month)) continue;
+    if (repo && !e.workId.startsWith(repo + "#")) continue;
     const record = reader.catalog.days[e.day];
-    if (query.repo === "papers" && !record.versions.find(v => v.sha256 === record.current)?.counts.papers) return false;
-    if (query.stage && query.stage !== e.stage) return false;
+    if (query.repo === "papers" && !record.versions.find(v => v.sha256 === record.current)?.counts.papers) continue;
+    if (query.stage && query.stage !== e.stage) continue;
     if (text && !e.day.includes(text) && !normalizeTerms(
       [e.title, e.originalTitle, e.searchText, e.workId.split("#").at(-1), e.number, labels[e.stage as keyof typeof labels]].join(" "),
-    ).includes(text)) return false;
-    totals[e.day] = (totals[e.day] ?? 0) + 1;
-    return true;
-  }).sort((a, b) => b.day.localeCompare(a.day));
-  return { entries: matches.slice(offset, offset + limit), total: matches.length, totals };
+    ).includes(text)) continue;
+    const group = byDay.get(e.day) ?? [];
+    group.push(e);
+    byDay.set(e.day, group);
+  }
+  const groups = [...byDay.entries()].sort(([a], [b]) => b.localeCompare(a));
+  let total = 0;
+  for (const [day, group] of groups) {
+    totals[day] = group.length;
+    total += group.length;
+  }
+  // Pages keep every date's matches together so a date never repeats on the next page.
+  let start = 0, index = 0;
+  let pageDays: string[] = [], pageEntries: IndexedPR[] = [], pageOffset = total;
+  while (index < groups.length) {
+    const pickedDays: string[] = [], pickedEntries: IndexedPR[] = [];
+    while (index < groups.length && (!pickedDays.length || pickedEntries.length + groups[index][1].length <= limit)) {
+      const [day, group] = groups[index];
+      pickedDays.push(day);
+      pickedEntries.push(...group);
+      index++;
+    }
+    if (offset < start + pickedEntries.length) {
+      pageDays = pickedDays;
+      pageEntries = pickedEntries;
+      pageOffset = start;
+      break;
+    }
+    start += pickedEntries.length;
+  }
+  return { entries: pageEntries, days: pageDays, total, totals, offset: pageOffset };
 }
