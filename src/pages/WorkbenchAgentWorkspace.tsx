@@ -1185,21 +1185,24 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     propsRef.current.onNavigate(researchPath(query.toString()));
     return item.sessionId;
   }
-  async function startNewSession(projectId: string | null) {
+  function startNewSession(projectId: string | null) {
     if (!confirmProjectChange(projectId)) return;
     if (!propsRef.current.available || cleared.current || session.member.role === "viewer" || writeLock.current) return;
     sourceRevoked.current = false;
     const selected = current.current;
-    if (selected.activeProjectId === projectId && ((!selected.activeSessionId && selected.composerPage === "new") ||
-      (selected.sessionDetail?.sessionId === selected.activeSessionId && !selected.sessionDetail.messages.length && !selected.activeTurn && !hasComposerDraft(selected.composer)))) {
+    // A saved conversation can have files or skill results without any chat messages.
+    if (selected.activeProjectId === projectId && !selected.activeSessionId && selected.composerPage === "new") {
       if (!hasComposerDraft(selected.composer) && !selected.draftId && !Object.keys(selected.pendingFailures).length
         && !selected.localDraftResearchCard && !nature.uncertain && !nature.preparing) {
         resetNature(); dispatch({ type: "COMPOSER", patch: { selectedSkill: null } });
       }
-      dispatch({ type: "PATCH", patch: { drawerOpen: false } }); focusComposer(); return;
+      dispatch({ type: "PATCH", patch: { drawerOpen: false } });
+      focusComposer();
+      return hasComposerDraft(selected.composer) ? "已保留草稿" : "已是新对话";
     }
     advanceDraft(); contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId, undefined, true);
     focusComposer();
+    return hasComposerDraft(current.current.composer) ? "已恢复草稿" : "新对话已就绪";
   }
   async function updateSettings(patch: Partial<ProjectKnowledgeSettings>) {
     const id = current.current.activeProjectId;
@@ -2870,7 +2873,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     <aside id={sidebarId} ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
       <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
         onSearch={searchQuery => dispatch({ type: "PATCH", patch: { searchQuery } })} onToggleProject={projectId => dispatch({ type: "TOGGLE_PROJECT", projectId })}
-        onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={id => void startNewSession(id)}
+        onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={startNewSession}
         onCreateProject={createProject}
         onRenameProject={(id, name) => perform(async signal => { const project = await request(() => api.renameStudy(id, name), signal); dispatch({ type: "PATCH", patch: { projects: current.current.projects.map(item => item.id === id ? project : item) } }); invalidateIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onDeleteProject={id => perform(async signal => {

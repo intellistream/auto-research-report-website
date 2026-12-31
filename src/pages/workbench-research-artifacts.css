@@ -182,6 +182,9 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-agent-workspace .wb-agent-heading { flex-wrap: wrap; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-actions { flex-wrap: wrap; max-width: 100%; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-breadcrumb { flex: 1 0 190px; }
+@media (max-width: 760px) {
+  .wb-agent-workspace .wb-agent-heading .wb-agent-breadcrumb { flex: 1 1 0; }
+}
 @media (min-width: 1280px) {
   /* Keep the keyed confirmation mounted when resizing or closing the reader. */
   .wb-agent-workspace[data-reader-open=true][data-reader-fullscreen=false] .wb-agent-split:has(.wb-nature-confirmation) { position: relative; }
