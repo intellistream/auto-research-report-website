@@ -14,6 +14,9 @@ let api: WorkbenchApi, items: Conversation[], history: Job[], generated: string[
 function Harness() { const location = useLocation(), navigate = useNavigate(); return <WorkbenchWorkspace api={api} ownerId="fixture-owner" available researchSearch={location.search} onNavigate={navigate} onArchives={vi.fn()} deletedReports={new Set()} onReportDeleted={vi.fn()} />; }
 const show = (path = "/research?conversation=c1") => render(<MemoryRouter initialEntries={[path]}><Harness /></MemoryRouter>);
 beforeEach(() => {
+  // Keep the fixture inside its 30-day reading window while UI timers run normally.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(stamp));
   vi.stubGlobal("Blob", NodeBlob);
   history = [job("j1", 1)]; items = [conv("c1"), conv("c2", null)]; generated = []; read = []; failCreate = false;
   localStorage.clear(); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }); vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -32,7 +35,7 @@ beforeEach(() => {
   vi.spyOn(api, "ownerReports").mockImplementation(async () => ({ items: history.filter(item => item.status === "complete").map(item => ({ ...item, projectId: "p1", projectName: project.name, conversationId: "c1", conversationName: conv("c1").name })), nextCursor: undefined }));
   vi.spyOn(api, "ownerReport").mockImplementation(async id => ({ ...history.find(item => item.id === id)!, projectId: "p1", projectName: project.name, conversationId: "c1", conversationName: conv("c1").name }));
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("server-owned project / conversation workspace", () => {
   it("starts an unassigned conversation with project selection under the prompt", async () => {

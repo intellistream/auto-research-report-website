@@ -7,7 +7,7 @@ const job = { id: "job-a", studyId: "project-a", number: 1, query: "研究问题
 let api: WorkbenchApi, fetcher: ReturnType<typeof vi.fn>;
 const response = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 beforeEach(() => { api = new WorkbenchApi(); api.adoptSession({ authenticated: true, member, csrf_token: "controlled-csrf", expires_at: "2099-01-01T00:00:00Z" }); fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe("conversation endpoint contracts", () => {
   it("creates a conversation under the existing project without creating a study", async () => {
     fetcher.mockResolvedValue(response(conversation)); await api.createConversation("研究问题", "project-a", "creation-key");
@@ -27,6 +27,9 @@ describe("conversation endpoint contracts", () => {
     await expect(api.createConversation("研究问题", "project-a", "same-key")).rejects.toMatchObject({ uncertain: true });
   });
   it("uses the owner report catalog and validates each existing same-origin artifact path", async () => {
+    // Expired reports strip their URLs before the same-origin check.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(time));
     const report = { ...job, status: "complete", userReadableUntil: "2026-12-31T08:00:00Z", report: { html: "/api/research/studies/project-a/jobs/job-a/report.html" }, conversationId: "conversation-a", conversationName: "研究问题", projectId: "project-a", projectName: "项目" };
     fetcher.mockResolvedValue(response({ reports: [report], next_cursor: null })); const page = await api.ownerReports();
     expect(page.items[0].conversationId).toBe("conversation-a"); expect(fetcher.mock.calls[0][0]).toBe("/api/research/reports?limit=20");

@@ -1,7 +1,7 @@
 import { SearchField } from "../shell/Controls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { useRef, useState, type DragEvent } from "react";
-import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import type { MemberRole, Study } from "./workbench-api";
 import type { AgentSession } from "./workbench-agent-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
@@ -14,7 +14,7 @@ export interface WorkbenchAgentSessionListProps {
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; collapsed?: boolean;
   evidenceCounts?: Readonly<Record<string, number>>;
   onSearch: (query: string) => void; onToggleProject: (id: string) => void; onSelectProject: (id: string) => void;
-  onSelectSession: (session: AgentSession) => void; onNewSession: (projectId: string | null) => void;
+  onSelectSession: (session: AgentSession) => void; onNewSession: (projectId: string | null) => string | undefined;
   onCreateProject: (name: string) => Promise<void>; onRenameProject: (id: string, name: string) => Promise<void>; onDeleteProject: (id: string) => Promise<void>;
   onRenameSession: (id: string, name: string) => Promise<void>; onDeleteSession: (id: string) => Promise<void>;
   onMoveSession?: (session: AgentSession) => void;
@@ -27,6 +27,31 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
   const [editing, setEditing] = useState<{ kind: "project" | "session" | "create"; id: string } | null>(null), [name, setName] = useState("");
   const [removing, setRemoving] = useState<{ kind: "project" | "session"; id: string; title: string } | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
+  const [feedback, setFeedback] = useState<{ projectId: string | null; text: string } | null>(null);
+  useEffect(() => {
+    if (!feedback) return;
+    if (state.activeSessionId || state.activeProjectId !== feedback.projectId || state.composerPage !== "new") {
+      setFeedback(null);
+      return;
+    }
+    const timeout = window.setTimeout(() => setFeedback(null), 1800);
+    return () => window.clearTimeout(timeout);
+  }, [feedback, state.activeProjectId, state.activeSessionId, state.composerPage]);
+  function start(projectId: string | null) {
+    const text = props.onNewSession(projectId);
+    setFeedback(text ? { projectId, text } : null);
+  }
+  const ActionIcon = feedback ? Check : Plus;
+  const canChooseProject = !readonly && (state.projects.length > 0 || !!state.activeProjectId);
+  function destination(id: string | null, title: string) {
+    const Icon = id ? Folder : MessageSquare;
+    const current = state.activeProjectId === id;
+    return <button type="button" role="menuitem" key={id} title={title} aria-current={current || undefined}
+      disabled={writeDisabled} onClick={() => start(id)}>
+      <Icon size={16} aria-hidden="true" /><span>{title}</span>
+      {current && <Check size={16} aria-hidden="true" />}
+    </button>;
+  }
   const dragging = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragType = "application/x-workbench-session";
@@ -76,7 +101,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         <button className="wb-agent-project-link" title={project.name} aria-current={state.activeProjectId === project.id ? "page" : undefined} onClick={() => props.onSelectProject(project.id)}><Folder size={16} aria-hidden="true" /><span>{project.name}</span></button>
         <small className="wb-project-evidence-count" aria-label={`${project.name} 证据条数`}>{props.evidenceCounts?.[project.id] ?? project.evidenceCount ?? "—"}</small>
         <WorkbenchAgentMenu label={`项目操作：${project.name}`}>
-          <button role="menuitem" disabled={writeDisabled} onClick={() => props.onNewSession(project.id)}><Plus size={15} aria-hidden="true" />在此项目新建对话</button>
+          <button role="menuitem" disabled={writeDisabled} onClick={() => start(project.id)}><Plus size={15} aria-hidden="true" />在此项目新建对话</button>
           <button role="menuitem" onClick={() => props.onProjectSettings(project.id)}><BookOpen size={15} aria-hidden="true" />使用范围…</button>
           <button role="menuitem" disabled={writeDisabled} aria-label={`重命名项目：${project.name}`} onClick={() => edit("project", project.id, project.name)}><Pencil size={15} aria-hidden="true" />改名</button>
           <button role="menuitem" className="wb-agent-danger" disabled={writeDisabled} onClick={() => setRemoving({ kind: "project", id: project.id, title: project.name })}><Trash2 size={15} aria-hidden="true" />删除项目</button>
@@ -90,19 +115,25 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
   const loaded = !(state.projectsLoading || state.sessionsLoading || state.projectsError || state.sessionsError);
   const editLabel = editing?.kind === "create" ? "项目名称" : editing?.kind === "project" ? "重命名项目" : "重命名对话";
   return <>
+    <span className="wb-sr-only" aria-live="polite">{feedback?.text}</span>
     <div className="wb-agent-sidebar-rail" hidden={!props.collapsed}>
       <button className="wb-agent-icon-button" aria-label="展开侧栏" title="展开侧栏" onClick={props.onToggleSidebar}><PanelLeftOpen size={19} aria-hidden="true" /></button>
-      <button className="wb-agent-icon-button" aria-label="新建对话" title="新建对话" disabled={writeDisabled} onClick={() => props.onNewSession(state.activeProjectId)}><Plus size={19} aria-hidden="true" /></button>
+      <button className="wb-agent-icon-button" aria-label="新建对话" title={feedback?.text ?? "新建对话"} disabled={writeDisabled} onClick={() => start(state.activeProjectId)}><ActionIcon size={19} aria-hidden="true" /></button>
       <button className="wb-agent-icon-button" aria-label="我的记忆" title="我的记忆" onClick={props.onMemory}><Library size={19} aria-hidden="true" /></button>
     </div>
     <div className="wb-agent-sidebar-content" hidden={props.collapsed}>
       <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">小马 AI</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
         <button className="wb-agent-icon-button" aria-label={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} title={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} onClick={state.drawerOpen ? props.onCloseDrawer : props.onToggleSidebar}><PanelLeftClose size={18} aria-hidden="true" /></button></header>
-      <div className="wb-agent-sidebar-tools"><div className="wb-agent-new-actions"><button className="wb-agent-primary" disabled={writeDisabled} onClick={() => props.onNewSession(state.activeProjectId)}><Plus size={17} aria-hidden="true" />新建对话</button>
-        <WorkbenchAgentMenu label="选择新对话的项目" icon={<ChevronDown size={16} aria-hidden="true" />}>
-          {state.projects.map(project => <button role="menuitem" disabled={writeDisabled} key={project.id} onClick={() => props.onNewSession(project.id)}>{project.name}</button>)}
-          <button role="menuitem" disabled={writeDisabled} onClick={() => props.onNewSession(null)}>不归入项目</button>
-        </WorkbenchAgentMenu></div>
+      <div className="wb-agent-sidebar-tools">
+        <div className="wb-agent-new-actions">
+          <button type="button" className="wb-agent-primary" aria-label="新建对话" disabled={writeDisabled} onClick={() => start(state.activeProjectId)}>
+            <ActionIcon size={17} aria-hidden="true" />{feedback?.text ?? "新建对话"}
+          </button>
+          {canChooseProject && <WorkbenchAgentMenu label="选择新对话的项目" disabled={writeDisabled} icon={<ChevronDown size={16} aria-hidden="true" />}>
+            {destination(null, "不归入项目")}
+            {state.projects.map(project => destination(project.id, project.name))}
+          </WorkbenchAgentMenu>}
+        </div>
         <SearchField label="搜索项目和对话名称" value={state.searchQuery} onValue={value => props.onSearch([...value].slice(0, 120).join(""))} />
         {loaded && query && !props.pagination?.busy && !props.pagination?.error && (!props.pagination?.hasMore || !!matchingProjects.length || !!matchingSessions.length) && <p className="wb-agent-meta" role="status">
           {matchingProjects.length || matchingSessions.length

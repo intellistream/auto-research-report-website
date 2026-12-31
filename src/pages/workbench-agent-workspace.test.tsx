@@ -2104,6 +2104,59 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
       expect(turnPosts()[1][1]?.body).toEqual(turnPosts()[0][1]?.body);
     }
   });
+  it("leaves a saved thread with no messages and opens a fresh draft in its project", async () => {
+    show(); await ready();
+    expect(details.s1.messages).toHaveLength(0);
+    const fresh = screen.getByRole("button", { name: "新建对话" });
+    const label = fresh.textContent;
+    fireEvent.click(fresh);
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&draft=new");
+    expect(screen.getByRole("button", { name: "A 第一对话" }).hasAttribute("aria-current")).toBe(false);
+    expect(fresh.textContent).not.toBe(label);
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("gives repeat feedback on a blank page without creating empty threads or losing the draft", async () => {
+    projects = []; sessions = []; jobs = [];
+    show("/research"); await chatReady();
+    expect(screen.queryByRole("button", { name: "选择新对话的项目" })).toBeNull();
+    const fresh = screen.getByRole("button", { name: "新建对话" });
+    const original = fresh.textContent;
+    fireEvent.click(fresh);
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    const opened = fresh.textContent;
+    expect(opened).not.toBe(original);
+    fireEvent.click(fresh);
+    expect(fresh.textContent).not.toBe(opened);
+    const repeated = fresh.textContent;
+    fireEvent.change(composer(), { target: { value: "保留未发送的问题" } });
+    fireEvent.click(fresh);
+    expect(fresh.textContent).not.toBe(repeated);
+    expect(composer().value).toBe("保留未发送的问题");
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("closes only the project menu on Escape, then starts in the chosen project from the drawer", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    show(); await chatReady();
+    fireEvent.click(screen.getByRole("button", { name: "打开项目与对话" }));
+    const drawer = screen.getByRole("dialog", { name: "项目与对话" });
+    const toggle = within(drawer).getByRole("button", { name: "选择新对话的项目" });
+    fireEvent.click(toggle);
+    const item = within(drawer).getByRole("menuitem", { name: "Project A" });
+    expect(item.getAttribute("aria-current")).toBe("true");
+    fireEvent.keyDown(item, { key: "Escape" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    expect(screen.getByRole("dialog", { name: "项目与对话" })).toBe(drawer);
+    fireEvent.click(toggle);
+    fireEvent.click(within(drawer).getByRole("menuitem", { name: "Project B" }));
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    expect(screen.queryByRole("dialog", { name: "项目与对话" })).toBeNull();
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p2&draft=new");
+    expect(turnPosts()).toHaveLength(0);
+  });
   it("keeps an unsent project draft separate from a newly created conversation (#176)", async () => {
     show("/research?project=p1"); await ready();
     fireEvent.change(composer(), { target: { value: "项目中的未发送问题" } });
