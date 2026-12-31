@@ -10,10 +10,12 @@ import test_long_paper_synthesis as fx
 from research_workbench.agent_skills import evidence_packet as packets
 from research_workbench.agent_skills.nature_skill_prompts import (
     LEGACY_HEADINGS,
+    PAPER_SUBHEADINGS,
     STAGE_PROMPTS,
     build_prompt,
     normalize_output,
     span_input,
+    split_overfull_slides,
 )
 from research_workbench.agent_skills.output_verification import complete_reading, verify
 from research_workbench.agent_skills.paper_index import digest, scan
@@ -620,6 +622,122 @@ def test_read_quote_exact_match_and_numeric_fact_gate_without_inotify(
     ) in codes
 
 
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        lambda title: title + "（场景、输入输出与约束）",
+        lambda title: title + "：",
+        lambda title: "**" + title + "（量化依据）**",
+        lambda title: "（1）" + title + "？",
+    ],
+)
+def test_paper_reading_prompt_annotations_in_headings_are_safe(decorate):
+    annotated = fx.fx.nature.body("causal_chain_reading")
+    for heading in (
+        "问题是什么",
+        "为什么重要",
+        "核心想法",
+        "详细设计",
+        "实验设置",
+        "主要结果",
+        "消融与敏感性",
+        "适用边界与反证",
+        "核心结论",
+        "启发与局限",
+    ):
+        annotated = annotated.replace("### " + heading + "\n", "### " + decorate(heading) + "\n")
+    lines = annotated.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.startswith("###") and "主要结果" in line:
+            lines.insert(index + 1, "[材料:evidence p.3] \n")
+            break
+    annotated = "".join(lines)
+    spans = {SID: dict(text="Fixed load.", evidenceId="evidence", page=3)}
+    assert complete_reading(annotated, spans), annotated
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    _, diag = verify(stage, annotated, [dict(evidenceId="evidence", text="Fixed load.", page=3)])
+    assert not {"heading_missing", "subheading_missing"} & {c["code"] for c in diag["codes"]}
+
+
+def test_reading_prompt_gives_literal_headings_in_their_sections():
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    prompt = build_prompt(stage).messages[0]["content"]
+    headings = [line for line in prompt.splitlines() if line.startswith(("## ", "### "))]
+    expected = []
+    for title in STAGE_PROMPTS["causal_chain_reading"].headings:
+        expected.append("## " + title)
+        expected.extend("### " + name for name in PAPER_SUBHEADINGS.get(title, ()))
+    assert headings == expected
+
+
+def test_inline_and_adjacent_labels_require_visible_content_and_grounding():
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    evidence = dict(evidenceId="evidence", text="Fixed load.", page=3)
+    spans = {SID: evidence}
+    body = fx.inline_reading(fx.fx.nature.body("causal_chain_reading"))
+    assert not complete_reading(body, spans)
+    body = body.replace("### 主要结果\n", "### 主要结果\n[材料:evidence p.3] ")
+    assert complete_reading(body, spans)
+    _, diagnostic = verify(stage, body, [evidence])
+    assert not {"thin_section", "subheading_missing"} & {
+        item["code"] for item in diagnostic["codes"]
+    }
+    lead, idea = body.split("**要点**：核心想法一句话——")
+    idea, rest = idea.split("### 详细设计")
+    for invalid in (
+        lead + idea + "### 详细设计" + rest,
+        lead + "核心想法：\n### 详细设计" + rest,
+        lead + "```\n核心想法：" + idea + "```\n### 详细设计" + rest,
+        body.replace("### 适用边界与反证", "### 其它分析"),
+        body.replace("### 适用边界与反证", "### 适用边界与反证\n### 空白"),
+        body.replace("### 详细设计", "### 详细设计（假）附言"),
+    ):
+        assert not complete_reading(invalid, spans)
+
+
+def test_complete_reading_reports_locatable_failure_reasons():
+    body = fx.fx.nature.body("causal_chain_reading")
+    spans = {SID: {"text": "Fixed load."}}
+    issues = []
+    assert not complete_reading(body, spans, issues=issues)
+    assert issues == [("reading_grounding_missing", 0)]
+    issues = []
+    assert not complete_reading(body.replace("### 详细设计\n", ""), spans, issues=issues)
+    assert issues == [("subheading_missing", 3)]
+
+
+@pytest.mark.parametrize(("count", "sizes"), [(5, [3, 2]), (8, [4, 4]), (9, [3, 3, 3])])
+def test_outline_split_keeps_every_bullet_and_citation_in_order(count, sizes):
+    original = fx.fx.nature.outline_body()
+    page, rest = original.split("### 第8页｜")
+    _, rest = rest.split("### 第9页｜")
+    points = [f"- 关键点 {i} [材料:evidence p.{i + 1}]\n" for i in range(count)]
+    original = (
+        page + "### 第8页｜专家分层\n" + "".join(points) + "\n## 实验与结果\n### 第9页｜" + rest
+    )
+    repaired = split_overfull_slides(original, 400000)
+    assert repaired.count("### 第") == 12 + len(sizes)
+    assert [line for line in repaired.splitlines() if line.startswith("- ")] == [
+        line for line in original.splitlines() if line.startswith("- ")
+    ]
+    for i, size in enumerate(sizes):
+        section = repaired.split(f"### 第{8 + i}页｜")[1].split("### 第")[0]
+        assert section.startswith("专家分层") and section.count("\n- ") == size
+    crossref = original.replace("关键点 0", "预算见第12页，原文见第12页，见论文第12页")
+    assert f"预算见第{11 + len(sizes)}页，原文见第12页，见论文第12页" in split_overfull_slides(
+        crossref, 400000
+    )
+    assert split_overfull_slides(repaired, 400000) == repaired
+    assert split_overfull_slides(original, len(original)) == original
+    for rejected in (
+        original.replace("第9页", "第10页"),
+        original.replace("### 第9页", "### 第7页"),
+        original.replace("关键点 0", "主项\n  - 嵌套项"),
+        original.replace(points[0], points[0] * 17),
+    ):
+        assert split_overfull_slides(rejected, 400000) == rejected
+
+
 def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
     stage = stage_for("paper_reading", "causal_chain_reading")
     materials = [dict(evidenceId="evidence", text="Fixed load.", page=3)]
@@ -643,6 +761,7 @@ def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
     assert not complete_reading(missing_h3, spans)
     _, diag = verify(stage, missing_h3, materials)
     assert "subheading_missing" in {c["code"] for c in diag["codes"]}
+    assert diag["missingSubheadings"] == ["详细设计"]
 
     extra_h2 = body + "\n\n## 审稿意见\n额外内容不能放行。"
     assert not complete_reading(extra_h2, spans)

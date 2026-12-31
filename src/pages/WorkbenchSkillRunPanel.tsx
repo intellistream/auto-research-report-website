@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
-  normalizeVerification, verificationMessages, verificationNotice, type StageVerification,
+  normalizeVerification, stageFailureMessage, verificationMessages, verificationNotice, type StageVerification,
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
   type SkillRunInvalidation, type WorkbenchSkillRunsApi,
 } from "./workbench-skill-runs-api";
@@ -786,9 +786,6 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const receipt = run.id === focused ? charges : undefined;
         const sourceTitle = !run.sourceRedacted && receipts.length > 0 && evidence.find(source =>
           source.id === receipts[0].evidenceId && source.projectId === run.projectId)?.displayName;
-        const codes = checks[failedKey]?.codes.map(c => c.code) ?? [];
-        const diagnostic = ["heading_missing", "subheading_missing", "thin_section", "ppt_pages_invalid", "ppt_points_invalid", "missing_citation"]
-          .find(code => codes.includes(code)) ?? codes.find(code => code !== run.errorCode && verificationMessages.has(code));
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";
         const retry = v2 ? item?.nextAction !== "continue" : run.state === "failed" || !run.completedStages.length;
@@ -882,9 +879,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
             <CircleAlert size={17} aria-hidden="true" />
             <strong>{stages.get(run.phase ?? "") ?? "本阶段"}中断</strong>
             <p role="alert" className="wb-stage-failure">
-              {run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout" ? "已停止（超时）"
-                : run.errorCode === "output_length" ? "输出过长" : run.errorCode === "transport_limit" ? "正文超限"
-                : verificationMessages.get(diagnostic ?? run.errorCode ?? "") ?? "本阶段未完成"}
+              {stageFailureMessage(run.errorCode, checks[failedKey])}
               {draftText && <span> · 已保存 {Array.from(draftText).length.toLocaleString("zh-CN")} 字</span>}
             </p>
           </div>}

@@ -114,6 +114,7 @@ export interface StageVerification {
   elapsedMs: number; groups: number; atoms: number; located: number; supported: number; flagged: number;
   codes: { code: string; count: number }[];
   issues: StageVerificationIssue[];
+  missingSubheadings?: string[];
   methodDecision?: "plan" | "existing" | "insufficient";
   experimentBudget?: { status: "within_budget" | "exceeded" | "unknown"; executable: boolean;
     gpuHours?: string | null; maxGpuHours?: string | null; reduceRows?: number[] };
@@ -145,7 +146,31 @@ export const verificationMessages = new Map(Object.entries({
   store_failed: "保存失败，请勿重复生成", stage_timeout: "本阶段已超时", stage_execution_failed: "阶段执行失败",
   stage_type_invalid: "返回类型错误", stage_cost_invalid: "费用数据无效", stage_output_invalid: "正文格式无效",
   quota_exceeded: "额度不足", stage_admission_denied: "请求未获准发送",
+  research_json_incomplete: "附录 JSON 未闭合", research_json_invalid: "附录 JSON 格式错误",
+  research_json_ambiguous: "附录 JSON 结构不明确", research_json_repaired: "附录 JSON 已安全修复",
+  reading_grounding_missing: "核心机制或实验结论缺少可定位引文",
 }));
+
+// Only render labels from the five-part reading contract, never text from the model.
+const readingLabels = new Set(["问题是什么", "为什么重要", "核心想法", "详细设计", "实验设置",
+  "主要结果", "消融与敏感性", "适用边界与反证", "核心结论", "启发与局限"]);
+export function stageFailureMessage(error: string | null | undefined, check?: StageVerification) {
+  if (error?.includes("timeout") || check?.finish === "timeout") return "已停止（超时）";
+  if (error === "output_length") return "输出过长";
+  if (error === "transport_limit") return "正文超限";
+  const codes = check?.codes.map(item => item.code) ?? [];
+  const reason = error === "stage_output_invalid" ? [
+    "research_json_incomplete", "research_json_invalid", "research_json_ambiguous",
+    "heading_missing", "subheading_missing", "reading_grounding_missing", "thin_section",
+    "ppt_pages_invalid", "ppt_points_invalid", "missing_citation",
+  ].find(code => codes.includes(code)) : undefined;
+  if (reason === "subheading_missing" && check?.stage === "causal_chain_reading" && Array.isArray(check.missingSubheadings)) {
+    const names = [...new Set(check.missingSubheadings.slice(0, 10).filter(name => readingLabels.has(name)))];
+    if (names.length) return "缺少「" + names.slice(0, 2).join("」「") + "」" + (names.length > 2 ? "等 " + names.length + " 个小节" : "小节");
+  }
+  const fallback = codes.find(code => verificationMessages.has(code));
+  return verificationMessages.get(reason ?? error ?? fallback ?? "") ?? "本阶段未完成";
+}
 
 export const verificationExplanations = new Map(Object.entries({
   interval_insufficient: "置信区间跨零或统计方向尚未确立，不能直接当作确定收益。",
@@ -227,7 +252,8 @@ export function verificationNotice(check: StageVerification) {
   const unique = [...new Set(codes)];
   if (!unique.length) return null;
   const high = ["budget_exceeded", "budget_unknown", "output_length", "heading_missing", "empty_output", "transport_limit",
-    "provider_error", "billing_unknown", "source_revoked", "store_failed"];
+    "provider_error", "billing_unknown", "source_revoked", "store_failed", "research_json_incomplete",
+    "research_json_invalid", "reading_grounding_missing"];
   const primary = high.find(code => unique.includes(code)) ?? unique.find(code => code !== "single_source_scope") ?? unique[0];
   return { tone: high.includes(primary) ? "warning" : primary === "single_source_scope" ? "neutral" : "review",
     label: (verificationMessages.get(primary) ?? "待复核 / 请对照原文") + (unique.length > 1 ? " · 另 " + (unique.length - 1) + " 项" : "") };

@@ -652,6 +652,62 @@ def test_truncating_real_appendix_never_exposes_json(name):
         assert claims == [] and "```research" not in body and '"claims"' not in body
 
 
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        '{"claims":[' + json.dumps(claim) + ",]}",
+        '{\n  "claims": [' + json.dumps(claim) + ",]\n}",
+        '{"claims":[' + json.dumps(claim) + '],"note":"line1\nline2"}',
+    ],
+)
+def test_safe_research_json_repairs_preserve_exact_values(encoded):
+    raw = "正文\n```research\n" + encoded + "\n```\n"
+    body, data, codes, recovery = research_block(raw)
+    assert body == "正文" and not recovery["retryRequired"]
+    assert codes == ["research_json_repaired"]
+    assert data["claims"] == [claim]
+    if "note" in data:
+        assert data["note"] == "line1\nline2"
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        '{"claims":[,]}',
+        '{"claims":[{},,]}',
+        "{,}",
+        '{"claims":,}',
+        '{"claims":[],"claims":[],}',
+        '{"claims":[],"note":"a\x00b"}',
+    ],
+)
+def test_repair_does_not_invent_values_or_accept_bad_json(encoded):
+    raw = "正文\n```research\n" + encoded + "\n```\n"
+    _, data, codes, recovery = research_block(raw)
+    assert not data and recovery["retryRequired"] and codes == ["research_json_invalid"]
+
+
+def test_only_terminal_reading_claims_with_a_current_sid_recover_json_label():
+    sid = "a" * 16
+    packet = {sid: spans["a"]}
+    data = {"claims": [dict(role="fact", statement="12.6×", spanIds=[sid])]}
+    raw = "报告正文\n```json\n" + json.dumps(data) + "\n```\n"
+    assert research_block(raw) == (raw, {}, [], None)
+    body, parsed, codes, recovery = research_block(raw, reading_spans=packet)
+    assert body == "报告正文" and parsed == data and codes == ["research_json_repaired"]
+    assert not recovery["retryRequired"] and recovery["quarantinedChars"] == len(raw) - 5
+    for example in (
+        raw + "继续分析",
+        raw.replace(sid, "b" * 16),
+        raw.replace("spanIds", "example"),
+        raw.replace('"claims":', '"claims": [], "claims":'),
+        raw.replace("```json", "````text\n```json") + "````",
+        raw.rstrip()[:-3],
+        raw.replace("报告正文", ""),
+    ):
+        assert research_block(example, reading_spans=packet) == (example, {}, [], None)
+
+
 def test_repair_only_after_a_complete_verified_object():
     raw = "正文\n```research\n" + json.dumps(dict(claims=[claim])) + "}\n```\n结尾说明"
     warnings = []

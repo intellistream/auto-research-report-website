@@ -38,11 +38,17 @@ from .evidence_packet import (
     selected_route_context,
     stage_final_draft_route,
 )
-from .nature_skill_prompts import METHOD_HEADINGS, build_prompt, normalize_output
+from .nature_skill_prompts import (
+    METHOD_HEADINGS,
+    build_prompt,
+    normalize_output,
+    split_overfull_slides,
+)
 from .output_verification import (
     LIMIT,
     complete_reading,
     merge_claim_diagnostics,
+    merge_stage_issues,
     parse_research_citations,
     verify,
 )
@@ -740,11 +746,13 @@ class NatureSkillExecutor:
             claim_diagnostic = {}
             recovery = None
             citations = None
+            reading_issues = []
             method = stage.skillKey == "method_design" and not getattr(stage.stage, "turn", "")
             decision = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
-                original_body, appendix, _, recovery = research_block(raw)
+                block = research_block(raw, reading_spans=spans if require_reading else None)
+                original_body, appendix, _, recovery = block
                 raw, claims = extract(
                     raw,
                     spans,
@@ -752,6 +760,7 @@ class NatureSkillExecutor:
                     stage.stage.order,
                     len({s["sourceKey"] for s in spans.values()}) == 1,
                     warnings,
+                    parsed_block=block,
                     allow_supplement=planned_read
                     and getattr(receipt, "finish_reason", None) == "stop",
                     verification=claim_diagnostic,
@@ -768,6 +777,13 @@ class NatureSkillExecutor:
                 elif recovery and not original_body.strip():
                     recovery["bodySource"] = "verified_research_appendix"
 
+                if (
+                    finish == "stop"
+                    and stage.skillKey == "paper_reading"
+                    and stage.stage.stageKey == "ppt_outline_synthesis"
+                    and not getattr(stage.stage, "turn", "")
+                ):
+                    raw = split_overfull_slides(raw, LIMIT)
                 citations = parse_research_citations(raw, spans, materials=context.materials)
                 raw = citations.markdown
                 cited.update(citations.cited)
@@ -781,6 +797,7 @@ class NatureSkillExecutor:
                         spans,
                         citations=citations,
                         report_contract_version=stage.reportContractVersion,
+                        issues=reading_issues,
                     )
                 ):
                     finish = "stage_output_invalid"
@@ -813,6 +830,8 @@ class NatureSkillExecutor:
                 diag.update(finish="stage_output_invalid", nextAction="retry")
             # Share verify's bounded, per-code representative retention policy.
             merge_claim_diagnostics(diag, warnings, claim_diagnostic)
+            if reading_issues:
+                merge_stage_issues(diag, reading_issues)
             if method and diag["finish"] == "stop":
                 # A structurally complete design still needs scientific review.
                 diag["nextAction"] = "review"

@@ -11,16 +11,17 @@ from markdown_it.rules_inline import autolink, html_inline, image, link
 from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
-    _H3,
     METHOD_HEADINGS,
     PAPER_PARTS,
     PAPER_SUBHEADINGS,
+    _h2_sections,
     _material_ids,
     _outside_code_fences,
     _substantive_body,
     heading_contracts,
     normalize_heading,
     paper_structure_issues,
+    reading_subsections,
 )
 
 CAPACITY = 200_000
@@ -884,58 +885,49 @@ def _reading_prose(section, title):
     return _substantive_body(_PLACEHOLDER.sub("", section))
 
 
-def complete_reading(markdown, spans, *, citations=None, report_contract_version=None):
+def complete_reading(markdown, spans, *, citations=None, report_contract_version=None, issues=None):
     """Check visible prose, not the research appendix, metadata or code examples."""
+
+    def fail(code, block=0):
+        if issues is not None:
+            issues.append((code, block))
+        return False
+
     citations = citations or parse_research_citations(markdown, spans)
     grounded_sections = {record.section for record in citations.records if record.located}
     visible = text_nodes(_normalize_citation_input(markdown)[0])
-    headings = list(_H2.finditer(visible))
-    sections = [
-        (
-            normalize_heading(heading[1] or heading[2] or ""),
-            heading,
-            visible[
-                heading.end() : headings[n + 1].start() if n + 1 < len(headings) else len(visible)
-            ],
-        )
-        for n, heading in enumerate(headings)
-    ]
+    sections = _h2_sections(visible)
     if tuple(title for title, _, _ in sections) == PAPER_PARTS:
+        subsections = reading_subsections(sections)
         bodies = set()
         grounded = False
-        for title, _, raw in sections:
+        for index, (title, _, raw) in enumerate(sections):
             section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", raw)
             prose = _reading_prose(section, title)
             minimum = 12 if title == "现有工作的不足" else 8
             repeated = title == "现有工作的不足" and re.fullmatch(r"(.{1,64}?)\1+", prose)
             if len(prose) < minimum or len(set(prose)) < 5 or prose in bodies or repeated:
-                return False
+                return fail("thin_section", index + 1)
             bodies.add(prose)
-            h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(raw)]
             for expected in PAPER_SUBHEADINGS.get(title, ()):
-                found = next(((name, match) for name, match in h3s if name == expected), None)
-                if found is None:
-                    return False
-                _, match = found
-                next_start = next(
-                    (other.start() for _, other in h3s if other.start() > match.start()),
-                    len(raw),
-                )
-                sub = re.sub(r"(?m)^ {0,3}#{4,6} .*?$", "", raw[match.end() : next_start])
+                body = subsections[title].get(expected)
+                if body is None:
+                    return fail("subheading_missing", index + 1)
+                sub = re.sub(r"(?m)^ {0,3}#{4,6} .*?$", "", body)
                 sub_prose = _reading_prose(sub, expected)
                 if len(sub_prose) < 6 or len(set(sub_prose)) < 4:
-                    return False
+                    return fail("thin_section", index + 1)
             if title in {"核心想法与设计", "实验与结果"} and title in grounded_sections:
                 grounded = True
-        return grounded
+        return True if grounded else fail("reading_grounding_missing")
     contracts = heading_contracts("causal_chain_reading", report_contract_version)
     if len(contracts) == 1:
-        return False
+        return fail("heading_missing")
     required = set().union(*contracts)
     intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
     bodies, titles = set(), []
     grounded = False
-    for title, _, raw in sections:
+    for index, (title, _, raw) in enumerate(sections):
         if title not in (*intros, *required):
             continue
         section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", raw)
@@ -945,7 +937,7 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
             or len(set(prose)) < 5
             or prose in bodies
         ):
-            return False
+            return fail("thin_section", index + 1)
         titles.append(title)
         bodies.add(prose)
         if title in {"机制因果链", "实验与证据对照"} and title in grounded_sections:
@@ -953,7 +945,9 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
     legacy = ("机制因果链", "实验与证据对照", "反证与未知", "阅读限制")
     accepted = list(contracts[1:])
     accepted.extend(((*intros[:2], *legacy), (intros[2], *legacy), (intros[3], *legacy)))
-    return grounded and tuple(titles) in accepted
+    if not grounded:
+        return fail("reading_grounding_missing")
+    return tuple(titles) in accepted or fail("heading_missing")
 
 
 def _retain_issue(issues, entry, finish):
@@ -1027,6 +1021,24 @@ def merge_claim_diagnostics(diagnostic, warnings, details):
         if diagnostic["finish"] == "stop":
             diagnostic["nextAction"] = "review"
     diagnostic.update(details)
+
+
+def merge_stage_issues(diagnostic, entries):
+    """Record structural failure reasons not already present from verify()."""
+    present = {item["code"] for item in diagnostic["codes"]}
+    for code, block in entries:
+        if code in present:
+            continue
+        present.add(code)
+        diagnostic["codes"].append(dict(code=code, count=1))
+        _retain_issue(
+            diagnostic.setdefault("issues", []),
+            dict(blockId=f"b{block}", ordinal=0, code=code, validSpanIds=[]),
+            diagnostic["finish"],
+        )
+        diagnostic["flagged"] += 1
+        if diagnostic["finish"] == "stop":
+            diagnostic["nextAction"] = "review"
 
 
 def verify(
@@ -1281,6 +1293,7 @@ def verify(
         bodies.add(body)
     if not heading_ok and markdown and not turn and not supplement:
         issue("heading_missing")
+    missing_subheadings = []
     if strict_paper and markdown:
         for code, block in paper_structure_issues(
             masked,
@@ -1289,6 +1302,7 @@ def verify(
             turn=turn,
             supplement=supplement,
             report_contract_version=getattr(stage, "reportContractVersion", None),
+            missing_subheadings=missing_subheadings,
         ):
             issue(code, block)
     if stage.skillKey == "paper_reading" and markdown:
@@ -1317,6 +1331,8 @@ def verify(
         if counts
         else "continue",
     )
+    if missing_subheadings:
+        diagnostic["missingSubheadings"] = missing_subheadings
     if recovery:
         diagnostic["recovery"] = recovery
     rendered = "".join(pieces)
