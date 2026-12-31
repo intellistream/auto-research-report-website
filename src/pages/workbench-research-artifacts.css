@@ -221,10 +221,16 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-research-tabpanel .wb-originals .project-evidence:has(.wb-source-list) > header {
   position: absolute; top: 0; right: 0; flex-direction: row; gap: 0;
 }
-.wb-research-tabpanel .project-evidence:has(.wb-source-list) select {
-  max-width: 36cqi; min-height: 36px; margin: 0; padding-inline: 10px; font-size: 13px;
-  border-radius: 8px; color: var(--ink-secondary); background: var(--bg-subtle);
+.wb-evidence-filter {
+  position: relative; display: flex; align-items: center; margin: 0; color: var(--ink-secondary);
 }
+.wb-research-tabpanel .wb-evidence-filter select {
+  appearance: none; field-sizing: content; width: auto; min-height: 36px; margin: 0;
+  padding: 0 31px 0 9px; text-align-last: center; font-size: 13px; line-height: 20px;
+  border-radius: 8px; color: inherit; background: var(--bg-subtle);
+}
+.wb-evidence-filter svg { position: absolute; right: 9px; pointer-events: none; }
+.wb-evidence-filter:has(select:disabled) { opacity: .55; }
 .wb-research-artifacts .project-evidence .wb-source-list { gap: 2px; margin: 10px 0 6px; }
 .wb-research-artifacts .project-evidence .wb-source-list > li {
   min-width: 0; position: relative; background: transparent; padding: 0; border-radius: 8px;

@@ -44,9 +44,17 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
     finally { setPending(value => value.filter(id => id !== item.id)); }
   }
   return <section className="project-evidence" aria-label="项目证据篮子" aria-busy={loading || undefined}>
-    <header>{!renderChoice && <h2>项目证据篮子</h2>}<label>{!renderChoice && "来源类型 "}<select aria-label="来源类型" value={kind} disabled={loading} onChange={event => onKindChange(event.target.value as Kind | "all")}>
-      <option value="all">全部类型</option>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-    </select></label></header>
+    <header>
+      {!renderChoice && <h2>项目证据篮子</h2>}
+      <label className={renderChoice ? "wb-evidence-filter" : undefined}>
+        {!renderChoice && "来源类型 "}
+        <select aria-label="来源类型" value={kind} disabled={loading} onChange={event => onKindChange(event.target.value as Kind | "all")}>
+          <option value="all">全部类型</option>
+          {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        {renderChoice && <ChevronDown size={16} aria-hidden="true" />}
+      </label>
+    </header>
     {loading && <LoadingSkeleton layout="inline" label="正在读取证据…" />}
     {(error || removeError) && <div role="alert"><p>{error || removeError}</p>{onRetry && <button type="button" onClick={onRetry}>重新读取</button>}</div>}
     {!loading && !error && !hasMore && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
