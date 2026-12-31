@@ -849,6 +849,72 @@ def paper_structure_issues(
     return issues
 
 
+def split_overfull_slides(markdown, limit):
+    """Split complete bullet lists before citation offsets are recorded.
+
+    Only paginate canonical, sequential outlines that fail solely on point count.
+    Keep points and citations intact. Rebase in-deck references after splitting.
+    """
+    stage = "ppt_outline_synthesis"
+    visible = _outside_code_fences(markdown)
+    if visible != markdown:
+        return markdown
+    issues = paper_structure_issues(visible, stage, report_contract_version=2)
+    if not issues or any(code != "ppt_points_invalid" for code, _ in issues):
+        return markdown
+
+    parts = []
+    page = 0
+    low, high = PAPER_OUTLINE_BULLETS
+    first_page = {}
+    for block in re.split(r"(?m)(?=^#{2,3} )", markdown):
+        if not block.startswith("### "):
+            parts.append(block)
+            continue
+        header, sep, content = block.partition("\n")
+        title = re.fullmatch(r"### 第[0-9]{1,2}页[｜|]([^\r\n]{1,160})\r?", header)
+        if not title or not sep:
+            return markdown
+        bullets = list(re.finditer(r"(?m)^[-*+] +\S", content))
+        count = len(bullets)
+        if count < low:
+            return markdown
+        if count > high and any(
+            line.strip() and not re.match(r"^[-*+] +\S", line) for line in content.splitlines()
+        ):
+            return markdown
+        groups = (count + high - 1) // high
+        if page + groups > PAPER_OUTLINE_PAGES[1]:
+            return markdown
+        first_page[len(first_page) + 1] = page + 1
+        size, extra = divmod(count, groups)
+        start = 0
+        for i in range(groups):
+            page += 1
+            end = (
+                bullets[(i + 1) * size + min(i + 1, extra)].start()
+                if i + 1 < groups
+                else len(content)
+            )
+            label = title[1] + (f"（续 {i}）" if i else "")
+            parts.append(f"### 第{page}页｜{label}\n" + content[start:end])
+            start = end
+
+    # A short cross-reference in the outline points to the original slide.
+    # Explicit source page labels and structured citations must not be renumbered.
+    def reference(match):
+        if match[1]:
+            return match[0]
+        return "见第" + str(first_page.get(int(match[2]), match[2])) + "页"
+
+    result = re.sub(
+        r"(原文|论文|材料|文献|PDF)?见第([1-9][0-9]?)页", reference, "".join(parts), flags=re.I
+    )
+    if len(result) > limit or paper_structure_issues(result, stage, report_contract_version=2):
+        return markdown
+    return result
+
+
 def _expand_citation(identity, locator, authorized):
     if locator is None:
         return f"[材料:{identity}]"

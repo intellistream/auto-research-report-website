@@ -15,6 +15,7 @@ from research_workbench.agent_skills.nature_skill_prompts import (
     build_prompt,
     normalize_output,
     span_input,
+    split_overfull_slides,
 )
 from research_workbench.agent_skills.output_verification import complete_reading, verify
 from research_workbench.agent_skills.paper_index import digest, scan
@@ -703,6 +704,38 @@ def test_complete_reading_reports_locatable_failure_reasons():
     issues = []
     assert not complete_reading(body.replace("### 详细设计\n", ""), spans, issues=issues)
     assert issues == [("subheading_missing", 3)]
+
+
+@pytest.mark.parametrize(("count", "sizes"), [(5, [3, 2]), (8, [4, 4]), (9, [3, 3, 3])])
+def test_outline_split_keeps_every_bullet_and_citation_in_order(count, sizes):
+    original = fx.fx.nature.outline_body()
+    page, rest = original.split("### 第8页｜")
+    _, rest = rest.split("### 第9页｜")
+    points = [f"- 关键点 {i} [材料:evidence p.{i + 1}]\n" for i in range(count)]
+    original = (
+        page + "### 第8页｜专家分层\n" + "".join(points) + "\n## 实验与结果\n### 第9页｜" + rest
+    )
+    repaired = split_overfull_slides(original, 400000)
+    assert repaired.count("### 第") == 12 + len(sizes)
+    assert [line for line in repaired.splitlines() if line.startswith("- ")] == [
+        line for line in original.splitlines() if line.startswith("- ")
+    ]
+    for i, size in enumerate(sizes):
+        section = repaired.split(f"### 第{8 + i}页｜")[1].split("### 第")[0]
+        assert section.startswith("专家分层") and section.count("\n- ") == size
+    crossref = original.replace("关键点 0", "预算见第12页，原文见第12页，见论文第12页")
+    assert f"预算见第{11 + len(sizes)}页，原文见第12页，见论文第12页" in split_overfull_slides(
+        crossref, 400000
+    )
+    assert split_overfull_slides(repaired, 400000) == repaired
+    assert split_overfull_slides(original, len(original)) == original
+    for rejected in (
+        original.replace("第9页", "第10页"),
+        original.replace("### 第9页", "### 第7页"),
+        original.replace("关键点 0", "主项\n  - 嵌套项"),
+        original.replace(points[0], points[0] * 17),
+    ):
+        assert split_overfull_slides(rejected, 400000) == rejected
 
 
 def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():

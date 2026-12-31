@@ -121,6 +121,8 @@ def answer(go, key, *, full_chain=False, annotated=False, inline=False):
                         "",
                     )
                 )
+                if inline and page == 8:
+                    lines[-1:] = [f"- 补充要点 {i} [{sid}]" for i in range(3)] + [""]
         text = "\n".join(lines) + "\n视觉未核查。"
     else:
         text = fx.nature.body(key)
@@ -198,6 +200,11 @@ def test_five_part_variants_still_complete_and_export(runs, env, paper, go, enab
     assert report.status_code == 200 and "[材料:" in report.text
     assert ("核心想法一句话——" if inline else "主要结果（3–5 条带条件数字）") in report.text
     assert "适用边界与反证" in report.text and "启发与局限" in report.text
+    if inline:
+        outline = export(runs, run, ready["ppt_outline"], "md").text
+        assert outline.count("### 第") == 14
+        assert outline.count("补充要点") == 3
+        assert "### 第9页｜水位线策略（续 1）" in outline
     check_slide_file(export(runs, run, ready["reading_note"], "pptx"))
     assert go.model_calls == 0
 
