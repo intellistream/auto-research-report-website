@@ -849,11 +849,63 @@ def paper_structure_issues(
     return issues
 
 
-def split_overfull_slides(markdown, limit):
-    """Split complete bullet lists before citation offsets are recorded.
+def _outline_bullets(content):
+    """Return the bullet offsets and leading indentation counted by the validator."""
+    pattern = re.compile(r"(?m)^[ \t]*(?:[-*+]|\d+[.)、])[ \t]+\S")
+    matches = list(pattern.finditer(content))
+    indents = {re.match(r"[ \t]*", match.group(0))[0] for match in matches}
+    return [match.start() for match in matches], len(indents) <= 1
 
-    Only paginate canonical, sequential outlines that fail solely on point count.
-    Keep points and citations intact. Rebase in-deck references after splitting.
+
+def _outline_units(slide, groups):
+    count = len(slide["bullets"])
+    size, extra = divmod(count, groups)
+    units = []
+    start = 0
+    for index in range(groups):
+        next_index = (index + 1) * size + min(index + 1, extra)
+        end = slide["bullets"][next_index] if next_index < count else len(slide["content"])
+        title = slide["title"]
+        if index and title:
+            title += f"（续 {index}）"
+        content = slide["content"][start:end]
+        units.append(
+            dict(
+                title=title,
+                content=content,
+                count=len(_outline_bullets(content)[0]),
+                indent_ok=slide["indent_ok"],
+                origins=[slide["page"]],
+                from_split=groups > 1,
+            )
+        )
+        start = end
+    return units
+
+
+def _join_outline_content(first, second):
+    if not first or not second:
+        return first or second
+    return first + ("" if first.endswith("\n") else "\n") + second
+
+
+def _merge_outline_units(first, second):
+    first["content"] = _join_outline_content(first["content"], second["content"])
+    titles = [title for title in (first["title"], second["title"]) if title]
+    first["title"] = "；".join(dict.fromkeys(titles))
+    first["count"] += second["count"]
+    first["indent_ok"] = first["indent_ok"] and second["indent_ok"]
+    first["origins"] = first["origins"] + second["origins"]
+    first["from_split"] = False
+
+
+def split_overfull_slides(markdown, limit):
+    """Rebalance sequential outlines that fail solely on point count.
+
+    Split overfull slides and, when needed to stay inside the 12-16 page
+    contract, merge adjacent sparse slides in the same part. Keep every
+    point, citation and trailing note intact, and rebase in-deck page
+    references. Anything structural or ambiguous stays as the original draft.
     """
     stage = "ppt_outline_synthesis"
     visible = _outside_code_fences(markdown)
@@ -863,42 +915,186 @@ def split_overfull_slides(markdown, limit):
     if not issues or any(code != "ppt_points_invalid" for code, _ in issues):
         return markdown
 
-    parts = []
-    page = 0
     low, high = PAPER_OUTLINE_BULLETS
-    first_page = {}
-    for block in re.split(r"(?m)(?=^#{2,3} )", markdown):
-        if not block.startswith("### "):
-            parts.append(block)
+    min_pages, max_pages = PAPER_OUTLINE_PAGES
+    part_units = {part: [] for part in PAPER_PARTS}
+    blocks = []
+    current_part = None
+    for block in re.split(r"(?m)(?=^ {0,3}#{2,3}[ \t])", markdown):
+        first = block.split("\n", 1)[0].rstrip("\r")
+        heading = re.match(r"^ {0,3}###[ \t]+(.*)$", first)
+        if not heading:
+            part = re.match(r"^ {0,3}##[ \t]+(.*)$", first)
+            if part:
+                title = normalize_heading(part[1])
+                if title not in PAPER_PARTS:
+                    return markdown
+                current_part = title
+            blocks.append(("text", block))
             continue
-        header, sep, content = block.partition("\n")
-        title = re.fullmatch(r"### 第[0-9]{1,2}页[｜|]([^\r\n]{1,160})\r?", header)
-        if not title or not sep:
+        if current_part is None:
             return markdown
-        bullets = list(re.finditer(r"(?m)^[-*+] +\S", content))
+        name = normalize_heading(heading[1])
+        page = re.fullmatch(r"第\s*(\d+)\s*页(?:\s*[｜|:：\-—]\s*(.+))?", name)
+        if not page:
+            return markdown
+        header, separator, content = block.partition("\n")
+        if not separator:
+            return markdown
+        bullets, indent_ok = _outline_bullets(content)
+        slide = dict(
+            page=int(page[1]),
+            title=page[2] or "",
+            content=content,
+            bullets=bullets,
+            indent_ok=indent_ok,
+        )
         count = len(bullets)
-        if count < low:
+        if count > high and not indent_ok:
             return markdown
-        if count > high and any(
-            line.strip() and not re.match(r"^[-*+] +\S", line) for line in content.splitlines()
-        ):
-            return markdown
-        groups = (count + high - 1) // high
-        if page + groups > PAPER_OUTLINE_PAGES[1]:
-            return markdown
-        first_page[len(first_page) + 1] = page + 1
-        size, extra = divmod(count, groups)
-        start = 0
-        for i in range(groups):
-            page += 1
-            end = (
-                bullets[(i + 1) * size + min(i + 1, extra)].start()
-                if i + 1 < groups
-                else len(content)
+        groups = (count + high - 1) // high if count else 0
+        if count and (count > high or count >= low):
+            part_units[current_part].extend(_outline_units(slide, max(1, groups)))
+        else:
+            part_units[current_part].append(
+                dict(
+                    title=slide["title"],
+                    content=content,
+                    count=count,
+                    indent_ok=indent_ok,
+                    origins=[slide["page"]],
+                    from_split=False,
+                )
             )
-            label = title[1] + (f"（续 {i}）" if i else "")
-            parts.append(f"### 第{page}页｜{label}\n" + content[start:end])
-            start = end
+        blocks.append(("slide", slide["page"]))
+
+    # Merge under-minimum pages with an adjacent mergeable page in the same part.
+    for units in part_units.values():
+        index = 0
+        while index < len(units):
+            unit = units[index]
+            if unit["count"] >= low or not unit["count"] or not unit["indent_ok"]:
+                index += 1
+                continue
+            if len(units) <= PAPER_OUTLINE_MIN_PART_PAGES:
+                index += 1
+                continue
+            merged = False
+            for neighbor_index in (index + 1, index - 1):
+                if not 0 <= neighbor_index < len(units):
+                    continue
+                neighbor = units[neighbor_index]
+                if (
+                    neighbor["from_split"]
+                    or not neighbor["indent_ok"]
+                    or not neighbor["count"]
+                    or unit["count"] + neighbor["count"] > high
+                ):
+                    continue
+                left, right = (
+                    (index, neighbor_index)
+                    if index < neighbor_index
+                    else (
+                        neighbor_index,
+                        index,
+                    )
+                )
+                _merge_outline_units(units[left], units[right])
+                del units[right]
+                index = left
+                merged = True
+                break
+            if not merged:
+                index += 1
+
+    # Creating continuation pages may cross the cap. Merge adjacent sparse
+    # pages inside a part before giving up; a part must keep at least two pages.
+    def total_pages():
+        return sum(len(units) for units in part_units.values())
+
+    while total_pages() > max_pages:
+        best = None
+        for name in PAPER_PARTS:
+            units = part_units[name]
+            if len(units) <= PAPER_OUTLINE_MIN_PART_PAGES:
+                continue
+            for index in range(len(units) - 1):
+                first, second = units[index], units[index + 1]
+                if first["from_split"] or second["from_split"]:
+                    continue
+                if not (first["indent_ok"] and second["indent_ok"]):
+                    continue
+                if not first["count"] or not second["count"]:
+                    continue
+                combined = first["count"] + second["count"]
+                if combined > high or set(first["origins"]) & set(second["origins"]):
+                    continue
+                if best is None or combined < best[0]:
+                    best = (combined, name, index)
+        if best is None:
+            return markdown
+        _, name, index = best
+        units = part_units[name]
+        _merge_outline_units(units[index], units[index + 1])
+        del units[index + 1]
+
+    # Merging underfull pages may drop below the minimum page count; recover
+    # by splitting a full four-point slide into two valid pairs.
+    while total_pages() < min_pages:
+        candidate = next(
+            (
+                (name, index)
+                for name in PAPER_PARTS
+                for index, unit in enumerate(part_units[name])
+                if unit["count"] == high
+                and unit["indent_ok"]
+                and not unit["from_split"]
+                and len(unit["origins"]) == 1
+            ),
+            None,
+        )
+        if candidate is None:
+            return markdown
+        name, index = candidate
+        unit = part_units[name][index]
+        split_units = _outline_units(
+            dict(
+                page=unit["origins"][0],
+                title=unit["title"],
+                content=unit["content"],
+                bullets=_outline_bullets(unit["content"])[0],
+                indent_ok=unit["indent_ok"],
+            ),
+            2,
+        )
+        part_units[name][index : index + 1] = split_units
+
+    ordered = []
+    for name in PAPER_PARTS:
+        ordered.extend(part_units[name])
+    first_page = {}
+    by_anchor = {}
+    removed = set()
+    for number, unit in enumerate(ordered, 1):
+        unit["new_page"] = number
+        for old in unit["origins"]:
+            first_page.setdefault(old, number)
+        anchor = min(unit["origins"])
+        by_anchor.setdefault(anchor, []).append(unit)
+        removed.update(old for old in unit["origins"] if old != anchor)
+
+    def render(unit):
+        header = f"### 第{unit['new_page']}页"
+        if unit["title"]:
+            header += f"｜{unit['title']}"
+        return header + "\n" + unit["content"]
+
+    parts = []
+    for kind, value in blocks:
+        if kind == "text":
+            parts.append(value)
+        elif value not in removed:
+            parts.extend(render(unit) for unit in by_anchor.get(value, ()))
 
     # A short cross-reference in the outline points to the original slide.
     # Explicit source page labels and structured citations must not be renumbered.

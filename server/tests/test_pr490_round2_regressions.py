@@ -900,6 +900,23 @@ def test_fix3_recursive_image_offsets_do_not_cover_external_evidence(
         assert image in result.markdown
 
 
+def test_outline_overfull_slide_is_rebalanced_within_page_cap(monkeypatch):
+    raw = outline(16).replace(
+        "### 第4页｜",
+        "- 补充要点一。\n- 补充要点二。\n- 补充要点三。\n### 第4页｜",
+        1,
+    )
+    result = execute(monkeypatch, raw, "ppt_outline_synthesis")
+    assert result.verification["finish"] == "stop"
+    assert not {"ppt_pages_invalid", "ppt_points_invalid"}.intersection(
+        code["code"] for code in result.verification["codes"]
+    )
+    assert result.markdown.count("### 第") == 16
+    assert [line for line in result.markdown.splitlines() if line.startswith("- ")] == [
+        line for line in raw.splitlines() if line.startswith("- ")
+    ]
+
+
 @pytest.mark.parametrize(
     "heading",
     [
