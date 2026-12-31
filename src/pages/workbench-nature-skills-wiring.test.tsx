@@ -3234,8 +3234,8 @@ it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", 
     await waitFor(() => expect(release).toBeTypeOf("function"));
     expect(posts("/research-materials/preview")).toHaveLength(0);
     if (outcome === "edit" || outcome === "clear") {
-      act(() => edit(outcome === "edit" ? "另一个问题" : ""));
-      act(() => edit("分析这篇论文的机制与实验"));
+      await act(async () => { edit(outcome === "edit" ? "另一个问题" : ""); });
+      await act(async () => { edit("分析这篇论文的机制与实验"); });
     } else if (outcome === "project" || outcome === "session" || outcome === "logout") {
       fireEvent.click(screen.getByRole("button", { name: outcome === "project" ? "项目 p2" : outcome === "session" ? "会话 p2" : "退出登录" }));
     } else if (outcome !== "ready") {
