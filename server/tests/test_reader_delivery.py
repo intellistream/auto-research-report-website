@@ -335,9 +335,7 @@ def test_archive_pages_keep_dates_whole_and_match_issue_totals():
     index = ReaderIndex(files.__getitem__, labels={"decode": "D"}, related=[])
 
     def page(offset):
-        return index.archive(
-            month="", repo="", stage="", query="KV", offset=offset, limit=80
-        )
+        return index.archive(month="", repo="", stage="", query="KV", offset=offset, limit=80)
 
     first = page(0)
     assert first["total"] == 105 and first["totals"] == {day: 21 for day in days}
