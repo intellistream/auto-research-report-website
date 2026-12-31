@@ -1,6 +1,13 @@
 .wb-material-manifest, .wb-material-manifest * { box-sizing: border-box; min-width: 0; }
-.wb-material-manifest { padding: 16px; border-radius: 16px; background: #f4f8f6; overflow-wrap: anywhere; }
-.wb-material-manifest h2 { font-size: 16px; margin: 0; }
+.wb-material-manifest { --wb-manifest-pad: 16px; padding: var(--wb-manifest-pad); border-radius: 16px; background: #f4f8f6; overflow-wrap: anywhere; }
+.wb-manifest-heading {
+  position: sticky; top: calc(-1 * var(--wb-manifest-pad)); z-index: 2;
+  margin: calc(-1 * var(--wb-manifest-pad)) calc(-1 * var(--wb-manifest-pad)) 10px;
+  padding: 12px var(--wb-manifest-pad) 10px; border-bottom: 1px solid #d4e5dd;
+  border-radius: 16px 16px 0 0; background: #f4f8f6;
+}
+.wb-material-manifest h2 { font-size: 18px; font-weight: 700; margin: 0; line-height: 1.4; }
+.wb-material-manifest .wb-confirm-state { margin: 4px 0 0; color: #12604e; font-size: 14px; font-weight: 600; }
 .wb-material-manifest h2 span { color: #12604e; margin-right: 6px; }
 .wb-material-manifest p { margin: 6px 0; font-size: 13px; }
 .wb-material-manifest .wb-question { font-size: 15px; margin-bottom: 12px; }
@@ -18,6 +25,6 @@
 
 @media (max-width: 600px) {
   .wb-material-groups { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; }
-  .wb-material-manifest { padding: 12px; }
+  .wb-material-manifest { --wb-manifest-pad: 12px; }
 }
 .wb-scope-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 12px; overflow-wrap: anywhere; }

@@ -14,8 +14,8 @@ type Selection = {
   onChoose?: (file: LocalFileRecord, checked: boolean) => void;
   selectedIds?: string[];
 };
-function UploadedFile({ api, record, target, canWrite, onChanged, referenceContext, onReference, onReady, onChoose, selectedIds }: Selection & {
-  api: WorkbenchLocalFilesApi; record: LocalFileRecord; target: LocalFileUploadTarget; canWrite: boolean; onChanged: () => void; referenceContext?: ReferenceContext; onReference?: ReferenceUploadedFile;
+function UploadedFile({ api, record, target, canWrite, reused, onChanged, referenceContext, onReference, onReady, onChoose, selectedIds }: Selection & {
+  api: WorkbenchLocalFilesApi; record: LocalFileRecord; target: LocalFileUploadTarget; canWrite: boolean; reused?: boolean; onChanged: () => void; referenceContext?: ReferenceContext; onReference?: ReferenceUploadedFile;
 }) {
   const [file, setFile] = useState(record), [error, setError] = useState(""), [revision, setRevision] = useState(0), [busy, setBusy] = useState(false);
   const changed = useRef(onChanged), lifetime = useRef(new AbortController()), referencePending = useRef(false);
@@ -62,6 +62,8 @@ function UploadedFile({ api, record, target, canWrite, onChanged, referenceConte
     finally { referencePending.current = false; if (!controller.signal.aborted) setReferencing(false); }
   }
   const incomplete = file.coverage.missing.length > 0 || file.coverage.issues.length > 0;
+  const otherScope = file.bindings.some(binding => target.studyId ? binding.scope === "study" && binding.studyId !== target.studyId
+    : binding.scope === "session" && binding.sessionId !== target.sessionId);
   return <article className="wb-file-upload-result" aria-label={file.filename}>
     <strong>{file.filename}</strong><div className="wb-file-actions"><WorkbenchLocalFileStatus file={file} compact />
     {canReference && <button type="button" disabled={busy || referencing} onClick={() => void reference()}>{referencing ? "正在核对…" : "加入已选资料"}</button>}</div>
@@ -69,6 +71,9 @@ function UploadedFile({ api, record, target, canWrite, onChanged, referenceConte
       <input type="checkbox" checked={selectedIds?.includes(file.fileId) ?? false} disabled={!canWrite || busy}
         onChange={event => onChoose(file, event.target.checked)} />已选资料 · {file.parseVersion}
     </label>}
+    {reused && <p className="wb-file-reused" role="status">{otherScope
+      ? "内容与已有文件相同，已复用原文件和解析结果并加入当前范围；其他项目或对话中的关联不受影响。"
+      : "内容与已有文件相同，已复用原文件和解析结果。"}</p>}
     {file.state === "processing" && <><progress aria-label={`${file.filename} 处理进度`} /><p>解析完成并入库后即可引用，关闭此窗口不影响处理。</p></>}
     {file.error && <p role="alert">{file.error.message}</p>}
     {file.state === "ready" && <p>{incomplete ? "部分内容未识别或尚待复核，已入库的内容可引用。详细位置可在文件管理中查看。" : "解析已完成，可以在问答中引用。"}</p>}
@@ -101,7 +106,7 @@ export default function WorkbenchLocalFileUploadPanel({ api, batchId, target, ta
     </div>
     {transfers.length > 0 && <section aria-label="本次上传进度" className="wb-file-upload-progress"><h3>本次上传</h3>
       <FileTransfers transfers={transfers} onRetry={onRetry} onDismiss={onDismiss} />
-      {transfers.filter(item => item.state === "uploaded" && item.record).map(item => <UploadedFile key={item.id} api={api} record={item.record!} target={item.target} canWrite={canWrite} onChanged={onChanged} referenceContext={referenceContext} onReference={onReference} onReady={onReady} onChoose={onChoose} selectedIds={selectedIds} />)}
+      {transfers.filter(item => item.state === "uploaded" && item.record).map(item => <UploadedFile key={item.id} api={api} record={item.record!} target={item.target} canWrite={canWrite} reused={item.reused} onChanged={onChanged} referenceContext={referenceContext} onReference={onReference} onReady={onReady} onChoose={onChoose} selectedIds={selectedIds} />)}
     </section>}
   </section>;
 }

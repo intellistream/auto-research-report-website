@@ -81,6 +81,18 @@ describe("upload view", () => {
     expect(props.onChanged).not.toHaveBeenCalled();
   });
 
+  it("explains cross-project content deduplication without claiming a new parse or changed bindings", async () => {
+    const api = apiFixture(), shared: LocalFileRecord = { ...file, fileId: "shared", filename: "shared.txt",
+      bindings: [{ bindingId: "b1", scope: "study", studyId: "p1" }, { bindingId: "b2", scope: "study", studyId: "p2" }] };
+    api.detail.mockResolvedValue(shared);
+    const props = { ...common(), target: { studyId: "p2" as const } };
+    render(<WorkbenchLocalFileUploadPanel {...props} api={asApi(api)} transfers={[{ id: "t", file: new File(["x"], shared.filename), key: "k",
+      state: "uploaded", record: shared, reused: true, loaded: 1, total: 1, target: { studyId: "p2" } }]} />);
+    const notice = await screen.findByText(/内容与已有文件相同/);
+    expect(notice.textContent).toContain("复用原文件和解析结果");
+    expect(notice.textContent).toContain("其他项目或对话中的关联不受影响");
+    expect(notice.getAttribute("role")).toBe("status");
+  });
   it("offers the completed record and actual parse version only after processing finishes", async () => {
     const api = apiFixture(), onReference = vi.fn().mockResolvedValue(undefined);
     const processing: LocalFileRecord = { ...file, state: "processing", phase: "queued", parseVersion: null,

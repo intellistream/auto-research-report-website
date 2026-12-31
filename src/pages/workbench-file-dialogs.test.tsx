@@ -40,6 +40,34 @@ it("clears open files, private anchors and upload targets and fences late sessio
     filesMode: null, fileUpload: undefined, fileReader: undefined });
 });
 
+it("returns from a direct project upload to the project file list instead of a blank dialog", async () => {
+  const state = createInitialAgentWorkspaceState();
+  state.activeProjectId = "p1";
+  state.projects = [{ id: "p1", name: "P" } as typeof state.projects[number]];
+  state.projectsLoading = false;
+  const options = {
+    current: { current: state }, cleared: { current: false }, writeLock: { current: false },
+    available: true, canWrite: () => true, contextCurrent: () => true,
+    localFiles: { resetTransfers: vi.fn(), clearCompletedTransfers: vi.fn(), transfers: [] },
+    ensureSession: vi.fn(), perform: (work: (signal: AbortSignal) => Promise<void>) => work(new AbortController().signal),
+  } as unknown as Parameters<typeof useWorkbenchFileDialogs>[0];
+  const { result } = renderHook(() => useWorkbenchFileDialogs(options));
+  await act(async () => { await result.current.openFileUpload("study", "study"); });
+  expect(result.current.fileUpload?.target).toEqual({ studyId: "p1" });
+  act(() => result.current.returnFromUpload());
+  expect(result.current).toMatchObject({ filesMode: "study", fileListOpened: true, fileUpload: undefined });
+});
+
+it("keeps the content-dedup flag on completed upload transfers", async () => {
+  const record = { fileId: "shared", filename: "shared.txt", state: "processing", phase: "queued", parseVersion: null,
+    bindings: [{ bindingId: "b", scope: "study", studyId: "p2" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] } };
+  const api = { quota: vi.fn().mockResolvedValue({ limits: { singleFileBytes: { txt: 100 } } }),
+    upload: vi.fn().mockResolvedValue({ file: record, reused: true }), composerFiles: vi.fn() } as unknown as WorkbenchLocalFilesApi;
+  const { result } = renderHook(() => useScopedLocalFiles(api, "p2", null, "u", true, () => true, () => true));
+  await act(async () => result.current.upload([new File(["x"], "shared.txt")], { studyId: "p2" }, "b", () => true));
+  expect(result.current.transfers[0]).toMatchObject({ state: "uploaded", reused: true, record });
+});
+
 it.each(["project", "session", "authz", "read-only"] as const)("rejects retained upload callbacks across a %s boundary", async boundary => {
   const upload = vi.fn<WorkbenchLocalFilesApi["upload"]>().mockRejectedValue(new Error("offline"));
   const api = { upload, list: vi.fn().mockResolvedValue({ files: [] }), quota: vi.fn().mockResolvedValue({}) } as unknown as WorkbenchLocalFilesApi;

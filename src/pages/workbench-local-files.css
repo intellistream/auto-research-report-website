@@ -37,6 +37,7 @@
 .wb-file-upload-help { font-size:.85rem; line-height:1.65; color:var(--text-secondary,#5c697b); }.wb-file-upload-help p { margin:.5rem 0; }
 .wb-file-upload-progress { margin-top:1.2rem; }.wb-file-upload-progress h3 { font-size:.95rem; margin-bottom:.5rem; }
 .wb-file-upload-result { font-size:.85rem; }.wb-file-upload-result p { margin:.4rem 0; line-height:1.6; }.wb-file-upload-result progress { width:100%; }
+.wb-file-upload-result .wb-file-reused { padding:.35rem .5rem; border-radius:6px; background:var(--brand-soft,#eaf4ee); color:var(--brand-primary,#12604e); font-size:.8rem; }
 .wb-agent-dialog:has(.wb-file-upload-flow) { width:min(640px,95vw); }
 @media(max-width:640px) {
   .wb-file-summary { grid-template-columns:minmax(0,1fr) auto; gap:.6rem; }.wb-file-summary-title { grid-column:1/-1; }

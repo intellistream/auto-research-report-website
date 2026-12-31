@@ -76,6 +76,7 @@ export function useScopedLocalFiles(api: WorkbenchLocalFilesApi, projectId: stri
         update({ state: "uploading" });
         const result = await api.upload(item.file, item.target, item.key, (loaded, total) => update({ loaded, total }), signal, item.referenceSession);
         record = result.file;
+        if (result.reused) update({ reused: true });
         if (result.selectionFull) update({ error: "文件已保存。已选资料已达 16 份，请移除部分资料后手动选择。" });
       }
       if (!live() || !record) return;

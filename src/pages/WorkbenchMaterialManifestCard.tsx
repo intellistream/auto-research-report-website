@@ -123,7 +123,10 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
   }
 
   return <section className="wb-material-manifest" aria-label="材料确认清单" aria-busy={pending}>
-    <h2>{skill && <span>@{skill}</span>} 确认本次研究材料</h2>
+    <div className="wb-manifest-heading">
+      <h2>{skill && <span>@{skill}</span>} 确认本次研究材料</h2>
+      {!invalid && <p className="wb-confirm-state" role="status">{view.state === "confirmed" ? "已确认，正在开始分析" : "需要你确认后才会开始分析"}</p>}
+    </div>
     {invalid ? <div role="alert" className="wb-material-warning">
       <p>材料或权限已更新，此确认卡已失效，请重建后重新确认。</p>
       {preview && view.state !== "revoked" && <ScopeComparison previous={previewScope(preview)} />}

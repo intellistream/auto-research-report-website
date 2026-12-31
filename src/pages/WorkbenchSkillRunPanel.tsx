@@ -38,15 +38,27 @@ const stages = new Map(Object.entries({
   claim_evidence_audit: "核对主张与证据", weakness_and_rebuttal_diagnosis: "诊断漏洞与回应",
 }));
 
+function completedBefore(run: SkillRunView, phase: string) {
+  const steps: string[] = workflows[run.skillKey] ?? [];
+  const index = steps.indexOf(phase);
+  if (index < 0) return run.completedStages;
+  // The server only starts a later stage after the previous ones completed.
+  return [...run.completedStages, ...steps.slice(0, index).filter(step => !run.completedStages.includes(step))];
+}
+
 function Progress({ run }: { run: SkillRunView }) {
   const steps: string[] = workflows[run.skillKey];
   if (!steps.length) return null;
   const current = run.phase;
+  const live = run.state === "running" || run.state === "queued";
+  // Queued runs have not emitted a phase yet; show the next stage instead of
+  // leaving every step looking untouched until the first phase event arrives.
+  const activeStep = !live ? undefined : steps.includes(current ?? "") ? current : steps.find(step => !run.completedStages.includes(step));
   return <ol className="wb-steps" aria-label="研究进度">{steps.map((step, i) => {
     const done = run.completedStages.includes(step);
-    const active = !done && run.state === "running" && current === step;
+    const active = !done && step === activeStep;
     return <li key={step} data-done={done} aria-current={active ? "step" : undefined}>
-      <b aria-label={done ? "已完成" : active ? "进行中" : "待执行"}>{done ? "✓" : i + 1}</b>{stages.get(step)}
+      <b aria-label={done ? "已完成" : active ? run.state === "queued" && !current ? "等待执行" : "进行中" : "待执行"}>{done ? "✓" : i + 1}</b>{stages.get(step)}
     </li>;
   })}</ol>;
 }
@@ -626,12 +638,23 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
       if (frame.type === "run.phase" || frame.type === "run.heartbeat") {
         if (frame.revision === previous.revision && !["queued", "running"].includes(previous.state)) return;
         const next = { ...previous, revision: frame.revision,
-          ...(frame.type === "run.phase" ? { phase: frame.data.phase, state: "running" as const } : { heartbeatAt: frame.data.heartbeatAt }) };
+          ...(frame.type === "run.phase"
+            ? { phase: frame.data.phase, state: "running" as const, completedStages: completedBefore(previous, frame.data.phase) }
+            : { heartbeatAt: frame.data.heartbeatAt }) };
         receive(next);
+        if (frame.type === "run.phase" && ["queued", "running"].includes(previous.state)) void refresh(frame.runId).catch(report);
       } else if (frame.type === "artifact.updated") {
         if ((artifactIndexes.current[frame.data.artifactId]?.revision ?? 0) > frame.data.artifactRevision) return;
-        receive({ ...previous, revision: frame.revision, artifacts: previous.artifacts.map(index => index.id === frame.data.artifactId
-          ? { ...index, revision: frame.data.artifactRevision, state: frame.data.state } : index) });
+        const steps: string[] = workflows[previous.skillKey] ?? [];
+        const finished = previous.phase && steps.includes(previous.phase) && !previous.completedStages.includes(previous.phase);
+        receive({ ...previous, revision: frame.revision,
+          ...(finished ? { completedStages: [...previous.completedStages, previous.phase!] } : {}),
+          artifacts: previous.artifacts.map(index => index.id === frame.data.artifactId
+            ? { ...index, revision: frame.data.artifactRevision, state: frame.data.state } : index) });
+        // The event omits several snapshot fields (new artifact kind, progress
+        // and next stage); sync the durable snapshot so running output and
+        // stage progress appear without waiting for the terminal event.
+        if (["queued", "running"].includes(previous.state)) void refresh(frame.runId).catch(report);
       } else if (frame.type === "run.terminal") {
         // Terminal state is already durable. Show it even if the follow-up GET fails.
         const next = { ...previous, ...frame.data, revision: frame.revision };
@@ -869,6 +892,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
             </div>
             {question && <p>{question}</p>}
             <Progress run={run} />
+            <p className="wb-workflow-pending" role="status">阶段产物生成后会显示在这里。</p>
           </div>}
           <div className="wb-run-toolbar" data-state={run.state}>
           {run.state === "running" && (!preparing || expanded) && <span className="wb-stage-name" role="status">
@@ -964,7 +988,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
             : transitioning ? <div aria-busy="true"><p role="status">正在载入定稿，当前显示上次保存的版本。</p>
               <div className="wb-research-markdown">{renderSafeSkillMarkdown(readerMarkdown(transitioning.markdown,
                 materialNames(projectId, transitioning.evidenceIds, evidence)))}</div></div>
-            : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
+            : run.state === "running" || run.state === "queued"
+              ? <p className="wb-artifact-pending" role="status">正在载入阶段产物，完成后会自动显示。</p>
+              : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
           {run.state === "completed" && !selectedId && !run.sourceRedacted && !errors[run.id] &&
             <p role="status">正在同步成果，暂未收到可读正文。{refreshButton}</p>}
           {outputs.map(artifact => {

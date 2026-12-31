@@ -110,6 +110,12 @@
 .wb-agent-dialog .wb-agent-icon-button { border: 0; padding: 6px; }
 .wb-agent-dialog input { width: 100%; padding: 9px 10px; margin-top: 7px; background: var(--bg-surface); color: var(--ink-primary); border: 1px solid var(--border-strong); border-radius: 7px; font: inherit; }
 .wb-agent-dialog :focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 3px; }
+/* Lazy dialog panels load after the shell opens; keep their status readable instead of a blank box. */
+.wb-agent-dialog .loading-skeleton--inline .skeleton-status {
+  position: static; width: auto; height: auto; margin: 0; overflow: visible; white-space: normal;
+  clip-path: none; color: var(--ink-secondary); font-size: 13px;
+}
+.wb-agent-dialog .loading-skeleton[aria-label]::before { content: attr(aria-label); color: var(--ink-secondary); font-size: 13px; }
 .wb-agent-dialog .wb-agent-meta { font-size: 12px; color: var(--ink-secondary); }
 .wb-agent-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
 .wb-agent-dialog .wb-agent-primary { color: var(--bg-surface); background: var(--brand-primary); }
