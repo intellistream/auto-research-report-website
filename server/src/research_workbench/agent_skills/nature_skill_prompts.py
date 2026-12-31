@@ -56,12 +56,11 @@ STAGE_PROMPTS = {
     ),
     "causal_chain_reading": StagePrompt(
         "交付五部分独立精读成稿。每节先给结论；要点用“**要点**：说明”，保留关键机制、公式、符号、默认参数与理论依据。"
-        "第一节开篇 3–5 句核心结论，再写 ### 问题是什么（场景、输入输出与约束）、### 为什么重要（量化依据）。"
+        "第一节开篇 3–5 句核心结论，再说明场景、输入输出与约束、重要性的量化依据。"
         "第二节给现有工作对比表（类别｜代表系统｜做法｜局限，4–6 行）与 2–3 句共同缺口。"
-        "第三节写 ### 核心想法（一句话机制与条件，关键抽象表）和 ### 详细设计（3–5 条编号设计，逐项对应挑战）。"
-        "第四节写 ### 实验设置（模型/硬件/负载/基线/参数/指标表）、### 主要结果（3–5 条带条件数字）、"
-        "### 消融与敏感性、### 适用边界与反证（各 3–4 条）。"
-        "第五节写 ### 核心结论 与 ### 启发与局限。上述十个三级标题必须原样保留，不用加粗替代。"
+        "第三节用一句话说明机制与条件，给关键抽象表和 3–5 条编号设计，逐项对应挑战。"
+        "第四节给模型/硬件/负载/基线/参数/指标表、3–5 条带条件数字，消融与敏感性、适用边界与反证各 3–4 条。"
+        "第五节提炼结论、启发与局限。"
         "表前后统一引用，备查最多 3 条，未见图标视觉未核查。",
         PAPER_PARTS,
     ),
@@ -406,8 +405,22 @@ def build_prompt(stage):
         "省去寒暄和复述。用紧凑表格对齐页码、表号、指标数值、基线及实验条件，区分实机、仿真和推算。"
         "按本阶段需要指出隐含前提与反证；实验给最小复现协议；"
         + review_line
-        + "每节必须有具体分析或明确的材料缺口，不能只重复标题和套话。补充说明优先写入对应必需章节的 ### 三级小节，不随意新增二级标题。按顺序使用以下二级标题：\n"
-        + "\n".join("## " + heading for heading in headings)
+        + "每节必须有具体分析或明确的材料缺口，不能只重复标题和套话。"
+        + (
+            "严格依次照写以下五个二级和十个三级标题，每个标题独占一行。"
+            "说明写在标题下，不给标题加括注，不用段首加粗代替标题，不把适用边界与反证移到第五节。\n"
+            + "\n".join(
+                line
+                for heading in headings
+                for line in (
+                    "## " + heading,
+                    *("### " + h for h in PAPER_SUBHEADINGS.get(heading, ())),
+                )
+            )
+            if stage.stage.stageKey == "causal_chain_reading"
+            else "补充说明优先写入对应必需章节的 ### 三级小节，不随意新增二级标题。按顺序使用以下二级标题：\n"
+            + "\n".join("## " + heading for heading in headings)
+        )
     )
     if final_report:
         system += (
@@ -455,6 +468,8 @@ def build_prompt(stage):
                 system += (
                     "本阶段只返回大纲，不重写整篇精读报告；每页对应一屏，"
                     "每页单独使用三级标题“### 第N页｜页标题”和 2–4 条短句化可编辑要点。"
+                    "页码从 1 连续递增，五部分可依次分配 3、2、3、3、2 页。"
+                    "封面和末页也要有要点，每条独占一行，以“- ”开头。"
                 )
         if (
             stage.skillKey == "paper_reading"
@@ -681,28 +696,12 @@ _HEADING_NUMBER = re.compile(
 )
 
 
-_HEADING_ANNOTATION = re.compile(
-    r"[ \t\u3000]*(?:（[^（）\r\n]{1,120}）|\([^()\r\n]{1,120}\))[ \t\u3000]*$"
-)
-_HEADING_PUNCTUATION = re.compile(r"[ \t\u3000]*[：:？?！!]+$")
-
-
 def normalize_heading(title):
     """Match numbered or Setext H2/H3 labels without changing stored Markdown."""
     title = re.sub(r"[ \t]+#+[ \t]*$", "", str(title).strip())
-    # A model may style a required heading. Normalize matching pairs only,
-    # keeping the original Markdown and rejecting missing or reordered sections.
+    title = _HEADING_NUMBER.sub("", title).strip()
     if len(title) > 4 and title[:2] in ("**", "__") and title.endswith(title[:2]):
-        title = title[2:-2].strip()
-    # Prompt headings often carry explanatory parentheses or trailing
-    # punctuation. Strip only those decorations; never fuzzy-match the title.
-    while True:
-        cleaned = _HEADING_NUMBER.sub("", title).strip()
-        cleaned = _HEADING_PUNCTUATION.sub("", cleaned).strip()
-        cleaned = _HEADING_ANNOTATION.sub("", cleaned).strip()
-        if cleaned == title or not cleaned:
-            break
-        title = cleaned
+        title = _HEADING_NUMBER.sub("", title[2:-2].strip()).strip()
     return title
 
 
@@ -712,10 +711,49 @@ def _h2_sections(visible):
         (
             normalize_heading(match[1] or match[2] or ""),
             match,
-            matches[index + 1].start() if index + 1 < len(matches) else len(visible),
+            visible[
+                match.end() : matches[index + 1].start()
+                if index + 1 < len(matches)
+                else len(visible)
+            ],
         )
         for index, match in enumerate(matches)
     ]
+
+
+_READING_LABEL = re.compile(
+    "(" + "|".join(re.escape(h) for group in PAPER_SUBHEADINGS.values() for h in group) + ")"
+    r"(?:[ \t　]*(?:（[^（）\r\n]{1,120}）|\([^()\r\n]{1,120}\)))?[ \t　]*[：:？?！!]*"
+)
+_INLINE_IDEA = re.compile(
+    r"(?:(?:\*\*(?:要点|结论|核心|设计)\*\*)[：:][ \t]*)?核心想法(?:一句话)?(?:——|：|:)[ \t]*(?=\S)"
+)
+
+
+def reading_subsections(sections):
+    """Resolve explicitly labelled prose in a five-part reading without moving citations."""
+    result = {}
+    for title, _, raw in sections:
+        parts = result[title] = {}
+        headings = list(_H3.finditer(raw))
+        labels = []
+        for index, heading in enumerate(headings):
+            match = _READING_LABEL.fullmatch(normalize_heading(heading[1] or ""))
+            labels.append(match[1] if match else None)
+            if match:
+                end = headings[index + 1].start() if index + 1 < len(headings) else len(raw)
+                parts.setdefault(match[1], raw[heading.end() : end])
+
+        # Some drafts put the idea in a labelled lead-in immediately before the design.
+        if title == "核心想法与设计" and labels == ["详细设计"]:
+            lead = raw[: headings[0].start()].lstrip()
+            idea = _INLINE_IDEA.match(lead)
+            if idea:
+                parts["核心想法"] = lead[idea.end() :]
+        # Only this exact placement in the adjacent summary has the same meaning.
+        if title == "总结与边界" and labels == ["核心结论", "适用边界与反证", "启发与局限"]:
+            result["实验与结果"].setdefault("适用边界与反证", parts["适用边界与反证"])
+    return result
 
 
 def paper_structure_issues(
@@ -726,6 +764,7 @@ def paper_structure_issues(
     turn="",
     supplement=False,
     report_contract_version=None,
+    missing_subheadings=None,
 ):
     """Paper-reading five-part H3 and PPT outline diagnostics.
 
@@ -767,26 +806,21 @@ def paper_structure_issues(
         return [("ppt_pages_invalid", 0)] if key == "ppt_outline_synthesis" else []
     issues = []
     if key == "causal_chain_reading":
-        for index, (title, heading, end) in enumerate(sections):
-            body = visible[heading.end() : end]
-            h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(body)]
+        subsections = reading_subsections(sections)
+        for index, (title, _, _) in enumerate(sections):
             for expected in PAPER_SUBHEADINGS.get(title, ()):
-                found = next(((name, match) for name, match in h3s if name == expected), None)
-                if found is None:
+                body = subsections[title].get(expected)
+                if body is None:
                     issues.append(("subheading_missing", index + 1))
+                    if missing_subheadings is not None:
+                        missing_subheadings.append(expected)
                     continue
-                _, match = found
-                next_start = next(
-                    (other.start() for _, other in h3s if other.start() > match.start()),
-                    len(body),
-                )
-                prose = _substantive_body(body[match.end() : next_start])
+                prose = _substantive_body(body)
                 if len(prose) < 8 or len(set(prose)) < 4:
                     issues.append(("thin_section", index + 1))
         return issues
     page_numbers, total = [], 0
-    for index, (_, heading, end) in enumerate(sections):
-        body = visible[heading.end() : end]
+    for index, (_, _, body) in enumerate(sections):
         h3s = list(_H3.finditer(body))
         part_pages = 0
         for position, match in enumerate(h3s):

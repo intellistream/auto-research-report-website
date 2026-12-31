@@ -55,7 +55,18 @@ def populate(env, paper, pages, lines):
             )
 
 
-def answer(go, key, *, full_chain=False, annotated=False):
+def inline_reading(text):
+    text = text.replace("### 核心想法\n", "**要点**：核心想法一句话——", 1)
+    before, boundary = text.split("### 适用边界与反证\n")
+    boundary, summary = boundary.split("## 总结与边界\n")
+    return (
+        before
+        + "## 总结与边界\n"
+        + summary.replace("### 启发与局限", "### 适用边界与反证\n" + boundary + "### 启发与局限", 1)
+    )
+
+
+def answer(go, key, *, full_chain=False, annotated=False, inline=False):
     excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
     sid = excerpts[0]["sid"]
     if full_chain and key == "minimal_experiment_plan":
@@ -86,6 +97,8 @@ def answer(go, key, *, full_chain=False, annotated=False):
                 ("启发与局限", "（核心结论与启发）"),
             ):
                 text = text.replace("### " + heading + "\n", "### " + heading + annotation + "\n")
+        if inline:
+            text = inline_reading(text)
         text = text.replace(marker, f"{marker}[{sid}] ", 1)
     elif key == "ppt_outline_synthesis":
         pages = {
@@ -171,15 +184,20 @@ def test_fourteen_page_text_only_reading_exports_slides(runs, env, paper, go, en
     assert go.model_calls == 0
 
 
-def test_annotated_five_part_headings_still_complete_and_export(runs, env, paper, go, enabled):
+@pytest.mark.parametrize("inline", [False, True], ids=["annotated", "inline-and-summary"])
+def test_five_part_variants_still_complete_and_export(runs, env, paper, go, enabled, inline):
     populate(env, paper, 5, 88)
     set_limit(runs, 100000)
-    go.failure = lambda key: answer(go, key, full_chain=True, annotated=True)
+    go.failure = lambda key: answer(go, key, full_chain=True, annotated=not inline, inline=inline)
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert run["state"] == "completed", (run, go.calls)
     assert len(go.calls) <= maximum
     ready = {a["kind"]: a for a in run["artifacts"] if a["state"] == "ready"}
     assert set(ready) == {"reading_note", "ppt_outline"}
+    report = export(runs, run, ready["reading_note"], "md")
+    assert report.status_code == 200 and "[材料:" in report.text
+    assert ("核心想法一句话——" if inline else "主要结果（3–5 条带条件数字）") in report.text
+    assert "适用边界与反证" in report.text and "启发与局限" in report.text
     check_slide_file(export(runs, run, ready["reading_note"], "pptx"))
     assert go.model_calls == 0
 

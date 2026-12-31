@@ -412,35 +412,36 @@ def _research_tail(raw, start):
     return False, pos
 
 
-def _strip_trailing_commas(text):
-    """Remove only syntax-invalid separators before a closing object/array."""
-    pieces, in_string, escaped, index = [], False, False, 0
-    while index < len(text):
-        char = text[index]
+def _repair_json_layout(text):
+    """Escape literal whitespace inside strings and remove one trailing separator.
+
+    Always use the strict decoder again. Missing values, duplicate keys, unknown
+    control characters and incomplete objects must still fail validation.
+    """
+    pieces, in_string, escaped = [], False, False
+    escapes = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    previous = ""
+    for index, char in enumerate(text):
         if in_string:
-            pieces.append(char)
             if escaped:
                 escaped = False
             elif char == "\\":
                 escaped = True
             elif char == '"':
                 in_string = False
-            index += 1
-            continue
-        if char == '"':
+            else:
+                char = escapes.get(char, char)
+        elif char == '"':
             in_string = True
-            pieces.append(char)
-            index += 1
-            continue
-        if char == ",":
+        elif char == "," and previous not in "[{,:":
             look = index + 1
             while look < len(text) and text[look] in " \t\r\n":
                 look += 1
             if look < len(text) and text[look] in "}]":
-                index += 1
                 continue
         pieces.append(char)
-        index += 1
+        if char not in " \t\r\n":
+            previous = char
     return "".join(pieces)
 
 
@@ -514,26 +515,12 @@ def research_block(raw):
                 parse_float=str, parse_constant=_invalid_constant, object_pairs_hook=_unique_object
             )
             repaired = False
-            data = end = None
             try:
                 data, end = decoder.raw_decode(text)
-            except ValueError:
-                normalized = _strip_trailing_commas(text)
-                if normalized != text:
-                    try:
-                        data, end = decoder.raw_decode(normalized)
-                        text, repaired = normalized, True
-                    except ValueError:
-                        data = end = None
-                if data is None:
-                    loose = json.JSONDecoder(
-                        parse_float=str,
-                        parse_constant=_invalid_constant,
-                        object_pairs_hook=_unique_object,
-                        strict=False,
-                    )
-                    data, end = loose.raw_decode(text)
-                    repaired = True
+            except json.JSONDecodeError:
+                text = _repair_json_layout(text)
+                data, end = decoder.raw_decode(text)
+                repaired = True
             remainder = text[end:].strip()
             if not isinstance(data, dict) or remainder not in ("", "}"):
                 raise ValueError("invalid research object")

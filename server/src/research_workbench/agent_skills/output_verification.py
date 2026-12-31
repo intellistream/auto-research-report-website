@@ -11,16 +11,17 @@ from markdown_it.rules_inline import autolink, html_inline, image, link
 from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
-    _H3,
     METHOD_HEADINGS,
     PAPER_PARTS,
     PAPER_SUBHEADINGS,
+    _h2_sections,
     _material_ids,
     _outside_code_fences,
     _substantive_body,
     heading_contracts,
     normalize_heading,
     paper_structure_issues,
+    reading_subsections,
 )
 
 CAPACITY = 200_000
@@ -895,18 +896,9 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
     citations = citations or parse_research_citations(markdown, spans)
     grounded_sections = {record.section for record in citations.records if record.located}
     visible = text_nodes(_normalize_citation_input(markdown)[0])
-    headings = list(_H2.finditer(visible))
-    sections = [
-        (
-            normalize_heading(heading[1] or heading[2] or ""),
-            heading,
-            visible[
-                heading.end() : headings[n + 1].start() if n + 1 < len(headings) else len(visible)
-            ],
-        )
-        for n, heading in enumerate(headings)
-    ]
+    sections = _h2_sections(visible)
     if tuple(title for title, _, _ in sections) == PAPER_PARTS:
+        subsections = reading_subsections(sections)
         bodies = set()
         grounded = False
         for index, (title, _, raw) in enumerate(sections):
@@ -917,17 +909,11 @@ def complete_reading(markdown, spans, *, citations=None, report_contract_version
             if len(prose) < minimum or len(set(prose)) < 5 or prose in bodies or repeated:
                 return fail("thin_section", index + 1)
             bodies.add(prose)
-            h3s = [(normalize_heading(match[1] or ""), match) for match in _H3.finditer(raw)]
             for expected in PAPER_SUBHEADINGS.get(title, ()):
-                found = next(((name, match) for name, match in h3s if name == expected), None)
-                if found is None:
+                body = subsections[title].get(expected)
+                if body is None:
                     return fail("subheading_missing", index + 1)
-                _, match = found
-                next_start = next(
-                    (other.start() for _, other in h3s if other.start() > match.start()),
-                    len(raw),
-                )
-                sub = re.sub(r"(?m)^ {0,3}#{4,6} .*?$", "", raw[match.end() : next_start])
+                sub = re.sub(r"(?m)^ {0,3}#{4,6} .*?$", "", body)
                 sub_prose = _reading_prose(sub, expected)
                 if len(sub_prose) < 6 or len(set(sub_prose)) < 4:
                     return fail("thin_section", index + 1)
@@ -1307,6 +1293,7 @@ def verify(
         bodies.add(body)
     if not heading_ok and markdown and not turn and not supplement:
         issue("heading_missing")
+    missing_subheadings = []
     if strict_paper and markdown:
         for code, block in paper_structure_issues(
             masked,
@@ -1315,6 +1302,7 @@ def verify(
             turn=turn,
             supplement=supplement,
             report_contract_version=getattr(stage, "reportContractVersion", None),
+            missing_subheadings=missing_subheadings,
         ):
             issue(code, block)
     if stage.skillKey == "paper_reading" and markdown:
@@ -1343,6 +1331,8 @@ def verify(
         if counts
         else "continue",
     )
+    if missing_subheadings:
+        diagnostic["missingSubheadings"] = missing_subheadings
     if recovery:
         diagnostic["recovery"] = recovery
     rendered = "".join(pieces)

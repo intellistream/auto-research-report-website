@@ -10,6 +10,7 @@ import test_long_paper_synthesis as fx
 from research_workbench.agent_skills import evidence_packet as packets
 from research_workbench.agent_skills.nature_skill_prompts import (
     LEGACY_HEADINGS,
+    PAPER_SUBHEADINGS,
     STAGE_PROMPTS,
     build_prompt,
     normalize_output,
@@ -657,6 +658,42 @@ def test_paper_reading_prompt_annotations_in_headings_are_safe(decorate):
     assert not {"heading_missing", "subheading_missing"} & {c["code"] for c in diag["codes"]}
 
 
+def test_reading_prompt_gives_literal_headings_in_their_sections():
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    prompt = build_prompt(stage).messages[0]["content"]
+    headings = [line for line in prompt.splitlines() if line.startswith(("## ", "### "))]
+    expected = []
+    for title in STAGE_PROMPTS["causal_chain_reading"].headings:
+        expected.append("## " + title)
+        expected.extend("### " + name for name in PAPER_SUBHEADINGS.get(title, ()))
+    assert headings == expected
+
+
+def test_inline_and_adjacent_labels_require_visible_content_and_grounding():
+    stage = stage_for("paper_reading", "causal_chain_reading")
+    evidence = dict(evidenceId="evidence", text="Fixed load.", page=3)
+    spans = {SID: evidence}
+    body = fx.inline_reading(fx.fx.nature.body("causal_chain_reading"))
+    assert not complete_reading(body, spans)
+    body = body.replace("### 主要结果\n", "### 主要结果\n[材料:evidence p.3] ")
+    assert complete_reading(body, spans)
+    _, diagnostic = verify(stage, body, [evidence])
+    assert not {"thin_section", "subheading_missing"} & {
+        item["code"] for item in diagnostic["codes"]
+    }
+    lead, idea = body.split("**要点**：核心想法一句话——")
+    idea, rest = idea.split("### 详细设计")
+    for invalid in (
+        lead + idea + "### 详细设计" + rest,
+        lead + "核心想法：\n### 详细设计" + rest,
+        lead + "```\n核心想法：" + idea + "```\n### 详细设计" + rest,
+        body.replace("### 适用边界与反证", "### 其它分析"),
+        body.replace("### 适用边界与反证", "### 适用边界与反证\n### 空白"),
+        body.replace("### 详细设计", "### 详细设计（假）附言"),
+    ):
+        assert not complete_reading(invalid, spans)
+
+
 def test_complete_reading_reports_locatable_failure_reasons():
     body = fx.fx.nature.body("causal_chain_reading")
     spans = {SID: {"text": "Fixed load."}}
@@ -691,6 +728,7 @@ def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():
     assert not complete_reading(missing_h3, spans)
     _, diag = verify(stage, missing_h3, materials)
     assert "subheading_missing" in {c["code"] for c in diag["codes"]}
+    assert diag["missingSubheadings"] == ["详细设计"]
 
     extra_h2 = body + "\n\n## 审稿意见\n额外内容不能放行。"
     assert not complete_reading(extra_h2, spans)

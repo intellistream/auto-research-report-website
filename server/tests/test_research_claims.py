@@ -670,6 +670,23 @@ def test_safe_research_json_repairs_preserve_exact_values(encoded):
         assert data["note"] == "line1\nline2"
 
 
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        '{"claims":[,]}',
+        '{"claims":[{},,]}',
+        "{,}",
+        '{"claims":,}',
+        '{"claims":[],"claims":[],}',
+        '{"claims":[],"note":"a\x00b"}',
+    ],
+)
+def test_repair_does_not_invent_values_or_accept_bad_json(encoded):
+    raw = "正文\n```research\n" + encoded + "\n```\n"
+    _, data, codes, recovery = research_block(raw)
+    assert not data and recovery["retryRequired"] and codes == ["research_json_invalid"]
+
+
 def test_repair_only_after_a_complete_verified_object():
     raw = "正文\n```research\n" + json.dumps(dict(claims=[claim])) + "}\n```\n结尾说明"
     warnings = []

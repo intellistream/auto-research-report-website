@@ -8,7 +8,7 @@ import { WorkbenchSkillRunsApi as VerificationApi, normalizeVerification, verifi
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import type { ResearchFeed } from "./workbench-research-turns";
 import { AgentApiError } from "./workbench-agent-contracts";
-import { skillRunErrorMessage } from "./workbench-skill-runs-api";
+import { skillRunErrorMessage, stageFailureMessage } from "./workbench-skill-runs-api";
 
 afterEach(cleanup);
 const projection: StageVerification = {
@@ -58,6 +58,15 @@ it.each([
   } as unknown as WorkbenchSkillRunsApi;
   render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
   expect((await screen.findByRole("alert")).textContent).toContain(message);
+});
+it("identifies missing reading sections without exposing raw labels or masking provider errors", () => {
+  const check = { ...projection, stage: "causal_chain_reading", finish: "stage_output_invalid",
+    codes: [{ code: "subheading_missing", count: 2 }], missingSubheadings: ["详细设计", "private text", "适用边界与反证"] };
+  const label = stageFailureMessage("stage_output_invalid", check);
+  expect(label).toContain("详细设计");
+  expect(label).toContain("适用边界与反证");
+  expect(label).not.toContain("private text");
+  expect(stageFailureMessage("provider_error", check)).toBe(verificationMessages.get("provider_error"));
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };
