@@ -1,4 +1,5 @@
 import { useResearchTurns } from "./workbench-research-turns";
+import { FolderOpen, Link2, Plus, Upload } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { currentCard, eligible, judgmentChanged, relationIds, refsFor, sameRefs, sameSelection } from "./workbench-skill-judgments";
@@ -55,6 +56,7 @@ type Options = {
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
   onChooseFiles: () => void;
+  onProjectFileAction?: (action: "upload" | "browse") => void;
   onRemoveFile: (id: string) => void;
   projectReader?: { anchor: LocalFileAnchor; close: () => void };
   onMissingEvidence?: (references: StructuredReferenceChip[]) => void;
@@ -543,7 +545,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     feed, projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
     canWrite: options.canWrite && available, activeTab, onTabChange: tab => {
       setTab(tab);
-      if (tab === "项目资料" && !matches) void pages.load();
+      if (tab === "项目资料" && projectId && !matches) void pages.load();
     },
     reportFocused, onShowRun: () => focusReport(false), onMatrix: () => { if (!data?.matrix) void pages.load("matrix"); },
     onMoreMatrix: () => { void pages.load("matrix"); },
@@ -572,8 +574,8 @@ export function useWorkbenchNatureSkills(options: Options) {
     },
     renderEvidenceTools: () => projectId && <>
       {options.publicSourcesEnabled === false && <p role="status">本项目已关闭公开资料。可取消已选公开资料；如需使用，请在“使用范围”主动开启。</p>}
-      <ResearchEvidenceForm disabled={!options.canWrite || loading || !available}
-        onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} /></>,
+      {options.canWrite && <ResearchEvidenceForm disabled={loading || !available} onFiles={options.onProjectFileAction}
+        onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} />}</>,
     renderEvidenceChoice: (item, index, details) => {
       const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
       const {locationId,page}=item.locator;
@@ -601,8 +603,6 @@ export function useWorkbenchNatureSkills(options: Options) {
     },
     onCreateJudgment: projectId ? input =>
       mutate(signal => clients.judgments.create(projectId, input, signal), "judgmentId") : undefined,
-    status: <>{!projectId && activeTab !== "当前成果" && <p>请选择项目以管理证据和科研产物。</p>}
-      </>,
   };
   const outstanding = options.pendingOperation && options.pendingOperation.projectId === projectId && options.pendingOperation.sessionId === sessionId
     ? options.pendingOperation : undefined;
@@ -805,17 +805,30 @@ export function useWorkbenchNatureSkills(options: Options) {
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error || (needsReselection && activeSkill && confirmed ? "请重新选择项目判断后再发送，或清空问题开始新稿。" : ""), showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
-function ResearchEvidenceForm({ disabled, onAdd }: { disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void> }) {
+function ResearchEvidenceForm({ disabled, onAdd, onFiles }: {
+  disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void>; onFiles?: Options["onProjectFileAction"];
+}) {
   const [sourceKey, setSource] = useState(""), [revision, setRevision] = useState(""), [page, setPage] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  return <details className="wb-evidence-add"><summary>加入项目证据</summary><form onSubmit={event => {
-    event.preventDefault(); if (busy || disabled) return; setBusy(true); setError("");
-    void onAdd({ sourceKey: sourceKey.trim(), pinnedRevision: revision.trim(), locator: { page: page ? Number(page) : null,
-      section: null, locationId: null, parseVersion: sourceKey.startsWith("local_file:") ? revision.trim() : null } })
-      .then(() => { setSource(""); setRevision(""); setPage(""); }).catch(() => setError("加入未完成，请检查来源、版本及访问权限后重试。"))
-      .finally(() => setBusy(false));
-  }}><label>来源标识<input required value={sourceKey} placeholder="arxiv:… / daily:… / local_file:…" onChange={event => setSource(event.target.value)} /></label>
-    <label>固定版本<input required value={revision} onChange={event => setRevision(event.target.value)} /></label>
-    <label>原文页码（可选）<input type="number" min="1" step="1" value={page} onChange={event => setPage(event.target.value)} /></label>
-    <button type="submit" disabled={disabled || busy}>加入证据</button>{error && <p role="alert">{error}</p>}</form></details>;
+  const [manual, setManual] = useState(false);
+  return <details className="wb-evidence-add" onToggle={event => {
+    if (event.currentTarget.open) event.currentTarget.scrollIntoView?.({ block: "nearest" });
+  }}>
+    <summary><Plus size={15} aria-hidden="true" />添加资料</summary>
+    {onFiles && <div className="wb-material-options">
+      <button type="button" disabled={disabled || busy} onClick={() => onFiles("upload")}><Upload size={15} aria-hidden="true" />上传文献</button>
+      <button type="button" disabled={disabled || busy} onClick={() => onFiles("browse")}><FolderOpen size={15} aria-hidden="true" />项目文件</button>
+      <button type="button" disabled={busy} aria-expanded={manual} onClick={() => setManual(!manual)}><Link2 size={15} aria-hidden="true" />按标识添加</button>
+    </div>}
+    {(!onFiles || manual) && <form onSubmit={event => {
+      event.preventDefault(); if (busy || disabled) return; setBusy(true); setError("");
+      void onAdd({ sourceKey: sourceKey.trim(), pinnedRevision: revision.trim(), locator: { page: page ? Number(page) : null,
+        section: null, locationId: null, parseVersion: sourceKey.startsWith("local_file:") ? revision.trim() : null } })
+        .then(() => { setSource(""); setRevision(""); setPage(""); }).catch(() => setError("加入未完成，请检查来源、版本及访问权限后重试。"))
+        .finally(() => setBusy(false));
+    }}><label>来源标识<input required value={sourceKey} placeholder="arxiv:… / daily:… / local_file:…" onChange={event => setSource(event.target.value)} /></label>
+      <label>固定版本<input required value={revision} onChange={event => setRevision(event.target.value)} /></label>
+      <label>原文页码（可选）<input type="number" min="1" step="1" value={page} onChange={event => setPage(event.target.value)} /></label>
+      <button type="submit" disabled={disabled || busy}>加入证据</button>{error && <p role="alert">{error}</p>}</form>}
+  </details>;
 }

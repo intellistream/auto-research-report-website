@@ -4,7 +4,10 @@ import WorkbenchArchiveDirectory, { type ArchiveDeletionEntry } from "./Workbenc
 import { ConfirmDialog, Notice } from "./workbench-ui";
 import { deadlineReached, purgePendingNotice, reportDeletionScope, useReportDeadline } from "./workbench-retention";
 type Removal = DeleteReceipt | { reportId: string; deleteState: "unknown" };
-export default function WorkbenchArchives({ api, available, onDeleteConfirmed, studyId, filterText = "" }: { api: WorkbenchApi; available: boolean; onDeleteConfirmed: (id: string) => void; studyId?: string; filterText?: string }) {
+export default function WorkbenchArchives({ api, available, onDeleteConfirmed, studyId, filterText = "", embedded }: {
+  api: WorkbenchApi; available: boolean; onDeleteConfirmed: (id: string) => void;
+  studyId?: string; filterText?: string; embedded?: boolean;
+}) {
   const [reports, setReports] = useState<ArchivedReport[]>([]), [cursor, setCursor] = useState<string>(), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState<ArchiveDeletionEntry>(), [busy, setBusy] = useState(false), [results, setResults] = useState<Record<string, Removal>>({});
   const alive = useRef(true), epoch = useRef(0), pageController = useRef<AbortController | undefined>(undefined);
@@ -52,7 +55,8 @@ export default function WorkbenchArchives({ api, available, onDeleteConfirmed, s
       {result.deleteState === "complete" ? "删除及文件清理已完成。" : result.deleteState === "pending" ? purgePendingNotice : "删除结果尚未确认；检查将沿用原报告和同一删除操作。"}
       {result.deleteState !== "complete" && <button disabled={!available || busy} onClick={() => void remove(result.reportId)}>{result.deleteState === "unknown" ? "检查删除结果" : "检查清理状态"}</button>}
     </Notice>)}
-    <WorkbenchArchiveDirectory entries={rows} hasMore={!!cursor} loading={loading} available={available && !busy} error={error} onRefresh={() => setRevision(value => value + 1)} onMore={() => void more()} onDelete={setSelection} />
+    <WorkbenchArchiveDirectory entries={rows} hasMore={!!cursor} loading={loading} available={available && !busy} error={error}
+      embedded={embedded} filtering={!!filterText.trim()} onRefresh={() => setRevision(value => value + 1)} onMore={() => void more()} onDelete={setSelection} />
     {selection && <ConfirmDialog title="删除归档报告" confirmLabel="删除报告" busy={busy} onCancel={() => setSelection(undefined)} onConfirm={() => void remove(selection.id)}>
       <p>{selection.studyName || "原研究"} · #{selection.number}</p><p>{reportDeletionScope}</p><p>已登记的用量和必要删除事实保留。</p>
     </ConfirmDialog>}

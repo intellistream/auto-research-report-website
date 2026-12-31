@@ -44,7 +44,7 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
     finally { setPending(value => value.filter(id => id !== item.id)); }
   }
   return <section className="project-evidence" aria-label="项目证据篮子" aria-busy={loading || undefined}>
-    <header>
+    {(!renderChoice || visible.length > 0 || hasMore || kind !== "all") && <header>
       {!renderChoice && <h2>项目证据篮子</h2>}
       <label className={renderChoice ? "wb-evidence-filter" : undefined}>
         {!renderChoice && "来源类型 "}
@@ -54,11 +54,13 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
         </select>
         {renderChoice && <ChevronDown size={16} aria-hidden="true" />}
       </label>
-    </header>
+    </header>}
     {loading && <LoadingSkeleton layout="inline" label="正在读取证据…" />}
     {(error || removeError) && <div role="alert"><p>{error || removeError}</p>{onRetry && <button type="button" onClick={onRetry}>重新读取</button>}</div>}
-    {!loading && !error && !hasMore && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
-    <ul className={renderChoice ? "wb-source-list" : undefined}>{visible.map((item, index) => {
+    {!loading && !error && !hasMore && visible.length === 0 && (kind !== "all"
+      ? <p className="wb-materials-empty">没有这类资料 <button type="button" onClick={() => onKindChange("all")}>显示全部</button></p>
+      : !renderChoice && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>)}
+    {visible.length > 0 && <ul className={renderChoice ? "wb-source-list" : undefined}>{visible.map((item, index) => {
       const { page, section, locationId } = item.locator;
       const name = item.paperIdentity.prKey || item.paperIdentity.arxivId || item.displayName || (item.kind === "local_file" ? "本地文件 " + (index + 1) : item.sourceKey);
       const version = item.pinnedRevision.length > 12 ? "已固定版本" : item.pinnedRevision;
@@ -80,7 +82,7 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
         {canWrite && <button type="button" disabled={loading || removing} onClick={() => void remove(item)} aria-label={`移除 ${name}`} title="移出项目">
           {removing ? "移除中" : renderChoice ? <Trash2 size={15} aria-hidden="true" /> : "移除"}</button>}
       </li>;
-    })}</ul>
+    })}</ul>}
     {hasMore && onLoadMore && <button type="button" disabled={loading} onClick={onLoadMore}>加载更多</button>}
   </section>;
 }

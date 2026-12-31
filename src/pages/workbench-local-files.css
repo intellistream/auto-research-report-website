@@ -19,7 +19,12 @@
 .wb-file-pdf-highlight { position:absolute; border:2px solid #c68d00; background:#ffc70030; pointer-events:none; }
 .wb-file-limits fieldset { display:flex; gap:1rem; flex-wrap:wrap; }.wb-file-limits form { display:grid; gap:1rem; max-width:700px; }
 .wb-file-limits input { max-width:180px; }.wb-file-note-picker { margin-top:1rem; }
-.wb-agent-dialog:has(.wb-local-reader),.wb-agent-dialog:has(.wb-local-files),.wb-agent-dialog:has(.wb-file-upload-flow) { width:min(920px,95vw); max-height:90dvh; overflow-y:auto; }
+.wb-agent-dialog-backdrop:has(.wb-local-reader,.wb-local-files,.wb-file-upload-flow) {
+  grid-template-columns:minmax(0,1fr); padding-inline:min(20px,3vw);
+}
+.wb-agent-dialog:has(.wb-local-reader,.wb-local-files,.wb-file-upload-flow) {
+  box-sizing:border-box; max-width:100%; width:min(920px,95vw); max-height:90dvh; overflow-y:auto;
+}
 @media(max-width:640px) { .wb-file-bindings { align-items:stretch; }.wb-file-bindings label { flex:1 1 100%; }.wb-file-bindings select { max-width:100%; }.wb-agent-heading>.wb-agent-actions { flex-wrap:wrap; justify-content:flex-end; }.wb-agent-dialog:has(.wb-local-reader),.wb-agent-dialog:has(.wb-local-files),.wb-agent-dialog:has(.wb-file-upload-flow) { width:96vw; padding:1rem; } }
 
 .wb-file-summary { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:1rem; align-items:center; }

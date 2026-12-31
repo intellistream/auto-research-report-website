@@ -1746,7 +1746,8 @@ it("removes evidence with its revision and refreshes the sidebar count", async (
 });
 it("adds a pinned source through the basket and includes it in the next manifest", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  fireEvent.click(await screen.findByText("加入项目证据"));
+  fireEvent.click(await screen.findByText("添加资料"));
+  fireEvent.click(screen.getByRole("button", { name: "按标识添加" }));
   fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:new-pdf" } });
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-new" } });
   fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
@@ -1758,7 +1759,8 @@ it("adds a pinned source through the basket and includes it in the next manifest
 it("replaces a whole-file selection with its project page without passing the full file to the skill", async () => {
   await mount();
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  fireEvent.click(await screen.findByText("加入项目证据"));
+  fireEvent.click(await screen.findByText("添加资料"));
+  fireEvent.click(screen.getByRole("button", { name: "按标识添加" }));
   fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:private-pdf" } });
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-v1" } });
   fireEvent.change(screen.getByRole("spinbutton", { name: "原文页码（可选）" }), { target: { value: "2" } });
