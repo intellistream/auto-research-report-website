@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { sessionActionsBlocked } from "./workbench-session-access";
 import { loginRouteFor } from "./workbench-navigation";
-import { currentReaderPath } from "../features/reader/links";
 import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { preparePublicEvidence, type PublicEvidenceTarget } from "./public-project-evidence";
 import type { Study } from "./workbench-api";
@@ -30,8 +29,11 @@ function preferredProject(state: WorkbenchSessionState) {
 }
 export default function PublicProjectEvidenceEntry({ target }: { target: PublicEvidenceTarget }) {
   const state = useWorkbenchSession();
+  // The router location is identical on the server and in both path and hash
+  // clients, so the pre-rendered login return link matches its hydrated DOM.
+  const location = useLocation();
   if (import.meta.env.VITE_WORKBENCH_MODE !== "enabled") return null;
-  if (!state?.session) return <Link className="public-evidence-entry" to={loginRouteFor(currentReaderPath())}>登录后加入项目</Link>;
+  if (!state?.session) return <Link className="public-evidence-entry" to={loginRouteFor(location.pathname, location.search)}>登录后加入项目</Link>;
   const member = state.session.member;
   if (member.read_only || member.role === "viewer") return <small>当前账号只读</small>;
   return <MemberEntry key={`${member.user_id}:${member.authz_version}:${state.sessionValidation.loginGeneration}:${JSON.stringify(target)}`} state={state} target={target} />;
