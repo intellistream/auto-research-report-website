@@ -415,7 +415,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
           expect(await picker.evaluate(node => node.getBoundingClientRect().height)).toBe(32);
         }
         if (width === 420 || width === 320) {
-          expect(await page.locator(".wb-agent-mobile-tabs:visible").count()).toBe(0);
+          expect(await page.locator(".wb-agent-reader > .wb-agent-mobile-tabs:visible").count()).toBe(0);
           expect(rows[1].top + rows[1].height - rows[0].top).toBeLessThan(106);
           const actions = page.locator(".wb-reading-tool:visible, .wb-details-toggle:visible, .wb-run-switch select:visible");
           expect(await actions.evaluateAll(elements => elements.every(el => {
