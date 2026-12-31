@@ -17,7 +17,7 @@ import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import { fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { FileText, Maximize2, Minimize2, X } from "lucide-react";
+import { Columns2, FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Conversation, type Job, type OwnerReport, type Study, type WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { PrivateResearchCardView, usePrivateResearchCards, type PrivateResearchClient } from "./WorkbenchPrivateResearchCard";
@@ -3016,7 +3016,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
         {!readerDrawer && !state.reader.fullscreen && <button type="button" className="wb-reader-preset"
           aria-label={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"} title={readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}
           onClick={() => readerWidth.width >= 52 ? readerWidth.reset() : readerWidth.change(52)}>
-          <span className="wb-reader-preset-label">{readerWidth.width >= 52 ? "均衡三栏" : "阅读优先"}</span><span className="wb-reader-preset-icon" aria-hidden="true">↔</span>
+          <Columns2 size={16} aria-hidden="true" />
         </button>}
         <button className="wb-agent-icon-button" aria-label={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} title={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} onClick={() => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } })}>{state.reader.fullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></>}

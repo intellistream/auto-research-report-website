@@ -1,3 +1,4 @@
+import { BookOpen, Check, ChevronDown, CircleAlert, Clock3, Copy, FileText, History, List, LoaderCircle, Quote } from "lucide-react";
 import { AttemptCharges, ResultActions, ResumeAction, useRunCharges, type SavedDraft } from "./WorkbenchResultActions";
 import { chargeTotal } from "./workbench-skill-charges";
 import { SkillJudgmentHistory } from "./WorkbenchSkillJudgments";
@@ -126,13 +127,13 @@ function ResearchTools({ artifact, text, run, check, feed, onQuote, onOriginal, 
       }}>转深研草稿</button>}
     {transferError && <span role="alert">{transferError}</span>}
     {complete && feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
-      <details className="wb-quote-menu" onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && text.split(/\r?\n/).map((line, i) => line.trim() &&
+      <details className="wb-quote-menu" onToggle={e => setOpen(e.currentTarget.open)}><summary className="wb-reading-tool" title="引用段落" aria-label="引用段落"><Quote size={16} aria-hidden="true" />引用段落</summary><nav>{open && text.split(/\r?\n/).map((line, i) => line.trim() &&
         <button key={i} type="button" onClick={e => {
           e.currentTarget.closest("details")!.open = false;
           feed.select({ runId: artifact.runId, artifactId: artifact.id, revision: artifact.revision, blockId: "b" + (i+1) });
           onQuote?.();
         }}>{i+1} · {line.slice(0,60)}</button>)}</nav></details>}
-    {anchors.some(a => a.location?.kind === "pdf") && <details><summary>原页</summary><nav>{anchors.filter(a => a.location?.kind === "pdf").map((a,i) =>
+    {anchors.some(a => a.location?.kind === "pdf") && <details><summary className="wb-reading-tool" title="原页" aria-label="原页"><BookOpen size={16} aria-hidden="true" />原页</summary><nav>{anchors.filter(a => a.location?.kind === "pdf").map((a,i) =>
       <button key={i} onClick={() => onOriginal?.(a)}>第 {a.location?.kind === "pdf" && a.location.page} 页</button>)}</nav></details>}
   </>;
 }
@@ -239,15 +240,15 @@ function ArtifactReader({ artifact, text, display, tools, navigation, selected, 
     <div className="wb-artifact-toolbar" data-header-row="reading">
     {navigation}
     <div className="wb-reading-tools">
-      {sections.length >= 2 && <details><summary>章节目录</summary>
+      {sections.length >= 2 && <details><summary className="wb-reading-tool wb-reading-index" title="章节目录" aria-label="章节目录"><List size={16} aria-hidden="true" />章节目录</summary>
         <nav aria-label="章节目录">{sections.map((section, index) =>
           <button key={index} type="button" data-level={section.dataset.section} onClick={event => {
             event.currentTarget.closest("details")!.open = false;
             section.scrollIntoView({ behavior: "smooth", block: "start" });
           }}>{section.textContent}</button>)}</nav>
       </details>}
-      <button type="button" aria-label="复制 Markdown" title="复制 Markdown" onClick={() => void requestTransfer(copy)}>复制</button>
       {tools ?? <details className="wb-export-menu"><summary>导出</summary><nav aria-label="导出格式"><button type="button" onClick={() => void requestTransfer(download)}>导出 .md</button></nav></details>}
+      <button type="button" className="wb-reading-tool" aria-label="复制 Markdown" title="复制 Markdown" onClick={() => void requestTransfer(copy)}>{message === "已复制" ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}复制</button>
       {message && <span role="status">{message}</span>}
     </div>
     </div>
@@ -303,11 +304,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
   useReaderLayerControls(panel, headingTarget);
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState<Record<string, boolean>>({});
-  const verificationFocus = useRef<string | null>(null);
+  const detailFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const target = verificationFocus.current && document.getElementById(verificationFocus.current);
+    const target = detailFocus.current && document.getElementById(detailFocus.current);
     if (!target || target.closest("[hidden]")) return;
-    verificationFocus.current = null;
+    detailFocus.current = null;
     const detail = target.querySelector<HTMLDetailsElement>(".wb-verification");
     if (detail) detail.open = true;
     target.focus({ preventScroll: true });
@@ -741,16 +742,28 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
       if (token.isCurrent()) setPending(previous => ({ ...previous, [run.id]: false }));
     }
   }
+  function openDetail(runId: string, drawerId: string, section: "charges" | "verification") {
+    // Reuse the main toggle so that an open citation menu closes as well.
+    if (!detailsOpen[runId]) document.getElementById(drawerId + "-toggle")?.click();
+    detailFocus.current = drawerId + "-" + section;
+    setDetailsOpen(previous => ({ ...previous, [runId]: true }));
+  }
+  function questionFor(run: SkillRunView) {
+    if (run.sourceRedacted || !feed || feed.options.signal.aborted) return "";
+    const question = feed.items.find(item => item.runId === run.id && item.projectId === projectId &&
+      item.sessionId === run.sessionId && item.state !== "revoked")?.summary;
+    return summarizeResearchQuestion(question).preview;
+  }
   const refreshButton = <button className="wb-refresh" aria-label="重新读取运行状态" type="button"
     onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>;
-  const runPicker = runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => { feed?.focus(event.target.value); choose({ latest, id: event.target.value }); }}>
+  const runPicker = runIds.length > 1 && <span className="wb-run-switch" title="切换成果">
+    <History size={16} aria-hidden="true" /><span aria-hidden="true">切换</span>
+    <select aria-label="切换成果" value={focused} onChange={event => { feed?.focus(event.target.value); choose({ latest, id: event.target.value }); }}>
     {runIds.map((id, index) => {
-      const run = runs[id], question = run && !feed?.options.signal.aborted && feed?.items.find(item => item.runId === id
-        && item.projectId === projectId && item.sessionId === run.sessionId && item.state !== "revoked")?.summary;
-      const theme = summarizeResearchQuestion(question).preview;
+      const run = runs[id], theme = run && questionFor(run);
       return <option key={id} value={id}>{run ? `${index + 1} · ${getResearchSkillDisplay(run.skillKey).label}${theme ? " · " + theme : ""}` : "成果 " + (index + 1)}</option>;
     })}
-  </select>;
+  </select></span>;
   return <section ref={panel} className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
 
     {erased ? <p role="status">{erased === "authorization_expired" ? "登录授权已过期，已清除本地内容。" : erased === "not_found"
@@ -818,15 +831,23 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const drawerId = detailsId + "-" + run.id;
         const expanded = detailsOpen[run.id] ?? false;
         const readFailed = run.state === "completed" && selectedId && readErrors[selectedId];
+        const preparing = v2 && !selectedId && (run.state === "running" || run.state === "queued");
+        const cost = blocked ? undefined : chargeTotal(receipt);
+        const question = preparing && questionFor(run);
+        const cancel = <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>;
         const heading = <div className="wb-run-heading">
           {runPicker}
-          <strong className="wb-state" role="status" data-state={readFailed || blocked ? "failed" : run.state}>
+          <button type="button" className="wb-details-toggle" id={drawerId + "-toggle"} aria-label="溯源与详情" aria-describedby={drawerId + "-status"} title={sourceTitle ? "溯源与详情 · " + sourceTitle : "溯源与详情"} aria-expanded={expanded} aria-controls={drawerId}
+            onClick={() => setDetailsOpen(previous => ({ ...previous, [run.id]: !expanded }))}>
+            {readFailed || blocked || run.state === "failed" ? <CircleAlert size={15} aria-hidden="true" />
+              : run.state === "completed" && primary?.state === "ready" ? <Check size={15} aria-hidden="true" />
+              : run.state === "running" ? <LoaderCircle className="wb-spin" size={15} aria-hidden="true" />
+              : <Clock3 size={15} aria-hidden="true" />}
+            <strong id={drawerId + "-status"} className="wb-state" role="status" data-state={readFailed || blocked ? "failed" : run.state}>
             {readFailed ? "读取失败" : run.state === "completed" && primary?.state === "ready" ? primary.kind === "experiment_plan" ? "方法设计" : "完整成稿"
               : run.state === "partial" || (run.state === "completed" && primary?.state === "partial") ? "阶段草稿" : stateLabels[run.state]}
-          </strong>
-          <button type="button" className="wb-details-toggle" id={drawerId + "-toggle"} aria-label="溯源与详情" title="溯源与详情" aria-expanded={expanded} aria-controls={drawerId}
-            onClick={() => setDetailsOpen(previous => ({ ...previous, [run.id]: !expanded }))}>
-            <span className="wb-details-label">溯源与详情</span><span className="wb-details-short" aria-hidden="true">详情</span><span aria-hidden="true">{expanded ? "▴" : "▾"}</span>
+            </strong>
+            <ChevronDown size={13} aria-hidden="true" />
           </button>
         </div>;
         function switchButton(item: SkillArtifactIndex, historical = false) {
@@ -843,14 +864,30 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const outputSwitch = <div className="wb-output-switch" role="group" aria-label="研究产物">{main.map(item => switchButton(item))}</div>;
         return <article hidden={focused !== run.id} key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
           {headingTarget ? focused === run.id && createPortal(heading, headingTarget) : <header className="wb-artifacts-header" data-header-row="primary">{heading}</header>}
-          <div className="wb-run-toolbar">
-          {run.state === "running" && <span className="wb-stage-name" role="status">
+          {preparing && !expanded && <div className="wb-workflow">
+            <div className="wb-workflow-title">
+              <FileText size={19} aria-hidden="true" />
+              <strong>{sourceTitle || getResearchSkillDisplay(run.skillKey).label}{sourceTitle && receipts.length > 1 && " 等 " + receipts.length + " 份"}</strong>
+              {cancel}
+            </div>
+            {question && <p>{question}</p>}
+            <Progress run={run} />
+          </div>}
+          <div className="wb-run-toolbar" data-state={run.state}>
+          {run.state === "running" && (!preparing || expanded) && <span className="wb-stage-name" role="status">
             {stages.get(run.phase ?? "") ?? (run.phase?.includes("_read_") ? "正在补读材料" : "正在准备")}
             {runStages.includes(run.phase ?? "") && <small>第 {runStages.indexOf(run.phase!) + 1} / {runStages.length} 步</small>}
           </span>}
-          {run.state === "failed" && <strong>{stages.get(run.phase ?? "") ?? "本阶段"}中断</strong>}
-          {run.state === "failed" && <p role="alert" className="wb-stage-failure" title={run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout" ? "执行已停止（超时）" : verificationMessages.get(run.errorCode ?? "")}>{run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout"
-            ? "已停止（超时）" : run.errorCode === "output_length" ? "输出过长" : run.errorCode === "transport_limit" ? "正文超限" : verificationMessages.get(run.errorCode ?? "") ?? "本阶段未完成"}</p>}
+          {run.state === "failed" && <div className="wb-run-interruption">
+            <CircleAlert size={17} aria-hidden="true" />
+            <strong>{stages.get(run.phase ?? "") ?? "本阶段"}中断</strong>
+            <p role="alert" className="wb-stage-failure">
+              {run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout" ? "已停止（超时）"
+                : run.errorCode === "output_length" ? "输出过长" : run.errorCode === "transport_limit" ? "正文超限"
+                : verificationMessages.get(diagnostic ?? run.errorCode ?? "") ?? "本阶段未完成"}
+              {draftText && <span> · 已保存 {Array.from(draftText).length.toLocaleString("zh-CN")} 字</span>}
+            </p>
+          </div>}
           {run.state !== "failed" && run.errorCode && !blocked && <p role="alert" className="wb-stage-failure">{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</p>}
           <div className="wb-research-actions">
             {resumable && (v2 ? <ResumeAction key={failedKey} retry={retry} receipt={receipt}
@@ -859,16 +896,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
               onResume={() => void act(run, "resume")} />
               : <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => void act(run, "resume")}>
                 {retry ? "重试本阶段" : "继续下一阶段"}</button>)}
-            {(v2 ? ["running", "queued"].includes(run.state) : !["completed", "revoked", "cancelled"].includes(run.state)) && <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>}
+            {(!preparing || expanded) && (v2 ? ["running", "queued"].includes(run.state) : !["completed", "revoked", "cancelled"].includes(run.state)) && cancel}
           </div>
           </div>
-          {v2 && (chargeTotal(receipt) || diagnostic || draft || sourceTitle) && <div className="wb-run-receipt">
-            {sourceTitle && !draft && <span className="wb-run-source" title={sourceTitle}>{sourceTitle}{receipts.length > 1 && " 等 " + receipts.length + " 份"}</span>}
-            {diagnostic && <span>{verificationMessages.get(diagnostic)}</span>}
-            {draftText && <span>已保存 {Array.from(draftText).length.toLocaleString("zh-CN")} 字</span>}
-            {!blocked && chargeTotal(receipt) && <button type="button" onClick={() => document.getElementById(drawerId + "-toggle")?.click()}>
-              {chargeTotal(receipt)} · 明细</button>}
-          </div>}
           {focused === run.id && !!run.judgmentRefs?.length && <SkillJudgmentHistory key={run.id + String(stale)}
             api={api} project={projectId} refs={run.judgmentRefs} stale={stale}
             onDenied={() => erase({ reason: "source_revoked", runId: run.id })} />}
@@ -879,13 +909,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
             && !run.sourceRedacted && !artifactUnavailable(selectedArtifact) && selectedArtifact.readLimitations.length > 1
             && <small className="wb-draft-boundary">{limits[0]}</small>}
           {notice && (reviewScope || (!blocked && !errors[run.id])) && <button type="button" className="wb-verification-notice" data-tone={notice.tone}
-            aria-label={notice.label + " · 查看核验提醒"} aria-controls={drawerId + "-verification"} onClick={() => {
-              panel.current?.querySelectorAll<HTMLDetailsElement>(".wb-reading-tools details[open]").forEach(menu => { menu.open = false; });
-              // The existing details toggle also dismisses any open citation layer.
-              if (!expanded) document.getElementById(drawerId + "-toggle")?.click();
-              verificationFocus.current = drawerId + "-verification";
-              setDetailsOpen(previous => ({ ...previous, [run.id]: true }));
-            }}><span>{notice.label}</span><span>查看核验 ›</span></button>}
+            aria-label={notice.label + " · 查看核验提醒"} aria-controls={drawerId + "-verification"} onClick={() => openDetail(run.id, drawerId, "verification")}><span>{notice.label}</span><span>查看核验 ›</span></button>}
           <section className="wb-run-details" id={drawerId} hidden={!expanded} aria-label="溯源与详情">
             <section aria-label="来源与阅读范围"><h4>来源与阅读范围</h4>
               {longScope ? <details key={selectedId}><summary>{limits[0]} · 查看阅读明细</summary>
@@ -910,7 +934,9 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
                 <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
                 {run.errorCode && <div><dt>异常标识</dt><dd>{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</dd></div>}
               </dl>
-              {v2 && <><h5>模型预算</h5><AttemptCharges receipt={receipt} stages={stages} /></>}
+              {v2 && <div className="wb-run-charges" id={drawerId + "-charges"} tabIndex={-1}>
+                <h5>模型预算</h5><AttemptCharges receipt={receipt} stages={stages} />
+              </div>}
               {v2 && !run.sourceRedacted && !["completed", "cancelled", "failed"].includes(run.state) && <p>{historyReuseNotice}</p>}
               <h5>材料使用情况</h5><ul>{receipts.map((receipt, index) => <li key={receipt.evidenceId}>
                 <strong>{evidence.find(source => source.id === receipt.evidenceId)?.displayName || "材料 " + (index + 1)}</strong> · {receipt.status === "consumed" ? "已使用" : receiptLabel(receipt)}
@@ -930,10 +956,10 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
             <pre>{draft.markdown}</pre>
           </details>}
           {draftText && <details className="wb-saved-draft" open>
-            <summary>本次草稿</summary>
+            <summary><ChevronDown size={15} aria-hidden="true" />本次草稿</summary>
             <div className="wb-research-markdown">{renderSafeSkillMarkdown(draftText)}</div>
           </details>}
-          {!selectedReady && <div className="wb-artifact-toolbar" data-header-row="reading">{outputSwitch}</div>}
+          {!selectedReady && main.length > 0 && <div className="wb-artifact-toolbar" data-header-row="reading">{outputSwitch}</div>}
           {selectedId && !selectedReady && (readErrors[selectedId]
             ? <div role="alert" className="wb-stage-failure">正文或核验信息读取失败，可能缺少分片或核验信息，暂不能复制或导出。
               <button type="button" onClick={() => {
@@ -1005,6 +1031,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
           })}
           <Difference diff={item?.diff}/>
           {v2 && focused === run.id && !run.sourceRedacted && <ResultActions key={failedKey} run={run} slides={slides}
+            cost={cost} onCosts={() => openDetail(run.id, drawerId, "charges")}
             artifact={transferable} draft={draftText ? draft : undefined} draftExpected={!!checks[failedKey]?.charsStored} waiting={["queued","running","failed","partial"].includes(run.state) || !!transitioning}
             downloadDraft={async () => { if (draft && draftText) await downloadDraft(run, draft, draftText); }} />}
         </article>;

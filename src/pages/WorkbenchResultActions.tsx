@@ -1,4 +1,4 @@
-import { Download, FileText, Presentation } from "lucide-react";
+import { Download, FileText, Presentation, ReceiptText, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SkillArtifact, SkillRunView } from "./workbench-research-contracts";
 import type { StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
@@ -38,7 +38,7 @@ export function ResumeAction({ retry, receipt, onResume, disabled, stage }: {
 }) {
   const [confirming, ask] = useState(false);
   if (!confirming) return <button type="button" aria-label={retry ? "重试本阶段" : "继续下一阶段"}
-    disabled={disabled} onClick={() => ask(true)}>{retry ? "重试" : "继续"}</button>;
+    disabled={disabled} onClick={() => ask(true)}>{retry && <RotateCw size={14} aria-hidden="true" />}{retry ? "重试" : "继续"}</button>;
   return <div className="wb-resume-confirm" role="group" aria-label="确认模型用量">
     <strong>{retry ? "重试" : "继续"}{stage ?? "当前阶段"}</strong>
     <p>{chargeTotal(receipt) || "此前费用暂不可用"}。下一次调用{budgetText(receipt?.budget)}。按实际调用结算，失败也可能扣费。</p>
@@ -48,9 +48,9 @@ export function ResumeAction({ retry, receipt, onResume, disabled, stage }: {
 }
 
 export type SavedDraft = { markdown: string; readableUntil: number; check: StageVerification };
-export function ResultActions({ run, artifact, slides, draft, draftExpected, downloadDraft, waiting }: {
+export function ResultActions({ run, artifact, slides, draft, draftExpected, downloadDraft, waiting, cost, onCosts }: {
   run: SkillRunView; artifact?: SkillArtifact; slides: boolean; draft?: SavedDraft; draftExpected: boolean;
-  downloadDraft: () => Promise<void>; waiting: boolean;
+  downloadDraft: () => Promise<void>; waiting: boolean; cost?: string; onCosts: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, report] = useState(false);
@@ -66,6 +66,11 @@ export function ResultActions({ run, artifact, slides, draft, draftExpected, dow
   return <footer className="wb-result-actions" aria-label="导出格式">
     {error && <small role="alert">草稿已更新或不可用，请刷新后重试。</small>}
     {!slides && <small>{missing && "本次草稿暂不可用。"}{reason}</small>}
+    {cost && <button className="wb-cost-detail" type="button" title={cost + " · 查看费用明细"}
+      aria-label={cost + " · 查看费用明细"} onClick={onCosts}>
+      <ReceiptText size={15} aria-hidden="true" />
+      <span>{cost.startsWith("已扣 ") ? <><span className="wb-charge-label">已扣 </span>{cost.slice(3)}</> : cost}</span>
+    </button>}
     {draft ? <button type="button" disabled={busy} onClick={async () => {
       report(false); setBusy(true);
       try { await downloadDraft(); } catch { report(true); } finally { setBusy(false); }

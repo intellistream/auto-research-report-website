@@ -80,19 +80,18 @@ describe("shared judgment and matrix integration", () => {
     let resolve!: (value: JudgmentProjection) => void;
     setup(vi.fn().mockImplementation(() => new Promise(done => { resolve = done; })));
     await visit();
-    expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "读取判断关系" }));
-    expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => resolve(projection()));
     fireEvent.click(screen.getByRole("button", { name: "修订" }));
-    expect((screen.getByRole("textbox", { name: /未知原因/ }) as HTMLTextAreaElement).value).toBe(data.matrix!.items[1].unknownReason);
+    expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "判断内容" })).toBeNull();
+    await act(async () => resolve(projection()));
+    expect((await screen.findByRole("textbox", { name: /未知原因/ }) as HTMLTextAreaElement).value).toBe(data.matrix!.items[1].unknownReason);
   });
   it.each(["partial", "foreign"])("keeps %s projection read-only", async mode => {
     const value = projection();
     if (mode === "partial") value.matrix.nextCursor = "next";
     else value.evidence[0].projectId = "another-project";
     setup(vi.fn().mockResolvedValue(value)); await visit();
-    fireEvent.click(screen.getByRole("button", { name: "读取判断关系" }));
+    fireEvent.click(screen.getByRole("button", { name: "修订" }));
     await screen.findByRole("alert");
     expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("textbox", { name: "判断内容" })).toBeNull();

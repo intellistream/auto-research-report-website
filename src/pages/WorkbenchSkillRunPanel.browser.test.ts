@@ -266,6 +266,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
     await close?.();
   });
   const cases = [1011,1280,1440,390].flatMap(width => ["failed","running","completed","partial","billing"].map(state => ({ width, height: width === 1280 ? 800 : 900, state, long: false, confirmation: false, fix: "" })));
+  for (const width of [320,420]) cases.push({width,height:740,state:"completed",long:false,confirmation:false,fix:""});
   cases.push({width:320,height:780,state:"failed",long:false,confirmation:false,fix:""});
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "failed", long: true, confirmation: false, fix: "" })));
   cases.push(...[1011,1440].map(width => ({ width, height: 900, state: "running", long: false, confirmation: true, fix: "" })));
@@ -325,7 +326,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (p.endsWith("/research-cards")) return json({sessionId:"s1",cards:[]});
       if (p.endsWith("/research-turns")) return json({items:[{...snapshot, runId:snapshot.id, artifactRefs:snapshot.artifacts, createdAt:1, summary:"离线长稿验收", nextAction: state === "failed" ? "retry" : "read",
         verification: state === "billing" ? {nextAction:"reconcile",finish:"timeout"} : undefined,
-        anchors: revoked ? {} : {[output.id]:currentAnchors} }, ...(width === 1280 && state === "completed" ? [{...snapshot,id:"run-other",runId:"run-other",artifacts:[],artifactRefs:[],createdAt:0,summary:"另一项合成成果",nextAction:"read"} ] : [])].sort((a,b) => a.createdAt - b.createdAt), cursor:null,writable:true});
+        anchors: revoked ? {} : {[output.id]:currentAnchors} }, ...([320,420,1280].includes(width) && state === "completed" ? [{...snapshot,id:"run-other",runId:"run-other",artifacts:[],artifactRefs:[],createdAt:0,summary:"另一项合成成果",nextAction:"read"} ] : [])].sort((a,b) => a.createdAt - b.createdAt), cursor:null,writable:true});
       if (p === "/api/agent/local-files") return json({files:[],total:0,offset:0,limit:100});
       if (p.endsWith("/limits")) return json({limits:{singleFileBytes:{pdf:1000000,txt:1000000,md:1000000,html:1000000},accountBytes:10000000,accountFiles:100},usage:{bytes:0,files:0},remaining:{bytes:10000000,files:100}});
       if (p === "/api/agent/usage") return json({ track1:{charged:0,dailyGenerationLimit:10,active:0,activeJobLimit:2,resetsAt:"2099-01-01T00:00:00Z"},track2:{configured:false,state:"unconfigured",limits:{turns:100,tokens:10000,costNusd:1000000,activeExecutions:2,activeStreams:2},used:{turns:0,tokens:0,costNusd:0,activeExecutions:0,activeStreams:0},resetsAt:"2099-01-01T00:00:00Z"} });
@@ -342,6 +343,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       }
       if (p.endsWith("/confirm-and-start")) { starts++; return json(snapshot); }
       if (p.includes("/verification")) return json(null);
+      if (p.endsWith("/charges") && (width === 420 || width === 320)) return json({
+        runId:snapshot.id, revision:snapshot.revision, budget:null, attempts:[{stage:"ingest_evidence",attempt:1,status:"settled",amountNusd:"79250000"}],
+      });
       if (p.includes("/artifacts/")) return json(p.endsWith("/older-note") ? {...output,id:"older-note",revision:1,markdown:"# 旧版报告"} : currentOutput);
       if (p.endsWith("/events")) return route.fulfill({contentType:"text/event-stream",body:""});
       if (p.endsWith("/skill-runs/run-other")) return json({...snapshot,id:"run-other",artifacts:[]});
@@ -382,7 +386,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
       if (long) expect(renderMs).toBeLessThan(5_000);
       results.push({width,height,state,long,confirmation,metrics,renderMs});
       const picker = page.getByRole("combobox", {name:"切换成果"});
-      expect(await picker.count()).toBe(width === 1280 && state === "completed" ? 1 : 0);
+      expect(await picker.count()).toBe([320,420,1280].includes(width) && state === "completed" ? 1 : 0);
       if (await picker.count()) expect(await picker.inputValue()).toBe(snapshot.id);
       // Reading starts without scrolling and wide tables scroll within their own frame.
       const citation = body.locator("button.wb-citation").first();
@@ -409,6 +413,23 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / Chromi
         if (await picker.count()) {
           expect(await picker.getByRole("option").last().textContent()).toContain("精读论文 · 离线长稿验收");
           expect(await picker.evaluate(node => node.getBoundingClientRect().height)).toBe(32);
+        }
+        if (width === 420 || width === 320) {
+          expect(await page.locator(".wb-agent-reader > .wb-agent-mobile-tabs:visible").count()).toBe(0);
+          expect(rows[1].top + rows[1].height - rows[0].top).toBeLessThan(106);
+          const actions = page.locator(".wb-reading-tool:visible, .wb-details-toggle:visible, .wb-run-switch select:visible");
+          expect(await actions.evaluateAll(elements => elements.every(el => {
+            const box = el.getBoundingClientRect();
+            return box.width >= 32 && box.height >= 32 && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          }))).toBe(true);
+          const charge = page.getByRole("button",{name:/查看费用明细/});
+          expect(await charge.evaluate(el => !!el.closest("footer"))).toBe(true);
+          await charge.click();
+          expect(await page.locator(".wb-run-charges:visible").evaluate(el => {
+            const box = el.getBoundingClientRect(), owner = el.closest(".wb-run-details")!.getBoundingClientRect();
+            return document.activeElement === el && box.top >= owner.top && box.bottom <= owner.bottom + 1;
+          })).toBe(true);
+          await page.keyboard.press("Escape");
         }
         results.push({width,height,state,rows});
       }

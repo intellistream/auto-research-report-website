@@ -769,7 +769,8 @@ function materialHook() {
       const references = options.draft.references.filter(item => item.id !== reference.id);
       if (checked) references.push(reference);
       view.rerender(<Card options={{ ...options, draft: { ...options.draft, references } }} />);
-    })}); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
+    })}); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}
+      {nature.panelProps.data?.evidence.map((item, index) => nature.panelProps.renderEvidenceChoice?.(item, index, ""))}</>; }
   const view = render(<Card options={initial} />);
   return { initial, get nature() { return nature; }, rerender: (options: Parameters<typeof useWorkbenchNatureSkills>[0]) => view.rerender(<Card options={options} />),
     async prepare() { await act(async () => { await nature.prepare("paper_reading", initial.draft.text, initial.draft.references, initial.draft.excludedFileIds); }); } };
@@ -1777,12 +1778,38 @@ it("pins an explicitly referenced local PDF before preparing the material card",
   const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
   expect(request.files).toEqual([{ fileId: "new-pdf", parseVersion: "parse-new", pages: [] }]);
 });
+it("keeps a new judgment local until save, including cancellation and double submit", async () => {
+  await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const create = await screen.findByRole("button", { name: "新建探新卡草稿" });
+  await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(create);
+  const draft = () => screen.getByRole("form", { name: "新建探新卡" });
+  fireEvent.submit(draft());
+  fireEvent.click(within(draft()).getByRole("button", { name: "取消" }));
+  expect(posts("/judgments")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "新建探新卡草稿" }));
+  fireEvent.change(within(draft()).getByRole("textbox", { name: "机制名称" }), { target: { value: "路由均衡" } });
+  fireEvent.change(within(draft()).getByRole("textbox", { name: "判断内容" }), { target: { value: "负载不均会增加尾延迟" } });
+  expect(posts("/judgments")).toHaveLength(0);
+  let release!: () => void;
+  interceptor = (path, init) => path.endsWith("/judgments") && init.method === "POST" ? new Promise(resolve => {
+    release = () => {
+      const card = { ...judgments[0], ...JSON.parse(String(init.body)), id: "new-judgment", revision: 1 };
+      judgments = [...judgments, card]; resolve(json(card, 201));
+    };
+  }) : undefined;
+  fireEvent.submit(draft()); fireEvent.submit(draft());
+  await waitFor(() => expect(posts("/judgments")).toHaveLength(1));
+  expect(JSON.parse(String(posts("/judgments")[0][1]?.body))).toMatchObject({ mechanismKey: "路由均衡", claim: "负载不均会增加尾延迟", readiness: "draft" });
+  await act(async () => release());
+  await screen.findByText("负载不均会增加尾延迟", { selector: ".wb-claim" });
+  expect(screen.queryByRole("form", { name: "新建探新卡" })).toBeNull();
+  expect(posts("/judgments")).toHaveLength(1);
+});
 it("saves scientific revisions while showing one current editor and its history", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
-  fireEvent.click(await screen.findByRole("button", { name: "读取判断关系" }));
-  await waitFor(() => expect((screen.getByRole("button", { name: "修订" }) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "修订" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "判断内容" }), { target: { value: "经过证据核查的新科学判断" } });
+  fireEvent.click(await screen.findByRole("button", { name: "修订" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "判断内容" }), { target: { value: "经过证据核查的新科学判断" } });
   fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
   await waitFor(() => expect(judgments).toHaveLength(2));
   await screen.findByText("经过证据核查的新科学判断", { selector: ".wb-claim" });
@@ -3812,7 +3839,7 @@ it.each(["session", "project", "login", "revocation"])("rejects captured basket 
   hook.rerender({ ...hook.initial, onSelection });
   act(() => hook.nature.panelProps.onTabChange?.("项目资料"));
   await screen.findAllByRole("checkbox");
-  const old = hook.nature.panelProps.renderEvidenceTools?.();
+  const old = hook.nature.panelProps.data?.evidence.map((item, index) => hook.nature.panelProps.renderEvidenceChoice?.(item, index, ""));
   if (boundary === "revocation") act(() => hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }));
   else hook.rerender({ ...hook.initial, onSelection, ...(
     boundary === "session" ? { sessionId: "other" } : boundary === "project" ? { projectId: "p2" } : { loginGeneration: 2 }) });

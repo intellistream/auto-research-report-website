@@ -15,7 +15,7 @@ import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { useProjectPages } from "./workbench-project-pages";
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
 import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
-import type { FalsifiableJudgmentCard, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+import type { FalsifiableJudgmentCard, ProjectEvidenceItem } from "./workbench-research-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
@@ -572,36 +572,35 @@ export function useWorkbenchNatureSkills(options: Options) {
     },
     renderEvidenceTools: () => projectId && <>
       {options.publicSourcesEnabled === false && <p role="status">本项目已关闭公开资料。可取消已选公开资料；如需使用，请在“使用范围”主动开启。</p>}
-      {visible.evidence.map((item, index) => {
-        const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
-        const {locationId,page}=item.locator;
-        const file = options.catalog.find(record=>record.fileId===fileId && record.parseVersion===item.pinnedRevision);
-        const selected = options.draft.references.find(ref => !unverifiedPins.has(ref.id) &&
-          (ref.evidenceId === item.id || (ref.unavailable && ref.id === "project:" + item.id) || (!!fileId && ref.fileId === fileId &&
-          ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page))));
-        const publicDisabled = options.publicSourcesEnabled === false && (item.kind === "topic" || item.kind === "daily");
-        const name = item.displayName || file?.filename || (fileId ? "本地文件 " + (index + 1) : item.sourceKey);
-        const label = name + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
-        const reference: StructuredReferenceChip = fileId ? {
-          id: locationId ? JSON.stringify([fileId, item.pinnedRevision, locationId])
-            : page ? JSON.stringify([fileId, item.pinnedRevision, page]) : "local:" + fileId,
-          kind:"local_file", fileId, evidenceId:item.id, pinnedRevision:item.pinnedRevision, parseVersion:item.pinnedRevision,label,locationId:locationId??undefined,page:page??undefined
-        } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
-        return <label className="wb-material-choice" key={item.id}><input type="checkbox" checked={!!selected}
-          disabled={loading || preparing || !options.canWrite || !available || (publicDisabled && !selected)} onChange={event => {
-            if (selectionLease.current !== lease || !available || loading || preparing || !options.canWrite) return;
-            if (publicDisabled && (!selected || event.target.checked)) return;
-            setPending(undefined); setRepair(undefined);
-            latest.current.onSelection?.(selected ?? reference, event.target.checked);
-          }} />{label} · {item.pinnedRevision}</label>;
-      })}
       <ResearchEvidenceForm disabled={!options.canWrite || loading || !available}
-      onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} /></>,
-    renderJudgmentTools: () => projectId && <button type="button" disabled={!options.canWrite || loading || !available}
-      onClick={() => { void mutate(signal => clients.judgments.create(projectId, { mechanismKey: "待定义机制", claim: "", conditions: {}, route: {}, experiment: null,
-        epistemicStatus: "hypothesis", lifecycle: "active", readiness: "draft", supportingEvidenceIds: [], counterEvidenceIds: [] } satisfies WriteJudgment, signal), "judgmentId").catch(failure => {
-        if (!isAgentAbortError(failure)) setError("探新卡创建未完成，请重新读取后重试。");
-      }); }}>新建探新卡草稿</button>,
+        onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} /></>,
+    renderEvidenceChoice: (item, index, details) => {
+      const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
+      const {locationId,page}=item.locator;
+      const file = options.catalog.find(record=>record.fileId===fileId && record.parseVersion===item.pinnedRevision);
+      const selected = options.draft.references.find(ref => !unverifiedPins.has(ref.id) &&
+        (ref.evidenceId === item.id || (ref.unavailable && ref.id === "project:" + item.id) || (!!fileId && ref.fileId === fileId &&
+        ref.parseVersion===item.pinnedRevision && (ref.locationId ?? null)===locationId && (!!locationId || (ref.page ?? null)===page))));
+      const publicDisabled = options.publicSourcesEnabled === false && (item.kind === "topic" || item.kind === "daily");
+      const name = item.displayName || file?.filename || (fileId ? "本地文件 " + (index + 1) : item.sourceKey);
+      const label = name + (page ? ` · 第 ${page} 页` : "") + (locationId ? " · 选段" : "") + (item.kind==="arxiv" ? " · 暂无正文" : "");
+      const reference: StructuredReferenceChip = fileId ? {
+        id: locationId ? JSON.stringify([fileId, item.pinnedRevision, locationId])
+          : page ? JSON.stringify([fileId, item.pinnedRevision, page]) : "local:" + fileId,
+        kind:"local_file", fileId, evidenceId:item.id, pinnedRevision:item.pinnedRevision, parseVersion:item.pinnedRevision,label,locationId:locationId??undefined,page:page??undefined
+      } : {id:"project:"+item.id,kind:"project",evidenceId:item.id,pinnedRevision:item.pinnedRevision,label};
+      return <label className="wb-material-choice" key={item.id}><input type="checkbox" checked={!!selected}
+        disabled={loading || preparing || !options.canWrite || !available || (publicDisabled && !selected)} onChange={event => {
+          if (selectionLease.current !== lease || !available || loading || preparing || !options.canWrite) return;
+          if (publicDisabled && (!selected || event.target.checked)) return;
+          setPending(undefined); setRepair(undefined);
+          latest.current.onSelection?.(selected ?? reference, event.target.checked);
+        }} aria-label={label + " · " + item.pinnedRevision} />
+        <span>{name}<small>{details}</small></span>
+      </label>;
+    },
+    onCreateJudgment: projectId ? input =>
+      mutate(signal => clients.judgments.create(projectId, input, signal), "judgmentId") : undefined,
     status: <>{!projectId && activeTab !== "当前成果" && <p>请选择项目以管理证据和科研产物。</p>}
       </>,
   };

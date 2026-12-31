@@ -22,6 +22,7 @@ type Props = {
   loadHistory?: (id: string, cursor?: string) => Promise<JudgmentPage>;
   resolveEvidence?: (ids: readonly string[]) => Promise<ProjectEvidenceItem[]>;
   loadNotes?: (requiredId?: string) => Promise<JudgmentNote[]>;
+  prepareEdit?: () => void;
   onSave: (input: WriteJudgment, expectedRevision: number) => Promise<unknown>;
   onDelete: (expectedRevision: number) => Promise<unknown>; readOnly?: boolean;
 };
@@ -32,7 +33,8 @@ export function WorkbenchFalsifiableCard(props: Props) {
   const accessKey = JSON.stringify([props.card.needsReview, props.card.dependencyIssues, props.card.unlinkedEvidence, props.card.unlinkedRelations]);
   return <CardEditor key={`${props.card.projectId}:${props.card.id}:${accessKey}`} {...props} />;
 }
-function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, loadHistory, resolveEvidence, loadNotes, onSave, onDelete, readOnly = false }: Props) {
+function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, loadHistory, resolveEvidence, loadNotes, prepareEdit, onSave, onDelete, readOnly = false }: Props) {
+  const [opening, setOpening] = useState(false);
   const [editing, setEditing] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const [baseRevision, setBaseRevision] = useState(card.revision);
@@ -121,6 +123,12 @@ function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, load
     }
     setMessage(""); setHasDraft(true); setEditing(true);
   }
+  // Only enter the editor after the full, revision-matched relationships have been applied.
+  useEffect(() => {
+    if (!opening || disabled || stale || !relationsLoaded || unavailable || deleted) return;
+    setOpening(false);
+    void toggleEditor();
+  }, [opening, disabled, stale, relationsLoaded, unavailable, deleted]);
   function input(readiness: "draft" | "ready", lifecycle = card.lifecycle): WriteJudgment {
     return { mechanismKey, claim, route, experiment, conditions, supportingEvidenceIds: supporting,
       counterEvidenceIds: counter, epistemicStatus: status, lifecycle, readiness,
@@ -194,11 +202,14 @@ function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, load
       <span className="wb-state" data-state={card.lifecycle === "retracted" ? "retracted" : card.epistemicStatus}>
         {card.lifecycle === "retracted" ? "已科学撤回" : { hypothesis: "待验证", supported_in_scope: "已验证 · 限当前条件", refuted: "已被反证", inconclusive: "尚无定论" }[card.epistemicStatus]}
       </span>
-      <button disabled={disabled} onClick={() => void toggleEditor()}>{editing ? "查看原稿" : "修订"}</button>
+      <button disabled={disabled && (!prepareEdit || editing || pending)} onClick={() => {
+        if (readOnly && prepareEdit) { setOpening(true); prepareEdit(); }
+        else void toggleEditor();
+      }}>{editing ? "查看原稿" : "修订"}</button>
     </header>
     {card.needsReview && <p role="alert">来源关联已变化，待复核</p>}
     {editing && stale && <div role="alert">已有新修订，草稿仍基于修订 {baseRevision}。<button disabled={disabled} onClick={resetDraft}>放弃草稿并载入新修订</button></div>}
-    <p>关联笔记：{card.noteId ? onOpenNote ? <button onClick={() => onOpenNote(card.noteId!)}>打开笔记</button> : card.noteId : "未关联"}</p>
+    {(editing || card.noteId) && <p>关联笔记：{card.noteId ? onOpenNote ? <button onClick={() => onOpenNote(card.noteId!)}>打开笔记</button> : card.noteId : "未关联"}</p>}
     {!editing ? <Summary card={card} /> : <>
     <fieldset disabled={disabled}><legend>关联项目笔记</legend>
       <button type="button" disabled={!loadNotes} onClick={() => void readNotes()}>{notesLoaded ? "刷新项目笔记" : "读取项目笔记"}</button>
@@ -263,8 +274,8 @@ function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, load
 const Summary = memo(function Summary({ card }: Pick<Props, "card">) {
   return <>
       <p className="wb-claim">{card.claim || "尚未填写研究判断"}</p>
-      <dl className="wb-canvas">{(Object.keys(fields) as (keyof RouteFields)[]).map((field, index) =>
-        <div key={field}><dt>0{index + 1}　{fields[field]}</dt><dd>{card.route[field] || "待补充"}</dd></div>)}</dl>
+      {Object.values(card.route).some(Boolean) && <dl className="wb-canvas">{(Object.keys(fields) as (keyof RouteFields)[]).map(field => card.route[field] &&
+        <div key={field}><dt>{fields[field]}</dt><dd>{card.route[field]}</dd></div>)}</dl>}
       <DeferredDetails title={<>实验设计与条件 · 修订 {card.revision}</>}>{() => <>
         {Object.entries(experiments).map(([key, title]) => <p key={key}>{title} · {card.experiment?.[key as keyof typeof experiments] || "待补充"}</p>)}
         {conditionFields.map(key => <p key={key}>{conditionLabels[key]} · {card.conditions[key] || "未知"}</p>)}
