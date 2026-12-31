@@ -125,6 +125,21 @@ describe("two-row research header and unified provenance drawer", () => {
     expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
 
+  it("keeps the receipt with exports and focuses the actual cost breakdown on demand", async () => {
+    const mock = server({ run, artifacts: [ready] });
+    vi.spyOn(mock.api, "getCharges").mockResolvedValue({ runId: run.id, revision: run.revision, budget: null,
+      attempts: [{ stage: "ingest_evidence", attempt: 1, status: "settled", amountNusd: "79250000" }] });
+    render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} />);
+    const costs = await screen.findByRole("button", { name: "已扣 0.07925 USD · 查看费用明细" });
+    expect(costs.closest("footer")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "过程与费用" })).toBeNull();
+    fireEvent.click(costs);
+    expect(document.activeElement?.textContent).toContain("已扣 0.07925 USD");
+    expect(document.activeElement?.textContent).toContain("提取证据");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "过程与费用" })).toBeNull();
+  });
+
   it("describes page-less text coverage using blocks, without a misleading zero pages", async () => {
     const source = { ...data.evidence[2], displayName: "实验记录.txt", locator: { ...data.evidence[2].locator, page: null } };
     const reason = "程序扫描 0 页 · 实际已读 0 页（2/2 块） · 模型引用 0 页 · 人工复核 0 页 · 全文已读 · 视觉待核页 无";

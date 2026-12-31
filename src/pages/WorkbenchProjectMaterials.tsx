@@ -1,3 +1,4 @@
+import { ChevronDown, Plus, RefreshCw, Table2 } from "lucide-react";
 import { SourceVerification, type VerifySource } from "./WorkbenchJudgmentSourceLink";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AgentApiError } from "./workbench-agent-contracts";
@@ -37,6 +38,8 @@ export interface ProjectMaterialActions {
     onDelete: (card: FalsifiableJudgmentCard, expectedRevision: number) => Promise<unknown>;
   };
   renderEvidenceTools?: () => ReactNode;
+  renderEvidenceChoice?: ProjectEvidencePanelProps["renderChoice"];
+  onCreateJudgment?: (input: WriteJudgment) => Promise<void>;
   renderJudgmentTools?: () => ReactNode;
 }
 
@@ -55,8 +58,9 @@ export default function WorkbenchProjectMaterials(props: Props) {
 function ProjectMaterials({
   projectId, evidence, cards, projection, canWrite, reportFocused, reports,
   onMatrix, onMoreMatrix, onMoreCards, evidencePaging, evidenceActions, judgmentActions,
-  renderEvidenceTools, renderJudgmentTools, onOriginal, onOpenJudgmentNote,
+  renderEvidenceTools, renderEvidenceChoice, renderJudgmentTools, onCreateJudgment, onOriginal, onOpenJudgmentNote,
 }: Props) {
+  const [creating, setCreating] = useState(false);
   const [view, setView] = useState<"matrix" | "cards">("cards");
   const [kind, setKind] = useState<NonNullable<ProjectEvidencePanelProps["kind"]>>("all");
   const signature = JSON.stringify([cards, evidence, projection]);
@@ -102,30 +106,34 @@ function ProjectMaterials({
   const unavailable = async () => { throw new Error("Read-only view"); };
   return <>
     <details className="wb-originals" open={view === "cards"}>
-      <summary>项目资料 · {currentEvidence.length}{!complete && evidencePaging && "+"}</summary>
-    {renderEvidenceTools?.()}
-    <WorkbenchProjectEvidencePanel projectId={projectId} items={currentEvidence} kind={kind}
+      <summary><ChevronDown size={16} aria-hidden="true" />{renderEvidenceChoice ? "选择引用" : "项目资料"}<small>{currentEvidence.length}{!complete && evidencePaging && "+"}</small></summary>
+    <WorkbenchProjectEvidencePanel renderChoice={renderEvidenceChoice} projectId={projectId} items={currentEvidence} kind={kind}
       {...evidenceActions} canWrite={canWrite && !!evidenceActions} onRemove={evidenceActions?.onRemove ?? unavailable}
       hasMore={moreEvidence} onLoadMore={() => evidencePaging?.more(kind)}
       onKindChange={next => {
         setKind(next);
         if (!complete && evidencePaging && evidencePaging.cursors[next] === undefined) evidencePaging.more(next);
       }} />
+    {renderEvidenceTools?.()}
     </details>
-    <h3>项目留下的成果</h3>
-    {reports && <details className="wb-history" open={reportFocused}><summary>历史报告与归档</summary><WorkbenchProjectReports {...reports} /></details>}
-    <div className="wb-research-actions" role="group" aria-label="可证伪判断">
-      <button type="button" aria-expanded={view === "matrix"} disabled={loading} onClick={() => {
+    {reports && <details className="wb-history" open={reportFocused}><summary><ChevronDown size={16} aria-hidden="true" />历史报告与归档</summary><WorkbenchProjectReports {...reports} /></details>}
+    <div className="wb-judgment-heading" role="group" aria-label="可证伪判断">
+      <h3>研究判断</h3>
+      <button type="button" title="对照矩阵" aria-label="对照矩阵" aria-expanded={view === "matrix"} disabled={loading} onClick={() => {
         if (view === "cards") {
           if (judgmentActions?.loadProjection) { if (!complete && !reading) void readJudgments(); }
           else onMatrix?.();
         }
         setView(view === "cards" ? "matrix" : "cards");
-      }}>对照矩阵</button>
+      }}><Table2 size={16} aria-hidden="true" /></button>
       {renderJudgmentTools?.()}
-      {judgmentActions?.loadProjection && <button type="button" disabled={loading || reading} onClick={() => void readJudgments()}>
-        {reading ? "正在读取判断关系…" : complete ? "刷新判断关系" : "读取判断关系"}</button>}
+      {judgmentActions?.loadProjection && <button type="button" disabled={loading || reading} onClick={() => void readJudgments()}
+        title={complete ? "刷新判断关系" : "读取判断关系"} aria-label={reading ? "正在读取判断关系…" : complete ? "刷新判断关系" : "读取判断关系"}>
+        <RefreshCw size={15} aria-hidden="true" className={reading ? "wb-spin" : undefined} /></button>}
+      {onCreateJudgment && !creating && <button type="button" className="wb-add-judgment" aria-label="新建探新卡草稿" disabled={!canWrite || loading}
+        onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建探新卡</button>}
     </div>
+    {creating && onCreateJudgment && <NewJudgment disabled={!canWrite || !!loading} save={onCreateJudgment} close={() => setCreating(false)} />}
     {judgmentActions?.unavailable && <p role="status">部分判断或来源已不可用，相关结论待复核。这不代表论文被反驳。</p>}
     {readError && <p role="alert">判断关系读取未完成，暂为只读。请重新读取。</p>}
     <SourceVerification.Provider value={judgmentActions?.verifySource}>
@@ -141,6 +149,8 @@ function ProjectMaterials({
         card={card} evidence={currentEvidence} matrix={writable ? matrix : undefined} onOriginal={onOriginal} onOpenNote={onOpenJudgmentNote}
         loadHistory={judgmentActions?.history} resolveEvidence={judgmentActions?.resolveEvidence}
         loadNotes={judgmentActions?.loadNotes}
+        prepareEdit={canWrite && judgmentActions?.loadProjection && !complete && !reading && !loading && !readError && !evidenceActions?.error
+          ? () => void readJudgments() : undefined}
         readOnly={!canWrite || !judgmentActions || !writable}
         onSave={async (input, revision) => {
           if (!writable || !canWrite || !judgmentActions) return unavailable();
@@ -149,8 +159,38 @@ function ProjectMaterials({
         }}
         onDelete={revision => judgmentActions?.onDelete(card, revision) ?? unavailable()} />)}
       {!complete && onMoreCards && <button type="button" disabled={loading} onClick={onMoreCards}>加载更多判断</button>}
-      {view === "cards" && !loading && !judgments.length && <p>暂无当前项目的探新卡。</p>}</div>
+      {view === "cards" && !creating && !loading && !judgments.length && <p className="wb-no-judgments">暂无当前项目的探新卡。</p>}</div>
     </div>
     </SourceVerification.Provider>
   </>;
+}
+
+function NewJudgment({ save, close, disabled }: {
+  save: (input: WriteJudgment) => Promise<void>; close: () => void; disabled: boolean;
+}) {
+  const [mechanism, setMechanism] = useState(""), [claim, setClaim] = useState("");
+  const [busy, setBusy] = useState(false), [error, setError] = useState(false);
+  const valid = !!claim.trim() && !!mechanism.trim() && !/\s/.test(mechanism.trim());
+  const posting = useRef(false);
+  return <form className="wb-new-judgment" aria-label="新建探新卡" onSubmit={async event => {
+    event.preventDefault();
+    if (disabled || posting.current || !valid) return;
+    posting.current = true; setBusy(true); setError(false);
+    try {
+      await save({ mechanismKey: mechanism.trim(), claim: claim.trim(), conditions: {}, route: {}, experiment: null,
+        epistemicStatus: "hypothesis", lifecycle: "active", readiness: "draft", supportingEvidenceIds: [], counterEvidenceIds: [] });
+      close();
+    } catch {
+      posting.current = false; setBusy(false); setError(true);
+    }
+  }}>
+    <label>机制名称<input autoFocus disabled={disabled || busy} required maxLength={200} placeholder="例如，专家负载均衡"
+      value={mechanism} onChange={event => setMechanism(event.target.value)} /></label>
+    {/\s/.test(mechanism.trim()) && <small role="alert">机制名称不能含空格。</small>}
+    <label>判断内容<textarea rows={3} required disabled={disabled || busy} placeholder="在什么条件下，你预计会观察到什么结果？"
+      value={claim} onChange={event => setClaim(event.target.value)} /></label>
+    {error && <p role="alert">未能确认保存结果，请先核对项目里的探新卡。</p>}
+    <div><button type="button" disabled={busy} onClick={close}>取消</button>
+      <button type="submit" disabled={!valid || disabled || busy}>{busy ? "保存中…" : "保存草稿"}</button></div>
+  </form>;
 }
