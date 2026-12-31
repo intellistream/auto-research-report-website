@@ -17,6 +17,10 @@ from ..agent_storage.revocation_log import (
 from ..agent_storage.writer_metrics import writer_transaction
 from .sse import TERMINAL_STATES, fail
 
+# Retry window for local send grant contention, measured from the first busy
+# attempt so slow grant preparation cannot consume it.
+ANSWER_SEND_RETRY_SECONDS = 0.1
+
 
 def _legacy_paths(service, owner):
     store = service.kb_store
@@ -109,17 +113,25 @@ def authorize_answer_send(service, state, call_id, *, answer_input=False):
     # A concurrent lease update can win either nonblocking BEGIN. Retry
     # only this local grant, after dropping *all* fences and taking a fresh
     # snapshot. Never retry provider I/O, usage, or a denied authorization.
-    until = monotonic() + 0.1
-    if (limit := deadline.get()) is not None:
-        until = min(until, limit)
+    # The retry window opens on the first busy attempt, not on entry: replay,
+    # fences and connection setup alone can take longer than the window.
+    limit = deadline.get()
+    until = None
     while True:
         check_cancelled(state)
         checkpoint()
         try:
             return _grant(service, state, call_id, answer_input)
         except sqlite3.OperationalError as exc:
-            remaining = until - monotonic()
-            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in (5, 6) or remaining <= 0:
+            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in (5, 6):
+                raise
+            now = monotonic()
+            if until is None:
+                until = now + ANSWER_SEND_RETRY_SECONDS
+                if limit is not None:
+                    until = min(until, limit)
+            remaining = until - now
+            if remaining <= 0:
                 raise
             state.thread_cancel_event.wait(min(remaining, 0.005))
 
