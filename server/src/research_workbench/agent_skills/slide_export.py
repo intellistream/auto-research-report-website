@@ -10,6 +10,7 @@ import threading
 import unicodedata
 import zipfile
 from dataclasses import dataclass, replace
+from itertools import zip_longest
 from xml.sax.saxutils import escape
 
 MAX_PAGES = 16
@@ -120,6 +121,25 @@ class Citation:
     @property
     def label(self):
         return f"材料{self.alias} {self.locator}" if self.source else self.locator
+
+
+def table_cells(line):
+    """Split a GFM table row on unescaped pipes; keep escaped pipes in content."""
+    cells = []
+    start = 0
+    escaped = False
+    for pos, char in enumerate(line):
+        # GFM requires pipes to be escaped even inside backtick spans.
+        if char == "|" and not escaped:
+            cells.append(line[start:pos])
+            start = pos + 1
+        escaped = char == "\\" and not escaped
+    cells.append(line[start:])
+    if cells and not cells[0].strip():
+        cells.pop(0)
+    if cells and not cells[-1].strip():
+        cells.pop()
+    return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
 def clean(text):
@@ -603,7 +623,7 @@ def plan(text, *, method_notice="", review_refs=None):
                 title = heading
             header = None
             continue
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        cells = table_cells(line)
         if "|" in line and all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
             continue
         if "|" in line and i + 1 < len(lines) and re.match(r"\s*\|?\s*:?-{3,}", lines[i + 1]):
@@ -620,7 +640,8 @@ def plan(text, *, method_notice="", review_refs=None):
         )
         if "|" in line and header:
             # Each atomic row repeats its headers, so no orphaned table heading.
-            line = "；".join(f"{h}：{v}" if h else v for h, v in zip(header, cells) if v)
+            # Keep cells past the header count instead of silently dropping them.
+            line = "；".join(f"{h}：{v}" if h else v for h, v in zip_longest(header, cells) if v)
         else:
             header = None
         plain, refs = content(line)
