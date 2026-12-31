@@ -138,6 +138,75 @@ function ResearchTools({ artifact, text, run, check, feed, onQuote, onOriginal, 
   </>;
 }
 
+type CitationAnchors = Map<string, { anchor: LocalFileAnchor; label: string; number: number; displayName: string }>;
+type CitationMaterials = Map<string, { number: number; displayName: string; noFixedPage: boolean }>;
+const aliasMarker = /\[材料[:：](M[1-9]\d*)(?: p\.\d+)?\]/g;
+
+// Only map M-numbers when the artifact proves every material took part in the
+// alias table; a partial packet would make a bare M1 ambiguous.
+function legacyMaterialAliases(markdown: string, evidenceIds: readonly string[]) {
+  const prose = markdown.replace(/```[\s\S]*?```|`[^`\n]*`/g, "");
+  const aliases = new Set<number>();
+  for (const match of prose.matchAll(aliasMarker)) aliases.add(Number(match[1].slice(1)));
+  const sorted = [...new Set(evidenceIds)].sort();
+  if (!aliases.size || sorted.some(id => /^M[1-9]\d*$/.test(id)) || Math.max(...aliases) !== sorted.length)
+    return new Map<string, string>();
+  return new Map(sorted.map((id, index) => ["M" + (index + 1), id]));
+}
+
+function citationMarkers(markdown: string, materials: CitationMaterials) {
+  return new Map(Array.from(markdown.matchAll(/\[材料[:：]([^\]\n]+?)(?: p\.\d+)?\]/g))
+    .filter(match => materials.has(match[1])).map(match => [match[0], true]));
+}
+
+function buildCitationContext(
+  artifact: { id: string; markdown: string; evidenceIds: readonly string[] },
+  names: ReadonlyMap<string, string>, projectId: string, evidence: readonly ProjectEvidenceItem[],
+  feedAnchors: readonly LocalFileAnchor[] | undefined, authorized: boolean,
+) {
+  const anchors: CitationAnchors = new Map(), materials: CitationMaterials = new Map();
+  const aliasBySource = new Map(Array.from(legacyMaterialAliases(artifact.markdown, artifact.evidenceIds))
+    .map(([alias, id]) => [id, alias]));
+  if (authorized) {
+    for (const source of evidence) {
+      if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id)) continue;
+      const number = 1 + artifact.evidenceIds.indexOf(source.id);
+      const sourceAnchors = (feedAnchors ?? []).filter(anchor => source.sourceKey === "local_file:" + anchor.fileId);
+      // A pin/version mismatch must not reveal live metadata through a stale marker.
+      if (source.sourceKey.startsWith("local_file:") && (!source.pinnedRevision
+        || (source.locator.parseVersion && source.locator.parseVersion !== source.pinnedRevision)
+        || sourceAnchors.some(anchor => anchor.parseVersion !== source.pinnedRevision))) continue;
+      const displayName = names.get(source.id) ?? "材料 " + number;
+      const entry = { number, displayName,
+        noFixedPage: source.kind === "local_file" && /\.(txt|md|html?)$/i.test(source.displayName ?? "") };
+      materials.set(source.id, entry);
+      const alias = aliasBySource.get(source.id);
+      if (alias && !materials.has(alias)) materials.set(alias, entry);
+      if (!source.sourceKey.startsWith("local_file:")) continue;
+      const targets = sourceAnchors.filter(anchor => !!anchor.locationId);
+      // A bare text marker can only identify a unique source segment.
+      // Never choose one of several paragraphs by array order.
+      if (targets.length === 1 && targets[0].location?.kind === "text" && entry.noFixedPage) {
+        for (const colon of [":", "："]) {
+          const value = { anchor: targets[0], number, displayName, label: displayName + " · 原文段落，查看来源" };
+          anchors.set("[材料" + colon + source.id + "]", value);
+          if (alias) anchors.set("[材料" + colon + alias + "]", value);
+        }
+      }
+      for (const anchor of targets) {
+        if (anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
+        const page = anchor.location.page;
+        for (const colon of [":", "："]) {
+          const value = { anchor, number, displayName, label: `${displayName} · 第 ${page} 页，查看来源` };
+          anchors.set(`[材料${colon}${source.id} p.${page}]`, value);
+          if (alias) anchors.set(`[材料${colon}${alias} p.${page}]`, value);
+        }
+      }
+    }
+  }
+  return { anchors, materials };
+}
+
 function methodReady(artifact: SkillArtifact, check?: StageVerification | null) {
   return artifact.state === "ready" && check?.stage === "minimal_experiment_plan" && check.finish === "stop"
     && check.supported > 0 && check.flagged === 0 && (check.methodDecision === "existing" || check.methodDecision === "plan");
@@ -357,6 +426,14 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
   const invalidatedCallback = useRef(onInvalidated);
   invalidatedCallback.current = onInvalidated;
   const idsKey = JSON.stringify([...new Set(runIds)].sort());
+  const citationRun = focused ? runs[focused] : undefined;
+  const draftCitationKey = citationRun && citationRun.state === "failed" && !citationRun.sourceRedacted
+    ? citationRun.id + "/" + citationRun.revision : "";
+  useEffect(() => {
+    if (!draftCitationKey || !drafts[draftCitationKey] || !onCitationEvidenceNeeded || !citationRun) return;
+    const ids = [...new Set(citationRun.receipts.map(receipt => receipt.evidenceId))];
+    if (ids.length) onCitationEvidenceNeeded(ids);
+  }, [draftCitationKey, !!drafts[draftCitationKey], onCitationEvidenceNeeded]);
 
   useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; busy.current.clear(); }, [guard]);
   function erase(notice: SkillRunInvalidation) {
@@ -782,11 +859,19 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const failedKey = run.id + "/" + run.revision;
         const blocked = billingPending(run);
         const draft = focused === run.id && run.state === "failed" && !run.sourceRedacted ? drafts[failedKey] : undefined;
-        const draftText = draft && run.workflowVersion === "research-v2" && readerMarkdown(draft.markdown, materialNames(projectId, receipts.map(r => r.evidenceId), evidence));
+        const draftIds = [...new Set(receipts.map(receipt => receipt.evidenceId))];
+        const draftNames = draft ? materialNames(projectId, draftIds, evidence) : undefined;
+        const draftText = draft && run.workflowVersion === "research-v2" && readerMarkdown(draft.markdown, draftNames!);
         const receipt = run.id === focused ? charges : undefined;
         const sourceTitle = !run.sourceRedacted && receipts.length > 0 && evidence.find(source =>
           source.id === receipts[0].evidenceId && source.projectId === run.projectId)?.displayName;
         const item = feed?.items.find(i => i.runId === run.id);
+        const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
+          && item.sessionId === run.sessionId && item.state !== "revoked";
+        const draftCitations = draft && draftNames ? buildCitationContext(
+          { id: "", markdown: draft.markdown, evidenceIds: draftIds }, draftNames, projectId, evidence, undefined, authorized) : undefined;
+        const draftDisplay = draft && draftNames && draftCitations
+          ? readerMarkdown(draft.markdown, draftNames, citationMarkers(draft.markdown, draftCitations.materials)) : "";
         const v2 = run.workflowVersion === "research-v2";
         const retry = v2 ? item?.nextAction !== "continue" : run.state === "failed" || !run.completedStages.length;
         const stale = !!(run.judgmentsNeedReview || item?.judgmentsNeedReview || run.errorCode === "judgment_changed");
@@ -813,6 +898,11 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
         const transitioning = prior && prior.runId === run.id && prior.state === "partial"
           && !artifactUnavailable(prior) && run.artifacts.some(a => a.id === prior.id
             && a.revision === prior.revision && a.kind === prior.kind && a.state === "ready") ? prior : undefined;
+        const transitioningNames = transitioning ? materialNames(projectId, transitioning.evidenceIds, evidence) : undefined;
+        const transitioningCitations = transitioning && transitioningNames ? buildCitationContext(transitioning,
+          transitioningNames, projectId, evidence, item?.anchors?.[transitioning.id], authorized) : undefined;
+        const transitioningDisplay = transitioning && transitioningNames && transitioningCitations
+          ? readerMarkdown(transitioning.markdown, transitioningNames, citationMarkers(transitioning.markdown, transitioningCitations.materials)) : "";
         const transferable = selectedArtifact && !artifactUnavailable(selectedArtifact) && !run.sourceRedacted ? selectedArtifact : undefined;
         const slides = !!transferable && run.state === "completed" && transferable.state === "ready"
           && (!item?.intent || item.accepted === transferable.id)
@@ -952,7 +1042,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
           </details>}
           {draftText && <details className="wb-saved-draft" open>
             <summary><ChevronDown size={15} aria-hidden="true" />本次草稿</summary>
-            <div className="wb-research-markdown">{renderSafeSkillMarkdown(draftText)}</div>
+            <div className="wb-research-markdown">{renderSafeSkillMarkdown(draftDisplay, { ...draftCitations, onOriginal })}</div>
           </details>}
           {!selectedReady && main.length > 0 && <div className="wb-artifact-toolbar" data-header-row="reading">{outputSwitch}</div>}
           {selectedId && !selectedReady && (readErrors[selectedId]
@@ -962,55 +1052,19 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, on
                 setReload(value => value + 1);
               }}>仅重试读取正文</button></div>
             : transitioning ? <div aria-busy="true"><p role="status">正在载入定稿，当前显示上次保存的版本。</p>
-              <div className="wb-research-markdown">{renderSafeSkillMarkdown(readerMarkdown(transitioning.markdown,
-                materialNames(projectId, transitioning.evidenceIds, evidence)))}</div></div>
+              <div className="wb-research-markdown">{renderSafeSkillMarkdown(transitioningDisplay, { ...transitioningCitations, onOriginal })}</div></div>
             : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
           {run.state === "completed" && !selectedId && !run.sourceRedacted && !errors[run.id] &&
             <p role="status">正在同步成果，暂未收到可读正文。{refreshButton}</p>}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
-            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string; number: number; displayName: string }>();
-            const materials = new Map<string, { number: number; displayName: string; noFixedPage: boolean }>();
-            const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
-              && item.sessionId === run.sessionId && item.state !== "revoked";
             const names = materialNames(projectId, artifact.evidenceIds, evidence);
             const text = readerMarkdown(artifact.markdown, names);
-            if (authorized) {
-              for (const source of evidence) {
-                if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id)) continue;
-                const number = 1 + artifact.evidenceIds.indexOf(source.id);
-                const sourceAnchors = (item.anchors?.[artifact.id] ?? []).filter(anchor => source.sourceKey === "local_file:" + anchor.fileId);
-                // A pin/version mismatch must not reveal live metadata through a stale marker.
-                if (source.sourceKey.startsWith("local_file:") && (!source.pinnedRevision
-                  || (source.locator.parseVersion && source.locator.parseVersion !== source.pinnedRevision)
-                  || sourceAnchors.some(anchor => anchor.parseVersion !== source.pinnedRevision))) continue;
-                materials.set(source.id, { number, displayName: names.get(source.id) ?? "材料 " + number,
-                  noFixedPage: source.kind === "local_file" && /\.(txt|md|html?)$/i.test(source.displayName ?? "") });
-                if (!source.sourceKey.startsWith("local_file:")) continue;
-                const targets = (item.anchors?.[artifact.id] ?? []).filter(anchor =>
-                  source.sourceKey === "local_file:" + anchor.fileId && source.pinnedRevision === anchor.parseVersion && !!anchor.locationId);
-                // A bare text marker can only identify a unique source segment.
-                // Never choose one of several paragraphs by array order.
-                if (targets.length === 1 && targets[0].location?.kind === "text" && materials.get(source.id)?.noFixedPage) {
-                  const displayName = names.get(source.id) ?? "材料 " + number;
-                  for (const colon of [":","："]) anchors.set("[材料" + colon + source.id + "]", {
-                    anchor: targets[0], number, displayName, label: displayName + " · 原文段落，查看来源",
-                  });
-                }
-                for (const anchor of targets) {
-                  if (anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
-                  const page = anchor.location.page;
-                  for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
-                    anchor, number, displayName: names.get(source.id) ?? "材料 " + number,
-                    label: `${names.get(source.id) ?? "材料 " + number} · 第 ${page} 页，查看来源`,
-                  });
-                }
-              }
-            }
+            const { anchors, materials } = buildCitationContext(artifact, names, projectId, evidence,
+              item?.anchors?.[artifact.id], authorized);
             // Preserve the original marker as the authorization key, including page-less sources.
             // Clipboard/download keep the shared, readable-name projection in `text`.
-            const markers = new Map(Array.from(artifact.markdown.matchAll(/\[材料[:：]([^\]\n]+?)(?: p\.\d+)?\]/g))
-              .filter(match => materials.has(match[1])).map(match => [match[0], true]));
+            const markers = citationMarkers(artifact.markdown, materials);
             const display = readerMarkdown(artifact.markdown, names, markers);
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {!unavailable && artifact.kind === "experiment_plan" && artifact.id === selectedId &&

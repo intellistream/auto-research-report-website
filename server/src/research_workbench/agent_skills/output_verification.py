@@ -504,7 +504,8 @@ def _citation_mask(markdown):
     for number, line in enumerate(markdown.splitlines(True), 1):
         if number in definitions:
             protect(offsets[number - 1], offsets[number])
-    # Escaped brackets and identifier subscripts are literal text.
+    # Escaped brackets and identifier subscripts are literal text. An explicit
+    # material marker is never a subscript, even after an English term or number.
     text = "".join(masked)
     for match in ORDINARY_REF.finditer(text):
         start, end = match.span()
@@ -513,6 +514,7 @@ def _citation_mask(markdown):
             before
             and re.match(r"[A-Za-z0-9_\\!]", before)
             and not _price_before_reference(text, start)
+            and not (re.match(r"[A-Za-z0-9_]", before) and OPEN.match(text, start))
         ):
             protect(start, end)
     normalized_mask = _mask_math("".join(masked))
@@ -537,6 +539,19 @@ def _plain_context(text, start, end):
         and re.match(r"[A-Za-z0-9_\\\\!]", before)
         and not _price_before_reference(text, start)
     ):
+        return False
+    return not (after and after in "(:")
+
+
+def _material_context(text, start, end):
+    # Prose often attaches an explicit material marker directly to an English
+    # term or number (vLLM[材料:M1 p.2], Table 3[材料:M1 p.11]). Escaped or
+    # image-like openers stay literal, matching the ordinary-reference rules.
+    if "\0" in text[start:end]:
+        return False
+    before = text[start - 1] if start else ""
+    after = text[end] if end < len(text) else ""
+    if before and re.match(r"[\\!]", before):
         return False
     return not (after and after in "(:")
 
@@ -659,7 +674,7 @@ def parse_research_citations(markdown, spans, *, materials=None, include_materia
     consumed = 0
     locators = text.replace("\t", " ").replace("　", " ")
     for match in OPEN.finditer(text):
-        if match.start() < consumed or not _plain_context(text, match.start(), match.end()):
+        if match.start() < consumed or not _material_context(text, match.start(), match.end()):
             continue
         start = match.start()
         stop, key, atoms, error = parse(locators, match)

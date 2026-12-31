@@ -230,7 +230,7 @@ async function checkFix2(page: Page, fix: string, results: unknown[], modules: {
     results.push({fix,forwardTabClosed:true,expandedReset:true,blankClickPreserved:true,originalClickPreserved:true});return;
   }
   expect(await body.getByRole("table").count()).toBe(0);const text=await body.textContent();
-  expect(text).toContain("32.5 ms");expect(text).toContain("batch=16 | 2.7× | 345678901");expect(text).toContain("[1, p.123]");expect(text).toContain("[?]");expect(text).not.toContain("[材料:");
+  expect(text).toContain("32.5 ms");expect(text).toContain("batch=16 | 2.7× | 345678901");expect(text).toContain("[1, p.123]");expect(text).toContain("[来源待核]");expect(text).not.toContain("[材料:");
   await first.click();expect(await popup.getByRole("button",{name:"打开原文"}).isVisible()).toBe(true);
   results.push({fix,allNumbersAndPipes:true,authorizedSuperscript:true,unknownInert:true,rawMarkerAbsent:true});
 }

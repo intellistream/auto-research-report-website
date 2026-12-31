@@ -366,6 +366,64 @@ it("numbers page-less history by artifact order and keeps copied Markdown source
   expect(view.container.querySelector(".wb-research-markdown")!.textContent).not.toContain("授权实验记录.txt");
 });
 
+function legacyCitationProps(markdown: string) {
+  const props = citationProps();
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const base = props.evidence[0];
+  const pdf = { ...base, id: ids[0], sourceKey: "local_file:paper", pinnedRevision: "v1", kind: "local_file" as const,
+    displayName: "APRO-MoE.pdf", locator: { ...base.locator, page: null, locationId: null, parseVersion: "v1" } };
+  const notes = { ...base, id: ids[1], sourceKey: "local_file:notes", pinnedRevision: "v1", kind: "local_file" as const,
+    displayName: "abstract.md", locator: { ...base.locator, page: null, locationId: null, parseVersion: "v1" } };
+  props.evidence.splice(0, props.evidence.length, pdf, notes);
+  const artifactId = props.run.artifacts[0].id;
+  props.feed.items[0].anchors = { [artifactId]: [props.anchor] };
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue({ ...artifact, id: artifactId, revision: 1, state: "ready",
+    evidenceIds: ids, markdown: "## 结论\n" + markdown });
+  return props;
+}
+
+it("resolves legacy M-number citations only when every artifact material is covered", async () => {
+  const props = legacyCitationProps("vLLM[材料:M1 p.123] 摘要[材料:M2]");
+  render(<WorkbenchSkillRunPanel {...props} />);
+  const pdfButton = await screen.findByRole("button", { name: "APRO-MoE.pdf · 第 123 页，查看来源" });
+  expect(pdfButton.textContent).toBe("[1, p.123]");
+  const notesButton = screen.getByRole("button", { name: /abstract\.md/ });
+  expect(notesButton.textContent).toBe("[2]");
+  fireEvent.click(pdfButton);
+  fireEvent.click(screen.getByRole("button", { name: "打开原文" }));
+  expect(props.onOriginal).toHaveBeenCalledWith(props.anchor);
+});
+
+it("shows an explicit degraded citation instead of guessing an ambiguous legacy alias", async () => {
+  const props = legacyCitationProps("vLLM[材料:M1 p.123]");
+  render(<WorkbenchSkillRunPanel {...props} />);
+  await screen.findByRole("heading", { name: "结论" });
+  expect(screen.queryByRole("button", { name: /APRO-MoE\.pdf/ })).toBeNull();
+  const degraded = screen.getByText("[来源待核]");
+  expect(degraded.getAttribute("title")).toContain("无法对应到已授权材料或页码");
+});
+
+it("renders an authorized failed-stage draft with clickable source pages and loads their evidence", async () => {
+  const props = citationProps();
+  const markdown = "## 组会提纲\n结论 vLLM[材料:authorized p.123]";
+  const failed = { ...props.run, workflowVersion: "research-v2", state: "failed" as const,
+    errorCode: "stage_output_invalid", artifacts: [],
+    receipts: [{ ...props.run.receipts[0], evidenceId: "authorized" }] };
+  props.mock.setRun(failed);
+  vi.spyOn(props.api, "getSkillRun").mockResolvedValue(failed);
+  vi.spyOn(props.api, "getVerification").mockResolvedValue({ stage: "ppt_outline_synthesis", attempt: 1,
+    finish: "stage_output_invalid", charsStored: Array.from(markdown).length, codes: [], issues: [] } as unknown as StageVerification);
+  vi.spyOn(props.api, "getStageContent").mockResolvedValue({
+    markdown, readableUntil: Date.now() / 1000 + 90 });
+  props.evidence[0].displayName = "APRO-MoE.pdf";
+  const onNeeded = vi.fn();
+  render(<WorkbenchSkillRunPanel {...props} onCitationEvidenceNeeded={onNeeded} />);
+  await screen.findByText("本次草稿");
+  const button = await screen.findByRole("button", { name: "APRO-MoE.pdf · 第 123 页，查看来源" });
+  expect(button.textContent).toBe("[1, p.123]");
+  await waitFor(() => expect(onNeeded).toHaveBeenCalledWith(["authorized"]));
+});
+
 it("makes citation, provenance and quotation surfaces exclusive and consumes Escape before the reader", async () => {
   const props = citationProps();
   const view = render(<div className="wb-agent-reader"><WorkbenchResearchArtifactsPanel {...panelProps(props.api)}

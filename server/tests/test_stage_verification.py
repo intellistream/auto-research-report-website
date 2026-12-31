@@ -475,6 +475,42 @@ def test_local_marker_boundaries(raw, expected):
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected", "located"),
+    [
+        ("vLLM[材料:M1 p.3]", "vLLM[材料:id p.3]", 1),
+        ("Table 3[材料:M1 p.3]", "Table 3[材料:id p.3]", 1),
+        ("2.6[材料：M1 p.3]", "2.6[材料:id p.3]", 1),
+        ("A100[材料:M1 p.3]、结果 [材料:M1 p.1]", "A100[材料:id p.3]、结果 [材料:id p.1]", 2),
+    ],
+)
+def test_material_markers_after_ascii_prose_are_normalized(raw, expected, located):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0],
+        attempt=1,
+        skillKey="review_diagnosis",
+        workflowVersion="research-v2",
+    )
+    result, diag = verify(stage, raw, [dict(evidenceId="id", text="text", page=p) for p in (1, 3)])
+    assert (
+        result == expected
+        and diag["located"] == located
+        and "citation_syntax" not in {item["code"] for item in diag["codes"]}
+    )
+
+
+def test_escaped_code_and_identifier_brackets_stay_literal():
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0],
+        attempt=1,
+        skillKey="review_diagnosis",
+        workflowVersion="research-v2",
+    )
+    raw = r"vLLM\[材料:M1 p.3] `vLLM[材料:M1 p.3]` foo[1234567890abcdef]"
+    result, diag = verify(stage, raw, [dict(evidenceId="id", text="text", page=3)])
+    assert result == raw and diag["located"] == 0
+
+
+@pytest.mark.parametrize(
     "separator",
     [
         "\n\n",
