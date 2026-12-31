@@ -1,8 +1,8 @@
 import { BookOpen, GitPullRequest, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PublicCardEvidence } from "../features/reader/public-card-evidence";
-import { canPinPublicCard, searchPublicCards } from "../features/reader/public-card-evidence";
-import { loadPublicCardCatalog, preparePublicEvidence, type PublicCardCatalog } from "./public-project-evidence";
+import { canPinPublicCard, loadPublicCardCatalog, searchPublicCards, type PublicCardCatalog } from "./workbench-public-card-search";
+import { preparePublicEvidence } from "./public-project-evidence";
 import type { AddProjectEvidence } from "./workbench-project-evidence-api";
 
 type Props = { disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<unknown> };

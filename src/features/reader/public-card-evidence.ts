@@ -1,6 +1,5 @@
 import type { AclGraphCard, AclGraphProblem } from "../../pages/aclgraph-analysis";
 import type { ProjectEvidenceItem } from "../../pages/workbench-research-contracts";
-import { normalizeTerms } from "../../navigation-terms";
 import { topicPaperRecord, unknownPaperConditions } from "./paper-lookup";
 
 export type PublicCardEvidence = {
@@ -32,23 +31,4 @@ export function publicCardEvidence(card: AclGraphCard, problem: string, topic: s
 export function publicCardCatalog(topics: Record<string, readonly AclGraphProblem[]>) {
   return { schemaVersion: 1, cards: Object.entries(topics).flatMap(([topic, problems]) => problems.flatMap(problem =>
     [...problem.papers, ...problem.prs].flatMap(card => { const record = publicCardEvidence(card, problem.id, topic); return record ? [record] : []; }))) };
-}
-/** The backend rejects an arXiv card without an explicit version; publisher cards keep an unknown version. */
-export function canPinPublicCard(card: Pick<PublicCardEvidence, "paperIdentity">) {
-  return !(card.paperIdentity.arxivId && card.paperIdentity.version === null);
-}
-export function searchPublicCards<T extends Pick<PublicCardEvidence, "title" | "sourceKey" | "url" | "paperIdentity" | "content">>(
-  cards: readonly T[], raw: string,
-): T[] {
-  const terms = normalizeTerms(raw.normalize("NFKC")).split(/\s+/).filter(Boolean);
-  if (!terms.length) return [...cards];
-  return cards.filter(card => {
-    const { arxivId, version, prKey } = card.paperIdentity;
-    const text = normalizeTerms([
-      card.title, card.sourceKey, card.url, card.paperIdentity.arxivId ?? "", prKey ?? "",
-      ...(arxivId ? [`arxiv:${arxivId}`, version === null ? "" : `arxiv:${arxivId}v${version}`, version === null ? "" : `${arxivId}v${version}`] : []),
-      ...(card.content?.paragraphs ?? []),
-    ].join(" "));
-    return terms.every(term => text.includes(term));
-  });
 }

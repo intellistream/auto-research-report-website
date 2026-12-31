@@ -5,7 +5,10 @@ import WorkbenchPublicCardPicker from "./WorkbenchPublicCardPicker";
 import type { PublicCardEvidence } from "../features/reader/public-card-evidence";
 
 const mocks = vi.hoisted(() => ({ load: vi.fn(), prepare: vi.fn() }));
-vi.mock("./public-project-evidence", () => ({ loadPublicCardCatalog: mocks.load, preparePublicEvidence: mocks.prepare }));
+vi.mock("./workbench-public-card-search", async importOriginal => ({
+  ...await importOriginal<typeof import("./workbench-public-card-search")>(), loadPublicCardCatalog: mocks.load,
+}));
+vi.mock("./public-project-evidence", () => ({ preparePublicEvidence: mocks.prepare }));
 
 const identity = { baseSha: null, headSha: null, checkedAt: null };
 const paper: PublicCardEvidence = {

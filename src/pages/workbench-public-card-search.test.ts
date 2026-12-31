@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
-import { pdProblems } from "../../pages/pd-disaggregation-data";
-import { canPinPublicCard, publicCardCatalog, searchPublicCards } from "./public-card-evidence";
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
+import { pdProblems } from "./pd-disaggregation-data";
+import { publicCardCatalog } from "../features/reader/public-card-evidence";
+import { canPinPublicCard, searchPublicCards } from "./workbench-public-card-search";
 
 const catalog = publicCardCatalog({ aclgraph: ACLGRAPH_PROBLEMS, "pd-disaggregation": pdProblems });
 
