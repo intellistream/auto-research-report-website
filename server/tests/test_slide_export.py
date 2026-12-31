@@ -194,7 +194,9 @@ def test_detail_and_full_page_ranges_remain_in_notes():
     assert "特有的完整尾句" in p.notes
     assert p.citations[0].locator == "p.123-1234"
     assert "原页 · 材料1 p.123-1234" in p.speaker_notes()
-    assert slides.width(p.claim) <= 176
+    assert slides.width(p.claim) <= slides.BODY_WIDTH
+    assert p.claim.startswith("条件" * 20) and p.claim.endswith("…")
+    assert "见演讲者备注" not in p.claim
 
 
 def test_heading_citation_is_preserved_with_the_chapter():
@@ -359,7 +361,9 @@ def test_single_chapter_long_documents_skip_agenda_even_when_body_is_split(wide_
     else:
         assert len(pages) == 1
     assert not any(p.title == "议程与核心发现" for p in pages)
-    assert pages[0].title == "试验" and "完整内容" in pages[0].claim
+    assert pages[0].title == "试验"
+    assert pages[0].claim.startswith("中" * 50) and pages[0].claim.endswith("…")
+    assert "见演讲者备注" not in pages[0].claim
     exported = list(exported_pages(source))
     assert len(exported) == len(pages)
     assert all(body != ["试验"] for body, _, _ in exported)
@@ -598,13 +602,20 @@ def test_independent_paper_entries_keep_local_sources():
 
 @pytest.mark.parametrize("prefix", ["## 普通评审\n", "### 第3页｜实验条件\n- "])
 @pytest.mark.parametrize("length", [10, 100])
-def test_long_conditional_entries_are_complete_or_deferred(prefix, length):
+def test_long_conditional_entries_are_excerpted_with_complete_notes(prefix, length):
     text = "固定负载下，" + "对照同一模型和硬件，" * length + "仅当预算相同时才有可比性。"
     source = prefix + text + " [材料:甲 p.18]"
     ((body, cell, notes),) = exported_pages(source)
     assert notes[0] == text and cell == "材料1 p.18"
-    assert body == ([text] if length == 10 else ["第 1 条完整内容及条件见演讲者备注"])
-    assert slides.plan(source)[0].conditions == "完整比较条件见演讲者备注"
+    if length == 10:
+        assert body == [text]
+    else:
+        assert len(body) == 1 and body[0].endswith("…")
+        assert body[0].startswith("固定负载下，") and "见演讲者备注" not in body[0]
+        assert slides.width(body[0]) <= slides.BODY_WIDTH
+    conditions = slides.plan(source)[0].conditions
+    assert conditions and conditions.startswith("固定负载下，") and conditions.endswith("…")
+    assert "见演讲者备注" not in conditions and slides.width(conditions) <= 86
 
 
 @pytest.mark.parametrize("outline", [False, True])
@@ -636,7 +647,10 @@ def test_five_parts_keep_comparisons_with_each_claim(outline):
             if i == 7:
                 assert body == detail[:2] == [first, second]
             elif i == 8:
-                assert body == ["第 1 条完整内容见演讲者备注"] and detail[0] == long
+                assert len(body) == 1 and body[0].endswith("…")
+                assert body[0].startswith("仅核对文字。") and "见演讲者备注" not in body[0]
+                assert slides.width(body[0]) <= slides.BODY_WIDTH
+                assert detail[0] == long
             else:
                 assert body == ["只介绍研究背景。"]
                 assert first not in detail and second not in detail
@@ -650,7 +664,7 @@ def test_five_part_notice_and_legacy_condition_projection():
     assert any(warning in page.notes for page in pages)
     assert all(page.conditions is None for page in pages)
     assert slides.plan("## 旧版报告\n" + value)[0].conditions == value
-    assert slides.plan("## 旧版报告\n研究背景")[0].conditions == "比较条件待核对"
+    assert slides.plan("## 旧版报告\n研究背景")[0].conditions is None
 
 
 def test_legacy_condition_table_retains_both_columns():
@@ -867,3 +881,94 @@ def test_reading_scope_is_separate_from_legacy_body_and_sources(scope):
             assert scope[0] in first
         assert "阅读范围" not in "".join(runs("ppt/slides/slide2.xml"))
         assert scope[0] not in runs("ppt/notesSlides/notesSlide2.xml")
+
+
+REVIEW_SECTIONS = {
+    "核心结论": [
+        "本文提出 APRO-MoE 动态路由与专家预取机制，在同预算离线回放中将首字时延降低 23.4%，但仅基于摘要与作者自报数据，尚未独立复现实验设置。",
+        "审稿诊断认为论文的核心主张与证据链基本自洽，但比较条件、基线强度与统计口径仍存在需要作者补充说明的缺口，当前摘要版本不足以确认线上迁移收益。",
+        "从审稿角度看，最关键的优点是把专家预取与路由决策放到同一预算约束下讨论，并给出可复现的实验配置说明与失败案例边界。",
+        "整体建议为大修后再审，核心原因是缺少同预算最强动态路由基线，同时统计口径与重复次数不完整，导致收益幅度可能被高估。",
+    ],
+    "论证漏洞与基线薄弱诊断": [
+        "Major：基线仅与固定批量静态路由对比，缺少同预算的最强动态路由基线，无法证明收益来自所提机制而非专家缓存预热，这是当前论证链最薄弱的环节。",
+        "Major：实验只在单一模型规模与固定负载下报告端到端时延，未给出跨模型与跨负载的敏感性分析，结论外推边界不清，不能直接推广到线上多租户场景。",
+        "Minor：摘要未报告重复次数、误差范围与硬件频率，数值比较条件不完整，读者无法判断差异是否超出测量波动，建议补充均值和方差。",
+        "Minor：路由策略与预取策略的贡献没有拆开，消融实验只覆盖一个组件，无法确认性能收益究竟来自哪一个机制，存在归因混合风险。",
+    ],
+    "正式审稿意见": [
+        "Major 1：请补充与同预算动态路由基线的对照实验，并在相同模型、负载与硬件条件下报告均值、方差与重复次数，明确比较条件的完整设置。",
+        "Major 2：请给出消融实验以分离预取策略与路由策略的各自贡献，并说明禁用组件后的性能退化幅度以及统计显著性判断依据。",
+        "Minor 1：建议在正文明确失败案例与适用边界，避免把离线回放结果直接表述为线上部署收益，同时说明不同批量下的适用条件变化。",
+        "Minor 2：请核对表格中基线吞吐数字与正文描述的一致性，并补充数据来源、测量脚本说明和硬件配置清单以便复核。",
+    ],
+    "回应建议": [
+        "建议作者优先补齐同预算最强基线对照，至少覆盖两个模型规模与三种负载场景，并公开配置清单、随机种子与重复次数以便外部复现。",
+        "对于无法在本次修订内完成的实验，应明确标注为待补充限制，而不是在结论中省略比较条件，避免读者误以为结论已经覆盖全部部署场景。",
+        "建议在修订稿中新增一页比较条件汇总表，把模型、硬件、负载、批量、基线和指标口径逐项列出，并说明与已有工作的差异。",
+        "如果线上实验短期无法完成，可以先给出离线回放的完整配置与可复现脚本，并在讨论中明确离线结果与线上收益之间的差距来源。",
+    ],
+    "适用范围与待核实": [
+        "本文材料仅为摘要 Markdown，缺少正文方法细节、图表与原始实验记录，所有结果数字均待核对原文，不应作为最终审稿结论直接使用。",
+        "比较条件、基线实现与统计显著性目前无法确认，组会汇报时应明确标注为待核实判断，并安排后续补读原文与图表核对页码。",
+        "审稿意见中的 Major 与 Minor 分级仅依据摘要论证结构给出，若正文或附录已包含缺失对照与消融数据，应按原文修订后再判断其充分性。",
+        "本报告未进行独立复现实验，也未核对代码或数据集发布情况，相关结论仅用于组会讨论与后续补证计划安排，不构成录用决定依据。",
+    ],
+}
+
+
+def test_review_pptx_pages_show_real_points_not_speaker_note_placeholders():
+    suffix = (
+        "同时需要在修订稿中说明该判断的证据来源、适用条件与待核实事项。"
+        "审稿组建议作者在回复中逐项列出修订位置、补充实验配置和统计口径，"
+        "并对仍无法确认的比较条件作出明确说明，避免把离线回放结论直接外推到线上部署。"
+    )
+    source = "\n".join(
+        f"## {heading}\n" + "\n".join(f"- {value}{suffix}" for value in values)
+        for heading, values in REVIEW_SECTIONS.items()
+    )
+    pages = slides.plan(source, review_refs={})
+    assert len(pages) >= 9 and any(p.title == "议程与核心发现" for p in pages)
+    data = slides.generate(source, review_notice="审稿意见待复核", review_refs={})
+    with zipfile.ZipFile(io.BytesIO(data)) as doc:
+        slide_names = sorted(
+            (n for n in doc.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+            key=lambda n: int(re.search(r"(\d+)\.xml", n)[1]),
+        )
+        assert len(slide_names) == len(pages)
+        all_notes = []
+        for page, name in zip(pages, slide_names, strict=True):
+            slide = ET.fromstring(doc.read(name))
+            body_shape = next(
+                shape
+                for shape in slide.findall(".//{*}sp")
+                if shape.find(".//{*}cNvPr").get("id") == "3"
+            )
+            body = [v.text for v in body_shape.findall(".//{*}t")]
+            table = [v.text for v in slide.findall(".//{*}tbl//{*}t")]
+            assert 3 <= len(body) <= 4, (page.title, body)
+            assert all(v and "见演讲者备注" not in v and "章节提炼" not in v for v in body)
+            assert all(slides.width(v) > 0 for v in body)
+            assert "完整比较条件见演讲者备注" not in "".join(table)
+            assert "比较条件待核对" not in "".join(table)
+            if page.conditions is None:
+                assert table[:1] == ["原页"] and len(slide.findall(".//{*}tc")) == 1
+            else:
+                assert table[:2] == ["比较条件", page.conditions]
+                assert "见演讲者备注" not in page.conditions
+                assert slides.width(page.conditions) <= 86
+            number = re.search(r"(\d+)\.xml", name)[1]
+            notes = ET.fromstring(doc.read(f"ppt/notesSlides/notesSlide{number}.xml"))
+            all_notes.extend(v.text or "" for v in notes.findall(".//{*}t"))
+        combined = "\n".join(all_notes)
+        assert suffix in combined
+
+
+def test_legacy_pages_without_conditions_omit_the_placeholder_column():
+    source = "## 旧版报告\n研究背景"
+    with zipfile.ZipFile(io.BytesIO(slides.generate(source))) as doc:
+        slide = ET.fromstring(doc.read("ppt/slides/slide1.xml"))
+        table = [v.text for v in slide.findall(".//{*}tbl//{*}t")]
+        assert table == ["原页", "页码待核对"]
+        assert len(slide.findall(".//{*}gridCol")) == len(slide.findall(".//{*}tc")) == 1
+        assert "比较条件" not in "".join(slide.itertext())
