@@ -19,6 +19,18 @@ export async function loadCardEvidence(version: string, signal: AbortSignal): Pr
   if (document.schemaVersion !== 1 || !Array.isArray(document.cards)) throw Error("原文版本不可用");
   return document.cards;
 }
+export type PublicCardCatalog = { version: string; cards: PublicCardEvidence[] };
+export async function loadPublicCardCatalog(signal: AbortSignal): Promise<PublicCardCatalog> {
+  const response = await fetch(`${import.meta.env.BASE_URL}card-evidence/index.json`, { signal, credentials: "omit", cache: "no-store", redirect: "error" });
+  if (!response.ok) throw Error("公开论文目录暂不可用");
+  let index: { version?: unknown; sourceKeys?: unknown };
+  try { index = await response.json(); } catch { throw Error("公开论文目录不可用"); }
+  if (!index || typeof index !== "object" || typeof index.version !== "string" || !hashPattern.test(index.version)
+    || !Array.isArray(index.sourceKeys)) throw Error("公开论文目录不可用");
+  const active = new Set(index.sourceKeys.filter((key: unknown): key is string => typeof key === "string"));
+  const cards = await loadCardEvidence(index.version, signal);
+  return { version: index.version, cards: cards.filter(card => active.has(card.sourceKey)) };
+}
 export function dailyCardInput(report: Report, number: string): AddProjectEvidence {
   const prepared = prepareDaily(report);
   const matches = report.sections.flatMap((section, s) => section.blocks.flatMap((entry, b) => entry.kind === "entry" && entry.number === number ? [{ entry, s, b }] : []));
@@ -49,7 +61,7 @@ export async function preparePublicEvidence(target: PublicEvidenceTarget, signal
   const cards = await loadCardEvidence(version, signal);
   const matches = cards.filter(card => card.sourceKey === target.card.sourceKey);
   if (matches.length !== 1 || JSON.stringify(matches[0].paperIdentity) !== JSON.stringify(target.card.paperIdentity)
-    || matches[0].title !== target.card.title || (target.card.limitations && JSON.stringify(matches[0]) !== JSON.stringify(target.card))) throw Error("专题版本已变化，请重新打开原卡片");
+    || matches[0].title !== target.card.title || (target.card.limitations && JSON.stringify(matches[0]) !== JSON.stringify(target.card))) throw Error("公开卡片版本已变化，请重新选择后再加入");
   return { input: { sourceKey: target.card.sourceKey, pinnedRevision: version,
     locator: { page: null, section: null, locationId: null, parseVersion: null } } as AddProjectEvidence, references: matches[0].references };
 }
