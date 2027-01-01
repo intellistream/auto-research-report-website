@@ -6375,12 +6375,18 @@ describe("separate upload and management routes", () => {
   });
 
   it("opens a project-scoped upload from the materials panel without creating a session", async () => {
+    const evidence = deferred<Response>();
+    intercept = path => path.split("?")[0].endsWith("/projects/p1/evidence") ? evidence.promise : undefined;
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
     openReportPane();
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     const panel = within(screen.getByRole("tabpanel", { name: "项目资料" }));
     fireEvent.click(await panel.findByText("添加资料"));
-    fireEvent.click(panel.getByRole("button", { name: "上传文献" }));
+    const upload = () => panel.getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
+    await waitFor(() => expect(upload().disabled).toBe(true));
+    await act(async () => evidence.resolve(json({ items: [], nextCursor: null })));
+    await waitFor(() => expect(upload().disabled).toBe(false));
+    fireEvent.click(upload());
     const dialog = within(await screen.findByRole("dialog", { name: "上传文献" }));
     await dialog.findByText("本项目的对话可用 · Project A");
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
