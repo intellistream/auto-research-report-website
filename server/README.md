@@ -164,6 +164,10 @@ local modules only, loaded on click. No URL, runtime browser flag or sample
 account activates it. Switch projects or views, close the reader, or revoke
 the session to dispose the panel. Rebuild without the optional flag and staged
 inputs to remove it. Backend authorization is required on every request.
+After a workspace request extends the idle deadline, the existing review can
+stay open only if access is unchanged and the panel's dispose function accepts
+`extendSession(nextSession)`. Older panels close on renewal. A shorter deadline
+or an already expired session always closes the review.
 
 ## Owner-private local files (#174)
 

@@ -1731,7 +1731,8 @@ describe("v3/v4 routing and private workspace lifetime", () => {
     expect(calls(/paperguard/)).toHaveLength(0);
   });
   it("opens PaperGuard on demand and disposes it even when the workspace stays mounted", async () => {
-    const dispose = vi.fn(), mount = vi.fn((root: HTMLElement) => { root.textContent = "review-fixture"; return dispose; });
+    const dispose = Object.assign(vi.fn(), { extendSession: vi.fn(() => true) });
+    const mount = vi.fn((root: HTMLElement) => { root.textContent = "review-fixture"; return dispose; });
     const load = vi.fn(async () => mount);
     vi.spyOn(paperGuard, "paperGuardLoader").mockReturnValue(load);
     serverSession = { ...login(), read_binding: "a".repeat(64) };
@@ -1746,16 +1747,56 @@ describe("v3/v4 routing and private workspace lifetime", () => {
     await openReview();
     expect(mount).toHaveBeenCalledWith(expect.any(HTMLElement), { project: "p1", session: sessionState!.session });
     await act(async () => { await sessionState!.checkSession(); });
+    expect(dispose.extendSession).not.toHaveBeenCalled();
+    for (const minute of ["02", "04"]) {
+      serverSession = { ...serverSession, expires_at: `2099-01-01T00:${minute}:00Z` };
+      await act(async () => { await sessionState!.checkSession(); });
+      expect(dispose.extendSession).toHaveBeenLastCalledWith(sessionState!.session);
+    }
     expect(load).toHaveBeenCalledTimes(1); expect(dispose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+    expect(screen.getByText("review-fixture")).toBeTruthy();
+    serverSession = { ...serverSession, expires_at: "2099-01-01T00:03:00Z" };
+    await act(async () => { await sessionState!.checkSession(); });
+    expect(screen.queryByText("review-fixture")).toBeNull();
+    expect(dispose.extendSession).toHaveBeenCalledTimes(2);
     expect(dispose).toHaveBeenCalledTimes(1);
     await openReview();
-    fireEvent.click(screen.getByRole("button", { name: "关闭报告栏" }));
+    fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
     expect(dispose).toHaveBeenCalledTimes(2);
+    await openReview();
+    fireEvent.click(screen.getByRole("button", { name: "关闭报告栏" }));
+    expect(dispose).toHaveBeenCalledTimes(3);
     openReportPane(); await openReview();
     fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
-    expect(dispose).toHaveBeenCalledTimes(3);
+    expect(dispose).toHaveBeenCalledTimes(4);
     expect(document.body.textContent).not.toContain("review-fixture");
+  });
+  it("mounts a pending PaperGuard import with the latest confirmed deadline", async () => {
+    const pending = deferred<Awaited<ReturnType<paperGuard.PaperGuardLoader>>>();
+    const mount = vi.fn(() => vi.fn()), session = { ...login(), read_binding: "a".repeat(64) };
+    const load = vi.fn(() => pending.promise);
+    const view = render(<paperGuard.WorkbenchPaperGuard project="p1" session={session} load={load} />);
+    fireEvent.click(screen.getByRole("button", { name: "稿件复核" }));
+    const next = { ...session, expires_at: "2099-01-01T00:02:00Z" };
+    view.rerender(<paperGuard.WorkbenchPaperGuard project="p1" session={next} load={load} />);
+    await act(async () => { pending.resolve(mount); });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mount).toHaveBeenCalledWith(expect.any(HTMLElement), { project: "p1", session: next });
+  });
+  it.each(["legacy", "rejected", "expired"])("closes a %s PaperGuard mount on renewal", async kind => {
+    const extendSession = vi.fn(() => false);
+    const dispose = Object.assign(vi.fn(), kind === "legacy" ? {} : { extendSession });
+    const load = async () => (root: HTMLElement) => { root.textContent = "review-fixture"; return dispose; };
+    const session = { ...login(), read_binding: "a".repeat(64) };
+    const view = render(<paperGuard.WorkbenchPaperGuard project="p1" session={session} load={load} />);
+    fireEvent.click(screen.getByRole("button", { name: "稿件复核" })); await flush();
+    expect(screen.getByText("review-fixture")).toBeTruthy();
+    if (kind === "expired") vi.spyOn(Date, "now").mockReturnValue(Date.parse(session.expires_at));
+    const next = { ...session, expires_at: "2099-01-01T00:02:00Z" };
+    view.rerender(<paperGuard.WorkbenchPaperGuard project="p1" session={next} load={load} />);
+    expect(extendSession).toHaveBeenCalledTimes(kind === "rejected" ? 1 : 0);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("review-fixture")).toBeNull();
   });
   it.each(["binding", "role"])("drops late PaperGuard imports on project change and closes on %s changes", async change => {
     const pending = deferred<Awaited<ReturnType<paperGuard.PaperGuardLoader>>>();
@@ -6334,12 +6375,18 @@ describe("separate upload and management routes", () => {
   });
 
   it("opens a project-scoped upload from the materials panel without creating a session", async () => {
+    const evidence = deferred<Response>();
+    intercept = path => path.split("?")[0].endsWith("/projects/p1/evidence") ? evidence.promise : undefined;
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
     openReportPane();
     fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     const panel = within(screen.getByRole("tabpanel", { name: "项目资料" }));
     fireEvent.click(await panel.findByText("添加资料"));
-    fireEvent.click(panel.getByRole("button", { name: "上传文献" }));
+    const upload = () => panel.getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
+    await waitFor(() => expect(upload().disabled).toBe(true));
+    await act(async () => evidence.resolve(json({ items: [], nextCursor: null })));
+    await waitFor(() => expect(upload().disabled).toBe(false));
+    fireEvent.click(upload());
     const dialog = within(await screen.findByRole("dialog", { name: "上传文献" }));
     await dialog.findByText("本项目的对话可用 · Project A");
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);

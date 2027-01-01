@@ -345,7 +345,10 @@ describe("unsaved deep material choices", () => {
     await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
     const file = await screen.findByRole("checkbox") as HTMLInputElement;
     expect(file.checked).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "核对材料并生成确认卡" }));
+    const prepareButton = () => screen.getByRole("button", { name: "核对材料并生成确认卡" }) as HTMLButtonElement;
+    await waitFor(() => expect(prepareButton().disabled).toBe(false));
+    fireEvent.click(prepareButton());
+    expect(prepare).toHaveBeenCalledTimes(1);
     await createDeepMaterialManifest({ evidence: { add }, manifests: { create } }, "s1", card(), prepare.mock.calls[0][0].materialChoices, new AbortController().signal);
     expect(add).not.toHaveBeenCalled(); expect(create.mock.calls[0][1].selections).toEqual([]);
   });
