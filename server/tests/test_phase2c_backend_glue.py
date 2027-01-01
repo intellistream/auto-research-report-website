@@ -1408,6 +1408,229 @@ def test_section_reader_resolved_container_returns_authorized_paragraph(env):
         assert report in refs and denied not in refs
 
 
+def test_section_reader_accepts_node_resource_path_section_and_pins_version(env):
+    report, tree, chip = published(
+        env, report=report_data(sections=[dict(title="Methods", body=EXCERPT)])
+    )
+    section = tree.at_level(2)[0]
+    section_chip = chip | {
+        "kind": "section",
+        "jsonPointer": section.source_path,
+        "nodeId": section.node_id,
+    }
+    assert env.runtime.skills.reference_arguments("report_section_reader", {}, [section_chip]) == {
+        "resourceId": report,
+        "reportVersion": chip["reportVersion"],
+        "jsonPointer": section.source_path,
+    }
+    turn, response = env.run_turn(
+        "Read section node",
+        tool="report_section_reader",
+        arguments={"resourceId": section.node_id},
+        references=[],
+    )
+    result = tool_result(response)
+    assert EXCERPT in "\n".join(item["text"] for item in result["sections"])
+    with env.kb.connection(OWNER) as db:
+        message = db.execute(
+            "SELECT body FROM agent_messages WHERE turn_id=? AND role='assistant'",
+            (turn["turnId"],),
+        ).fetchone()[0]
+    assert EXCERPT in message and "No matching evidence" not in message
+    _, response = env.run_turn(
+        "Read section path",
+        tool="report_section_reader",
+        arguments={
+            "resourceId": report,
+            "jsonPointer": section.source_path,
+            "sectionId": section.source_path,
+        },
+        references=[],
+    )
+    result = tool_result(response)
+    assert EXCERPT in "\n".join(item["text"] for item in result["sections"])
+    missing = env.reserve(
+        "Missing section",
+        tool="report_section_reader",
+        arguments={"resourceId": report, "sectionId": "/nonexistent"},
+    )
+    missing_frames = frames(env.request("GET", missing["eventsUrl"]).content)
+    assert missing_frames[-1]["payload"]["status"] == "failed"
+    assert any(item["payload"].get("code") == "not_found" for item in missing_frames)
+    stale = env.reserve(
+        "Wrong report version",
+        tool="report_section_reader",
+        arguments={"resourceId": report, "reportVersion": "obsolete"},
+    )
+    stale_response = env.request("GET", stale["eventsUrl"])
+    stale_frames = frames(stale_response.content)
+    assert stale_frames[-1]["payload"]["status"] == "failed"
+    assert any(item["payload"].get("code") == "version_conflict" for item in stale_frames)
+    assert EXCERPT.encode() not in stale_response.content
+
+
+def test_reference_arguments_preserve_explicit_fields_and_reject_conflicts(env):
+    report, tree, chip = published(
+        env,
+        report=report_data(sections=[dict(title="Methods", body=EXCERPT)]),
+    )
+    section = tree.at_level(2)[0]
+    section_chip = chip | {
+        "kind": "section",
+        "jsonPointer": section.source_path,
+        "nodeId": section.node_id,
+    }
+    merge = env.runtime.skills.reference_arguments
+    version = chip["reportVersion"]
+    assert merge("report_section_reader", {"reportVersion": version}, [chip]) == {
+        "resourceId": report,
+        "reportVersion": version,
+    }
+    with pytest.raises(AgentRuntimeError) as caught:
+        merge("report_section_reader", {"reportVersion": "obsolete"}, [chip])
+    assert (caught.value.code, caught.value.status_code) == ("version_conflict", 409)
+    for invalid in (3, None, ""):
+        with pytest.raises(AgentRuntimeError) as caught:
+            merge("report_section_reader", {"reportVersion": invalid}, [chip])
+        assert (caught.value.code, caught.value.status_code) == ("invalid_request", 400)
+    assert merge("report_section_reader", {"jsonPointer": section.source_path}, [section_chip]) == {
+        "resourceId": report,
+        "reportVersion": version,
+        "jsonPointer": section.source_path,
+    }
+    with pytest.raises(AgentRuntimeError) as caught:
+        merge("report_section_reader", {"jsonPointer": "/sections/9"}, [section_chip])
+    assert caught.value.code == "invalid_request"
+    with pytest.raises(AgentRuntimeError) as caught:
+        merge("report_section_reader", {"reportVersion": "obsolete"}, [section_chip])
+    assert caught.value.code == "version_conflict"
+    explicit = merge("report_section_reader", {"resourceId": report}, [section_chip])
+    assert explicit["resourceId"] == report and explicit["reportVersion"] == version
+    other_chip = chip | {"id": "report:other", "reportId": str(uuid4())}
+    first = merge("report_section_reader", {}, [chip, other_chip])
+    assert first["resourceId"] == report and first["reportVersion"] == version
+    selected = merge(
+        "report_section_reader", {"resourceId": other_chip["reportId"]}, [chip, other_chip]
+    )
+    assert selected["resourceId"] == other_chip["reportId"]
+    assert selected["reportVersion"] == version
+    error(
+        env.turn(
+            "Conflicting referenced version",
+            tool="report_section_reader",
+            arguments={"reportVersion": "obsolete"},
+            references=[chip],
+        ),
+        409,
+        "version_conflict",
+    )
+    error(
+        env.turn(
+            "Invalid referenced version",
+            tool="report_section_reader",
+            arguments={"reportVersion": 3},
+            references=[chip],
+        ),
+        400,
+        "invalid_request",
+    )
+
+
+@pytest.mark.parametrize("tool", ["decompose_report", "report_section_reader", "compare_reports"])
+def test_report_tool_with_references_and_omitted_arguments_completes(env, tool):
+    report, _, chip = published(
+        env, report=report_data(sections=[dict(title="Methods", body=EXCERPT)])
+    )
+    references = [chip]
+    if tool == "compare_reports":
+        other, _, second_chip = published(
+            env, report=report_data(sections=[dict(title="Other", body="other content")])
+        )
+        assert other != report
+        references.append(second_chip)
+    _, response = env.run_turn(
+        "Use the referenced report material",
+        tool=tool,
+        references=references,
+    )
+    frames_response = frames(response.content)
+    assert frames_response[-1]["payload"]["status"] == "completed"
+
+
+def test_section_reader_legacy_non_uuid_source_and_catalog_rejections(env, monkeypatch):
+    legacy = "legacy-report-source-1"
+    env.kb.upsert_kb_source(
+        OWNER,
+        legacy,
+        readable_until=env.clock() + 30 * 86400,
+        title="Legacy report",
+        study_id=env.studies[OWNER]["id"],
+    )
+    env.kb.upsert_kb_node(
+        OWNER,
+        f"{legacy}:leaf",
+        legacy,
+        source_version=1,
+        level=3,
+        body=EXCERPT,
+        study_id=env.studies[OWNER]["id"],
+    )
+    _, response = env.run_turn(
+        "Read legacy source",
+        tool="report_section_reader",
+        arguments={"resourceId": legacy},
+        references=[],
+    )
+    result = tool_result(response)
+    assert EXCERPT in "\n".join(item["text"] for item in result["sections"])
+
+    report, _, _ = published(
+        env, report=report_data(sections=[dict(title="Methods", body=EXCERPT)])
+    )
+    with env.control.transaction() as db:
+        db.execute(
+            "UPDATE wb_research_reports SET archive_state='archived' WHERE report_id=?",
+            (report,),
+        )
+    archived = env.reserve(
+        "Archived catalog report",
+        tool="report_section_reader",
+        arguments={"resourceId": report},
+        references=[],
+    )
+    archived_frames = frames(env.request("GET", archived["eventsUrl"]).content)
+    assert archived_frames[-1]["payload"]["status"] == "failed"
+    assert any(item["payload"].get("code") == "not_found" for item in archived_frames)
+
+    fresh, _, _ = published(env, report=report_data(sections=[dict(title="Methods", body=EXCERPT)]))
+    turn = env.reserve(
+        "Version changes after resolution",
+        tool="report_section_reader",
+        arguments={"resourceId": fresh},
+        references=[],
+    )
+    original = env.runtime.references.report
+    changed = False
+
+    def drift(*args, **kwargs):
+        nonlocal changed
+        resolved = original(*args, **kwargs)
+        if not changed:
+            changed = True
+            with env.control.transaction() as db:
+                db.execute(
+                    "UPDATE wb_research_reports SET report_version='replacement-version' "
+                    "WHERE report_id=?",
+                    (fresh,),
+                )
+        return resolved
+
+    monkeypatch.setattr(env.runtime.references, "report", drift)
+    drift_frames = frames(env.request("GET", turn["eventsUrl"]).content)
+    assert drift_frames[-1]["payload"]["status"] == "failed"
+    assert any(item["payload"].get("code") == "version_conflict" for item in drift_frames)
+
+
 def test_study_filter_allows_explicit_standalone_false(env):
     env.new_session(studyId=None)
     response = env.request(

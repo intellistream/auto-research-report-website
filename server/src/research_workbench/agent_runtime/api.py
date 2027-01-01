@@ -603,6 +603,12 @@ def build_agent_runtime_router(
                     and any(c["kind"] == "local_file" for c in normalized["references"])
                 ):
                     check_budget(body["message"])
+            if normalized.get("tool") in {"decompose_report", "report_section_reader"}:
+                worker.skills.reference_arguments(
+                    normalized["tool"],
+                    normalized.get("arguments", {}),
+                    normalized.get("references", []),
+                )
             if "excludedFileIds" in normalized:
                 from ..local_files.retrieval import validate_exclusions
 

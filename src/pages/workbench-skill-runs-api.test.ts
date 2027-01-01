@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   WorkbenchSkillRunsApi, classifySkillRunError, createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
+  type SkillRunInvalidation,
 } from "./workbench-skill-runs-api";
 import { AgentApiError } from "./workbench-agent-contracts";
 import { parseAgentApiError } from "./workbench-agent-http";
@@ -119,6 +120,32 @@ describe("PR-5 SkillRun HTTP contract", () => {
     expect(skillRunErrorMessage(error)).toContain("重新选择");
     expect(onInvalidated).not.toHaveBeenCalled();
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it.each([
+    [403, "viewer_read_only", "resumeSkillRun"], [403, "read_only_account", "resumeSkillRun"],
+    [403, "csrf_failed", "resumeSkillRun"], [500, "internal_error", "getSkillRun"],
+  ] as const)("keeps the panel for transient or permission error %s / %s", async (status, code, operation) => {
+    const { api } = setup(json({ detail: { code } }, status));
+    const onInvalidated = vi.fn();
+    const failure = await (operation === "getSkillRun"
+      ? api.getSkillRun("run-A", { onInvalidated })
+      : api.resumeSkillRun("run-A", { expectedRevision: 5, requestKey: "retry" }, { onInvalidated })
+    ).catch(error => error);
+    expect(failure).toMatchObject({ status, code });
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(skillRunErrorMessage(failure)).not.toContain("已清除");
+  });
+  it.each([
+    ["getSkillRun", (api: WorkbenchSkillRunsApi, options: { onInvalidated: (notice: SkillRunInvalidation) => void }) => api.getSkillRun("run-A", options)],
+    ["streamSkillRunEvents", (api: WorkbenchSkillRunsApi, options: { onInvalidated: (notice: SkillRunInvalidation) => void }) => api.streamSkillRunEvents("run-A", options)],
+  ] as const)("invalidates on 410 headers before a stalled error body (%s)", async (_, run) => {
+    const stalled = new ReadableStream<Uint8Array>({ start() {} });
+    const { api } = setup(new Response(stalled, { status: 410, headers: { "Content-Type": "application/json" } }));
+    const onInvalidated = vi.fn<(notice: SkillRunInvalidation) => void>();
+    const failure = await run(api, { onInvalidated }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 410 });
+    expect(onInvalidated).toHaveBeenCalledTimes(1);
+    expect(onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked", runId: "run-A" });
   });
   it.each(["unknown_pending", "billing_reconciliation_required"])("honestly blocks billing state %s", code => {
     expect(isSkillRunBillingPending(code)).toBe(true);

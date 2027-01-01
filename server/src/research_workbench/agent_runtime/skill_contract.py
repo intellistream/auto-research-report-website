@@ -214,6 +214,14 @@ class SkillRegistry:
         json_line(arguments)
         return spec
 
+    def default_arguments(self, name, query):
+        if name == "research_query_draft":
+            name = "research_query"
+        spec = self._specs.get(name)
+        if spec is None:
+            raise SkillNotAllowedError()
+        return {"query": query} if "query" in spec.allowed_arg_keys else {}
+
     @property
     def names(self):
         return frozenset(self._specs)

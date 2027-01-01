@@ -296,8 +296,12 @@ export class WorkbenchSkillRunsApi {
   }
   private invalidate(response: Response, options: SkillRunRequestOptions, check: () => void, runId?: string) {
     check();
-    if (response.status === 401 || response.status === 404) {
-      options.onInvalidated?.({ reason: response.status === 401 ? "authorization_expired" : "not_found", runId });
+    if (response.status === 401 || response.status === 404 || response.status === 410) {
+      options.onInvalidated?.({
+        reason: response.status === 401 ? "authorization_expired"
+          : response.status === 410 ? "source_revoked" : "not_found",
+        runId,
+      });
     }
   }
   private http<T>(path: string, method: "GET" | "POST", body: unknown, status: number,
@@ -309,7 +313,7 @@ export class WorkbenchSkillRunsApi {
         const response = await this.fetchImpl(input, { ...init, signal: network.signal }); check();
         // Erase before waiting for an optional error body, which can be slow or unclosed.
         this.invalidate(response, options, check, runId);
-        if (response.status === 401 || response.status === 404) {
+        if ([401, 404, 410].includes(response.status)) {
           const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
           throw parseAgentApiError(response, body, { dispatched: true, write: method === "POST" });
         }
@@ -320,17 +324,20 @@ export class WorkbenchSkillRunsApi {
       try { return await new SkillRunTransport(this.auth, { ...this.options, fetchImpl }).send(path, method, body, signal, parse); }
       catch (error) {
         check();
-        if (error instanceof AgentApiError && [403, 409, 410].includes(error.status)) {
+        if (error instanceof AgentApiError && [403, 409].includes(error.status)) {
           // A retired confirmation is scoped to one manifest. Let its caller
           // rebuild or resolve the original key without revoking the whole project.
           const confirmation = path.endsWith("/confirm-and-start") || path.endsWith("/resolve-start");
           if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost"
             || (code === "manifest_revoked" && !confirmation)))
             options.onInvalidated?.({ reason: "source_revoked", runId });
-          else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
+          // Write-only denials and CSRF/origin rejections do not revoke content;
+          // keep the panel intact. Other 403s still fail closed.
+          else if (error.status === 403
+            && !(method === "POST" && ["viewer_read_only", "read_only_account"].includes(error.code))
+            && !["csrf_failed", "origin_rejected"].includes(error.code))
+            options.onInvalidated?.({ reason: "not_found", runId });
         }
-        if (runId && (method === "POST" || path === root(runId)) && error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable"))
-          options.onInvalidated?.({ reason: "not_found", runId });
         throw error;
       }
       finally { network.abort(); signal.removeEventListener("abort", abortNetwork); }
@@ -465,6 +472,10 @@ export class WorkbenchSkillRunsApi {
     return this.scoped(options, async (signal, check) => {
       const response = await abortable(this.fetchImpl(path, { method: "GET", signal, credentials: "include", cache: "no-store", redirect: "error" }), signal);
       check();
+      if (response.status === 410) {
+        options.onInvalidated?.({ reason: "source_revoked", runId });
+        throw invalidResponse();
+      }
       this.invalidate(response, options, check, runId);
       if (response.status === 409 && !invalidateConflict) {
         const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
@@ -473,7 +484,7 @@ export class WorkbenchSkillRunsApi {
           options.onInvalidated?.({ reason: "source_revoked", runId });
         throw error;
       }
-      if ([403, 409, 410].includes(response.status)) {
+      if ([403, 409].includes(response.status)) {
         options.onInvalidated?.({ reason: "source_revoked", runId });
         throw invalidResponse();
       }
@@ -523,7 +534,7 @@ export class WorkbenchSkillRunsApi {
       if (!response.ok) {
         const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
         const error = parseAgentApiError(response, body);
-        if ([403, 409, 410].includes(response.status) && error.code === "source_revoked") options.onInvalidated?.({ reason: "source_revoked", runId });
+        if ([403, 409].includes(response.status) && error.code === "source_revoked") options.onInvalidated?.({ reason: "source_revoked", runId });
         if (error.authLost) { this.auth.onAuthLost?.(error); if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
         throw error;
       }

@@ -182,7 +182,7 @@ const SAFE_DIAGNOSTIC_CODES = new Set([...Object.keys(SAFE_ERROR_MESSAGES),
   "confirmation_changed", "authorization_expired", "revision_conflict", "manifest_rebuild_required", "request_key_conflict",
   "matching_turn", "draft_not_accepted", "judgment_changed", "judgment_confirmation_required", "invalid_judgment_selection", "judgment_context_too_large",
   // Generic rejection codes retained by the frozen typed client contracts.
-  "viewer_read_only", "rejected", "test_error",
+  "viewer_read_only", "read_only_account", "rejected", "test_error",
 ]);
 // Public diagnostic IDs are UUIDs or bounded legacy machine identifiers, never
 // paths, authorization values, event cursors or arbitrary provider strings.

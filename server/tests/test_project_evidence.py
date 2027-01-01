@@ -200,12 +200,11 @@ def test_cross_owner_always_denied(evidence, env, owner, method):
 
 
 def test_owner_project_viewer_no_cookie_csrf_and_stale_auth(evidence, env):
-    assert (
-        call(
-            evidence, "POST", endpoint(env, env.studies[VIEWER]), owner=VIEWER, json=payload()
-        ).status_code
-        == 403
+    viewer_denied = call(
+        evidence, "POST", endpoint(env, env.studies[VIEWER]), owner=VIEWER, json=payload()
     )
+    assert viewer_denied.status_code == 403
+    assert viewer_denied.json()["detail"]["code"] == "viewer_read_only"
     assert evidence.client.get(endpoint(env)).status_code == 401
     headers = harness.headers(env)
     headers.pop("X-CSRF-Token")

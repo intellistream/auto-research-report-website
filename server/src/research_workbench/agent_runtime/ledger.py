@@ -124,7 +124,16 @@ class AgentLedgerManager:
                 sleep(min(0.1, 0.002 * 2 ** min(attempt, 6)) * random.uniform(0.5, 1.5))
                 attempt += 1
 
-    def authorize(self, owner, authz_version=None, *, write=False, auth_session_hash=None, db=None):
+    def authorize(
+        self,
+        owner,
+        authz_version=None,
+        *,
+        write=False,
+        auth_session_hash=None,
+        db=None,
+        write_denial="forbidden",
+    ):
         if db is None:
             with self.control_store.connection() as connection:
                 return self.authorize(
@@ -133,6 +142,7 @@ class AgentLedgerManager:
                     write=write,
                     auth_session_hash=auth_session_hash,
                     db=connection,
+                    write_denial=write_denial,
                 )
         # One statement pins the member, login and write policy to the same
         # SQLite snapshot, including when called outside a transaction.
@@ -170,7 +180,9 @@ class AgentLedgerManager:
             raise fail("unauthenticated")
         if auth_session_hash is not None and row["session_epoch"] != epoch:
             raise fail("authz_stale")
-        if write and (row["role"] == "viewer" or row["agent_state"] != "ready"):
+        if write and row["role"] == "viewer":
+            raise fail(write_denial if write_denial in ERROR_STATUS else "forbidden")
+        if write and row["agent_state"] != "ready":
             raise fail("forbidden")
         return {key: row[key] for key in ("user_id", "role", "status", "authz_version", "is_admin")}
 
