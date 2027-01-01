@@ -1,6 +1,7 @@
 """Reader contracts and model projections, with physical bindings kept intact."""
 
 import json
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -10,10 +11,12 @@ import test_long_paper_synthesis as fx
 from research_workbench.agent_skills import evidence_packet as packets
 from research_workbench.agent_skills.nature_skill_prompts import (
     LEGACY_HEADINGS,
+    PAPER_PARTS,
     PAPER_SUBHEADINGS,
     STAGE_PROMPTS,
     build_prompt,
     normalize_output,
+    paper_structure_issues,
     span_input,
     split_overfull_slides,
 )
@@ -733,9 +736,117 @@ def test_outline_split_keeps_every_bullet_and_citation_in_order(count, sizes):
         original.replace("第9页", "第10页"),
         original.replace("### 第9页", "### 第7页"),
         original.replace("关键点 0", "主项\n  - 嵌套项"),
-        original.replace(points[0], points[0] * 17),
     ):
         assert split_overfull_slides(rejected, 400000) == rejected
+    extreme = original.replace(points[0], points[0] * 17)
+    repaired_extreme = split_overfull_slides(extreme, 400000)
+    assert repaired_extreme != extreme
+    assert not paper_structure_issues(
+        repaired_extreme, "ppt_outline_synthesis", report_contract_version=2
+    )
+    assert [line for line in repaired_extreme.splitlines() if line.startswith("- ")] == [
+        line for line in extreme.splitlines() if line.startswith("- ")
+    ]
+
+
+def _outline_layout(counts, extras):
+    page, lines = 0, []
+    for part, count in zip(PAPER_PARTS, counts):
+        lines.append(f"## {part}")
+        for _ in range(count):
+            page += 1
+            lines.append(f"### 第{page}页｜第{page}节")
+            lines.extend(extras.get(page) or ("- 固定条件与结论。", "- 关键数字带条件。"))
+            lines.append("")
+    return "\n".join(lines) + "视觉未核查。"
+
+
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        lambda text, page: f"### 第 {page} 页：{text}",
+        lambda text, page: f"### **第{page}页｜{text}**",
+        lambda text, page: f"### {page}. 第{page}页｜{text}",
+    ],
+)
+def test_outline_repair_accepts_equivalent_headings_and_numbered_bullets(decorate):
+    original = fx.fx.nature.outline_body().replace(
+        "### 第2页｜",
+        "- 固定负载与适用条件。\n- 关键数字带条件。\n- 结论与反例。\n### 第2页｜",
+        1,
+    )
+    lines = []
+    for line in original.splitlines():
+        match = re.fullmatch(r"### 第(\d+)页｜(.+)", line)
+        if match:
+            lines.append(decorate(match[2], match[1]))
+        elif line.startswith("- "):
+            lines.append("1. " + line[2:])
+        else:
+            lines.append(line)
+    candidate = "\n".join(lines) + "\n"
+    repaired = split_overfull_slides(candidate, 400000)
+    assert repaired != candidate
+    assert repaired.count("### 第") == 14
+    assert not paper_structure_issues(repaired, "ppt_outline_synthesis", report_contract_version=2)
+    assert [
+        re.sub(r"^(?:[-*+]|\d+[.)、])\s+", "", line)
+        for line in repaired.splitlines()
+        if re.match(r"^(?:[-*+]|\d+[.)、])\s+\S", line)
+    ] == [
+        re.sub(r"^(?:[-*+]|\d+[.)、])\s+", "", line)
+        for line in candidate.splitlines()
+        if re.match(r"^(?:[-*+]|\d+[.)、])\s+\S", line)
+    ]
+
+
+def test_outline_repair_merges_underfull_page_and_keeps_cap():
+    base = fx.fx.nature.outline_body()
+    base = base.replace("- 关键数字需与同一基线、硬件和负载绑定。\n", "", 1)
+    first, rest = base.split("### 第8页｜", 1)
+    base = (
+        first
+        + "### 第8页｜"
+        + rest.replace(
+            "- 关键数字需与同一基线、硬件和负载绑定。\n",
+            "- 关键数字需与同一基线、硬件和负载绑定。\n"
+            "- 消融覆盖成本模型与水位线。\n"
+            "- 反例保留条件差异。\n"
+            "- 结论限定在已测工况。\n",
+            1,
+        )
+    )
+    repaired = split_overfull_slides(base, 400000)
+    assert repaired != base
+    assert not paper_structure_issues(repaired, "ppt_outline_synthesis", report_contract_version=2)
+    assert repaired.count("### 第") == 13
+    merged_header = next(line for line in repaired.splitlines() if line.startswith("### 第1页｜"))
+    assert "标题与定位" in merged_header and "问题是什么" in merged_header
+    assert [line for line in repaired.splitlines() if line.startswith("- ")] == [
+        line for line in base.splitlines() if line.startswith("- ")
+    ]
+
+
+def test_outline_repair_rebalances_sixteen_pages_without_losing_points():
+    extra = ["- 补充要点一：固定负载。", "- 补充要点二：同预算对照。", "- 补充要点三：待核实边界。"]
+    original = _outline_layout(
+        (4, 3, 3, 4, 2), {3: extra + ["- 固定条件与结论。", "- 关键数字带条件。"]}
+    )
+    repaired = split_overfull_slides(original, 400000)
+    assert repaired != original
+    assert not paper_structure_issues(repaired, "ppt_outline_synthesis", report_contract_version=2)
+    assert repaired.count("### 第") == 16
+    assert [line for line in repaired.splitlines() if line.startswith("- ")] == [
+        line for line in original.splitlines() if line.startswith("- ")
+    ]
+
+
+def test_outline_repair_preserves_draft_when_cap_cannot_hold_all_splits():
+    original = _outline_layout(
+        (4, 3, 3, 4, 2),
+        {page: [f"- 第{page}页要点 {i}。" for i in range(5)] for page in range(1, 17)},
+    )
+    assert split_overfull_slides(original, 400000) == original
 
 
 def test_paper_reading_five_part_h3_numbering_and_ppt_outline_diagnostics():

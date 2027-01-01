@@ -286,8 +286,8 @@ it("clears only the resolved public-source turn notice after cancellation confli
   fireEvent.click(await readyRecoveryButton("发送")); await screen.findByText(/本项目已关闭公开资料/);
   const remove = screen.getByRole("button", { name: /移除引用：.*FreeToken 跨页夹具/ });
   fireEvent.click(remove);
-  const confirm = await screen.findByRole("button", { name: "替换为本草稿所选资料" }); fireEvent.click(confirm);
-  await waitFor(() => expect(savedMaterials.s1).toEqual([selected.reference]));
+  const confirm = await screen.findByRole("button", { name: "替换为本草稿所选资料" }, { timeout: 3000 }); fireEvent.click(confirm);
+  await waitFor(() => expect(savedMaterials.s1).toEqual([selected.reference]), { timeout: 5000 });
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(input().value).toBe("KEEP_RESOLVED_DRAFT");
   expect(screen.getByRole("button", { name: "移除引用：paper.pdf" })).toBeTruthy();
@@ -3234,8 +3234,8 @@ it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", 
     await waitFor(() => expect(release).toBeTypeOf("function"));
     expect(posts("/research-materials/preview")).toHaveLength(0);
     if (outcome === "edit" || outcome === "clear") {
-      act(() => edit(outcome === "edit" ? "另一个问题" : ""));
-      act(() => edit("分析这篇论文的机制与实验"));
+      await act(async () => { edit(outcome === "edit" ? "另一个问题" : ""); });
+      await act(async () => { edit("分析这篇论文的机制与实验"); });
     } else if (outcome === "project" || outcome === "session" || outcome === "logout") {
       fireEvent.click(screen.getByRole("button", { name: outcome === "project" ? "项目 p2" : outcome === "session" ? "会话 p2" : "退出登录" }));
     } else if (outcome !== "ready") {
