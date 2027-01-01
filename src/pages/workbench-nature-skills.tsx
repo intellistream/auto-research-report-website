@@ -1,5 +1,5 @@
 import { useResearchTurns } from "./workbench-research-turns";
-import { FolderOpen, Link2, Plus, Upload } from "lucide-react";
+import { BookOpen, FolderOpen, Link2, Plus, Upload } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { currentCard, eligible, judgmentChanged, relationIds, refsFor, sameRefs, sameSelection } from "./workbench-skill-judgments";
@@ -40,6 +40,7 @@ const WorkbenchMaterialManifestCard = deferredPanel(
 const ScopeComparison = deferredPanel(
   async () => ({ default: (await manifest()).ScopeComparison }), "正在加载材料范围",
 );
+const WorkbenchPublicCardPicker = deferredPanel(() => import("./WorkbenchPublicCardPicker"), "正在加载公开论文卡");
 
 type Options = {
   onDeepResearchDraft?: WorkbenchResearchArtifactsPanelProps["onDeepResearchDraft"];
@@ -575,6 +576,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     renderEvidenceTools: () => projectId && <>
       {options.publicSourcesEnabled === false && <p role="status">本项目已关闭公开资料。可取消已选公开资料；如需使用，请在“使用范围”主动开启。</p>}
       {options.canWrite && <ResearchEvidenceForm disabled={loading || !available} onFiles={options.onProjectFileAction}
+        publicSourcesEnabled={options.publicSourcesEnabled !== false}
         onAdd={input => mutate(signal => clients.evidence.add(projectId, input, signal), "evidenceId")} />}</>,
     renderEvidenceChoice: (item, index, details) => {
       const fileId = item.kind === "local_file" ? item.sourceKey.slice(11) : undefined;
@@ -805,22 +807,29 @@ export function useWorkbenchNatureSkills(options: Options) {
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error || (needsReselection && activeSkill && confirmed ? "请重新选择项目判断后再发送，或清空问题开始新稿。" : ""), showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
-function ResearchEvidenceForm({ disabled, onAdd, onFiles }: {
-  disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void>; onFiles?: Options["onProjectFileAction"];
+function ResearchEvidenceForm({ disabled, onAdd, onFiles, publicSourcesEnabled = true }: {
+  disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<unknown>; onFiles?: Options["onProjectFileAction"];
+  publicSourcesEnabled?: boolean;
 }) {
   const [sourceKey, setSource] = useState(""), [revision, setRevision] = useState(""), [page, setPage] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [manual, setManual] = useState(false);
+  const [manual, setManual] = useState(false), [publicCards, setPublicCards] = useState(false);
+  const showManual = manual || (!onFiles && !publicCards);
   return <details className="wb-evidence-add" onToggle={event => {
     if (event.currentTarget.open) event.currentTarget.scrollIntoView?.({ block: "nearest" });
   }}>
     <summary><Plus size={15} aria-hidden="true" />添加资料</summary>
-    {onFiles && <div className="wb-material-options">
-      <button type="button" disabled={disabled || busy} onClick={() => onFiles("upload")}><Upload size={15} aria-hidden="true" />上传文献</button>
-      <button type="button" disabled={disabled || busy} onClick={() => onFiles("browse")}><FolderOpen size={15} aria-hidden="true" />项目文件</button>
-      <button type="button" disabled={busy} aria-expanded={manual} onClick={() => setManual(!manual)}><Link2 size={15} aria-hidden="true" />按标识添加</button>
-    </div>}
-    {(!onFiles || manual) && <form onSubmit={event => {
+    <div className="wb-material-options">
+      {onFiles && <>
+        <button type="button" disabled={disabled || busy} onClick={() => onFiles("upload")}><Upload size={15} aria-hidden="true" />上传文献</button>
+        <button type="button" disabled={disabled || busy} onClick={() => onFiles("browse")}><FolderOpen size={15} aria-hidden="true" />项目文件</button>
+      </>}
+      {publicSourcesEnabled && <button type="button" disabled={busy} aria-expanded={publicCards}
+        onClick={() => { setPublicCards(open => !open); setManual(false); }}><BookOpen size={15} aria-hidden="true" />公开论文卡</button>}
+      <button type="button" disabled={busy} aria-expanded={manual} onClick={() => { setManual(open => !open); setPublicCards(false); }}><Link2 size={15} aria-hidden="true" />按标识添加</button>
+    </div>
+    {publicSourcesEnabled && publicCards && <WorkbenchPublicCardPicker disabled={disabled || busy} onAdd={onAdd} />}
+    {showManual && <form onSubmit={event => {
       event.preventDefault(); if (busy || disabled) return; setBusy(true); setError("");
       void onAdd({ sourceKey: sourceKey.trim(), pinnedRevision: revision.trim(), locator: { page: page ? Number(page) : null,
         section: null, locationId: null, parseVersion: sourceKey.startsWith("local_file:") ? revision.trim() : null } })

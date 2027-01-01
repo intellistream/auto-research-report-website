@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createHash } from "node:crypto";
 import * as materialHooks from "./workbench/useConversationMaterials";
 import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,9 +16,12 @@ import { DEFAULT_PROJECT_SETTINGS, type AgentWorkspaceState } from "./workbench-
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunCompletedFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
-import type { SkillRunView } from "./workbench-research-contracts";
+import type { ProjectEvidenceItem, SkillRunView } from "./workbench-research-contracts";
 import { privateResearchCardFixture } from "./workbench-private-research-fixtures";
 import { materialManifestFixture } from "./workbench-material-manifest-fixtures";
+import { publicCardCatalog } from "../features/reader/public-card-evidence";
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
+import { pdProblems } from "./pd-disaggregation-data";
 
 const stamp = "2026-12-10T00:00:00Z";
 const login: Session = { authenticated: true, csrf_token: "offline-csrf", expires_at: "2099-01-01T00:00:00Z", member: {
@@ -1755,6 +1759,50 @@ it("adds a pinned source through the basket and includes it in the next manifest
   fireEvent.click(await screen.findByRole("checkbox", { name: /新资料.pdf/ }));
   await prepare(); const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
   expect(request.evidenceIds).toEqual(["new-evidence"]);
+});
+it("searches and adds a public paper card from the basket with its sealed version, then lets a skill cite it", async () => {
+  const catalog = publicCardCatalog({ aclgraph: ACLGRAPH_PROBLEMS, "pd-disaggregation": pdProblems });
+  const raw = JSON.stringify(catalog);
+  const digest = createHash("sha256").update(raw).digest("hex");
+  const paper = catalog.cards.find(card => card.sourceKey === "card:aclgraph:p1:paper-freetoken2026")!;
+  const index = JSON.stringify({ version: digest, sourceKeys: catalog.cards.map(card => card.sourceKey) });
+  const previous = interceptor;
+  interceptor = (path, init) => {
+    if (path === "/card-evidence/index.json") return json(JSON.parse(index));
+    if (path === `/card-evidence/${digest}.json`) return new Response(raw, { status: 200, headers: { "Content-Type": "application/json" } });
+    if (path.endsWith("/evidence") && init.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      const card = catalog.cards.find(item => item.sourceKey === body.sourceKey);
+      if (card) {
+        const item: ProjectEvidenceItem = { ...evidence[0], id: "public-card-evidence", displayName: card.title,
+          sourceKey: card.sourceKey, pinnedRevision: body.pinnedRevision, kind: "topic", paperIdentity: card.paperIdentity,
+          locator: body.locator, readDepth: card.readDepth, evidenceLevel: null, conditions: card.conditions,
+          limitations: card.limitations, projectId: "p1", revision: 1 };
+        evidence = [...evidence, item];
+        return json(item, 201);
+      }
+    }
+    return previous?.(path, init);
+  };
+  await mount();
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  fireEvent.click(await screen.findByText("添加资料"));
+  fireEvent.click(screen.getByRole("button", { name: "公开论文卡" }));
+  const picker = await screen.findByRole("group", { name: "公开论文与 PR 卡" });
+  await within(picker).findByRole("checkbox", { name: /FreeToken/ });
+  fireEvent.change(within(picker).getByRole("searchbox", { name: "搜索公开论文或 PR 卡" }), { target: { value: "2608.16157" } });
+  fireEvent.click(within(picker).getByRole("checkbox", { name: /FreeToken/ }));
+  fireEvent.click(within(picker).getByRole("button", { name: /加入证据/ }));
+  await waitFor(() => expect(posts("/evidence")).toHaveLength(1));
+  const request = JSON.parse(String(posts("/evidence")[0][1]?.body));
+  expect(request).toMatchObject({ sourceKey: paper.sourceKey, pinnedRevision: digest,
+    locator: { page: null, section: null, locationId: null, parseVersion: null } });
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("4"));
+  const basket = screen.getByRole("region", { name: "项目证据篮子" });
+  fireEvent.click(await within(basket).findByRole("checkbox", { name: /FreeToken/ }));
+  await prepare();
+  const preview = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(preview.evidenceIds).toEqual(["public-card-evidence"]);
 });
 it("replaces a whole-file selection with its project page without passing the full file to the skill", async () => {
   await mount();
