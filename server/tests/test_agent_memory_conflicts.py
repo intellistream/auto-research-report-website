@@ -7,12 +7,14 @@ from test_agent_memory_extraction import Extractor, run_turn
 from research_workbench.agent_notes.memories_api import MemoriesService
 from research_workbench.agent_notes.service import NotesService
 from research_workbench.agent_runtime.memory_policy import finding_keys, user_assertions
+from research_workbench.agent_storage import revocation_log
 from research_workbench.agent_storage.memory_records import (
     erase_memory,
     meta_readable,
     suppress_memory,
     suppressed,
 )
+from research_workbench.agent_storage.user_kb_store import UserKBStore
 
 env = runtime_tests.env
 OWNER = runtime_tests.OWNER
@@ -98,7 +100,7 @@ def test_delete_suppresses_semantic_slot_across_sessions_and_expires(env):
     assert all("我默认" not in path.read_text() for path in journals)
 
 
-def test_durable_delete_and_suppression_replay_after_database_rollback(env):
+def test_durable_delete_and_suppression_replay_after_database_rollback(env, monkeypatch):
     run_turn(env, Extractor())
     with env.kb.connection(OWNER) as db:
         identity = db.execute("SELECT memory_id FROM agent_memories").fetchone()[0]
@@ -107,12 +109,46 @@ def test_durable_delete_and_suppression_replay_after_database_rollback(env):
             suppress_memory(env.kb, db, OWNER, identity, env.clock())
             erase_memory(env.kb, db, OWNER, identity, now=env.clock())
             raise RuntimeError("simulated crash after durable denial")
-    with env.kb.connection(OWNER) as db:
+    expires = env.clock() + 30 * 86400
+    monkeypatch.setattr(revocation_log, "time", lambda: expires + 1)
+    with env.kb.transaction(OWNER) as db:
         assert db.execute(
             "SELECT body,state FROM agent_memories WHERE memory_id=?", (identity,)
         ).fetchone()[:] == ("", "retracted")
         assert db.execute("SELECT count(*) FROM agent_memory_suppressions").fetchone()[0] == 1
         assert not db.execute("SELECT 1 FROM agent_memory_meta").fetchone()
+        # Lose just the effect, leaving the applied journal cursor intact.
+        db.execute("DELETE FROM agent_memory_suppressions")
+    env.clock.now = expires - 1
+    with env.kb.transaction(OWNER) as db:
+        expiry = db.execute("SELECT expires_at FROM agent_memory_suppressions").fetchone()
+        assert expiry and expiry[0] == expires
+        db.execute("DELETE FROM agent_memory_suppressions")
+    env.clock.now = expires
+    monkeypatch.setattr(revocation_log, "time", lambda: expires - 1)
+    with env.kb.connection(OWNER) as db:
+        assert not db.execute("SELECT 1 FROM agent_memory_suppressions").fetchone()
+
+
+def test_suppression_clock_is_local_to_checkout_even_when_nested_replay_fails(env, monkeypatch):
+    pool = env.kb.pool
+    other = UserKBStore(env.kb.data_dir, pool=pool, clock=lambda: 123)
+    replay = pool._replay
+
+    def nested(owner, db):
+        if owner == runtime_tests.OTHER:
+            assert revocation_log._suppression_now() == other.clock()
+            raise RuntimeError("failed checkout")
+        with pytest.raises(RuntimeError, match="failed checkout"):
+            with other.connection(runtime_tests.OTHER):
+                pytest.fail("unexpected checkout")
+        assert revocation_log._suppression_now() == env.clock()
+        replay(owner, db)
+
+    monkeypatch.setattr(revocation_log, "time", lambda: 456)
+    monkeypatch.setattr(pool, "_replay", nested)
+    with env.kb.connection(OWNER):
+        assert revocation_log._suppression_now() == 456
 
 
 def test_missing_v2_metadata_fails_closed(env):

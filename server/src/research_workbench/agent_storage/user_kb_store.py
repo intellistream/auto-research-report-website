@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import threading
 from collections import OrderedDict
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep, time
@@ -1126,8 +1126,16 @@ class UserKBStore:
 
     @contextmanager
     def connection(self, owner_user_id):
+        from .revocation_log import _suppression_clock
+
         fence = self.validation_fence(owner_user_id)
-        with self.pool.acquire(owner_user_id) as db:
+        with ExitStack() as lease:
+            # Shared pools replay on checkout. Scope the store clock to entry only.
+            token = _suppression_clock.set(self.clock)
+            try:
+                db = lease.enter_context(self.pool.acquire(owner_user_id))
+            finally:
+                _suppression_clock.reset(token)
             view = guarded_connection(db)
             with view.observing(fence):
                 yield view

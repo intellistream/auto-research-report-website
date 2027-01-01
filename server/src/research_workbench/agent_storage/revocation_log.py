@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import tempfile
 from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from time import monotonic, sleep, time, time_ns
@@ -1338,6 +1339,14 @@ _SURVIVING_PRIVATE = {
 }
 
 
+_suppression_clock = ContextVar("memory_suppression_clock", default=None)
+
+
+def _suppression_now():
+    clock = _suppression_clock.get()
+    return time() if clock is None else clock()
+
+
 def _private_effect_present(db, event):
     kind, target = event["kind"], event["target_id"]
     if (
@@ -1353,7 +1362,7 @@ def _private_effect_present(db, event):
     ):
         return False
     if kind == "memory_suppression":
-        if event["min_version"] <= time():
+        if event["min_version"] <= _suppression_now():
             return True
         return bool(
             db.execute(
@@ -2087,7 +2096,7 @@ def _apply_private(db, event, data):
         from .memory_records import replay_suppression
 
         with store.transaction(owner):
-            replay_suppression(db, event, time())
+            replay_suppression(db, event, _suppression_now())
         return
     with store.transaction(owner) as db:
         targets = _private_targets(db, event)
