@@ -152,8 +152,18 @@ directory. Close request resources on exit. Reuse preview state only within the
 same login and authorization generation. Omit source and download capabilities
 when their providers are unavailable. The mount rejects rehearsal workspaces.
 The routes under `/api/agent/paperguard/{project}/tasks` use the existing member
-dependency and project checks. No public navigation or browser configuration
-activates this integration.
+dependency and project checks.
+
+The project materials tab also has an optional **稿件复核** button. To build it
+for a workbench with the provider above, stage the audited `web/host/panel.js`
+and `web/host/panel.css` from the matching PaperGuard checkout in the ignored
+`.local-preview/paperguard/` directory at the website root. Set both
+`VITE_WORKBENCH_MODE=enabled` and `VITE_PAPERGUARD=enabled` at build time.
+With either file or switch missing, the entry stays hidden. The build uses
+local modules only, loaded on click. No URL, runtime browser flag or sample
+account activates it. Switch projects or views, close the reader, or revoke
+the session to dispose the panel. Rebuild without the optional flag and staged
+inputs to remove it. Backend authorization is required on every request.
 
 ## Owner-private local files (#174)
 

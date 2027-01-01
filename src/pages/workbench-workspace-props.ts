@@ -9,6 +9,7 @@ import type { MemoryClientLike, NotesClientLike, WorkbenchMemoryPanelProps, Work
 import type { ContentFailure } from "./WorkbenchContentState";
 import type { AgentSelectionDraft } from "./AgentSelectionContext";
 import type { SessionValidationSnapshot } from "./WorkbenchSession";
+import type { PaperGuardLoader } from "./WorkbenchPaperGuard";
 
 export interface WorkbenchAgentReportSlotProps {
   outsideProject?: boolean;
@@ -30,6 +31,7 @@ export interface WorkbenchAgentWorkspaceProps {
   onClearMemory?: (listener: () => void) => () => void; notifyAuthRejected?: (error: WorkbenchError) => void;
   localFilesApi?: WorkbenchLocalFilesApi; agentApi?: WorkbenchAgentApi; streamClient?: WorkbenchAgentStreamClient; notesApi?: NotesClientLike; memoryApi?: MemoryClientLike;
   renderReportPanel?: (props: WorkbenchAgentReportSlotProps) => ReactNode;
+  loadPaperGuard?: PaperGuardLoader;
   renderResearchMarkdown?: (markdown: string) => ReactNode;
   renderMemoryPanel?: (props: WorkbenchMemoryPanelProps) => ReactNode;
   renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode;

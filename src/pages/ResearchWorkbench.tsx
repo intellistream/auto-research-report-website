@@ -6,6 +6,7 @@ import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-pre
 import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
 import { sessionActionsBlocked } from "./workbench-session-access";
+import { paperGuardLoader } from "./WorkbenchPaperGuard";
 import { AgentWorkspace as WorkbenchAgentWorkspace } from "./navigation-pages";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
@@ -107,7 +108,8 @@ function SignedWorkbench({ api: sourceApi, session, available, routineRevalidati
   const search = admin || archives ? context.path.slice(context.path.indexOf("?") < 0 ? context.path.length : context.path.indexOf("?")) : location.search;
   return <>
     {(visitedResearch || (!admin && !archives)) && <WorkbenchView name="research" hidden={admin || archives}>
-      {isPersonalAgent ? <WorkbenchAgentWorkspace initialQuestion={initialQuestion} api={api} session={session} available={available} routineRevalidating={routineRevalidating} sessionValidation={sessionValidation} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} composerDraftStore={composerDraftStore} notifyAuthRejected={notifyAuthRejected} />
+      {isPersonalAgent ? <WorkbenchAgentWorkspace initialQuestion={initialQuestion} api={api} session={session} available={available} routineRevalidating={routineRevalidating} sessionValidation={sessionValidation} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} composerDraftStore={composerDraftStore} notifyAuthRejected={notifyAuthRejected}
+        loadPaperGuard={admin || archives ? undefined : paperGuardLoader()} />
         : <WorkbenchWorkspace initialQuestion={initialQuestion} ownerId={session.member.user_id} api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />}
     </WorkbenchView>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}

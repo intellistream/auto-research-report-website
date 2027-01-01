@@ -3194,7 +3194,7 @@ it("does not treat an arbitrary null-to-session navigation as request-owned crea
   expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 
-it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", "viewer", "logout", "account", "error", "conflict", "wrong project"] as const)(
+it.each(["ready", "edit", "clear", "batched edit", "batched clear", "project", "session", "revoked", "disabled", "viewer", "logout", "account", "error", "conflict", "wrong project"] as const)(
   "waits for the loading commit after a verified material receipt: %s", async outcome => {
     // The receipt ref can be visible to a route render before setLoading(false) commits.
     // Keep the real GET/PATCH/GET and isReady check, and control only that last render.
@@ -3236,6 +3236,11 @@ it.each(["ready", "edit", "clear", "project", "session", "revoked", "disabled", 
     if (outcome === "edit" || outcome === "clear") {
       act(() => edit(outcome === "edit" ? "另一个问题" : ""));
       act(() => edit("分析这篇论文的机制与实验"));
+    } else if (outcome === "batched edit" || outcome === "batched clear") {
+      act(() => {
+        edit(outcome === "batched edit" ? "另一个问题" : "");
+        edit("分析这篇论文的机制与实验");
+      });
     } else if (outcome === "project" || outcome === "session" || outcome === "logout") {
       fireEvent.click(screen.getByRole("button", { name: outcome === "project" ? "项目 p2" : outcome === "session" ? "会话 p2" : "退出登录" }));
     } else if (outcome !== "ready") {
