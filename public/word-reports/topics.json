@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-30",
-        "days": 70,
-        "prs": 1853,
-        "distinctPrs": 1816,
-        "calendarDays": 70,
+        "lastDay": "2026-12-31",
+        "days": 71,
+        "prs": 1881,
+        "distinctPrs": 1844,
+        "calendarDays": 71,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-30",
+        "dailyThrough": "2026-12-31",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,54 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 112,
-          "runtime": 41,
-          "verification": 58
+          "verification": 59,
+          "methods": 113,
+          "runtime": 41
         },
         "byRepository": {
-          "vllm": 128,
-          "vllm-ascend": 83
+          "vllm": 129,
+          "vllm-ascend": 84
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 211
+        "total": 213
       },
       "coverage": {
-        "days": 70,
+        "days": 71,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-30",
-        "prs": 1853
+        "lastDay": "2026-12-31",
+        "prs": 1881
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-31",
+          "label": "verification",
+          "method": "rule",
+          "number": "V6",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "为融合和分片采样器补写草稿置信度，供自适应验证分配预算；按验证词元数录制、重放注意力元数据图，并让符合行数条件的索引步骤采用行分片。仅同时启用专用解码与自适应验证、且草稿模型带置信度头的配置适用。",
+          "title": "让 DeepSeek 专用解码结合自适应验证并重放注意力元数据",
+          "url": "https://github.com/vllm-project/vllm/pull/77326",
+          "version": "a64bc87947f0a2482beb6d4e729dcc87d2f4cfaa8b886e0a538e4d4bea36a1cd",
+          "workId": "github:vllm-project/vllm#77326"
+        },
+        {
+          "day": "2026-12-31",
+          "label": "methods",
+          "method": "rule",
+          "number": "A17",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "让草稿复用执行图管理，按当前拒绝计数刷新上下文锚点，并屏蔽填充请求。目标启用 FULL_DECODE_ONLY、草稿未强制即时执行且注意力后端支持捕获时使用图重放；评分头绕开存在动态批量追踪问题的编译，原始运算仍进入图。不满足条件时保留即时执行。",
+          "title": "让 LiLiCorr 草稿模型复用全解码执行图",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/20786",
+          "version": "a64bc87947f0a2482beb6d4e729dcc87d2f4cfaa8b886e0a538e4d4bea36a1cd",
+          "workId": "github:vllm-project/vllm-ascend#20786"
+        },
         {
           "day": "2026-12-30",
           "label": "methods",
