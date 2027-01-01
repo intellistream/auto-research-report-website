@@ -74,6 +74,7 @@ def test_project_dispatch_with_paperguard():
     ledger.control_store.connection.return_value = nullcontext(control)
     control.execute.return_value.fetchone.return_value = None
     events = []
+    revoke_on_recheck = False
 
     def authorize(owner, epoch, *, write, auth_session_hash, db=None):
         assert (owner, epoch, auth_session_hash) == scope[:3] and not write
@@ -83,7 +84,7 @@ def test_project_dispatch_with_paperguard():
 
     def study(db, owner, project):
         assert db is control and owner == scope.owner
-        if project != scope.project:
+        if project != scope.project or (revoke_on_recheck and "open" in events):
             raise PermissionError
         events.append("project")
 
@@ -106,6 +107,9 @@ def test_project_dispatch_with_paperguard():
         client = SimpleNamespace(transport=SimpleNamespace(actor=scope.owner))
         try:
             yield host.Workspace(client=client, entries=tuple, simulation=False)
+        except PermissionError:
+            events.append("rollback")
+            raise
         finally:
             events.append("close")
 
@@ -128,7 +132,12 @@ def test_project_dispatch_with_paperguard():
         client.headers.update({"X-Workspace-Binding": read_binding(csrf_token(token))})
         path = "/api/agent/paperguard/{}/tasks"
         assert client.get(path.format("paper")).json() == {"items": []}
-        assert events == ["login", "project", "open", "close", "login", "project"]
+        assert events == ["login", "project", "open", "login", "project", "close"]
+        events.clear()
+        # The provider must see a revocation before committing its request.
+        revoke_on_recheck = True
+        assert client.get(path.format("paper")).status_code == 403
+        assert events == ["login", "project", "open", "login", "rollback", "close"]
         events.clear()
         assert client.get(path.format("other")).status_code == 403
         assert events == ["login"]

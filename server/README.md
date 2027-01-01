@@ -139,9 +139,26 @@ No schema, retention policy, member permissions or usage accounting changed.
 
 ## Optional PaperGuard project review
 
-The v4 agent backend mounts no PaperGuard routes by default. A trusted application
-factory with the [PaperGuard host package](https://github.com/intellistream/SAGE-PaperGuard/blob/main/ops/workbench/host.md)
-on the Python path can pass `create_app(paperguard_workspace=open_workspace)`.
+The v4 agent backend mounts no PaperGuard routes by default. The website wheel
+and its default runner work without the optional package.
+
+To enable the standard runner, install the reviewed
+[PaperGuard host package](https://github.com/intellistream/SAGE-PaperGuard/blob/main/ops/workbench/host.md)
+in the private website environment. Keep its version paired with the panel build.
+On an agent-enabled v4 deployment, add `WORKBENCH_PAPERGUARD_ROOT` to the private
+site JSON. Use a dedicated, absolute, symlink-free directory provisioned for the
+service account, separate from web assets, reports, artifacts and revocations.
+Keep this path and the provider's data out of browser settings and release files.
+
+Both `--check` and normal startup construct `pg_workbench.live.WorkbenchProvider(root)`
+for validation. Invalid configuration or an unavailable provider stops startup.
+The runner passes the provider to the application factory and removes the setting
+from the runtime environment. An ambient environment variable cannot enable it.
+Preflight does not start a listener or exercise user access. Verify the deployed
+mount in an authorized project's materials tab. To disable it, omit the setting
+and restart the runner, then rebuild without the optional panel as described below.
+
+A trusted application factory can also pass `create_app(paperguard_workspace=open_workspace)`.
 The callable `open_workspace(scope, *, projects, files)` returns a synchronous
 context manager for one request. It receives the authenticated project scope,
 the project evidence store and the same local file service used by the agent.

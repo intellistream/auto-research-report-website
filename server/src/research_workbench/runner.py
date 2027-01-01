@@ -20,6 +20,7 @@ CONFIG_KEYS = {
     "NATURE_SKILL_STAGE_TIMEOUT_S",
     "NATURE_SKILL_REQUEST_BUDGET_S",
     "WORKBENCH_HTTP_SCHEDULING",
+    "WORKBENCH_PAPERGUARD_ROOT",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -256,6 +257,29 @@ def load_configuration(path):
     if not config.get("WORKBENCH_WEB_DIR"):
         raise ValueError("an explicit reviewed workbench web artifact is required")
     return config
+
+
+def _paperguard_workspace(value, config):
+    """Resolve the optional provider in both preflight and startup, without opening a workspace."""
+    if value is None:
+        return None
+    from research_workbench.config import absolute_path
+
+    root = absolute_path(value, "WORKBENCH_PAPERGUARD_ROOT")
+    if not config.agent.enabled or config.data_dir.is_relative_to(root):
+        raise ValueError("PaperGuard requires an enabled agent and a dedicated directory")
+    for other in (config.web_dir, config.reports_dir, config.artifact_root, config.revocation_dir):
+        if other is not None and (root.is_relative_to(other) or other.is_relative_to(root)):
+            raise ValueError("PaperGuard requires a separate private directory")
+    try:
+        from pg_workbench.live import WorkbenchProvider
+
+        provider = WorkbenchProvider(root)
+        if not callable(provider):
+            raise TypeError
+        return provider
+    except Exception as exc:
+        raise ValueError("PaperGuard provider unavailable") from exc
 
 
 def runtime_environment(settings):
@@ -696,6 +720,7 @@ def main(argv=None):
                 read_private_file(chat_socket_file, max_bytes=256).decode("utf-8").strip()
             )
         scheduling = settings.pop("WORKBENCH_HTTP_SCHEDULING", "default")
+        paperguard_root = settings.pop("WORKBENCH_PAPERGUARD_ROOT", None)
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -705,6 +730,7 @@ def main(argv=None):
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
+        paperguard = _paperguard_workspace(paperguard_root, config)
         from research_workbench.workload_release import activate
 
         activate(config)
@@ -756,7 +782,12 @@ def main(argv=None):
         from research_workbench.app import create_app
 
         uvicorn.run(
-            create_app(config=config, auth_config=auth, http_scheduling=scheduling),
+            create_app(
+                config=config,
+                auth_config=auth,
+                http_scheduling=scheduling,
+                paperguard_workspace=paperguard,
+            ),
             host="127.0.0.1",
             port=args.port,
             workers=1,

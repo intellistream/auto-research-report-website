@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sys
 from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -103,6 +104,88 @@ def test_http_scheduling_is_explicit_and_private(private_configuration, monkeypa
         with pytest.raises(SystemExit) as exc:
             runner.main(args)
         assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_paperguard_runner_opt_in(private_configuration, monkeypatch, enabled):
+    path, settings = private_configuration
+    root = path.with_name("review")
+    root.mkdir(mode=0o700)
+    key = "WORKBENCH_PAPERGUARD_ROOT"
+    monkeypatch.setattr(os, "environ", {key: "ignored"})
+    provider = Mock()
+    package = SimpleNamespace(WorkbenchProvider=provider)
+    monkeypatch.setitem(sys.modules, "pg_workbench.live", package if enabled else None)
+    if enabled:
+        settings[key] = str(root)
+        path.write_text(json.dumps(settings))
+    argv = ["--config", str(path)]
+    runner.main(argv + ["--check"])
+    assert key not in os.environ
+    if enabled:
+        provider.assert_called_once_with(root)
+        provider.return_value.assert_not_called()
+    assert not path.with_name("data").exists()
+
+    # Stop at the real runner's listener boundary, without touching host state.
+    monkeypatch.setattr(os, "umask", lambda _: None)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(runner.logging.config, "dictConfig", lambda _: None)
+    monkeypatch.setattr(runner.logging, "captureWarnings", lambda _: None)
+    monkeypatch.setattr("research_workbench.archive_contract.require_archive_schema", Mock())
+    app, serve = Mock(), Mock()
+    monkeypatch.setattr("research_workbench.app.create_app", app)
+    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setenv(key, "ignored")
+    runner.main(argv)
+    assert key not in os.environ
+    app.assert_called_once()
+    assert app.call_args.kwargs["paperguard_workspace"] is (
+        provider.return_value if enabled else None
+    )
+    assert provider.call_count == (2 if enabled else 0)
+    serve.assert_called_once()
+    assert serve.call_args.args[0] is app.return_value
+    assert serve.call_args.kwargs["host"] == "127.0.0.1"
+    assert serve.call_args.kwargs["access_log"] is False
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["blank", "relative", "symlink", "web", "data", "disabled", "missing", "invalid", "error"],
+)
+def test_paperguard_runner_refuses_invalid_mount(private_configuration, monkeypatch, capsys, case):
+    path, settings = private_configuration
+    root = path.with_name("private-review-canary")
+    root.mkdir(mode=0o700)
+    alias = path.with_name("alias")
+    alias.symlink_to(root, target_is_directory=True)
+    settings["WORKBENCH_PAPERGUARD_ROOT"] = {
+        "blank": "",
+        "relative": root.name,
+        "symlink": str(alias),
+        "web": settings["WORKBENCH_WEB_DIR"],
+        "data": settings["WORKBENCH_DATA_DIR"],
+    }.get(case, str(root))
+    if case == "disabled":
+        settings["WORKBENCH_AGENT_ENABLED"] = "0"
+    path.write_text(json.dumps(settings))
+    monkeypatch.setattr(os, "environ", {})
+    package = SimpleNamespace(WorkbenchProvider=Mock())
+    if case == "invalid":
+        package.WorkbenchProvider.return_value = object()
+    if case == "error":
+        package.WorkbenchProvider.side_effect = RuntimeError(root.name)
+    monkeypatch.setitem(sys.modules, "pg_workbench.live", None if case == "missing" else package)
+    for flags in (["--check"], []):
+        with pytest.raises(SystemExit) as caught:
+            runner.main(["--config", str(path), *flags])
+        assert caught.value.code == 2
+        output = capsys.readouterr()
+        assert "Startup refused" in output.err
+        assert root.name not in output.err + output.out
+    assert package.WorkbenchProvider.call_count == (2 if case in ("invalid", "error") else 0)
+    assert not path.with_name("data").exists()
 
 
 RESEARCH_FLAGS = (
