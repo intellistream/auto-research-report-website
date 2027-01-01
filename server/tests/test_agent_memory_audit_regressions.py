@@ -372,7 +372,14 @@ def test_context_change_between_selection_and_commit_cannot_persist(env, ordered
         assert not db.execute("SELECT 1 FROM agent_memories").fetchone()
 
 
-def saved_finding(env):
+@pytest.fixture
+def saved_finding(env, ordered_memory_io):
+    """Complete the synthetic finding before exercising the source detail API.
+
+    Optional extraction may yield to the event stream on a busy runner. Only
+    these tests need an existing finding, so order their short storage calls
+    with the existing fixture and keep all normal persistence checks.
+    """
     from test_agent_memory_conflicts import memories
     from test_agent_memory_extraction import main_answer
 
@@ -400,11 +407,13 @@ def saved_finding(env):
         generator=answer,
     )
     api, member = memories(env), env.control.get_member_authz(OWNER)
-    return api, member, api.list_memories(member, {})["items"][0], source
+    items = api.list_memories(member, {})["items"]
+    assert len(items) == 1, "expected one saved finding before checking source details"
+    return api, member, items[0], source
 
 
-def test_memory_source_detail_is_authorized_and_versions_are_distinct(env):
-    api, member, item, source = saved_finding(env)
+def test_memory_source_detail_is_authorized_and_versions_are_distinct(env, saved_finding):
+    api, member, item, source = saved_finding
     result = api.get_memory(member, item["memoryId"])
     evidence = result["evidenceSources"]
     assert evidence == [
@@ -426,14 +435,14 @@ def test_memory_source_detail_is_authorized_and_versions_are_distinct(env):
     assert denied.value.status_code == 404
 
 
-def test_source_detail_http_is_session_only_and_no_store(env):
+def test_source_detail_http_is_session_only_and_no_store(env, saved_finding):
     import httpx
     from fastapi import FastAPI
 
     from research_workbench.agent_notes import build_agent_notes_router
     from research_workbench.auth import AuthConfig
 
-    api, member, item, source = saved_finding(env)
+    api, member, item, source = saved_finding
     app = FastAPI()
     app.include_router(
         build_agent_notes_router(
@@ -476,10 +485,10 @@ def test_source_detail_http_is_session_only_and_no_store(env):
         "old_manifest",
     ],
 )
-def test_source_details_cannot_survive_revocation_or_evidence_change(env, mutation):
+def test_source_details_cannot_survive_revocation_or_evidence_change(env, mutation, saved_finding):
     from research_workbench.agent_notes.validation import NotesError
 
-    api, member, item, source = saved_finding(env)
+    api, member, item, source = saved_finding
     if mutation == "expired":
         env.clock.now += 31 * 86400
     elif mutation == "deleted":
