@@ -9,6 +9,7 @@ import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router
 import CommandSearchModal from "../shell/CommandSearchModal";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchWorkbench from "./ResearchWorkbench";
+import * as paperGuard from "./WorkbenchPaperGuard";
 import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
 import { useAgentSelection } from "./AgentSelectionContext";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
@@ -1716,6 +1717,65 @@ describe("v3/v4 routing and private workspace lifetime", () => {
     await screen.findByText("开始一次研究");
     expect((screen.getByLabelText("报告内容") as HTMLTextAreaElement).value).toBe("KV Cache");
     expect(homeQuestion()).toBe("");
+  });
+  it.each(["bundle", "binding"])("keeps PaperGuard hidden without a trusted %s", async missing => {
+    if (import.meta.env.VITE_PAPERGUARD !== "enabled") expect(paperGuard.paperGuardLoader()).toBeUndefined();
+    const load = vi.fn<paperGuard.PaperGuardLoader>();
+    vi.spyOn(paperGuard, "paperGuardLoader").mockReturnValue(missing === "bundle" ? undefined : load);
+    serverSession = missing === "bundle" ? { ...login(), read_binding: "a".repeat(64) } : login();
+    showResearch("/research?project=p1&session=s1"); await ready(); openReportPane();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    await screen.findByRole("group", { name: "可证伪判断" });
+    expect(screen.queryByRole("button", { name: "稿件复核" })).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    expect(calls(/paperguard/)).toHaveLength(0);
+  });
+  it("opens PaperGuard on demand and disposes it even when the workspace stays mounted", async () => {
+    const dispose = vi.fn(), mount = vi.fn((root: HTMLElement) => { root.textContent = "review-fixture"; return dispose; });
+    const load = vi.fn(async () => mount);
+    vi.spyOn(paperGuard, "paperGuardLoader").mockReturnValue(load);
+    serverSession = { ...login(), read_binding: "a".repeat(64) };
+    showResearch("/research?project=p1&session=s1"); await ready(); openReportPane();
+    async function openReview() {
+      fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+      const button = await screen.findByRole("button", { name: "稿件复核" });
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(load.mock.calls.length).toBe(dispose.mock.calls.length);
+      fireEvent.click(button); await screen.findByText("review-fixture");
+    }
+    await openReview();
+    expect(mount).toHaveBeenCalledWith(expect.any(HTMLElement), { project: "p1", session: sessionState!.session });
+    await act(async () => { await sessionState!.checkSession(); });
+    expect(load).toHaveBeenCalledTimes(1); expect(dispose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+    expect(dispose).toHaveBeenCalledTimes(1);
+    await openReview();
+    fireEvent.click(screen.getByRole("button", { name: "关闭报告栏" }));
+    expect(dispose).toHaveBeenCalledTimes(2);
+    openReportPane(); await openReview();
+    fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
+    expect(dispose).toHaveBeenCalledTimes(3);
+    expect(document.body.textContent).not.toContain("review-fixture");
+  });
+  it.each(["binding", "role"])("drops late PaperGuard imports on project change and closes on %s changes", async change => {
+    const pending = deferred<Awaited<ReturnType<paperGuard.PaperGuardLoader>>>();
+    const dispose = vi.fn(), mount = vi.fn(() => dispose);
+    const load = vi.fn<paperGuard.PaperGuardLoader>(async () => mount).mockImplementationOnce(() => pending.promise);
+    vi.spyOn(paperGuard, "paperGuardLoader").mockReturnValue(load);
+    serverSession = { ...login(), read_binding: "a".repeat(64) };
+    showResearch("/research?project=p1&session=s1"); await ready(); openReportPane();
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    fireEvent.click(await screen.findByRole("button", { name: "稿件复核" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project B" }));
+    await act(async () => { pending.resolve(mount); });
+    expect(mount).not.toHaveBeenCalled();
+    openReportPane(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    fireEvent.click(await screen.findByRole("button", { name: "稿件复核" })); await flush();
+    expect(mount).toHaveBeenCalledWith(expect.any(HTMLElement), { project: "p2", session: sessionState!.session });
+    serverSession = change === "binding" ? { ...serverSession, read_binding: "b".repeat(64) }
+      : { ...serverSession, member: { ...serverSession.member, role: "viewer" } };
+    await act(async () => { await sessionState!.checkSession(); });
+    expect(dispose).toHaveBeenCalledTimes(1); expect(load).toHaveBeenCalledTimes(2);
   });
   it("renders three panes for v4 and keeps their DOM and draft alive through archives", async () => {
     showResearch("/research?project=p1&session=s1&job=j1"); await ready(); await screen.findByTitle("当前报告预览");

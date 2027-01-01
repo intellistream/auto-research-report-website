@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable
@@ -33,6 +34,7 @@ class AgentOptions:
     answer_generator: Callable | None = None
     skill_registry: object | None = None
     stage_executor: Callable | bool | None = None
+    paperguard_workspace: Callable | None = None
     secret_resolver: Callable | None = None
     notes_pull: NotesPullSyncProtocol | None = None
     cold_interval: float | None = None
@@ -138,7 +140,31 @@ def _open_stores(life, config, budget, clock):
     return control, kb
 
 
-def _mount_projects(app, runtime, options, config, member_dependency):
+def _mount_paperguard(app, provider, *, projects, files, member_dependency):
+    """Opt in only with a trusted, per-request workspace provider."""
+    if provider is None:
+        return
+    if not callable(provider):
+        raise TypeError("paperguard_workspace must be a context manager factory")
+
+    from pg_workbench.host import Workspace, build_router
+
+    @contextmanager
+    def open_workspace(scope):
+        # PaperGuard opens the scope through the host's authenticated project store.
+        with provider(scope, projects=projects, files=files) as workspace:
+            if not isinstance(workspace, Workspace) or workspace.simulation is not False:
+                raise PermissionError
+            yield workspace
+
+    app.include_router(
+        build_router(
+            projects=projects, member_dependency=member_dependency, open_workspace=open_workspace
+        )
+    )
+
+
+def _mount_projects(app, runtime, options, config, member_dependency, *, files):
     from .agent_skills.material_manifest_api import build_material_manifest_router
     from .agent_skills.skill_run_api import build_skill_run_router
     from .project_evidence import build_project_evidence_router
@@ -152,7 +178,15 @@ def _mount_projects(app, runtime, options, config, member_dependency):
         clock=runtime.clock,
     )
     shared = dict(access=runtime.access, resolver=resolver, member_dependency=member_dependency)
-    app.include_router(build_project_evidence_router(**shared))
+    evidence = build_project_evidence_router(**shared)
+    app.include_router(evidence)
+    _mount_paperguard(
+        app,
+        options.paperguard_workspace,
+        projects=evidence.service,
+        files=files,
+        member_dependency=member_dependency,
+    )
     app.include_router(build_project_judgments_router(**shared))
     executor = options.stage_executor
     manifests = build_material_manifest_router(
@@ -327,7 +361,9 @@ async def start_workspace(
         tree_cache=cache,
     )
     app.include_router(files)
-    runs, manifests = _mount_projects(app, runtime, options, config, require_agent_member)
+    runs, manifests = _mount_projects(
+        app, runtime, options, config, require_agent_member, files=files.service
+    )
     from .agent_skills.private_research_api import build_private_research_router
 
     private = build_private_research_router(

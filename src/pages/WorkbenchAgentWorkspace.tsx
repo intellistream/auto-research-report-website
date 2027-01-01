@@ -8,6 +8,7 @@ import { selectionPreviewFor } from "./WorkbenchSelectionPreview";
 import { useWorkbenchFileDialogs } from "./workbench/useWorkbenchFileDialogs";
 import { WorkbenchFileDialogs, ComposerFiles } from "./WorkbenchFileDialogs";
 import { WorkbenchMaterialsMenu } from "./WorkbenchMaterialsMenu";
+import { WorkbenchPaperGuard } from "./WorkbenchPaperGuard";
 import { readerPath, type ReaderPatch, useReaderLayout, useDrawerFocus, useReportReferences } from "./workbench-reader-state";
 import type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 export type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
@@ -146,7 +147,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const [inlineProjectBusy, setInlineProjectBusy] = useState(false), [inlineProjectError, setInlineProjectError] = useState("");
   const inlineProjectFlight = useRef<symbol | null>(null);
   const inlineNewProject = useRef<{ name: string; key: string; project?: Study } | null>(null);
+  const questionRevision = useRef(0);
   const [projectContinuation, setProjectContinuation] = useState<{
+    questionRevision: number;
     projectId: string; sessionId: string | null; context: number; generation: number; draft: string; phase?: "creating" | "failed";
     loginGeneration?: number; allowMaterialRepair?: boolean; conflictEpoch?: number; previewIntent?: symbol; judgmentSelection?: symbol;
   } | null>(null);
@@ -169,6 +172,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (cleared.current && action.type !== "RESET_ALL" && !(action.type === "PATCH" && action.patch.authClearedNotice)) return;
     if (action.type === "RESET_ALL") sessionCheckVersions.current.clear();
     let next = agentWorkspaceReducer(current.current, action);
+    // A clear and undo can share a React commit. Count the edit before the
+    // restored text can make an older send look current again.
+    if (action.type === "COMPOSER" && next.composer.text !== current.current.composer.text)
+      questionRevision.current++;
     const restore = action.type === "SELECT_SESSION" || action.type === "SELECT_PROJECT"
       || (action.type === "VERIFY_SESSION" && action.sessionId === next.activeSessionId);
     if (restore && next.activeSessionId && !next.quarantinedSessions.has(next.activeSessionId)) {
@@ -2622,7 +2629,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (!canWrite() || !selected.activeProjectId || !natureSkillRequest(selected.composer.text, selected.composer.selectedSkill)?.query) return;
     if (nature.previewBlocked) { setProjectContinuation(null); return; }
     // The same conflict can outlive multiple submissions, even of identical text.
-    setProjectContinuation({ conflictEpoch, judgmentSelection: nature.judgmentSelection, previewIntent: conflictEpoch === undefined ? undefined : Symbol(), projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
+    setProjectContinuation({ questionRevision: questionRevision.current, conflictEpoch, judgmentSelection: nature.judgmentSelection, previewIntent: conflictEpoch === undefined ? undefined : Symbol(), projectId: selected.activeProjectId, sessionId: selected.activeSessionId, context: contextEpoch.current,
       generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, draft: JSON.stringify(selected.composer) });
   }
   useEffect(() => {
@@ -2631,6 +2638,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     if (cleared.current || session.member.role === "viewer" || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
       || projectContinuation.loginGeneration !== props.sessionValidation?.loginGeneration
       || selected.activeProjectId !== projectContinuation.projectId || projectContinuation.sessionId !== null && selected.activeSessionId !== projectContinuation.sessionId
+      || questionRevision.current !== projectContinuation.questionRevision
       || JSON.stringify(selected.composer) !== projectContinuation.draft) { setProjectContinuation(null); return; }
     // Judgment picks live outside the composer. Recovery must never revive
     // a send made before a failed collection read or a changed selection.
@@ -2826,7 +2834,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       const next = current.current;
       if (next.activeSessionId && next.retainedSessionDrafts[next.activeSessionId]?.drafts.length) { focusComposer(); return; }
       if (!nature.previewBlocked && natureSkillRequest(next.composer.text, next.composer.selectedSkill)?.query) {
-        setProjectContinuation({ judgmentSelection: nature.judgmentSelection, projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
+        setProjectContinuation({ questionRevision: questionRevision.current, judgmentSelection: nature.judgmentSelection, projectId: destination, sessionId: next.activeSessionId, context: contextEpoch.current,
           generation: generation.current, loginGeneration: props.sessionValidation?.loginGeneration, allowMaterialRepair: true, draft: JSON.stringify(next.composer) });
       }
       focusComposer();
@@ -3043,6 +3051,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div>
         <WorkbenchResearchArtifactsPanel {...nature.panelProps}
+          renderEvidenceTools={() => <>
+            {nature.panelProps.renderEvidenceTools?.()}
+            {props.loadPaperGuard && props.available && readerOpen && nature.panelProps.activeTab === "项目资料"
+              && state.activeProjectId && state.activeProjectId === nature.panelProps.projectId && session.read_binding
+              && <WorkbenchPaperGuard project={state.activeProjectId} session={session} load={props.loadPaperGuard} />}
+          </>}
           projectPicker={<WorkbenchProjectPicker projects={state.projects} pagination={pagination}
             loading={state.projectsLoading} error={state.projectsError} disabled={!props.available || busy}
             onRetry={() => void loadIndex()} onOpen={openProjectMaterials} onArchives={props.onArchives}

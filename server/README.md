@@ -137,6 +137,34 @@ metadata only, never question/report bodies, OAuth tokens or raw exceptions.
 No schema, retention policy, member permissions or usage accounting changed.
 
 
+## Optional PaperGuard project review
+
+The v4 agent backend mounts no PaperGuard routes by default. A trusted application
+factory with the [PaperGuard host package](https://github.com/intellistream/SAGE-PaperGuard/blob/main/ops/workbench/host.md)
+on the Python path can pass `create_app(paperguard_workspace=open_workspace)`.
+The callable `open_workspace(scope, *, projects, files)` returns a synchronous
+context manager for one request. It receives the authenticated project scope,
+the project evidence store and the same local file service used by the agent.
+Use them to bind the verified source registry and recheck each excerpt.
+
+Yield a live `pg_workbench.host.Workspace` with the current actor and an authorized
+directory. Close request resources on exit. Reuse preview state only within the
+same login and authorization generation. Omit source and download capabilities
+when their providers are unavailable. The mount rejects rehearsal workspaces.
+The routes under `/api/agent/paperguard/{project}/tasks` use the existing member
+dependency and project checks.
+
+The project materials tab also has an optional **稿件复核** button. To build it
+for a workbench with the provider above, stage the audited `web/host/panel.js`
+and `web/host/panel.css` from the matching PaperGuard checkout in the ignored
+`.local-preview/paperguard/` directory at the website root. Set both
+`VITE_WORKBENCH_MODE=enabled` and `VITE_PAPERGUARD=enabled` at build time.
+With either file or switch missing, the entry stays hidden. The build uses
+local modules only, loaded on click. No URL, runtime browser flag or sample
+account activates it. Switch projects or views, close the reader, or revoke
+the session to dispose the panel. Rebuild without the optional flag and staged
+inputs to remove it. Backend authorization is required on every request.
+
 ## Owner-private local files (#174)
 
 The v4 app mounts `/api/agent/local-files` and administrator upload limits.
