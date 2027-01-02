@@ -219,6 +219,7 @@ def create_app(
     agent_skill_stage_executor=None,
     paperguard_workspace=None,
     paperguard_reports=None,
+    paperguard_shutdown=None,
     integration_secret_resolver=None,
     agent_heartbeat_seconds=None,
     agent_disconnect_grace_seconds=None,
@@ -382,6 +383,10 @@ def create_app(
             life.task(_maintenance_loop(application, config, store, clock))
             if reports is not None:
                 life.task(_live_reports_loop(reports, live_reports_poll_interval))
+            if paperguard_shutdown is not None:
+                # A detector must reopen the original and settle its lease before
+                # the workspace releases the file pool and control connections.
+                life.close_in_thread(paperguard_shutdown)
             yield
 
     application = _BoundaryFastAPI(

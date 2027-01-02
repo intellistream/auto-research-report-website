@@ -905,6 +905,9 @@ def _run(parser, args, resources):
                 http_scheduling=scheduling,
                 paperguard_workspace=paperguard,
                 paperguard_reports=paperguard_reports,
+                # Drain during ASGI shutdown. The outer ExitStack still covers
+                # preflight and failures before lifespan entry.
+                paperguard_shutdown=resources.close if paperguard_dispatch == "enabled" else None,
             ),
             host="127.0.0.1",
             port=args.port,
