@@ -1,4 +1,4 @@
-"""File-affine pytest sharding and exact collection verification for Website CI."""
+"""File-affine pytest sharding, with one mode split, and exact CI verification."""
 
 import argparse
 import hashlib
@@ -11,11 +11,10 @@ import pytest
 # A few hundred parser examples can finish before one database migration.
 # Cap the raw case count and spread the I/O-heavy modules across runners first.
 # These relative weights come from the slowest calls in Website CI, not seconds.
+REQUEST_MODULE = "test_agent_answer_policy.py"
 SLOW_MODULE_WEIGHT = {
-    # Run 52489239753: the capped 363-case HTTP/SQLite/SSE corpus shared
-    # shard 0 with backend glue and exceeded 30 minutes. Account for its
-    # aggregate cost, and the material-routing calls visible in CI durations.
-    "test_agent_answer_policy.py": 2300,
+    # Run 52489239753: account for aggregate HTTP/SQLite/SSE cost.
+    REQUEST_MODULE: 2300,
     "test_phase2c_backend_glue.py": 380,
     "test_p0_4_upgrade_rollback.py": 340,
     "test_turn_loop_unified.py": 300,
@@ -38,24 +37,35 @@ def fingerprint(ids):
 
 
 def partition(ids, count):
-    """Balance whole test modules, never split module-scoped fixtures."""
+    """Balance whole modules except the two independent request modes."""
     if count < 1 or len(ids) != len(set(ids)):
         raise ValueError("Invalid shard count or duplicate pytest node IDs")
     groups = defaultdict(list)
     for node in ids:
-        groups[node.split("::", 1)[0]].append(node)
+        path, _, case = node.partition("::")
+        # Run 53228683158 timed out at 96%. loadfile serializes the entire
+        # request corpus on one worker. Its two modes build fresh databases
+        # from worker-local templates. Keep all other modules file-affine.
+        # Use the first parameter only, so verification can replay the split
+        # from unchanged node IDs without a pytest instance or extra metadata.
+        request_file = path in (f"tests/{REQUEST_MODULE}", f"server/tests/{REQUEST_MODULE}")
+        params = case.partition("[")[2].removesuffix("]")
+        unified = request_file and params.split("-", 1)[0] == "unified"
+        groups[path, unified].append(node)
     if len(groups) < count:
         raise ValueError("Not enough test modules for nonempty shards")
-    weights = {
-        path: min(len(nodes), 80) + SLOW_MODULE_WEIGHT.get(Path(path).name, 0)
-        for path, nodes in groups.items()
-    }
+    weights = {}
+    for (path, unified), nodes in groups.items():
+        cost = SLOW_MODULE_WEIGHT.get(Path(path).name, 0)
+        if (path, True) in groups and (path, False) in groups:
+            cost //= 2
+        weights[path, unified] = cost + min(len(nodes), 80)
     shards = [[] for _ in range(count)]
     loads = [0] * count
-    for path in sorted(groups, key=lambda key: (-weights[key], key)):
+    for group in sorted(groups, key=lambda key: (-weights[key], key)):
         index = min(range(count), key=lambda i: (loads[i], i))
-        shards[index].extend(groups[path])
-        loads[index] += weights[path]
+        shards[index].extend(groups[group])
+        loads[index] += weights[group]
     return [sorted(shard) for shard in shards]
 
 
@@ -124,7 +134,7 @@ def verify_manifests(directory, count, workers):
     if len(union) != full_count or len(set(union)) != full_count:
         raise ValueError("Shard union has missing or duplicate tests")
     if fingerprint(union) != full_digest or partition(union, count) != selected:
-        raise ValueError("Shard union or file-affine partition differs from full collection")
+        raise ValueError("Shard union or partition differs from full collection")
     return full_count, [len(shard) for shard in selected]
 
 

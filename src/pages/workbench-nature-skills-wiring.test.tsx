@@ -3400,7 +3400,8 @@ it.each(["reselect", "clear"] as const)("guards the parked judgment draft across
   fireEvent.click(screen.getByRole("button", { name: "返回工作台" }));
   await waitFor(() => expect(input().value).toBe(question));
   await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
-  await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+  const send = await readyRecoveryButton("发送");
+  await act(async () => { fireEvent.click(send); });
   expect(posts("/preview")).toHaveLength(0);
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
   if (mode === "clear") {
@@ -3462,7 +3463,8 @@ it.each(["pause", "revision", "denied", "clear", "account", "new login"] as cons
     await screen.findByRole("button", { name: /项目判断 · 已选 0/ });
     expect(screen.queryByText(/Pinned buffers/)).toBeNull();
     expect(input().value).toBe(question);
-    await act(async () => { fireEvent.click(await readyRecoveryButton("发送")); });
+    const send = await readyRecoveryButton("发送");
+    await act(async () => { fireEvent.click(send); });
     expect(posts("/preview")).toHaveLength(0);
     expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
     const fresh = mode === "account" || mode === "new login" || mode === "clear";
