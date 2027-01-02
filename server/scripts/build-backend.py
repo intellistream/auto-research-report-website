@@ -76,7 +76,7 @@ def main():
             raise ValueError("wheel provenance must match the reviewed source commit")
     project = tomllib.loads((repo / "server/pyproject.toml").read_text())["project"]
     modules = {
-        str(path.relative_to(repo)): sha(path)
+        path.relative_to(repo).as_posix(): sha(path)
         for path in sorted((repo / "server/src").rglob("*.py"))
     }
     receipt = {

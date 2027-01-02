@@ -147,6 +147,17 @@ def _docx(raw):
         )
 
 
+def _tex_line(line):
+    """Keep escaped percent signs when inspecting static document markers."""
+    for match in re.finditer("%", line):
+        start = match.start()
+        while start and line[start - 1] == "\\":
+            start -= 1
+        if (match.start() - start) % 2 == 0:
+            return line[: match.start()]
+    return line
+
+
 def validate(raw, fmt):
     try:
         _check(fmt in FORMATS and 0 < len(raw) <= LIMITS[fmt][1])
@@ -156,7 +167,7 @@ def validate(raw, fmt):
             text = raw.decode("utf-8-sig")
             _check(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text))
             # These are static markers, not a TeX interpreter. Read no dependencies.
-            text = re.sub(r"%[^\n]*", "", text)
+            text = "\n".join(_tex_line(line) for line in text.splitlines())
             _check(
                 re.search(r"(?m)^[ \t]*\\documentclass\b", text)
                 and 0 < text.find(r"\begin{document}") < text.rfind(r"\end{document}")
