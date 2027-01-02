@@ -60,6 +60,23 @@ def word(
         word(field="<w:instrText>DD</w:instrText><w:instrText>EAUTO</w:instrText>"),
         word(mime="application/vnd.ms-word.document.macroEnabled"),
     ],
+    # ZIP members carry generation timestamps. Never use their bytes as node IDs
+    # because each CI shard verifies the complete collection independently.
+    ids=[
+        "invalid-zip",
+        "missing-document-root",
+        "macro",
+        "traversal",
+        "embedding",
+        "compression-limit",
+        "duplicate-name",
+        "doctype",
+        "external-image",
+        "local-link",
+        "object",
+        "split-instruction",
+        "macro-type",
+    ],
 )
 def test_docx_rejects_non_documents_active_parts_and_unsafe_packages(data):
     with pytest.raises(HTTPException) as error:
@@ -68,7 +85,9 @@ def test_docx_rejects_non_documents_active_parts_and_unsafe_packages(data):
 
 
 @pytest.mark.parametrize(
-    "data", [b"ordinary text", b"%" + TEX, TEX + b"\x00", TEX + b"\xff", word()]
+    "data",
+    [b"ordinary text", b"%" + TEX, TEX + b"\x00", TEX + b"\xff", word()],
+    ids=["plain-text", "commented-preamble", "nul", "invalid-utf8", "docx"],
 )
 def test_tex_requires_static_utf8_main_file(data):
     with pytest.raises(HTTPException):
