@@ -72,6 +72,34 @@ def _startup_assets(root, files, encodings, native):
     return bodies
 
 
+PAGE_RECOVERY_EXCLUDED_ROOTS = frozenset(
+    {
+        "assets",
+        "card-evidence",
+        "encoded",
+        "word-reports",
+        "reader",
+        "group-research",
+        "feedback-pages",
+        "topic-papers",
+        "topic-reports",
+        "data",
+        "evidence",
+        "analysis-text",
+    }
+)
+
+
+def is_recovery_page_path(path):
+    """Only extension-less, public-looking page paths get the HTML 404 shell."""
+    parts = path.split("/")
+    return (
+        bool(parts)
+        and all(part and "." not in part for part in parts)
+        and (parts[0].casefold() not in PAGE_RECOVERY_EXCLUDED_ROOTS)
+    )
+
+
 def cache_tier(path, immutable_assets):
     name = path.lstrip("/")
     if path in {"/", "/index.html"}:
@@ -303,6 +331,18 @@ class WorkbenchStaticFiles:
         if path is None or (is_forbidden_path(path) and not route):
             raise HTTPException(404)
         name = "index.html" if path == "/" or route else path.lstrip("/")
+        recovery = False
+        if not route and name != "index.html" and self.reader and self.reader.csp:
+            slug = path.strip("/")
+            try:
+                safe_relative_path(slug)
+            except ValueError:
+                slug = ""
+            if slug and slug not in self.files and is_recovery_page_path(slug):
+                # Unknown browser page: keep the public shell so the SPA can
+                # render its recovery content, but never claim HTTP 200/404 JSON.
+                recovery = True
+                name = "index.html"
         try:
             safe_relative_path(name)
         except ValueError:
@@ -391,7 +431,13 @@ class WorkbenchStaticFiles:
                 headers["Content-Encoding"] = "gzip"
             else:
                 headers["Accept-Ranges"] = "bytes"
-            status = 304 if _not_modified(_header_values(scope, b"if-none-match"), etag) else 200
+            status = (
+                404
+                if recovery
+                else 304
+                if _not_modified(_header_values(scope, b"if-none-match"), etag)
+                else 200
+            )
             if status == 304:
                 for key in ("Content-Length", "Content-Type", "Content-Encoding", "Accept-Ranges"):
                     headers.pop(key, None)

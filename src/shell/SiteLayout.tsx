@@ -106,9 +106,14 @@ export default function SiteLayout({
     if (inWorkloads) lastWorkspace.current = pathname + search;
   }, [inWorkloads, pathname, search]);
   const workload = inWorkloads ? "/workloads" : lastWorkspace.current;
+  const latestDay = /^\/reports\/latest\/?$/.test(pathname) ? days.find(day =>
+    /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day,
+  ) : undefined;
   useEffect(() => {
     const params = new URLSearchParams(search);
-    const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
+    const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/)
+      ?? latestDay?.match(/^\d{4}-(\d{2})-(\d{2})$/);
     const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
     const update = () => {
       let title = pageTitles[pathname];
@@ -132,7 +137,7 @@ export default function SiteLayout({
     const observer = new MutationObserver(update);
     observer.observe(mainRef.current, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
-  }, [pathname, search]);
+  }, [pathname, search, latestDay]);
   const header = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const node = header.current;

@@ -17,7 +17,7 @@ export type ReaderQuery = (
   | { kind: "page"; route: string }
 );
 export type Evidence = { entries: IndexedPR[]; total: number; chapter?: Omit<IndexedChapter, "workIds"> };
-export type Archive = { entries: IndexedPR[]; total: number; totals: Record<string, number> };
+export type Archive = { entries: IndexedPR[]; days?: string[]; total: number; totals: Record<string, number>; offset?: number };
 type Results = { evidence: Evidence; archive: Archive; command: { entries: IndexedPR[]; matches: string[]; papers?: PaperLookupRecord[] }; topic: TopicIndex; page: { version?: string } };
 type Result<Q extends ReaderQuery> = Results[Q["kind"]];
 

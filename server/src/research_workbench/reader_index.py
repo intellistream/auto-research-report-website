@@ -304,13 +304,15 @@ class ReaderIndex:
     def archive(self, *, month, repo, stage, query, offset, limit):
         needle = re.sub(r"^#\s*", "", normalize(query))
         source = {"vllm": UPSTREAM, "ascend": ASCEND}.get(repo)
-        matches = []
+        groups = []
         totals = {}
+        total = 0
         for day, entries in self.issues.items():
             if (repo == "papers" and day not in self.paper_days) or (
                 month and not day.startswith(month)
             ):
                 continue
+            matched = []
             for row, text in entries:
                 if source and community(row) != source:
                     continue
@@ -318,10 +320,39 @@ class ReaderIndex:
                     continue
                 if needle and needle not in day and needle not in text:
                     continue
-                totals[day] = totals.get(day, 0) + 1
-                matches.append(row)
+                matched.append(row)
+            if matched:
+                totals[day] = len(matched)
+                groups.append((day, matched))
+                total += len(matched)
+        # Pages keep every date's matches together so a date never repeats on the next page.
+        start = 0
+        index = 0
+        page_days = []
+        page_rows = []
+        page_offset = total
+        while index < len(groups):
+            picked_days = []
+            picked_rows = []
+            count = 0
+            while index < len(groups) and (
+                not picked_days or count + len(groups[index][1]) <= limit
+            ):
+                day, rows = groups[index]
+                picked_days.append(day)
+                picked_rows.extend(rows)
+                count += len(rows)
+                index += 1
+            if offset < start + count:
+                page_days = picked_days
+                page_rows = picked_rows
+                page_offset = start
+                break
+            start += count
         return dict(
-            entries=[_visible(e) for e in matches[offset : offset + limit]],
+            entries=[_visible(e) for e in page_rows],
+            days=page_days,
             totals=totals,
-            total=len(matches),
+            total=total,
+            offset=page_offset,
         )

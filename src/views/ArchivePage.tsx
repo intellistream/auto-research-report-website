@@ -65,10 +65,12 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
   const size = 80;
   const [cursor, setCursor] = useState({ key: "", offset: 0 });
   const key = JSON.stringify([reader?.seed.key, q, stage, repo, month]);
+  if (cursor.key !== key) setCursor({ key, offset: 0 });
   const offset = cursor.key === key ? cursor.offset : 0;
   const page = useReaderQuery(reader && isEntryFiltering ? {
     kind: "archive", query: q, stage, month, repo, offset, limit: size,
   } : undefined, attempt);
+  const effectiveOffset = page?.data?.offset ?? offset;
   const flowResult = reader ? page : preview;
   const turnPage = (offset: number) => {
     setCursor({ key, offset });
@@ -112,6 +114,19 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
     return map;
   }, [flowResult?.data]);
 
+  const pageDaySet = useMemo(
+    () => (page?.data?.days ? new Set(page.data.days) : undefined),
+    [page?.data],
+  );
+
+  const matchingPaperOnlyDays = useMemo(() => new Set(days.filter(day => {
+    if (!needle || stage || !day.includes(needle) || (month && !day.startsWith(month))
+      || repo === "vllm" || repo === "ascend") return false;
+    const record = catalog.days[day];
+    const version = record.versions.find(version => version.sha256 === record.current);
+    return version && version.counts.papers > 0 && !version.counts.upstream && !version.counts.ascend;
+  })), [catalog, days, month, needle, repo, stage]);
+
   const filteredIssues = useMemo(() => {
     return days.flatMap((day) => {
       if (month && !day.startsWith(month)) return [];
@@ -133,13 +148,18 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
       });
 
       if (isEntryFiltering) {
-        const dateMatchesDirectly = !offset && needle && day.includes(needle) && !stage;
-        if (!matchedPRs.length && !dateMatchesDirectly) return [];
+        const dateMatchesDirectly = effectiveOffset === 0 && needle && day.includes(needle) && !stage;
+        if (pageDaySet) {
+          const paperOnlyDate = effectiveOffset === 0 && matchingPaperOnlyDays.has(day);
+          if (!pageDaySet.has(day) && !paperOnlyDate) return [];
+        } else {
+          if (!matchedPRs.length && !dateMatchesDirectly) return [];
+        }
       }
 
       return [{ day, record: rec, version: ver, matchedPRs }];
     });
-  }, [catalog, days, entriesByDay, isEntryFiltering, month, needle, repo, stage, reader, offset]);
+  }, [catalog, days, effectiveOffset, entriesByDay, isEntryFiltering, matchingPaperOnlyDays, month, needle, pageDaySet, repo, stage, reader]);
 
   const groupedByMonth = useMemo(() => {
     const groups = new Map<string, typeof filteredIssues>();
@@ -158,7 +178,30 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
   );
 
   const totalMatchedPRs = page?.data?.total ?? previewTotal;
-  const issueCount = page?.data ? Object.keys(page.data.totals).length || filteredIssues.length : filteredIssues.length;
+  const issueCount = page?.data
+    ? new Set([...Object.keys(page.data.totals), ...matchingPaperOnlyDays]).size
+    : filteredIssues.length;
+  const archivePages = useMemo(() => {
+    if (!page?.data) return undefined;
+    const matchedDays = Object.keys(page.data.totals);
+    const pageDays = page.data.days ?? [...new Set(page.data.entries.map(entry => entry.day))];
+    const firstDay = pageDays[0];
+    const lastDay = pageDays.at(-1);
+    const start = firstDay ? matchedDays.indexOf(firstDay) : -1;
+    const end = lastDay ? matchedDays.indexOf(lastDay) : -1;
+    const range = matchingPaperOnlyDays.size
+      ? `本页 ${filteredIssues.length} 期 · 共 ${issueCount} 期`
+      : start >= 0 && end >= start
+        ? `${start + 1}${end > start ? `–${end + 1}` : ""} / ${matchedDays.length} 期`
+        : `${matchedDays.length} 期`;
+    return {
+      range,
+      hasPrev: effectiveOffset > 0,
+      hasNext: effectiveOffset + page.data.entries.length < page.data.total,
+      prev: Math.max(0, effectiveOffset - (page.data.days ? 1 : size)),
+      next: effectiveOffset + page.data.entries.length,
+    };
+  }, [page?.data, effectiveOffset, filteredIssues.length, issueCount, matchingPaperOnlyDays]);
   const filters = ([["month", month], ["repo", sources[repo]], ["stage", stageMap[stage]]] as [string, string][]).filter(([, value]) => value);
   const waiting = (!reader || isEntryFiltering) && !flowResult?.data && !flowResult?.error;
   return (
@@ -235,11 +278,11 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
                   </ul>
                 </section>
               ))}
-              {page?.data && totalMatchedPRs > size && (
+              {archivePages && (archivePages.hasPrev || archivePages.hasNext) && (
                 <nav className="archive-pages" aria-label="检索结果分页">
-                  <button type="button" disabled={!offset} onClick={() => turnPage(offset - size)}>上一页</button>
-                  <span>{offset + 1} – {offset + page.data.entries.length} / {totalMatchedPRs}</span>
-                  <button type="button" disabled={offset + size >= totalMatchedPRs} onClick={() => turnPage(offset + size)}>下一页</button>
+                  <button type="button" disabled={!archivePages.hasPrev} onClick={() => turnPage(archivePages.prev)}>上一页</button>
+                  <span>{archivePages.range}</span>
+                  <button type="button" disabled={!archivePages.hasNext} onClick={() => turnPage(archivePages.next)}>下一页</button>
                 </nav>
               )}
             </>}
