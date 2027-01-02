@@ -1,0 +1,125 @@
+{
+  "status": "正文初标后的公开网页补查；未改标签",
+  "checks": [
+    {
+      "id": "S03",
+      "url": "https://github.com/vllm-project/vllm/pull/60643",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-12-23T15:06:45.475544+00:00",
+      "page_bytes": 628952,
+      "page_sha256": "cff19beca1c150ff6637864ba0e5031c8ef4926353c11d92e68c427e318e70d6",
+      "rendered_comment_body_groups": 6,
+      "visible_comment_ids": [
+        "issuecomment-6148507860",
+        "issuecomment-6341828856",
+        "issuecomment-6341838718"
+      ],
+      "coverage": "仅本次公开页面已渲染讨论；不等于完整历史编辑或未展开线程；未保存整页",
+      "manual_reading_note": "已读公开页面已渲染讨论。作者回复记录曾因 eager 抖动改用 torch.compile+CUDA Graphs 重测，并更新PR说明；未出现单独明确 Suite 1 硬件的新声明，A100上下文待复核项保留。",
+      "api_comments_attempt": {
+        "status": 403,
+        "reason": "rate limit exceeded",
+        "recorded_at_utc": "2026-12-23T15:09:26.004841+00:00",
+        "time_note": "记录本次已观察失败；未记录请求秒级起止时间"
+      },
+      "page_hash_boundary": "哈希针对本次HTML响应字节，页面含动态内容；不视为可编辑PR正文的永久版本。未保存整页。"
+    },
+    {
+      "id": "S08",
+      "url": "https://github.com/vllm-project/vllm/pull/63727",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-12-23T15:06:24.071145+00:00",
+      "page_bytes": 609154,
+      "page_sha256": "7e7b62af01f69698b750028e2b086a7e3dafaee74880fb18b81d52ae2b7a3b67",
+      "rendered_comment_body_groups": 22,
+      "visible_comment_ids": [
+        "issuecomment-6603445882",
+        "issuecomment-6684427045",
+        "issuecomment-6741256032",
+        "issuecomment-6741258025",
+        "issuecomment-6741263627",
+        "issuecomment-6766407230",
+        "issuecomment-6766414269",
+        "issuecomment-6768331727",
+        "issuecomment-6768339006",
+        "issuecomment-6777093734",
+        "issuecomment-6777100805",
+        "issuecomment-6779105927",
+        "issuecomment-6779113484",
+        "issuecomment-6780451194",
+        "issuecomment-6790790968",
+        "issuecomment-6790796209",
+        "issuecomment-6795690448",
+        "issuecomment-6795696967",
+        "issuecomment-6803094626",
+        "issuecomment-6803101553"
+      ],
+      "coverage": "仅本次公开页面已渲染讨论；不等于完整历史编辑或未展开线程；未保存整页",
+      "manual_reading_note": "已读公开页面已渲染讨论，主要是调优脚本说明与CI；未发现能消除固定中文 TPOT/ITL 指代歧义的补充。",
+      "api_comments_attempt": {
+        "status": 403,
+        "reason": "rate limit exceeded",
+        "recorded_at_utc": "2026-12-23T15:09:26.006734+00:00",
+        "time_note": "记录本次已观察失败；未记录请求秒级起止时间"
+      },
+      "page_hash_boundary": "哈希针对本次HTML响应字节，页面含动态内容；不视为可编辑PR正文的永久版本。未保存整页。"
+    },
+    {
+      "id": "S10",
+      "url": "https://github.com/vllm-project/vllm/pull/67235",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-12-23T15:06:23.942841+00:00",
+      "page_bytes": 337221,
+      "page_sha256": "5bfc91c9bd31d58a50d5fe5a54198bae243cddd19a7a696a9a661dff27d05ad1",
+      "rendered_comment_body_groups": 6,
+      "visible_comment_ids": [
+        "issuecomment-6842891115",
+        "issuecomment-6842893770",
+        "issuecomment-6842898555"
+      ],
+      "coverage": "仅本次公开页面已渲染讨论；不等于完整历史编辑或未展开线程；未保存整页",
+      "manual_reading_note": "已读公开页面已渲染讨论，主要是批准与CI；没有补充固定中文“13万次”的计数对象。原文 programs 事实保留。",
+      "api_comments_attempt": {
+        "status": 403,
+        "reason": "rate limit exceeded",
+        "recorded_at_utc": "2026-12-23T15:09:26.008530+00:00",
+        "time_note": "记录本次已观察失败；未记录请求秒级起止时间"
+      },
+      "page_hash_boundary": "哈希针对本次HTML响应字节，页面含动态内容；不视为可编辑PR正文的永久版本。未保存整页。"
+    },
+    {
+      "id": "S12",
+      "url": "https://github.com/vllm-project/vllm/pull/67226",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-12-23T15:05:49.859874+00:00",
+      "page_bytes": 457996,
+      "page_sha256": "15131680cbb0b72c6ea7dbbbf90762e4060850e80829aca215496ac940d5f63e",
+      "rendered_comment_body_groups": 18,
+      "visible_comment_ids": [
+        "issuecomment-6822712188",
+        "issuecomment-6822883788",
+        "issuecomment-6822999400",
+        "issuecomment-6824552276",
+        "issuecomment-6827713595",
+        "issuecomment-6827722850",
+        "issuecomment-6827840917",
+        "issuecomment-6827864464",
+        "issuecomment-6827873876",
+        "issuecomment-6828078459",
+        "issuecomment-6828086761",
+        "issuecomment-6829710179",
+        "issuecomment-6829990017",
+        "issuecomment-6830420637"
+      ],
+      "coverage": "仅本次公开页面已渲染讨论；不等于完整历史编辑或未展开线程；未保存整页",
+      "manual_reading_note": "已读公开页面已渲染讨论，涉及零值代码、补填测试和重基；未取得逐cell原始计时或最大偏差数据。Claims与geomean表的区别仍保留。",
+      "api_comments_attempt": {
+        "status": 403,
+        "reason": "rate limit exceeded",
+        "recorded_at_utc": "2026-12-23T15:09:26.014426+00:00",
+        "time_note": "记录本次已观察失败；未记录请求秒级起止时间"
+      },
+      "page_hash_boundary": "哈希针对本次HTML响应字节，页面含动态内容；不视为可编辑PR正文的永久版本。未保存整页。"
+    }
+  ]
+}

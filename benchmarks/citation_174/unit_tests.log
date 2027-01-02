@@ -1,0 +1,38 @@
+Synthetic temporary-input unit tests; not paper evaluation results.
+
+test_bad_report_json_is_not_a_scored_sample (test_recompute.RecomputeTests) ... ok
+test_both_labels_are_required_and_exact (test_recompute.RecomputeTests) ... ok
+test_commit_validation_precedes_any_git_execution (test_recompute.RecomputeTests) ... ok
+test_distinct_output_or_pr_can_be_separate_samples (test_recompute.RecomputeTests) ... ok
+test_duplicate_output_pr_pair_rejected (test_recompute.RecomputeTests) ... ok
+test_every_required_field_missing_empty_or_wrong_type (test_recompute.RecomputeTests) ... ok
+test_exact_sample_count (test_recompute.RecomputeTests) ... ok
+test_explicit_commit_selects_and_deduplicates_its_own_blob (test_recompute.RecomputeTests) ... ok
+test_git_boundary_uses_argv_bytes_and_offline_environment (test_recompute.RecomputeTests) ... ok
+test_git_command_failures_are_actionable (test_recompute.RecomputeTests) ... ok
+test_github_pr_url_validation (test_recompute.RecomputeTests) ... ok
+test_hash_format (test_recompute.RecomputeTests) ... ok
+test_hash_is_of_original_bytes (test_recompute.RecomputeTests) ... ok
+test_invalid_json_and_duplicate_fields (test_recompute.RecomputeTests) ... ok
+test_main_error_has_nonzero_exit_and_no_partial_statistics (test_recompute.RecomputeTests) ... ok
+test_main_success_and_default_paths_are_script_relative (test_recompute.RecomputeTests) ... ok
+test_markdown_error_cells_are_escaped (test_recompute.RecomputeTests) ... ok
+test_missing_input_is_validation_error (test_recompute.RecomputeTests) ... ok
+test_missing_or_malformed_head_is_validation_error (test_recompute.RecomputeTests) ... ok
+test_no_cross_field_key_numeric_or_normalized_matching (test_recompute.RecomputeTests) ... ok
+test_no_verifiable_samples_has_no_division (test_recompute.RecomputeTests) ... ok
+test_objects_ids_order_and_uniqueness (test_recompute.RecomputeTests) ... ok
+test_one_group_can_have_zero_verifiable_samples (test_recompute.RecomputeTests) ... ok
+test_output_is_decoded_nested_string_substring (test_recompute.RecomputeTests) ... ok
+test_per_group_counts_unknown_denominators_and_disagreements (test_recompute.RecomputeTests) ... ok
+test_pinned_hash_must_exist_and_name_a_commit (test_recompute.RecomputeTests) ... ok
+test_pinned_reports_are_reproducible_after_head_advances (test_recompute.RecomputeTests) ... ok
+test_report_path_traversal_and_wrong_locations_rejected (test_recompute.RecomputeTests) ... ok
+test_top_level_must_be_list (test_recompute.RecomputeTests) ... ok
+test_unavailable_git_blob_is_validation_error (test_recompute.RecomputeTests) ... ok
+test_valid_input_extra_fields_and_no_annotation_mutation (test_recompute.RecomputeTests) ... ok
+
+----------------------------------------------------------------------
+Ran 31 tests in 0.049s
+
+OK

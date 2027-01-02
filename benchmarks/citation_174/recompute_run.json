@@ -1,0 +1,19 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "benchmarks/citation_174/recompute.py"
+  ],
+  "cwd": "website worktree root",
+  "report_baseline": "617c4042c761599d6c7a297a069a949ae17f909f",
+  "started_at_utc": "2026-12-23T16:20:37.483464+00:00",
+  "finished_at_utc": "2026-12-23T16:20:37.543051+00:00",
+  "exit_code": 0,
+  "stderr": "",
+  "samples_sha256": "4745196fb5a1a16b9320906f66706dc15fb8855579fd533b550effe1beb5cbc4",
+  "stdout_sha256": "fc48804dcedca21adf58c9f91190ec766532c4dfdb7577ff2950a04f8b52d2cd",
+  "previous_stdout_sha256": "6d2c0c7bccfea7f327ea2485ecb672fb6c9c2c5decbddc2212fdea3bc654ee5e",
+  "output_header_note": "列出实际报告提交，当前 HEAD 推进不再改变已固定版本的复算输出",
+  "statistics_unchanged_from_first_run": true,
+  "annotation_status": "Codex 初标，尚无人独立复核，待李昶吾复核"
+}
