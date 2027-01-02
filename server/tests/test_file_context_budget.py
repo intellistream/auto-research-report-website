@@ -90,6 +90,31 @@ def test_exact_history_bytes_release_unused_reserve(runtime, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ["legacy", "planned", "compact"])
+def test_unchanged_full_file_is_assembled_once_per_preflight(runtime, monkeypatch, mode):
+    from research_workbench.agent_runtime import answer_context
+
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", mode)
+    doc = document(count=80, size=30)
+    evidence = activate(runtime, [doc])
+    model = client(max_request_bytes=10000)
+    catalog = answer_context.catalogued_evidence
+    complete = []
+
+    def record(service, state, data, candidates, *, provisional=False):
+        if data.get("selectedFiles") == [doc]:
+            complete.append(provisional)
+        return catalog(service, state, data, candidates, provisional=provisional)
+
+    monkeypatch.setattr(answer_context, "catalogued_evidence", record)
+    first = request_messages(model, runtime.context, "unmatched", evidence, preflight=True)
+    assert 0 < len(sent(*first[:2])) < 80
+    assert complete == [True]
+    second = request_messages(model, runtime.context, "unmatched", evidence, preflight=True)
+    assert complete == [True, True]
+    assert first == second
+
+
+@pytest.mark.parametrize("mode", ["legacy", "planned", "compact"])
 def test_preflight_cannot_lock_a_prefix_or_omit_later_index_hit(runtime, monkeypatch, mode):
     monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", mode)
     doc = document(count=80, size=30)
