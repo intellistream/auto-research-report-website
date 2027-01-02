@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from . import paperguard
 from .models import SECRET, AuthError
 
 
@@ -41,6 +42,7 @@ def check_read_binding(request, session_secret):
 
 
 def cookie(request, name):
+    name = paperguard.cookie_name(request, name)
     values = []
     for header in request.headers.getlist("cookie"):
         for part in header.split(";"):
@@ -48,7 +50,7 @@ def cookie(request, name):
             if sep and key == name:
                 values.append(value)
     if len(values) == 1 and SECRET.fullmatch(values[0]):
-        return values[0]
+        return (paperguard.DOMAIN if paperguard.active(request) else "") + values[0]
     return None
 
 
@@ -59,7 +61,7 @@ def check_host(request, config):
 
 def check_local_origin(request, config):
     if (
-        request.headers.getlist("origin") != [config.workbench_origin]
+        request.headers.getlist("origin") != [paperguard.expected_origin(request, config)]
         or request.headers.get("sec-fetch-site") == "cross-site"
     ):
         raise AuthError(403, "origin_rejected", "请求来源验证未通过。")
@@ -80,7 +82,7 @@ def check_csrf(request, config, session_secret, *, allow_same_origin_fetch_get=F
         and request.headers.getlist("sec-fetch-dest") == ["empty"]
     )
     if (
-        (origins != [config.workbench_origin] and not same_origin_fetch)
+        (origins != [paperguard.expected_origin(request, config)] and not same_origin_fetch)
         or request.headers.get("sec-fetch-site") == "cross-site"
         or len(tokens) != 1
         or len(tokens[0]) != 64

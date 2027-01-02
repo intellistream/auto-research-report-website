@@ -27,6 +27,7 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .assistant_chat import chat_router
+from .auth.paperguard import WORKBENCH, PaperGuardBoundary
 from .blocking import drain_thread
 from .build_provenance import read_build_commit
 from .config import WorkbenchConfig, authentication_config
@@ -52,8 +53,9 @@ class _BoundaryFastAPI(FastAPI):
 
     def build_middleware_stack(self):
         # ServerErrorMiddleware must send its 500 through the same final boundary.
+        boundary = PaperGuardBoundary if self.state.paperguard_site else RequestBoundary
         return SiteBudgetBoundary(
-            RequestBoundary(
+            boundary(
                 super().build_middleware_stack(),
                 config=self._boundary_config,
                 static_token=self._static_token,
@@ -122,7 +124,9 @@ def _prepare_directory(config):
     os.close(descriptor)
 
 
-def _services(config, auth_config, github, engine_client, dispatcher_factory, clock):
+def _services(
+    config, auth_config, github, engine_client, dispatcher_factory, clock, *, paperguard_site=False
+):
     from .auth import AuthService, AuthStore, require_admin, require_member
     from .research import RemoteDispatcher, ResearchConfig, ResearchService, ResearchStore
     from .research.artifact_client import EngineClient
@@ -140,7 +144,7 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
     auth_store = AuthStore(
         config.database, clock=clock, agent_quota_defaults=config.agent.quota_defaults()
     )
-    auth = AuthService(auth_config, auth_store, github=github)
+    auth = AuthService(auth_config, auth_store, github=github, paperguard_site=paperguard_site)
     auth.initialize()
     research = AdminDisplayResearchStore(
         config.database,
@@ -309,6 +313,7 @@ def create_app(
                 engine_client,
                 dispatcher_factory,
                 clock,
+                paperguard_site=application.state.paperguard_site,
             )
             life.close_in_thread(worker.stop)
             descriptor = os.open(
@@ -387,6 +392,13 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.workbench_config = config
+    application.state.paperguard_site = config.origin == WORKBENCH and callable(
+        paperguard_workspace
+    )
+    if paperguard_workspace is not None:
+        application.state.paperguard_root = getattr(
+            getattr(paperguard_workspace, "directory", None), "root", None
+        )
     if config.chat_socket is not None:
         application.include_router(chat_router(config.chat_socket))
 
