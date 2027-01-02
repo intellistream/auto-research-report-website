@@ -1,0 +1,47 @@
+--- a/bin/bootstrap-pod-runtime.sh
++++ b/bin/bootstrap-pod-runtime.sh
+@@ -264,9 +264,13 @@
+     local egress=${uids[workbenchegress]} sync=${uids[workbenchsync]}
+     safe_path /root
+-    ensure_mode /root 00750
+-    # Preserve all v1 entries on /root; never clear its access or default ACL.
+-    merge_acl /root "u:$sb:--x,u:$api:--x,u:$eng:--x,u:$tunnel:--x,u:$egress:--x,u:$sync:--x,m::r-x"
+-    acl_dir "$WB" root:root 00700 00710 \
+-        "u::rwx,u:$sb:--x,u:$api:--x,u:$eng:--x,u:$tunnel:--x,u:$egress:--x,u:$sync:--x,g::---,m::--x,o::---"
++    if "$pg_services"; then
++        restore_paperguard_accounts --bootstrap
++    else
++        ensure_mode /root 00750
++        # Preserve all v1 entries on /root; never clear its access or default ACL.
++        merge_acl /root "u:$sb:--x,u:$api:--x,u:$eng:--x,u:$tunnel:--x,u:$egress:--x,u:$sync:--x,m::r-x"
++        acl_dir "$WB" root:root 00700 00710 \
++            "u::rwx,u:$sb:--x,u:$api:--x,u:$eng:--x,u:$tunnel:--x,u:$egress:--x,u:$sync:--x,g::---,m::--x,o::---"
++    fi
+     acl_dir "$WB/config" root:root 00700 00710 \
+         "u::rwx,u:$sb:--x,u:$api:--x,u:$tunnel:--x,g::---,m::--x,o::---"
+@@ -466,5 +470,24 @@
+ exec 9<"${BASH_SOURCE[0]}"
+ flock -n 9 || die 'Another copy of this recovery script is running.'
+-
++# Reserve only configured, fixed PaperGuard IDs before automatic group allocation.
++pg_services=false
++for pg_role in registry postgres; do
++    pg_marker="$WB/config/supervisord.d/paperguard-$pg_role.conf"
++    if [[ -e "$pg_marker" || -L "$pg_marker" ]]; then pg_services=true; fi
++done
++restore_paperguard_accounts() {
++    local helper="$WB/scripts/paperguard_accounts.py" action=--apply
++    local digest=4846775a7693fc4d6ea3c35719d5e4c2d68e6432e1e18b1479207a3d382e7d37
++    safe_path "$helper"
++    [[ -f "$helper" && ! -L "$helper" && $(stat -c '%u:%g:%a:%h' -- "$helper") == 0:0:500:1 &&
++       $(/usr/bin/sha256sum -- "$helper") == "$digest  $helper" ]] || die 'Invalid PaperGuard recovery helper.'
++    if [[ ${already_running:-false} == true ]] || outer_is_up; then
++        already_running=true
++        action=--require-ready
++    fi
++    /usr/bin/python3 -IBS "$helper" "$action" "$@" 9>&- 3>&- 4>&- >/dev/null ||
++        die 'PaperGuard service identity or traversal check failed.'
++}
++if "$pg_services"; then restore_paperguard_accounts; fi
+ ensure_account workbenchsandbox 993 "$WB"
+ ensure_account workbenchapi 992 "$WB"
