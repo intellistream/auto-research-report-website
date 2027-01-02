@@ -60,6 +60,10 @@ tracebacks into tickets or terminal transcripts.
 
 ## Bundle changes and startup self-healing
 
+For sites with an independent PaperGuard registry or PostgreSQL service, follow
+the [service identity and ACL recovery addendum](paperguard-recovery.md) for the
+reviewed host revision and first-start checks.
+
 1. `bootstrap-pod-runtime.sh.patch` uses the existing `plain_dir` helper to create
    `data/private-agents` with owner `workbenchapi:workbenchapi`, mode 0700 and the
    same ACL policy as data/revocations. Existing offline `private_tree "$WB/data"`
