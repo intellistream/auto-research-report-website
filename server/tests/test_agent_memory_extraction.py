@@ -18,6 +18,10 @@ from research_workbench.agent_runtime.memory_extraction import MemoryExtractionC
 
 @pytest.fixture
 def ordered_memory_io(monkeypatch):
+    return order_memory_io(monkeypatch)
+
+
+def order_memory_io(monkeypatch):
     """Choose a deterministic order for short memory/stream storage checkouts.
 
     These tests require a provider attempt to exercise later invariants. Real
