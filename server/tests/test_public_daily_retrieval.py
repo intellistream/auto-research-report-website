@@ -215,7 +215,9 @@ def test_vllm_keyword_matches_paper_body_but_explicit_pr_excludes_papers(tmp_pat
             number=number,
             title=title,
             workId=work,
-            structured=dict(problem=body, method="对照公开方法。", effect_and_boundary="仅限测试场景。"),
+            structured=dict(
+                problem=body, method="对照公开方法。", effect_and_boundary="仅限测试场景。"
+            ),
             supplements=[],
             source_links=[dict(label="原文", url=url)],
         )
@@ -239,7 +241,9 @@ def test_vllm_keyword_matches_paper_body_but_explicit_pr_excludes_papers(tmp_pat
     catalog = dict(
         schemaVersion=1,
         days={
-            day: dict(current=version, versions=[dict(sha256=version, path=report_path, counts=counts)])
+            day: dict(
+                current=version, versions=[dict(sha256=version, path=report_path, counts=counts)]
+            )
         },
     )
     files = {}
