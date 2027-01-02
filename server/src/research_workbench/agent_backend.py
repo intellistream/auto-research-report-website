@@ -1,6 +1,7 @@
 """Compose the private workspace on a verified v4 store."""
 
 import asyncio
+import inspect
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -141,6 +142,23 @@ def _open_stores(life, config, budget, clock):
     return control, kb
 
 
+def _supports_report_history(build_router, reports):
+    """Require an explicit router keyword and a compatible read method."""
+    if not callable(inspect.getattr_static(reports, "history", None)):
+        return False
+    try:
+        parameter = inspect.signature(build_router).parameters.get("history_summary")
+        if parameter is None or parameter.kind not in (
+            inspect.Parameter.KEYWORD_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            return False
+        inspect.signature(reports.history).bind(None, projects=None, files=None, key=None)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _mount_paperguard(app, provider, *, projects, files, member_dependency, reports=None):
     """Opt in only with a trusted, per-request workspace provider."""
     if provider is None:
@@ -167,6 +185,12 @@ def _mount_paperguard(app, provider, *, projects, files, member_dependency, repo
             return reports.summary(scope, projects=projects, files=files, key=key, issue=issue)
 
         options["signing"] = signing
+        if _supports_report_history(build_router, reports):
+
+            def history_summary(scope, *, key):
+                return reports.history(scope, projects=projects, files=files, key=key)
+
+            options["history_summary"] = history_summary
     app.include_router(
         build_router(
             projects=projects,
