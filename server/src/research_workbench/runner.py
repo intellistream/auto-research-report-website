@@ -21,6 +21,7 @@ CONFIG_KEYS = {
     "NATURE_SKILL_REQUEST_BUDGET_S",
     "WORKBENCH_HTTP_SCHEDULING",
     "WORKBENCH_PAPERGUARD_ROOT",
+    "WORKBENCH_PAPERGUARD_REGISTRY",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -259,22 +260,44 @@ def load_configuration(path):
     return config
 
 
-def _paperguard_workspace(value, config):
+def _paperguard_workspace(value, config, registry=None):
     """Resolve the optional provider in both preflight and startup, without opening a workspace."""
     if value is None:
+        if registry is not None:
+            raise ValueError("PaperGuard registry requires an explicit workspace")
         return None
     from research_workbench.config import absolute_path
 
     root = absolute_path(value, "WORKBENCH_PAPERGUARD_ROOT")
     if not config.agent.enabled or config.data_dir.is_relative_to(root):
         raise ValueError("PaperGuard requires an enabled agent and a dedicated directory")
-    for other in (config.web_dir, config.reports_dir, config.artifact_root, config.revocation_dir):
+    reserved = (config.web_dir, config.reports_dir, config.artifact_root, config.revocation_dir)
+    for other in reserved:
         if other is not None and (root.is_relative_to(other) or other.is_relative_to(root)):
             raise ValueError("PaperGuard requires a separate private directory")
+    if registry is not None:
+        registry_dir = absolute_path(registry, "WORKBENCH_PAPERGUARD_REGISTRY")
+        for other in (root, config.data_dir, *reserved):
+            if other is not None and (
+                registry_dir.is_relative_to(other) or other.is_relative_to(registry_dir)
+            ):
+                raise ValueError("PaperGuard registry requires a separate private directory")
+        info = registry_dir.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in {0, os.geteuid()}
+            or stat.S_IMODE(info.st_mode) not in {0o700, 0o750}
+        ):
+            raise ValueError("PaperGuard registry requires a controlled directory")
     try:
-        from pg_workbench.live import WorkbenchProvider
+        if registry is None:
+            from pg_workbench.live import WorkbenchProvider
 
-        provider = WorkbenchProvider(root)
+            provider = WorkbenchProvider(root)
+        else:
+            from pg_workbench.receipt_bridge import configured_provider
+
+            provider = configured_provider(root, registry_dir)
         if not callable(provider):
             raise TypeError
         return provider
@@ -721,6 +744,7 @@ def main(argv=None):
             )
         scheduling = settings.pop("WORKBENCH_HTTP_SCHEDULING", "default")
         paperguard_root = settings.pop("WORKBENCH_PAPERGUARD_ROOT", None)
+        paperguard_registry = settings.pop("WORKBENCH_PAPERGUARD_REGISTRY", None)
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -730,7 +754,7 @@ def main(argv=None):
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
-        paperguard = _paperguard_workspace(paperguard_root, config)
+        paperguard = _paperguard_workspace(paperguard_root, config, paperguard_registry)
         from research_workbench.workload_release import activate
 
         activate(config)

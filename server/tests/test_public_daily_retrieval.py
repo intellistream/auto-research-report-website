@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
 import pytest
 import test_agent_runtime_and_sse as runtime_tests
@@ -13,7 +14,9 @@ from test_agent_runtime_and_sse import OWNER, context_for, service
 from research_workbench.agent_runtime import SkillOutput
 from research_workbench.agent_runtime.answer_llm import deterministic_answer
 from research_workbench.agent_runtime.public_daily import PublishedDailySearch
+from research_workbench.daily_report_contract import derived_paragraphs
 from research_workbench.public_content_source import SourceResolutionError
+from research_workbench.public_daily_index import daily_entries
 
 env = runtime_tests.env
 
@@ -161,9 +164,114 @@ def test_natural_chinese_project_and_date_queries(published, query):
     if query == "2026-12-05":
         assert all(hit["day"] == query for hit in result["results"])
     elif query == "vLLM":
-        assert all("vllm" in hit["url"].lower() for hit in result["results"])
+        # Matching includes the full sealed body and work ID, beyond the returned excerpt.
+        with published.resolver.snapshot() as (root, files):
+            for hit in result["results"]:
+                url = urlsplit(hit["url"])
+                assert url.scheme == "https" and url.hostname
+                _, day, version, number = hit["resourceId"].split(":")
+                report = published.resolver.read_document(
+                    root, files, f"word-reports/{day}/{version}/report.json"
+                )
+                entry = next(row for row in daily_entries(report) if row.number == number)
+                assert (hit["title"], hit["text"], hit["url"]) == (
+                    entry.title,
+                    entry.text,
+                    entry.url,
+                )
+                assert "vllm" in entry.searchable
+        assert any(
+            hit["url"].startswith("https://github.com/vllm-project/vllm/pull/")
+            for hit in result["results"]
+        )
     else:
         assert all("预填" in hit["text"] + hit["title"] for hit in result["results"])
+
+
+def test_vllm_keyword_matches_paper_body_but_explicit_pr_excludes_papers(tmp_path):
+    day, version = "2027-01-01", "a" * 64
+    pr_url = "https://github.com/vllm-project/vllm/pull/78940"
+    paper_url = "https://arxiv.org/abs/2612.49167v1"
+    entries = []
+    for number, work, title, body, url in (
+        ("V1", "github:vllm-project/vllm#78940", "优化批次调度", "减少调度开销。", pr_url),
+        (
+            "P1",
+            "paper:2612.49167v1",
+            "异构推理系统的性能审计",
+            "正文审计说明以 vLLM 作为推理基线。",
+            paper_url,
+        ),
+        (
+            "P2",
+            "paper:2612.99999v1",
+            "海洋生态观测",
+            "分析珊瑚礁生态数据。",
+            "https://arxiv.org/abs/2612.99999v1",
+        ),
+    ):
+        entry = dict(
+            kind="entry",
+            number=number,
+            title=title,
+            workId=work,
+            structured=dict(
+                problem=body, method="对照公开方法。", effect_and_boundary="仅限测试场景。"
+            ),
+            supplements=[],
+            source_links=[dict(label="原文", url=url)],
+        )
+        entry["paragraphs"] = derived_paragraphs(entry)
+        entries.append(entry)
+    counts = dict(upstream=1, ascend=0, papers=2)
+    report = dict(
+        schemaVersion=2,
+        day=day,
+        sha256=version,
+        title="关键词检索回归语料",
+        intro=[],
+        counts=counts,
+        warnings=[],
+        sections=[
+            dict(key="scheduling", title="工程进展", blocks=entries[:1]),
+            dict(key="papers", title="前沿论文", blocks=entries[1:]),
+        ],
+    )
+    report_path = f"{day}/{version}/report.json"
+    catalog = dict(
+        schemaVersion=1,
+        days={
+            day: dict(
+                current=version, versions=[dict(sha256=version, path=report_path, counts=counts)]
+            )
+        },
+    )
+    files = {}
+    for name, document in (
+        ("word-reports/catalog.json", catalog),
+        ("word-reports/" + report_path, report),
+    ):
+        raw = json.dumps(document, ensure_ascii=False).encode()
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        files[name] = dict(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    published = PublishedDailySearch(
+        SimpleNamespace(directory=tmp_path, files=files, live_reports=None)
+    )
+
+    result = published.search("vLLM")
+    assert result["coverage"]["status"] == "ready"
+    assert len(result["results"]) == 2
+    assert {hit["url"] for hit in result["results"]} == {pr_url, paper_url}
+    paper = next(hit for hit in result["results"] if hit["url"] == paper_url)
+    assert "vllm" in paper["text"].casefold()
+    assert "vllm" not in (paper["title"] + paper["url"] + entries[1]["workId"]).casefold()
+
+    for query in ("vllm#78940", "#78940", "vllm-project/vllm#78940"):
+        result = published.search(query)
+        assert result["coverage"]["status"] == "ready"
+        assert [hit["url"] for hit in result["results"]] == [pr_url]
 
 
 def test_unmatched_natural_question_does_not_match_question_scaffolding(published):
