@@ -1,10 +1,10 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import type { LocalFileContext, LocalFileQuota, LocalFileRecord, NewFileBinding } from "./workbench-local-files-types";
-import { fileBoundTo, fileBytes, fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
+import type { LocalFileContext, LocalFileListItem, LocalFileQuota, LocalFileRecord, NewFileBinding } from "./workbench-local-files-types";
+import { fileBoundTo, fileBytes, fileHasPublishedContent, fileReference, isManuscript } from "./workbench-local-files-types";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
-import type { StructuredReferenceChip } from "./workbench-agent-contracts";
+import { AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
 export default function WorkbenchLocalFilesPanel({ api, context, projects, sessions, canWrite, onChanged, onOpen, onSelect, onUnselect, selectionScope, onUpload, uploadDisabled = false, selectedIds = [], refreshKey }: {
   refreshKey?: number;
   api: WorkbenchLocalFilesApi; context: LocalFileContext; projects: { id: string; name: string }[]; sessions: { sessionId: string; title: string }[];
@@ -12,17 +12,25 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
   selectionScope?: { sessionId: string | null; studyId: string | null };
   onUnselect?: (file: LocalFileRecord) => void; onSelect?: (reference: StructuredReferenceChip) => void; onUpload?: () => void; uploadDisabled?: boolean; selectedIds?: string[];
 }) {
-  const [files, setFiles] = useState<LocalFileRecord[]>([]), [total, setTotal] = useState(0), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0), [offset, setOffset] = useState(0);
-  const [busy, setBusy] = useState(false), [confirm, setConfirm] = useState<{ file: LocalFileRecord; bindingId?: string }>(), [projectId, setProjectId] = useState(""), [sessionId, setSessionId] = useState("");
+  const [files, setFiles] = useState<LocalFileListItem[]>([]), [total, setTotal] = useState(0), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0), [offset, setOffset] = useState(0);
+  const [busy, setBusy] = useState(false), [confirm, setConfirm] = useState<{ file: LocalFileListItem; bindingId?: string; error?: string }>(), [projectId, setProjectId] = useState(""), [sessionId, setSessionId] = useState("");
   const [quota, setQuota] = useState<LocalFileQuota>(), [quotaError, setQuotaError] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const detailId = useId(), scope = JSON.stringify(context);
+  const panel = useRef<HTMLElement>(null);
+  const hadFocus = useRef(false), failure = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // A permission change or refresh can remove a focused control from the dialog.
+    if (hadFocus.current && document.activeElement === document.body) panel.current?.focus({ preventScroll: true });
+    if (confirm?.error) failure.current?.focus();
+  }, [files, confirm, canWrite, scope]);
   const bindingLabel = (binding: LocalFileRecord["bindings"][number]) => binding.scope === "global" ? "全局" : binding.scope === "study" ? `项目：${projects.find(p => p.id === binding.studyId)?.name || "名称未载入"}` : `对话：${sessions.find(s => s.sessionId === binding.sessionId)?.title || "名称未载入"}`;
   useEffect(() => { setFiles([]); }, [scope, offset]);
+  useEffect(() => { setConfirm(undefined); }, [scope, offset, canWrite, revision, refreshKey]);
   const lifetime = useRef(new AbortController());
   useEffect(() => { const controller = new AbortController(); lifetime.current = controller; return () => controller.abort(); }, [scope]);
   useEffect(() => { const refresh = () => { setRevision(value => value + 1); }; window.addEventListener("focus", refresh); return () => window.removeEventListener("focus", refresh); }, []);
-  const hasProcessing = files.some(file => file.state === "processing");
+  const hasProcessing = files.some(file => !isManuscript(file) && file.state === "processing");
   useEffect(() => { if (!hasProcessing || busy || loading) return; const timer = setTimeout(() => setRevision(value => value + 1), 2500); return () => clearTimeout(timer); }, [hasProcessing, busy, loading, revision]);
   const changed = useCallback(() => { setConfirm(undefined); setRevision(v => v + 1); onChanged(); }, [onChanged]);
   useEffect(() => {
@@ -41,18 +49,58 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
     });
     return () => controller.abort();
   }, [api, scope, revision, offset, refreshKey]);
-  async function mutate(work: (signal: AbortSignal) => Promise<unknown>) { if (busy) return; const controller = lifetime.current; setBusy(true); setError(""); try { await work(controller.signal); if (!controller.signal.aborted) changed(); } catch (cause) { if (!controller.signal.aborted) setError(localFileError(cause)); } finally { if (!controller.signal.aborted) setBusy(false); } }
+  async function mutate(work: (signal: AbortSignal) => Promise<unknown>, onError: (message: string) => void = setError) {
+    if (busy) return;
+    const controller = lifetime.current;
+    setBusy(true); setError("");
+    try {
+      await work(controller.signal);
+      if (!controller.signal.aborted) changed();
+    } catch (cause) {
+      if (!controller.signal.aborted) onError(localFileError(cause));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
   const bind = (file: LocalFileRecord, binding: NewFileBinding) => void mutate(signal => api.bind(file.fileId, binding, signal));
   const canReference = (file: LocalFileRecord) => !context.manage || fileBoundTo(file.bindings, selectionScope?.sessionId, selectionScope?.studyId);
-  return <section className="wb-local-files" aria-label={context.manage ? "文件管理" : "本地文献资料"}>
+  return <section ref={panel} tabIndex={-1} className="wb-local-files" aria-label={context.manage ? "文件管理" : "本地文献资料"}
+    onFocusCapture={() => { hadFocus.current = true; }} onBlurCapture={() => { hadFocus.current = false; }}>
     <p>{context.manage ? "管理已上传的文献。撤销关联只影响对应范围；删除文件会清除所有关联并释放额度。" : context.studyId ? "这里上传的文件默认加入当前项目。全局文件也可在本项目使用。" : "已选资料会保留在当前对话。"}</p>
     {context.manage && quota && <p className="wb-file-quota">已用 {fileBytes(quota.usage.bytes)} / {quota.usage.files} 件；剩余 {fileBytes(quota.remaining.bytes)} / {quota.remaining.files} 件。<br />未关联或处理失败的文件也占用额度。</p>}
     {context.manage && quotaError && <p role="status">无法读取用量：{quotaError}</p>}
     <div className="wb-file-actions">{onUpload && <button type="button" disabled={!canWrite || busy || uploadDisabled} onClick={onUpload}>上传文献</button>}
       <button type="button" disabled={busy || loading} onClick={() => setRevision(v => v + 1)}>{loading ? "刷新中…" : "刷新"}</button></div>
     {loading && <LoadingSkeleton layout="inline" label="正在读取文件…" />}{error && <p role="alert">{error}</p>}
-    {!loading && !error && !files.length && <p>暂无本地文献。</p>}
-    {files.map(file => <article className="wb-file-card" key={file.fileId} aria-label={file.filename}>
+    {!loading && !error && !files.length && <p>{context.sessionId && total > offset ? "本页没有可供对话使用的文献。" : "暂无本地文献。"}</p>}
+    {files.map(file => isManuscript(file) ? <article className="wb-file-card" key={file.fileId} aria-label={file.filename}>
+      <div className="wb-file-summary">
+        <div className="wb-file-summary-title">
+          <h3>{file.filename}</h3>
+          <p>PaperGuard 主稿 · {file.format.toUpperCase()} · {fileBytes(file.byteLength)}</p>
+          <p className="wb-file-scope" aria-label="关联项目">{file.studyIds.length
+            ? file.studyIds.map(id => projects.find(p => p.id === id)?.name || "名称未载入").join(" · ")
+            : "零关联"}</p>
+        </div>
+        {canWrite && context.manage && <button type="button" id={`${detailId}-delete-${file.fileId}`} className="wb-danger-text" disabled={busy || loading}
+          onClick={() => setConfirm({ file })}>删除主稿</button>}
+      </div>
+      {canWrite && context.manage && !loading && confirm?.file === file &&
+        <div className="wb-file-confirm" role="alertdialog" aria-label="确认删除主稿">
+          <p>永久删除《{file.filename}》？{file.studyIds.length > 0 && `全部 ${file.studyIds.length} 个关联项目将失去这份主稿。`}删除后无法恢复，PaperGuard 将无法核对这份原件。</p>
+          {confirm.error && <p role="alert" tabIndex={-1} ref={failure}>{confirm.error}</p>}
+          <button type="button" className="wb-danger-text" disabled={busy || !!confirm.error} onClick={() => void mutate(async signal => {
+            panel.current?.focus({ preventScroll: true });
+            const receipt = await api.remove(file.fileId, signal);
+            if (receipt?.fileId !== file.fileId || receipt.state !== "deleted")
+              throw new AgentApiError("未能确认主稿是否已删除，请刷新核对。", "invalid_response", 502);
+          }, message => setConfirm(current => current?.file === file ? { ...current, error: message } : current))}>确认删除文件</button>
+          <button type="button" autoFocus disabled={busy} onClick={() => {
+            setConfirm(undefined);
+            document.getElementById(`${detailId}-delete-${file.fileId}`)?.focus();
+          }}>取消</button>
+        </div>}
+    </article> : <article className="wb-file-card" key={file.fileId} aria-label={file.filename}>
       <div className="wb-file-summary">
         <div className="wb-file-summary-title"><h3>{file.filename}</h3><p className="wb-file-scope" aria-label="使用范围">{file.bindings.map(bindingLabel).join(" · ") || "零关联"}</p></div>
         <WorkbenchLocalFileStatus file={file} compact />
@@ -91,7 +139,7 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
       <span>{total} 件</span>
       <button type="button" disabled={busy || loading || offset + 20 >= total} onClick={() => setOffset(offset + 20)}>下一页文件</button>
     </div>}
-    {confirm && <div className="wb-file-confirm" role="alertdialog" aria-modal="false" aria-label={confirm.bindingId ? "确认撤销关联" : "确认删除文件"}>
+    {canWrite && confirm && !isManuscript(confirm.file) && <div className="wb-file-confirm" role="alertdialog" aria-modal="false" aria-label={confirm.bindingId ? "确认撤销关联" : "确认删除文件"}>
       <p>{confirm.bindingId ? "撤销这一处关联后，该范围可能无法再打开引用和摘录。其他有效范围继续可用；原件仍占额度。" : "删除文件会撤销所有范围、清理原件和派生摘录并释放额度。历史引用和笔记的来源处将显示“来源已删除”。"}</p>
       <button type="button" disabled={busy} onClick={() => void mutate(signal => confirm.bindingId ? api.unbind(confirm.file.fileId, confirm.bindingId, signal) : api.remove(confirm.file.fileId, signal))}>{confirm.bindingId ? "确认撤销" : "确认删除文件"}</button><button type="button" disabled={busy} onClick={() => setConfirm(undefined)}>取消</button>
     </div>}

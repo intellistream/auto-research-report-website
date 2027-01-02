@@ -1,7 +1,22 @@
 import { parseComposerFiles } from "./workbench-local-files-types";
 import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
-import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
+import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileListItem, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
+function listItem(value: unknown, scope: { sessionId?: string; studyId?: string }): LocalFileListItem[] {
+  if (!agentObject(value) || (value.format !== "tex" && value.format !== "docx")) return [fileRecord(value)];
+  if (scope.sessionId) return [];
+  const { fileId, filename, format, byteLength, bindings } = value;
+  if (typeof fileId !== "string" || !fileId.trim() || typeof filename !== "string" || !filename.trim()
+    || typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength < 1
+    || !Array.isArray(bindings)) throw new Error("Invalid manuscript");
+  const studyIds = bindings.map(binding => {
+    if (!agentObject(binding) || binding.scope !== "study" || typeof binding.studyId !== "string"
+      || !binding.studyId.trim()) throw new Error("Invalid manuscript project");
+    return binding.studyId;
+  });
+  if (scope.studyId && !studyIds.includes(scope.studyId)) return [];
+  return [{ fileId, filename, format, byteLength, studyIds: scope.studyId ? [scope.studyId] : studyIds }];
+}
 function fileRecord(value: unknown): LocalFileRecord {
   if (!agentObject(value) || typeof value.fileId !== "string" || typeof value.filename !== "string" || !["pdf", "txt", "md", "html"].includes(String(value.format))
     || typeof value.byteLength !== "number" || !["processing", "ready", "failed", "deleted"].includes(String(value.state)) || !Array.isArray(value.bindings) || !agentObject(value.coverage)
@@ -39,7 +54,13 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
       return parseComposerFiles(value.files);
     } });
   }
-  list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.map(fileRecord) } as LocalFileList; } }); }
+  list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> {
+    return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => {
+      if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list");
+      // Keep server offsets and totals so a full page of originals cannot hide later literature.
+      return { ...value, files: value.files.flatMap(item => listItem(item, params)) } as LocalFileList;
+    } });
+  }
   detail(fileId: string, context?: LocalFileContext, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}${agentQuery(context?.manage ? {} : context ?? {})}`, { signal, parse: wrappedFile }); }
   reader(fileId: string, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileReaderMetadata> { return this.request(`${path(fileId)}/reader${agentQuery(context.manage ? {} : context)}`, { signal, parse: readerMetadata }); }
   receipt(target: { sessionId?: string; studyId?: string }, key: string, signal: AbortSignal): Promise<LocalFileRecord | null> {
