@@ -23,7 +23,7 @@ FILES = "/api/agent/local-files"
 KEY = "a" * 64
 
 
-def _site(tmp_path, *, origin=WORKBENCH, enabled=True, workspace=None):
+def _site(tmp_path, *, origin=WORKBENCH, enabled=True, workspace=None, reports=None):
     def provider(*args, **kwargs):
         raise AssertionError("Auth should not open any paper")
 
@@ -37,6 +37,7 @@ def _site(tmp_path, *, origin=WORKBENCH, enabled=True, workspace=None):
         github=github,
         dispatcher_factory=QuietDispatcher,
         paperguard_workspace=(workspace or provider) if enabled else None,
+        paperguard_reports=reports,
     )
     return TestClient(app, base_url=origin, follow_redirects=False), github
 
@@ -158,6 +159,7 @@ def test_preflights_only_cover_panel_file_and_session_contract(site):
             for suffix in (
                 "progress",
                 "submission",
+                "signed",
                 "compare/" + KEY,
                 "source/" + KEY,
                 "source/" + KEY + "/3",
@@ -178,6 +180,7 @@ def test_preflights_only_cover_panel_file_and_session_contract(site):
             f"{TASKS}/{KEY}/{suffix}"
             for suffix in (
                 "registration",
+                "issue",
                 "start",
                 "read",
                 "preview",
@@ -210,6 +213,11 @@ def test_preflights_only_cover_panel_file_and_session_contract(site):
         ("GET", FILES + "/limits"),
         ("POST", "/api/session/logout-all"),
         ("GET", TASKS + "/" + KEY + "/pdf"),
+        ("GET", TASKS + "/" + KEY + "/issue"),
+        ("POST", TASKS + "/" + KEY + "/signed"),
+        ("GET", TASKS + "/" + KEY[:-1] + "/signed"),
+        ("POST", TASKS + "/" + KEY.upper() + "/issue"),
+        ("GET", TASKS + "/" + KEY + "/signed/raw"),
         ("POST", TASKS + "/" + KEY + "/future"),
         ("DELETE", TASKS),
         ("POST", "/api/session"),

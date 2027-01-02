@@ -189,8 +189,25 @@ the settings before building the runtime environment and ignore ambient values.
 Preflight validates wiring without opening a workspace or listener. After restart,
 verify an authorized project's version-bound read and a revoked-access denial.
 To revert, restore the last verified configuration and package, repeat preflight
-and restart. To remove the mount, omit both settings and rebuild without the
-optional panel as described below.
+and restart. To remove the mount, omit all PaperGuard settings and rebuild without
+the optional panel as described below.
+
+To enable internal report signing, install a PaperGuard package supporting
+`ProjectReports.summary` and the router's `signing` callback. Set
+`WORKBENCH_PAPERGUARD_SIGNER` in the private site JSON alongside the workspace
+and registry. Supply the absolute path to a separate Ed25519 private key in
+canonical unencrypted PKCS#8 PEM format. The service account must own the
+0600 file and its 0700 parent directory. Keep it outside the workspace,
+registry, data, web, report, artifact and revocation trees. Do not reuse the
+registry key or copy a signing key into the release, browser or child environment.
+
+Run the same `--check` before switching. It validates the signer and installed API
+without creating a report. Omitting the signer leaves both routes unmounted.
+For an authorized project task, `GET .../tasks/{key}/signed` reads the current
+status with the session binding. `POST .../tasks/{key}/issue` accepts only an empty
+JSON object with the host CSRF token. Both return a limited summary. No client can
+select a signing key, report ID or project role. Keep the original signer available
+for verification of existing seals when planning a rollback.
 
 A trusted application factory can also pass `create_app(paperguard_workspace=open_workspace)`.
 The callable `open_workspace(scope, *, projects, files)` returns a synchronous

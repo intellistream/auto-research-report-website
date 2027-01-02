@@ -69,3 +69,59 @@ def test_site_private_upload_and_project_membership(tmp_path):
         assert client.get(tasks, headers=other_read).status_code == 404
         assert client.get(detail, headers=other_read).status_code == 404
         assert opened == [(owner["member"]["user_id"], study)]
+
+
+def test_project_report_routes_require_membership_binding_and_csrf(tmp_path):
+    pytest.importorskip("pg_workbench.project_reports")
+    calls = []
+
+    def summary(scope, *, projects, files, key, issue):
+        calls.append((scope.owner, scope.project, key, issue))
+        return {"issued": issue}
+
+    baseline, _ = _site(tmp_path, enabled=False)
+    with baseline:
+        database = baseline.app.state.workbench_config.database
+    migrate_control_plane_to_v4(database)
+    client, _ = _site(tmp_path, reports=SimpleNamespace(summary=summary))
+    with client:
+
+        def register(name):
+            return client.post(
+                "/auth/local/register",
+                headers=PG,
+                json={"username": name, "password": secrets.token_urlsafe(24)},
+            ).json()
+
+        author = register("SignerAuthor")
+        study = client.post(
+            "/api/research/studies",
+            headers={**_post(PG, author), "Idempotency-Key": str(uuid4())},
+            json={"name": "Controlled report"},
+        ).json()["id"]
+        task = "d" * 64
+        path = f"/api/agent/paperguard/{study}/tasks/{task}"
+        signed, issue = path + "/signed", path + "/issue"
+        assert client.get(signed, headers=PG).status_code == 401
+        assert client.post(issue, headers=PG, json={}).status_code == 403
+        assert (
+            client.post(issue, headers=_post(PG, author), json={"id": "ignored"}).status_code == 422
+        )
+        assert not calls
+        status = client.get(signed, headers={**PG, "X-Workspace-Binding": author["read_binding"]})
+        result = client.post(issue, headers=_post(PG, author), json={})
+        for response in (status, result):
+            _cors(response)
+        assert status.json() == {"issued": False}
+        assert result.json() == {"issued": True}
+        other = register("AnotherAuthor")
+        assert (
+            client.get(
+                signed, headers={**PG, "X-Workspace-Binding": other["read_binding"]}
+            ).status_code
+            == 404
+        )
+        assert client.post(issue, headers=_post(PG, other), json={}).status_code == 404
+        assert calls == [
+            (author["member"]["user_id"], study, task, write) for write in (False, True)
+        ]

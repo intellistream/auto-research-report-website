@@ -52,6 +52,7 @@ def test_mount_binds_host_services_and_closes_each_workspace(monkeypatch):
     )
     app.include_router.assert_called_once_with(router.return_value)
     args = router.call_args.kwargs
+    assert "signing" not in args
     assert args["projects"] is projects
     assert args["member_dependency"] is require_agent_member
     with args["open_workspace"](scope) as current:
@@ -61,6 +62,25 @@ def test_mount_binds_host_services_and_closes_each_workspace(monkeypatch):
         with pytest.raises(PermissionError), args["open_workspace"](scope):
             pytest.fail("unexpected workspace")
     assert closed == [scope] * 3
+
+
+def test_project_reports_only_receive_the_authenticated_host_scope(monkeypatch):
+    router, reports, provider = Mock(), Mock(), Mock()
+    host = SimpleNamespace(Workspace=SimpleNamespace, build_router=router)
+    monkeypatch.setitem(sys.modules, "pg_workbench.host", host)
+    services = dict(projects=object(), files=object(), member_dependency=require_agent_member)
+    with pytest.raises(TypeError):
+        _mount_paperguard(Mock(), None, reports=reports, **services)
+    _mount_paperguard(Mock(), provider, reports=reports, **services)
+    signing = router.call_args.kwargs["signing"]
+    scope = ProjectScope("author", 2, "synthetic", "paper")
+    for issue in (False, True):
+        result = signing(scope, key="b" * 64, issue=issue)
+        assert result is reports.summary.return_value
+        reports.summary.assert_called_with(
+            scope, projects=services["projects"], files=services["files"], key="b" * 64, issue=issue
+        )
+    provider.assert_not_called()
 
 
 def test_project_dispatch_with_paperguard():

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Callable
 
@@ -35,6 +35,7 @@ class AgentOptions:
     skill_registry: object | None = None
     stage_executor: Callable | bool | None = None
     paperguard_workspace: Callable | None = None
+    paperguard_reports: object | None = field(default=None, repr=False)
     secret_resolver: Callable | None = None
     notes_pull: NotesPullSyncProtocol | None = None
     cold_interval: float | None = None
@@ -140,9 +141,11 @@ def _open_stores(life, config, budget, clock):
     return control, kb
 
 
-def _mount_paperguard(app, provider, *, projects, files, member_dependency):
+def _mount_paperguard(app, provider, *, projects, files, member_dependency, reports=None):
     """Opt in only with a trusted, per-request workspace provider."""
     if provider is None:
+        if reports is not None:
+            raise TypeError("PaperGuard reports require a workspace")
         return
     if not callable(provider):
         raise TypeError("paperguard_workspace must be a context manager factory")
@@ -157,9 +160,19 @@ def _mount_paperguard(app, provider, *, projects, files, member_dependency):
                 raise PermissionError
             yield workspace
 
+    options = {}
+    if reports is not None:
+
+        def signing(scope, *, key, issue):
+            return reports.summary(scope, projects=projects, files=files, key=key, issue=issue)
+
+        options["signing"] = signing
     app.include_router(
         build_router(
-            projects=projects, member_dependency=member_dependency, open_workspace=open_workspace
+            projects=projects,
+            member_dependency=member_dependency,
+            open_workspace=open_workspace,
+            **options,
         )
     )
 
@@ -183,6 +196,7 @@ def _mount_projects(app, runtime, options, config, member_dependency, *, files):
     _mount_paperguard(
         app,
         options.paperguard_workspace,
+        reports=options.paperguard_reports,
         projects=evidence.service,
         files=files,
         member_dependency=member_dependency,

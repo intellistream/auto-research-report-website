@@ -22,6 +22,7 @@ CONFIG_KEYS = {
     "WORKBENCH_HTTP_SCHEDULING",
     "WORKBENCH_PAPERGUARD_ROOT",
     "WORKBENCH_PAPERGUARD_REGISTRY",
+    "WORKBENCH_PAPERGUARD_SIGNER",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -171,7 +172,7 @@ CONFIG_KEYS.update(
 )
 
 
-def read_private_file(path, *, max_bytes, exact_mode=True):
+def read_private_file(path, *, max_bytes, exact_mode=True, service_owned=False):
     """Read through anchored directory descriptors; never follow a swapped symlink."""
     candidate = Path(path)
     if not candidate.is_absolute() or ".." in candidate.parts:
@@ -192,6 +193,14 @@ def read_private_file(path, *, max_bytes, exact_mode=True):
             dir_fd=directory,
         )
         info = os.fstat(descriptor)
+        if service_owned:
+            parent = os.fstat(directory)
+            if (
+                info.st_uid != os.geteuid()
+                or parent.st_uid != os.geteuid()
+                or stat.S_IMODE(parent.st_mode) != 0o700
+            ):
+                raise ValueError
         if (
             not stat.S_ISREG(info.st_mode)
             or (stat.S_IMODE(info.st_mode) != 0o600 if exact_mode else info.st_mode & 0o077)
@@ -303,6 +312,54 @@ def _paperguard_workspace(value, config, registry=None):
         return provider
     except Exception as exc:
         raise ValueError("PaperGuard provider unavailable") from exc
+
+
+def _paperguard_reports(value, config, provider, root, registry):
+    """Bind a separate report signer without reading any project or issuing any report."""
+    if value is None:
+        return None
+    if provider is None or not registry or not root:
+        raise ValueError("PaperGuard signing requires a verified registry")
+    from research_workbench.config import absolute_path
+
+    path = absolute_path(value, "WORKBENCH_PAPERGUARD_SIGNER")
+    for tree in (
+        Path(root).resolve(),
+        Path(registry).resolve(),
+        config.data_dir,
+        config.web_dir,
+        config.reports_dir,
+        config.artifact_root,
+        config.revocation_dir,
+    ):
+        if tree is not None and path.is_relative_to(tree):
+            raise ValueError("PaperGuard signing requires an independent private file")
+    try:
+        from inspect import signature
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from pg_workbench.host import build_router
+        from pg_workbench.project_reports import ProjectReports
+
+        raw = read_private_file(path, max_bytes=4096, service_owned=True)
+        key = serialization.load_pem_private_key(raw, password=None)
+        if not isinstance(key, Ed25519PrivateKey) or raw != key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ):
+            raise ValueError
+        # ProjectReports rejects a reused registry key. Check the installed package
+        # surface during --check too, before mounting any route or opening a listener.
+        reports = ProjectReports(provider, key)
+        signature(reports.summary).bind(None, projects=None, files=None, key=None, issue=False)
+        signature(build_router).bind(
+            projects=None, member_dependency=None, open_workspace=None, signing=None
+        )
+        return reports
+    except Exception:
+        raise ValueError("PaperGuard report signing unavailable") from None
 
 
 def runtime_environment(settings):
@@ -745,6 +802,7 @@ def main(argv=None):
         scheduling = settings.pop("WORKBENCH_HTTP_SCHEDULING", "default")
         paperguard_root = settings.pop("WORKBENCH_PAPERGUARD_ROOT", None)
         paperguard_registry = settings.pop("WORKBENCH_PAPERGUARD_REGISTRY", None)
+        paperguard_signer = settings.pop("WORKBENCH_PAPERGUARD_SIGNER", None)
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -755,6 +813,9 @@ def main(argv=None):
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
         paperguard = _paperguard_workspace(paperguard_root, config, paperguard_registry)
+        paperguard_reports = _paperguard_reports(
+            paperguard_signer, config, paperguard, paperguard_root, paperguard_registry
+        )
         from research_workbench.workload_release import activate
 
         activate(config)
@@ -811,6 +872,7 @@ def main(argv=None):
                 auth_config=auth,
                 http_scheduling=scheduling,
                 paperguard_workspace=paperguard,
+                paperguard_reports=paperguard_reports,
             ),
             host="127.0.0.1",
             port=args.port,
