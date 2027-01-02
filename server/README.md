@@ -150,13 +150,37 @@ site JSON. Use a dedicated, absolute, symlink-free directory provisioned for the
 service account, separate from web assets, reports, artifacts and revocations.
 Keep this path and the provider's data out of browser settings and release files.
 
-Both `--check` and normal startup construct `pg_workbench.live.WorkbenchProvider(root)`
-for validation. Invalid configuration or an unavailable provider stops startup.
-The runner passes the provider to the application factory and removes the setting
-from the runtime environment. An ambient environment variable cannot enable it.
-Preflight does not start a listener or exercise user access. Verify the deployed
-mount in an authorized project's materials tab. To disable it, omit the setting
-and restart the runner, then rebuild without the optional panel as described below.
+With the root alone, both `--check` and normal startup construct
+`pg_workbench.live.WorkbenchProvider(root)`. For independently signed review receipts,
+install the reviewed PaperGuard package that includes `pg_workbench.receipt_bridge`
+and its `cryptography` dependency. Add `WORKBENCH_PAPERGUARD_REGISTRY` only to the
+private site JSON alongside the root. Both startup paths will instead construct
+`configured_provider(root, registry_dir)`. This option cannot grant a project role,
+create a receipt or turn an upload into a formal review.
+
+Provision the registry directory in advance at an absolute, symlink-free path
+owned by root or the service account (0700 or 0750). Keep it outside all trees
+for PaperGuard workspaces, user data, web assets, reports, artifacts and revocations.
+It must not contain any of those trees either. Keep its parents under operator
+control. Never select it from a request, project file or user environment.
+
+Place only the deployment pin `registry.json` in the directory, with the same
+owner and mode 0600 or 0640. Use PaperGuard's canonical `pg_core.jobs.encode`
+serialization without a trailing newline. Version 1 has exactly five fields.
+Set `schema` to integer 1, `uid` to the independent registry's numeric Unix UID,
+`socket` to its absolute Unix socket path, `model` to the reviewed deployment
+name and `public_pem` to its pinned Ed25519 verification public key. Keep signing
+material solely in the independent registry service.
+
+Run `research-workbench --config /absolute/private/site.json --check` before
+a controlled restart. Invalid explicit configuration or an unavailable factory
+stops startup without falling back to the root-only provider. Both paths consume
+the settings before building the runtime environment and ignore ambient values.
+Preflight validates wiring without opening a workspace or listener. After restart,
+verify an authorized project's version-bound read and a revoked-access denial.
+To revert, restore the last verified configuration and package, repeat preflight
+and restart. To remove the mount, omit both settings and rebuild without the
+optional panel as described below.
 
 A trusted application factory can also pass `create_app(paperguard_workspace=open_workspace)`.
 The callable `open_workspace(scope, *, projects, files)` returns a synchronous
