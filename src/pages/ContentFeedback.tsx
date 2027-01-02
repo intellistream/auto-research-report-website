@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import type { WorkbenchApi } from "./workbench-api";
+import { memberWritable } from "./workbench-session-access";
 import { EvaluationForm, reasonLabels } from "./SelectionFeedback";
 import { parseSourceIdentity, publicSelectionPath } from "./public-content-source";
 import type { FeedbackDetail, FeedbackPage, ReviewDetail, ReviewPage, ReviewGroups } from "./content-feedback-types";
@@ -198,5 +199,5 @@ export default function ContentFeedback() {
   const state = useWorkbenchSession();
   if (!state) return <p>请在工作台打开反馈。</p>;
   if (!state.session) return <p>请先<Link to="/login?next=%2Ffeedback">登录工作台</Link>查看反馈。</p>;
-  return <FeedbackWorkspace key={state.session.member.user_id + ":" + state.session.csrf_token} api={state.api} writable={state.session.member.role !== "viewer"} />;
+  return <FeedbackWorkspace key={state.session.member.user_id + ":" + state.session.csrf_token} api={state.api} writable={memberWritable(state.session.member)} />;
 }

@@ -404,7 +404,7 @@ export interface AskAgentSectionPayload { reference: StructuredReferenceChip; pr
 export interface DeriveSubResearchPayload { projectId?: string; queryDraft: string; days?: ResearchDays; sourceReference?: StructuredReferenceChip; }
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
-  enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
+  enabled: boolean; projectId?: string; memberRole?: AgentRole; readOnly?: boolean; notesApi?: NotesClientLike;
   defaultStructured?: boolean; askDisabled?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
@@ -414,7 +414,7 @@ export interface WorkbenchReportPanelAgentProps {
 }
 export interface WorkbenchMemoryPanelProps {
   open: boolean; disabled?: boolean; onClose: () => void; memoryApi: MemoryClientLike; sessionId: string | null; studyId?: string | null;
-  memoryMode: MemoryMode; consentVersion?: string | null; memberRole?: AgentRole;
+  memoryMode: MemoryMode; consentVersion?: string | null; memberRole?: AgentRole; readOnly?: boolean;
   hideWriteMode?: boolean;
   /** This modal's own dismiss control must remain outside background isolation. */
   backdropRef?: RefObject<HTMLElement | null>;
@@ -427,7 +427,7 @@ export interface WorkbenchMemoryPanelProps {
 }
 export interface WorkbenchMemoryProposalProps {
   memoryId: string; body: string; state: AgentMemoryState; version?: number; memoryType?: AgentMemoryType;
-  sourceRefs?: string[]; autoCommitted?: boolean; memberRole?: AgentRole; disabled?: boolean;
+  sourceRefs?: string[]; autoCommitted?: boolean; memberRole?: AgentRole; readOnly?: boolean; disabled?: boolean;
   onConfirm?: (memoryId: string) => Promise<AgentMemoryItem | void> | void;
   onEditAndConfirm?: (memoryId: string, body: string, version: number) => Promise<AgentMemoryItem | void> | void;
   onReject?: (memoryId: string) => Promise<AgentMemoryItem | void> | void;

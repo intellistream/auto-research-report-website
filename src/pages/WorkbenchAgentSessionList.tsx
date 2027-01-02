@@ -11,7 +11,7 @@ import WorkbenchAgentMenu from "./WorkbenchAgentMenu";
 
 export interface WorkbenchAgentSessionListProps {
   pagination?: WorkspacePagination;
-  state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; collapsed?: boolean;
+  state: AgentWorkspaceState; memberRole?: MemberRole; readOnly?: boolean; disabled?: boolean; busy?: boolean; collapsed?: boolean;
   evidenceCounts?: Readonly<Record<string, number>>;
   onSearch: (query: string) => void; onToggleProject: (id: string) => void; onSelectProject: (id: string) => void;
   onSelectSession: (session: AgentSession) => void; onNewSession: (projectId: string | null) => string | undefined;
@@ -23,7 +23,7 @@ export interface WorkbenchAgentSessionListProps {
   onMemory: () => void; onCloseDrawer: () => void;
 }
 export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionListProps) {
-  const { state } = props, readonly = props.memberRole === "viewer", writeDisabled = readonly || props.disabled || props.busy;
+  const { state } = props, readonly = props.readOnly === true || props.memberRole === "viewer", writeDisabled = readonly || props.disabled || props.busy;
   const [editing, setEditing] = useState<{ kind: "project" | "session" | "create"; id: string } | null>(null), [name, setName] = useState("");
   const [removing, setRemoving] = useState<{ kind: "project" | "session"; id: string; title: string } | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
@@ -122,7 +122,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       <button className="wb-agent-icon-button" aria-label="我的记忆" title="我的记忆" onClick={props.onMemory}><Library size={19} aria-hidden="true" /></button>
     </div>
     <div className="wb-agent-sidebar-content" hidden={props.collapsed}>
-      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">小马 AI</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
+      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">小马 AI</h2>{readonly && <span className="wb-agent-viewer-badge">{props.readOnly === true ? "只读验收" : "只读访客"}</span>}</div>
         <button className="wb-agent-icon-button" aria-label={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} title={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} onClick={state.drawerOpen ? props.onCloseDrawer : props.onToggleSidebar}><PanelLeftClose size={18} aria-hidden="true" /></button></header>
       <div className="wb-agent-sidebar-tools">
         <div className="wb-agent-new-actions">

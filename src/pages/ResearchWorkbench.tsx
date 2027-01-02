@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
 import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
-import { sessionActionsBlocked } from "./workbench-session-access";
+import { memberWritable, sessionActionsBlocked } from "./workbench-session-access";
 import { paperGuardLoader } from "./WorkbenchPaperGuard";
 import { AgentWorkspace as WorkbenchAgentWorkspace } from "./navigation-pages";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
@@ -114,7 +114,7 @@ function SignedWorkbench({ api: sourceApi, session, available, routineRevalidati
     </WorkbenchView>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
     {(visitedArchives || archives) && <WorkbenchView name="archives" hidden={!archives}>
-      <WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} />
+      <WorkbenchArchives api={api} available={available && archives} readOnly={!memberWritable(session.member)} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} />
     </WorkbenchView>}
     {admin && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台 / 管理</span><h1>管理后台</h1></div>
       <Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}

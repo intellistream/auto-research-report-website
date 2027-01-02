@@ -58,7 +58,7 @@ function memoryAuthKey(client: WorkbenchMemoryPanelProps["memoryApi"]): string {
 // Removing the open drawer also destroys all transient state and aborts its scope.
 export default function WorkbenchMemoryPanel(props: WorkbenchMemoryPanelProps) {
   if (!props.open) return null;
-  return <OpenMemoryPanel key={JSON.stringify([memoryAuthKey(props.memoryApi), props.sessionId, props.studyId, props.memberRole])} {...props} />;
+  return <OpenMemoryPanel key={JSON.stringify([memoryAuthKey(props.memoryApi), props.sessionId, props.studyId, props.memberRole, props.readOnly])} {...props} />;
 }
 
 function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
@@ -90,7 +90,8 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
   latest.current = props;
   const dialog = useRef<HTMLDivElement>(null);
   const disabled = busy || props.disabled === true;
-  const canWrite = memberRole !== "viewer" && !authStopped;
+  const readOnlyAccount = props.readOnly === true;
+  const canWrite = !readOnlyAccount && memberRole !== "viewer" && !authStopped;
 
   function evictForAuthRotation(cause = new AgentApiError("登录状态已变更，请重新登录后管理记忆。", "authz_stale", 401)) {
     setDeleteTarget(null);
@@ -331,6 +332,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
     const generation = generationRef.current;
     const controller = scope.current;
     if (!controller || !current(controller) || latest.current.disabled || busyRef.current || item.state === "retracted") return;
+    if (latest.current.readOnly === true) return;
     if ((action === "confirm" || action === "edit") && latest.current.memberRole === "viewer") return;
     if ((action === "confirm" || action === "reject") && item.state !== "proposed") return;
     if ((action === "undo" || action === "delete") && item.state !== "committed") return;
@@ -408,7 +410,8 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
     {error && !authStopped && <button type="button" disabled={disabled || loading}
       onClick={() => { void loadMemories(); }}>重试加载记忆</button>}
     {authStopped ? <Notice>访问已停止，当前记忆列表已清空。</Notice> : <>
-      {memberRole === "viewer" && <Notice>当前账号可查看、删除自己的记忆，不能新增或编辑。</Notice>}
+      {readOnlyAccount ? <Notice>当前账号只读，不能修改或删除记忆。</Notice>
+        : memberRole === "viewer" && <Notice>当前账号可查看、删除自己的记忆，不能新增或编辑。</Notice>}
       <div className="wb-memory-mode-box" role="group" aria-label="记忆筛选">
         {(studyId || props.projects?.length) && <label htmlFor={`${id}-scope`}>来源项目 <select id={`${id}-scope`} value={scopeFilter} disabled={disabled}
           onChange={event => { if (!authStillValid()) return; publish([]); setScopeFilter(event.target.value); }}>
@@ -453,7 +456,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
         <div className="wb-memory-actions">
           {item.state === "committed" && <>
             {canWrite && <button type="button" disabled={disabled || loading} onClick={() => beginEdit(item, false)}>编辑正文</button>}
-            <button type="button" disabled={disabled || loading} onClick={() => { if (authStillValid()) setDeleteTarget(item); }}>删除</button>
+            {!readOnlyAccount && <button type="button" disabled={disabled || loading} onClick={() => { if (authStillValid()) setDeleteTarget(item); }}>删除</button>}
           </>}
         </div>
       </article>)}

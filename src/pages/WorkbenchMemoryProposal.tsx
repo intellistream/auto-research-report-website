@@ -55,7 +55,7 @@ function isRegressing(incoming: { state: AgentMemoryState; version?: number }, s
 }
 
 export default function WorkbenchMemoryProposal(props: WorkbenchMemoryProposalProps) {
-  const { memoryId, memberRole, disabled = false, onConfirm, onEditAndConfirm, onReject, onUndo, onOpenMemoryPanel } = props;
+  const { memoryId, memberRole, readOnly, disabled = false, onConfirm, onEditAndConfirm, onReject, onUndo, onOpenMemoryPanel } = props;
   const [editing, setEditing] = useState(false);
   const [editedBody, setEditedBody] = useState(props.state === "retracted" ? "" : props.body);
   const [busy, setBusy] = useState(false);
@@ -128,10 +128,11 @@ export default function WorkbenchMemoryProposal(props: WorkbenchMemoryProposalPr
   }, [memoryId, body, state, version, editing, redacted]);
 
   const blocked = busy || disabled;
-  const writable = memberRole !== "viewer";
+  const readOnlyAccount = readOnly === true;
+  const writable = !readOnlyAccount && memberRole !== "viewer";
 
   async function runAction(action: "confirm" | "edit" | "reject" | "undo") {
-    if (busyRef.current || disabled || redacted) return;
+    if (busyRef.current || disabled || redacted || readOnlyAccount) return;
     if ((action === "confirm" || action === "edit") && (!writable || effectiveState !== "proposed")) return;
     if (action === "reject" && effectiveState !== "proposed") return;
     if (action === "undo" && effectiveState !== "committed") return;
@@ -206,7 +207,8 @@ export default function WorkbenchMemoryProposal(props: WorkbenchMemoryProposalPr
     {!redacted && <MemorySourceRefs sourceRefs={sourceRefs} />}
     {unavailable && <><p role="status">此条记忆已不可用</p><Notice error>{entry.message}</Notice></>}
     {error && <Notice error>{error}</Notice>}
-    {effectiveState === "proposed" && memberRole === "viewer" && <Notice>只读角色 (Viewer)：不可确认或修改记忆，可以拒绝本人提议。</Notice>}
+    {readOnlyAccount ? <Notice>当前账号只读，不能修改记忆。</Notice>
+      : effectiveState === "proposed" && memberRole === "viewer" && <Notice>只读角色 (Viewer)：不可确认或修改记忆，可以拒绝本人提议。</Notice>}
     {!redacted && editing && writable && effectiveState === "proposed" && <form className="wb-note-editor" onSubmit={submitEdit}>
       <label>修改记忆正文<textarea value={editedBody} disabled={blocked} required onChange={event => setEditedBody(event.target.value)} /></label>
       <div className="wb-memory-actions">
@@ -221,9 +223,9 @@ export default function WorkbenchMemoryProposal(props: WorkbenchMemoryProposalPr
           <button type="button" disabled={blocked || !onEditAndConfirm} aria-expanded={editing}
             onClick={() => { setEditing(value => !value); setEditedBody(body); setError(null); }}>修改后确认</button>
         </>}
-        <button type="button" disabled={blocked || !onReject} onClick={() => { void runAction("reject"); }}>拒绝</button>
+        {!readOnlyAccount && <button type="button" disabled={blocked || !onReject} onClick={() => { void runAction("reject"); }}>拒绝</button>}
       </>}
-      {!redacted && effectiveState === "committed" && <button type="button" disabled={blocked || !onUndo} onClick={() => { void runAction("undo"); }}>一键撤销</button>}
+      {!redacted && effectiveState === "committed" && !readOnlyAccount && <button type="button" disabled={blocked || !onUndo} onClick={() => { void runAction("undo"); }}>一键撤销</button>}
       {onOpenMemoryPanel && <button type="button" disabled={blocked} onClick={onOpenMemoryPanel}>管理全部记忆</button>}
     </div>
   </article>;

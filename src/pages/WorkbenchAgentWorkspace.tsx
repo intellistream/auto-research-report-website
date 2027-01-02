@@ -20,6 +20,7 @@ import "./workbench-local-files.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Columns2, FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Conversation, type Job, type OwnerReport, type Study, type WorkbenchApi } from "./workbench-api";
+import { memberWritable } from "./workbench-session-access";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { PrivateResearchCardView, usePrivateResearchCards, type PrivateResearchClient } from "./WorkbenchPrivateResearchCard";
 import { privateResearchError, revalidateProblemResearchParent, type ProblemResearchParent } from "./workbench-private-research";
@@ -300,10 +301,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const layout = useReaderLayout(props.floating, dispatch);
   const { viewportWidth, defaultReaderOpen, setDefaultReaderOpen, readerRef, splitRef, textareaRef,
     sidebarRef, memoryDrawerRef, memoryBackdropRef, memoryReturnFocusRef } = layout;
-  const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current && !sourceRevoked.current;
-  const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${renderedContext}`;
+  const canWrite = () => propsRef.current.available && memberWritable(propsRef.current.session.member) && !cleared.current && !sourceRevoked.current;
+  const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${session.member.read_only ? 1 : 0}:${renderedGeneration}:${renderedContext}`;
   const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
-    `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}`, props.available && !cleared.current, canWrite, contextCurrent,
+    `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${session.member.read_only ? 1 : 0}:${renderedGeneration}`, props.available && !cleared.current, canWrite, contextCurrent,
     state.sessionDetail?.sessionId === state.activeSessionId ? state.sessionDetail.composerFiles : null);
   // File transfers can finish after navigation or while recovery owns the input.
   function dispatchFileDraft(action: AgentWorkspaceAction) {
@@ -326,7 +327,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     preserveDraft: !!state.activeSessionId && state.retainedSessionDrafts[state.activeSessionId]?.projectId === state.activeProjectId,
     enabled: sessionReady && canWrite() && !state.sessionDetail?.archivedAt
       && !(state.activeSessionId && pendingNatureRef.current.has(state.activeSessionId)),
-    auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${props.sessionValidation?.loginGeneration ?? 0}`,
+    auth: `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${session.member.read_only ? 1 : 0}:${renderedGeneration}:${props.sessionValidation?.loginGeneration ?? 0}`,
     revision: `${localFiles.catalogRevision}:${dialogs.filesRevision}:${(state.activeProjectId ? state.projectSettingsById[state.activeProjectId] : undefined)?.use_public_daily ?? DEFAULT_PROJECT_SETTINGS.use_public_daily}`,
     pauseRefresh: props.routineRevalidating,
     onError: (error, context) => {
@@ -393,7 +394,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     routineRevalidating: props.routineRevalidating && !cleared.current && !sourceRevoked.current && !props.floating,
     sessionExpiresAt: session.expires_at, loginGeneration: props.sessionValidation?.loginGeneration,
     available: props.available && !cleared.current && !props.floating,
-    canWrite: session.member.role !== "viewer" && !cleared.current,
+    canWrite: memberWritable(session.member) && !cleared.current,
     ensureSession, request,
     onChooseFiles: () => void dialogs.openFiles("session"),
     onProjectFileAction: action => {
@@ -612,7 +613,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
         : { type: "SELECT_PROJECT", projectId, legacyConversationId: route.legacyConversationId });
       routeConversation.current = route.legacyConversationId;
     }
-    if (initialQuestion.current && !current.current.activeSessionId && !hasComposerDraft(current.current.composer) && !props.floating && !props.researchSearch && session.member.role !== "viewer") {
+    if (initialQuestion.current && !current.current.activeSessionId && !hasComposerDraft(current.current.composer) && !props.floating && !props.researchSearch && memberWritable(session.member)) {
       dispatch({ type: "COMPOSER", patch: { text: initialQuestion.current } });
     }
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
@@ -1194,7 +1195,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }
   function startNewSession(projectId: string | null) {
     if (!confirmProjectChange(projectId)) return;
-    if (!propsRef.current.available || cleared.current || session.member.role === "viewer" || writeLock.current) return;
+    if (!propsRef.current.available || cleared.current || !memberWritable(session.member) || writeLock.current) return;
     sourceRevoked.current = false;
     const selected = current.current;
     // A saved conversation can have files or skill results without any chat messages.
@@ -2178,7 +2179,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     }, error => setComposerNotice(privateResearchError(error)));
   }
   async function prepareResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
-    if (researchLocked(previous?.callId) || !validResearchQuery(draft.query) || !current.current.projects.some(project => project.id === draft.projectId)) return;
+    if (!canWrite() || researchLocked(previous?.callId) || !validResearchQuery(draft.query) || !current.current.projects.some(project => project.id === draft.projectId)) return;
     const callId = crypto.randomUUID();
     const privateMode = draft.materialMode === "private", actionId = draft.actionId ?? callId;
     if (privateMode && (previous || privatePrepareFlight.current.has(actionId))) return;
@@ -2292,7 +2293,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }
   async function confirmResearch(card: ResearchCard, draft: LocalResearchDraft) {
     const selected = current.current, live = selected.researchCards.find(item => item.callId === card.callId);
-    if (!selected.activeSessionId || card.sessionId !== selected.activeSessionId || selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId) return;
+    if (!canWrite() || !selected.activeSessionId || card.sessionId !== selected.activeSessionId || selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId) return;
     if (researchLocked(card.callId) || !live || live.status !== "pending_confirmation" || !live.confirmationHash || live.confirmationHash !== card.confirmationHash
       || card.rebuildRequired || live.rebuildRequired || !!card.manifestId && (!card.manifestDigest || card.manifestDigest !== live.manifestDigest)
       || live.draftVersion !== card.draftVersion || draft.projectId !== card.projectId || normalizeResearchQuery(draft.query) !== card.query || draft.days !== card.days
@@ -2323,7 +2324,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   }
   async function rejectResearch(card?: ResearchCard) {
     if (!card) { dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined } }); return; }
-    if (researchLocked(card.callId)) return;
+    if (!canWrite() || researchLocked(card.callId)) return;
     await perform(async signal => { readVersions.current.cards++; const receipt = await request(next => agentApi.rejectResearchToolCall(card.callId, "用户取消", next), signal); readVersions.current.cards++; dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); }, error => researchFailure(error, "research_reject", card.callId));
   }
   useEffect(() => {
@@ -2350,7 +2351,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     const turnId = state.activeTurn?.turnId;
     const accessible = (id: string) => {
       const live = current.current.activeTurn?.memoryProposals.find(item => item.memoryId === id);
-      return contextCurrent() && propsRef.current.available && current.current.activeTurn?.turnId === turnId && proposal.memoryId === id
+      return contextCurrent() && propsRef.current.available && !propsRef.current.session.member.read_only
+        && current.current.activeTurn?.turnId === turnId && proposal.memoryId === id
         && !deadMemoryIdsRef.current.has(id) && !!live && !live.conflict && !live.unavailable && live.state !== "retracted";
     };
     const writable = (id: string) => accessible(id) && canWrite();
@@ -2374,7 +2376,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     return {
       memoryId: proposal.memoryId, body: scrubbed ? "" : proposal.body, version: proposal.version, memoryType: proposal.memoryType,
       sourceRefs: scrubbed ? [] : proposal.sourceRefs, state: proposal.state === "proposed" ? "proposed" : proposal.state === "retracted" ? "retracted" : "committed",
-      autoCommitted: proposal.autoCommitted, memberRole: session.member.role, disabled: !props.available || Boolean(scrubbed),
+      autoCommitted: proposal.autoCommitted, memberRole: session.member.role, readOnly: session.member.read_only === true, disabled: !props.available || Boolean(scrubbed),
       onConfirm: scrubbed ? undefined : id => mutate(id, () => memoryApi.confirmMemory(id), writable),
       onEditAndConfirm: scrubbed ? undefined : (id, body, version) => mutate(id, () => memoryApi.editMemory(id, { body, version, confirm: true }), writable, version),
       onReject: scrubbed ? undefined : id => mutate(id, () => memoryApi.rejectMemory(id), accessible),
@@ -2395,7 +2397,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     projects: state.projects, sourceTitles: Object.fromEntries(state.sessions.map(item => [item.sessionId, item.title])),
     open: state.memoryDrawerOpen, disabled: !props.available, onClose: () => { if (contextCurrent()) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } }); },
     memoryApi, sessionId: state.activeSessionId, studyId: state.activeProjectId, memoryMode: state.sessionDetail?.memoryMode ?? "confirm_first",
-    consentVersion: state.sessionDetail?.consentVersion, memberRole: session.member.role,
+    consentVersion: state.sessionDetail?.consentVersion, memberRole: session.member.role, readOnly: session.member.read_only === true,
     onMemoryModeChanged: result => {
       if (!contextCurrent()) return;
       const detail = current.current.sessionDetail;
@@ -2520,7 +2522,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   const prefillDisabled = !canPrefill() || nature.preparing || nature.uncertain;
   const reportAgent: WorkbenchReportPanelAgentProps = {
     defaultStructured: true, askDisabled: prefillDisabled,
-    enabled: true, projectId: state.activeProjectId ?? undefined, memberRole: session.member.role, notesApi,
+    enabled: true, projectId: state.activeProjectId ?? undefined, memberRole: session.member.role, readOnly: session.member.read_only === true, notesApi,
     activeTab: state.reader.tab, activeSectionId: state.reader.sectionId,
     onTabChange: tab => { if (!reportContextCurrent()) return; dispatch({ type: "READER", patch: { tab } }); propsRef.current.onNavigate(pathForReader({ tab })); },
     onSelectSection: reference => {
@@ -2635,7 +2637,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
   useEffect(() => {
     if (!projectContinuation) return;
     const selected = current.current;
-    if (cleared.current || session.member.role === "viewer" || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
+    if (cleared.current || !memberWritable(session.member) || projectContinuation.generation !== generation.current || projectContinuation.context !== contextEpoch.current
       || projectContinuation.loginGeneration !== props.sessionValidation?.loginGeneration
       || selected.activeProjectId !== projectContinuation.projectId || projectContinuation.sessionId !== null && selected.activeSessionId !== projectContinuation.sessionId
       || questionRevision.current !== projectContinuation.questionRevision
@@ -2879,7 +2881,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
     {!props.floating && <>
     <button className="wb-agent-drawer-backdrop" hidden={!state.drawerOpen} tabIndex={-1} aria-label="关闭项目抽屉" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     <aside id={sidebarId} ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
-      <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
+      <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} readOnly={session.member.read_only === true} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
         onSearch={searchQuery => dispatch({ type: "PATCH", patch: { searchQuery } })} onToggleProject={projectId => dispatch({ type: "TOGGLE_PROJECT", projectId })}
         onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={startNewSession}
         onCreateProject={createProject}
@@ -2921,7 +2923,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
         {showOverview && <><button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目与对话</button>
           <WorkbenchReportOverview api={readerApi} available={props.available} revision={revision} deletedReports={props.deletedReports}
             onOpen={(_conversation, jobId) => openReport(jobId)} onClose={closeReader} onSource={(conversation, job) => props.onNavigate(researchPath(new URLSearchParams({ conversation, ...(job ? { job } : {}) }).toString()))} onArchives={props.onArchives} /></>}
-        <WorkbenchAgentConversation researchTurns={nature.researchTurns} state={state} hidden={showOverview} memberRole={session.member.role} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
+        <WorkbenchAgentConversation researchTurns={nature.researchTurns} state={state} hidden={showOverview} memberRole={session.member.role} readOnly={session.member.read_only === true} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
           sourcesDisabled={!props.available}
           floating={props.floating} sidebarId={sidebarId} readerId={readerId}
           onOpenLocalFile={openLocalFile}
@@ -2950,7 +2952,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
           chargeReader={props.available && session.authenticated && sessionReady && !reconciling && !sourceRevoked.current && !cleared.current
-            && !props.routineRevalidating && !state.sessionError && !state.sessionFailure && session.member.role !== "viewer"
+            && !props.routineRevalidating && !state.sessionError && !state.sessionFailure && memberWritable(session.member)
             ? { read: readCharge, scope: JSON.stringify([authzEpoch, props.sessionValidation?.loginGeneration, state.activeProjectId, state.activeSessionId]) }
             : undefined}
           onLoadTurnSources={loadTurnSources}
@@ -2973,7 +2975,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}
             {nature.notice && <p role="alert">{nature.notice}</p>}</div>
           <ComposerFiles {...fileProps} />
-          {foreignProject !== undefined && <p role="status">该会话在原项目仍有待核实的请求，请将会话移回原项目后核实。 <button type="button" disabled={!sessionReady || busy || reconciling} onClick={() => {
+          {foreignProject !== undefined && <p role="status">该会话在原项目仍有待核实的请求，请将会话移回原项目后核实。 <button type="button" disabled={!sessionReady || busy || reconciling || !canWrite()} onClick={() => {
             const item = current.current.sessionDetail?.sessionId === current.current.activeSessionId
               ? current.current.sessionDetail : current.current.sessions.find(session => session.sessionId === current.current.activeSessionId);
             if (item) setMovingSession(item);
@@ -3030,7 +3032,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
               </form>
               {(inlineProjectError || pagination.error) && <p role="alert">{inlineProjectError || pagination.error}</p>}
             </section>}
-          <div className="wb-agent-composer-scroll"><WorkbenchAgentComposer sendPaused={pauseSend} selectionLength={selectionLength} composer={state.composer} unverifiedPins={nature.unverifiedPins} memberRole={session.member.role} disabled={!canEditComposer() || materials.loading}
+          <div className="wb-agent-composer-scroll"><WorkbenchAgentComposer sendPaused={pauseSend} selectionLength={selectionLength} composer={state.composer} unverifiedPins={nature.unverifiedPins} memberRole={session.member.role} readOnly={session.member.read_only === true} disabled={!canEditComposer() || materials.loading}
           textDisabled={materials.loading || !props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           floatingMode={props.floating ? state.sessionDetail?.messages.length ? "followUp" : "welcome" : undefined}
@@ -3078,7 +3080,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps & { scope: st
           onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
           renderReportPanel={() => props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : null}
           reports={{ api: readerApi, projectId: state.activeProjectId, jobs: slotProps.jobs, status: state.reader.projectJobsStatus,
-            onRetry: refreshProjectJobs, available: props.available, onOpen: openReport, onDeleted: props.onReportDeleted }} />
+            onRetry: refreshProjectJobs, available: props.available, readOnly: !memberWritable(session.member), onOpen: openReport, onDeleted: props.onReportDeleted }} />
       </section>
       </>}
     </div>

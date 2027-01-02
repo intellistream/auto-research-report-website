@@ -21,7 +21,7 @@ export interface WorkbenchAgentConversationProps {
   privateResearchCards?: ReactNode;
   deepMaterials?: DeepMaterialsClient;
   researchTurns?: ReactNode[];
-  state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
+  state: AgentWorkspaceState; memberRole?: MemberRole; readOnly?: boolean; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
   onOpenLocalFile?: (anchor: LocalFileAnchor) => void;
   readerOpen?: boolean; floating?: boolean; sidebarId?: string; readerId?: string; examples: ReactNode;
@@ -116,7 +116,7 @@ function TurnStatusCard({ turn, showSkill }: { turn: AgentTurn; showSkill?: bool
   const cancellation = props.state.cancellation?.turnId === turn.turnId ? props.state.cancellation : undefined;
   const settled = turn.settlementState === "settled";
   const retry = turn.errorCode !== "usage_pending" && !active && settled && turn.retryable && !turn.referencesUnavailable && !question?.sourceRedacted && !!turn.retryInput;
-  const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
+  const blocked = props.disabled || props.busy || props.recoveryBusy || props.readOnly === true || props.memberRole === "viewer";
   const live = props.state.activeTurn?.turnId === turn.turnId ? props.state.activeTurn : null;
   const connected = live && isTurnStreaming(live);
   const refresh = () => props.onRefreshTurn ? props.onRefreshTurn(turn.turnId) : props.onRefresh();
@@ -210,6 +210,7 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, s
 
 export default function WorkbenchAgentConversation(props: WorkbenchAgentConversationProps) {
   const { state } = props, turn = state.activeTurn, streaming = isTurnStreaming(turn);
+  const writeBlocked = props.readOnly === true || props.memberRole === "viewer";
   const [rename, setRename] = useState<string | null>(null);
   const { historyRef, onHistoryScroll } = useWorkbenchConversationScroll(state, props.hidden);
   useEffect(() => setRename(null), [state.activeSessionId]);
@@ -233,7 +234,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
     {!props.floating && <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
       {state.activeProjectId && <><span className="wb-agent-meta">{project?.name || "项目"}</span>
       <span aria-hidden="true" className="wb-agent-meta">/</span></>}
-      <h2><button className="wb-agent-title-edit" aria-label="重命名当前对话" title="重命名对话" disabled={!state.sessionDetail || props.disabled || props.memberRole === "viewer"} onClick={() => setRename(state.sessionDetail?.title || "新对话")}>{state.sessionDetail?.title || "新对话"}</button></h2>
+      <h2><button className="wb-agent-title-edit" aria-label="重命名当前对话" title="重命名对话" disabled={!state.sessionDetail || props.disabled || writeBlocked} onClick={() => setRename(state.sessionDetail?.title || "新对话")}>{state.sessionDetail?.title || "新对话"}</button></h2>
       {props.legacyContext && <p className="wb-agent-meta">{props.legacyContext}</p>}
     </div><div className="wb-agent-actions">
       <button className="wb-agent-sources-chip" disabled={props.sourcesDisabled ?? props.disabled} onClick={() => { if (!(props.sourcesDisabled ?? props.disabled)) props.onAvailableSources(); }} title={`使用范围 ${props.knowledgeCount}/4`} aria-haspopup="dialog"><BookOpen size={14} aria-hidden="true" />使用范围</button>
@@ -265,9 +266,9 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
         {!contentUnavailable && turn.toolCalls.map(call => <div key={call.callId}>
           <ToolStepCard call={call} />
-          {call.feedbackPage && (!paragraphAnswer || savedTurn?.requestedSkill === "feedback_lookup") && !turn.failure && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <FeedbackLookupCard page={call.feedbackPage} disabled={props.disabled || props.busy || streaming || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
+          {call.feedbackPage && (!paragraphAnswer || savedTurn?.requestedSkill === "feedback_lookup") && !turn.failure && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <FeedbackLookupCard page={call.feedbackPage} disabled={props.disabled || props.busy || streaming || writeBlocked || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextFeedback ? () => props.onNextFeedback!(call.callId) : undefined} />}
-          {call.notePage && (!paragraphAnswer || savedTurn?.requestedSkill === "note_lookup") && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <NoteLookupCard page={call.notePage} disabled={props.disabled || props.busy || streaming || !!turn.failure || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
+          {call.notePage && (!paragraphAnswer || savedTurn?.requestedSkill === "note_lookup") && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <NoteLookupCard page={call.notePage} disabled={props.disabled || props.busy || streaming || !!turn.failure || writeBlocked || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextNotes ? () => props.onNextNotes!(call.callId) : undefined} onReference={props.onReferenceNote ? id => props.onReferenceNote!(call.callId, id) : undefined} />}
           {!paragraphAnswer && !merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
           {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
@@ -281,12 +282,12 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {liveReceipt && <TurnActions.Provider value={props}><TurnStatusCard turn={liveReceipt} /></TurnActions.Provider>}
         {!contentUnavailable && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
-        {turn.failure && !liveReceipt && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.busy || props.recoveryBusy || props.memberRole === "viewer"} onStartNewSession={turn.failure.code === "usage_pending" ? props.onStartNewSession : undefined}
+        {turn.failure && !liveReceipt && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.busy || props.recoveryBusy || writeBlocked} onStartNewSession={turn.failure.code === "usage_pending" ? props.onStartNewSession : undefined}
           turnId={turn.turnId} onRefresh={turn.failure.code === "usage_pending" ? () => props.onRefreshTurn ? props.onRefreshTurn(turn.turnId) : props.onRefresh() : savedTurn ? undefined : props.onRefresh} />}
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}
         onStartNewSession={failure.code === "usage_pending" ? props.onStartNewSession : undefined}
-        onRefresh={state.composer.pendingStart?.failure === failure || (!failure.sessionId && !state.activeSessionId) ? undefined : () => props.onRefreshFailure(failure)} disabled={props.busy || props.recoveryBusy || failure.verifying || props.memberRole === "viewer"}
+        onRefresh={state.composer.pendingStart?.failure === failure || (!failure.sessionId && !state.activeSessionId) ? undefined : () => props.onRefreshFailure(failure)} disabled={props.busy || props.recoveryBusy || failure.verifying || writeBlocked}
         onRetryUncertainTurn={failure.operationKind === "turn" && failure.category === "status_unknown" && (failure.sessionId || state.composer.pendingStart?.failure === failure) && !failure.inspected && !streaming
           ? () => props.onRetryUncertainTurn(failure.sessionId) : undefined}
         onVoidSubmission={canVoidTurnSubmission(failure) && !streaming && props.onVoidSubmission
@@ -295,12 +296,12 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
       {props.privateResearchCards}
       {state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
-      {state.researchCards.map(card => card.status === "pending_confirmation" || card.status === "expired" && card.manifestId ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
+      {state.researchCards.map(card => card.status === "pending_confirmation" || card.status === "expired" && card.manifestId ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole} readOnly={props.readOnly}
         materialsClient={props.deepMaterials} materialReferences={state.researchComposerSources[card.callId]?.snapshot.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
         disabled={props.disabled || Object.values(state.pendingFailures).some(failure => failure.operationKind === "research_supersede" || (failure.callId === card.callId && failure.category === "status_unknown"))} busy={props.busy} usage={state.usage} onStart={input => props.onStartResearch(input, card)} onPrepare={input => props.onPrepareResearch(input, card)} onConfirm={input => props.onConfirmResearch(card, input)} onCancel={() => props.onRejectResearch(card)} />
         : <div key={card.callId}><ResearchProgressCard card={card} onOpenReport={props.onOpenReport} onRefresh={() => props.onRefreshResearch(card.callId)} />
           {card.manifestId && props.deepMaterials && <DeepResearchMaterialReceipts client={props.deepMaterials} card={card} />}</div>)}
-      {state.localDraftResearchCard && <ResearchConfirmCard key={`${state.localDraftResearchCard.projectId}:${state.localDraftResearchCard.query}:${state.localDraftResearchCard.days}`} card={state.localDraftResearchCard} projects={state.projects} standalone={standalone} memberRole={props.memberRole} disabled={props.disabled} busy={props.busy}
+      {state.localDraftResearchCard && <ResearchConfirmCard key={`${state.localDraftResearchCard.projectId}:${state.localDraftResearchCard.query}:${state.localDraftResearchCard.days}`} card={state.localDraftResearchCard} projects={state.projects} standalone={standalone} memberRole={props.memberRole} readOnly={props.readOnly} disabled={props.disabled} busy={props.busy}
         materialsClient={props.deepMaterials} materialReferences={state.localDraftComposer?.references ?? []} materialsProjectId={state.activeProjectId} sessionId={state.activeSessionId ?? undefined}
         usage={state.usage} onStart={draft => props.onStartResearch(draft)} onPrepare={props.onPrepareResearch} onConfirm={() => undefined} onCancel={() => props.onRejectResearch()} />}
     </div>

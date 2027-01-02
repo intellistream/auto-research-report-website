@@ -95,9 +95,10 @@ function submissionParseError(error: unknown, creating = false) {
   error instanceof WorkbenchError ? error.code : "invalid_response", 200, true);
 }
 export const errorMessage = (error: unknown) => error instanceof WorkbenchError ? error.message : unavailable;
+export const READ_ONLY_ACCOUNT_NOTICE = "当前账号仅供浏览验收，不能修改数据或启动任务。";
 function authErrorMessage(code: string, status = 0, retryAfter: string | null = null) {
   const messages: Record<string, string> = {
-    read_only_account: "当前账号仅供浏览验收，不能修改数据或启动任务。",
+    read_only_account: READ_ONLY_ACCOUNT_NOTICE,
     local_only: "此本地验收环境仅支持本地账号登录。",
     registration_disabled: "本地验收账号由负责人创建。",
     invalid_credentials: "用户名或密码不正确，请重新输入。", member_disabled: "当前账号已停用，请联系管理员。",

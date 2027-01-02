@@ -105,12 +105,12 @@ export const NoteLookupCard = AgentRecoveryActions;
 
 export interface ResearchConfirmCardProps {
   materialsClient?: DeepMaterialsClient; materialReferences?: StructuredReferenceChip[]; materialsProjectId?: string | null; sessionId?: string;
-  card: ResearchCard | LocalResearchDraft; projects: Study[]; standalone: boolean; memberRole?: MemberRole;
+  card: ResearchCard | LocalResearchDraft; projects: Study[]; standalone: boolean; memberRole?: MemberRole; readOnly?: boolean;
   usage?: AgentUsageSummary | null; busy?: boolean; disabled?: boolean;
   onConfirm: (input: LocalResearchDraft) => void; onPrepare?: (input: LocalResearchDraft) => void; onCancel: () => void;
   onStart?: (input: LocalResearchDraft) => void;
 }
-export function ResearchConfirmCard({ card, projects, standalone, memberRole, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart, materialsClient, materialReferences = [], materialsProjectId, sessionId }: ResearchConfirmCardProps) {
+export function ResearchConfirmCard({ card, projects, standalone, memberRole, readOnly, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart, materialsClient, materialReferences = [], materialsProjectId, sessionId }: ResearchConfirmCardProps) {
   const serverCard = "callId" in card ? card : undefined;
   const localCard = "callId" in card ? undefined : card;
   const needsExplicitProject = standalone || !card.projectId;
@@ -128,7 +128,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
   const queryValid = validResearchQuery(query), projectValid = projects.some(project => project.id === projectId);
   const quota = serverCard?.quota, track1 = usage?.track1;
   const remaining = quota?.remainingDaily ?? (track1 ? Math.max(0, track1.dailyGenerationLimit - track1.charged) : undefined);
-  const readonly = memberRole === "viewer", input: LocalResearchDraft = { projectId, query: normalizeResearchQuery(query), days,
+  const readonly = readOnly === true || memberRole === "viewer", input: LocalResearchDraft = { projectId, query: normalizeResearchQuery(query), days,
     ...(materialMode === "private" ? { materialMode, actionId } : {}), ...(parent ? { parent } : {}),
     ...(withMaterials ? { materialChoices: materialState.choices } : {}) };
   const expired = serverCard && serverCard.confirmationExpiresAt * (serverCard.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now();
@@ -180,7 +180,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
       </> : onStart ? <button className="wb-agent-primary" disabled={blocked || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onStart(input)}>开始研究</button> : <>
         {onPrepare && (!serverCard || changed || expired) && <button disabled={blocked} onClick={() => onPrepare(input)}>准备确认卡</button>}
         <button className="wb-agent-primary" disabled={blocked || !serverCard || changed || expired || remaining === 0 || (quota && quota.remainingActive <= 0)} onClick={() => onConfirm(input)}>开始研究</button></>}
-      <button className="wb-agent-cancel" disabled={busy} onClick={onCancel}>取消</button>
+      <button className="wb-agent-cancel" disabled={busy || readonly} onClick={onCancel}>取消</button>
     </div>
   </section>;
 }

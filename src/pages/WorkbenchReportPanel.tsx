@@ -63,7 +63,7 @@ export default function WorkbenchReportPanel({ api, available, job: detail, jobI
     <div className={`wb-report-panel-body${agent?.enabled && job && !error ? " wb-report-panel-body-agent" : ""}`}>
       {onSource && <button className="wb-source-conversation" disabled={!available || sourcePending} onClick={onSource}>{agent?.enabled ? (sourcePending ? "正在查找生成对话…" : "打开生成对话") : "来源对话"}</button>}
       {sourceNotice && <p role="status">{sourceNotice}{onNewQuestion && <button onClick={onNewQuestion}>在项目中新追问</button>}</p>}
-      {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.reportVersion, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
+      {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.reportVersion, job.studyId, deleted, agent.projectId, agent.memberRole, agent.readOnly, readerAuthKey(api, agent.notesApi)])}
         api={api} available={available} job={job} deleted={deleted} agent={agent}
         actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} /> : deleted ? <Notice>报告删除已确认，内容不可再读。</Notice> : error ? <WorkbenchContentState failure={typeof error === "string" ? contentFailure(undefined) : error} onRetry={onRetry} /> : job ? <WorkbenchReport key={job.id} api={api} job={job} available={available} actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} />
         : outsideProject ? <Notice>这份报告不属于当前项目。请从本人报告总览打开。</Notice>
@@ -95,6 +95,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   api: WorkbenchApi; available: boolean; job: Job; deleted?: boolean;
   agent: WorkbenchReportPanelAgentProps; actions: ReactNode;
 }) {
+  const writeBlocked = agent.readOnly === true || agent.memberRole === "viewer";
   const selectionAssistant = useAgentSelection();
   const id = useId(), reportId = job.reportId ?? job.id;
   const readableUntil = job.userReadableUntil ?? job.reportExpiresAt;
@@ -405,7 +406,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     setNotes(safeNotes(items, reportId, archivedNow())); setNotesLoadedForReportId(reportId);
   }
   async function createHighlight(selection: CapturedReportSelection, color: HighlightColor, openEditor: boolean) {
-    if (blocked() || !notesApi || archivedNow() || agent.memberRole === "viewer" || quickBusy.current || notesLoading) return;
+    if (blocked() || !notesApi || archivedNow() || writeBlocked || quickBusy.current || notesLoading) return;
     if (openEditor) {
       if (editingNote) { selectTab("notes"); return; }
       quickHighlightRetryRef.current = null;
@@ -476,14 +477,14 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
           serverArchived: effectiveArchived, serverDeleted: effectiveDeleted, highlights: visibleNotes.map(note => ({ id: note.noteId, externalNoteId: note.externalNoteId,
             color: note.color, highlightText: note.highlightText, noteMarkdown: note.noteMarkdown, sectionId: note.target.sectionId,
             anchor: note.target.anchor, reportVersion: note.target.reportVersion })),
-          activeSectionPointer: focusedSectionId, scrollToActiveSection: false, activeNoteId, canWriteNotes: !!notesApi && agent.memberRole !== "viewer" && !effectiveDeleted && !effectiveArchived,
+          activeSectionPointer: focusedSectionId, scrollToActiveSection: false, activeNoteId, canWriteNotes: !!notesApi && !writeBlocked && !effectiveDeleted && !effectiveArchived,
           noteBusy: quickNoteBusy || notesLoading, noteCountBySection,
           onSelectHighlight: noteId => { setActiveNoteId(noteId); setFilterSectionId(null); selectTab("notes"); }, onCreateHighlight: createHighlight,
           onSelectionDismiss: () => { quickHighlightRetryRef.current = null; },
           onSelectionIntentReset: () => { quickHighlightRetryRef.current = null; },
           askDisabled: agent.askDisabled, onAskSection, onDeriveResearch, onOpenSectionNotes,
           onAskSelection: (selectionAssistant || (!agent.askDisabled && agent.onAskAgentAboutSection)) && structuredReport?.version ? selection => {
-            if (blocked() || archivedNow() || agent.memberRole === "viewer") return;
+            if (blocked() || archivedNow() || writeBlocked) return;
             const selected: StructuredReferenceChip = { ...reference(selection.blockPointer, selection.sectionTitle),
               id: identity("selected"), anchor: encodeReportSelectionAnchor(selection.blockPointer, selection.selectors) };
             if (selectionAssistant) selectionAssistant.openSelection(selected, selection.exact);
@@ -495,7 +496,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
           activeSectionPointer={focusedSectionId} noteCountBySection={noteCountBySection} onJumpToSection={jump}
           askDisabled={agent.askDisabled} onAskSection={onAskSection} onDeriveResearch={onDeriveResearch} onOpenSectionNotes={onOpenSectionNotes} /> : unavailable
         : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <LoadingSkeleton layout="inline" label="正在加载笔记…" /> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
-          reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole}
+          reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole} readOnly={agent.readOnly}
           reportArchived={effectiveArchived} reportDeleted={effectiveDeleted} structuredReport={structuredReport} notes={visibleNotes} onNotesSync={syncNotes}
           structureState={effectiveArchived || effectiveDeleted || structuredReport ? undefined
             : !job.report?.json ? "missing" : structuredError ? "failed" : available ? "loading" : undefined}
