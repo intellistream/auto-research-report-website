@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import sys
+from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
@@ -23,6 +24,7 @@ CONFIG_KEYS = {
     "WORKBENCH_PAPERGUARD_ROOT",
     "WORKBENCH_PAPERGUARD_REGISTRY",
     "WORKBENCH_PAPERGUARD_SIGNER",
+    "WORKBENCH_PAPERGUARD_DISPATCH",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -360,6 +362,27 @@ def _paperguard_reports(value, config, provider, root, registry):
         return reports
     except Exception:
         raise ValueError("PaperGuard report signing unavailable") from None
+
+
+def _paperguard_dispatch(value, provider, reports, resources):
+    """Wrap only the request workspace. ProjectReports keeps the original provider."""
+    if value is None:
+        return provider
+    if value != "enabled" or provider is None or reports is None:
+        raise ValueError("PaperGuard dispatch requires explicit opt-in, registry and signing")
+    try:
+        from ops.workbench.dispatch_pool import DispatchPool
+        from pg_deployment import detection_runtime
+
+        pool = DispatchPool(
+            provider, factory=detection_runtime, max_workers=1, max_pending=0, timeout=1800
+        )
+        resources.callback(pool.close)
+        if not callable(pool.workspace):
+            raise TypeError
+        return pool.workspace
+    except Exception:
+        raise ValueError("PaperGuard dispatch unavailable") from None
 
 
 def runtime_environment(settings):
@@ -792,6 +815,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error("port must be between 1024 and 65535")
+    with ExitStack() as resources:
+        _run(parser, args, resources)
+
+
+def _run(parser, args, resources):
     try:
         settings = load_configuration(args.config)
         chat_socket_file = args.config.with_name("assistant-chat-socket")
@@ -803,6 +831,7 @@ def main(argv=None):
         paperguard_root = settings.pop("WORKBENCH_PAPERGUARD_ROOT", None)
         paperguard_registry = settings.pop("WORKBENCH_PAPERGUARD_REGISTRY", None)
         paperguard_signer = settings.pop("WORKBENCH_PAPERGUARD_SIGNER", None)
+        paperguard_dispatch = settings.pop("WORKBENCH_PAPERGUARD_DISPATCH", None)
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -815,6 +844,9 @@ def main(argv=None):
         paperguard = _paperguard_workspace(paperguard_root, config, paperguard_registry)
         paperguard_reports = _paperguard_reports(
             paperguard_signer, config, paperguard, paperguard_root, paperguard_registry
+        )
+        paperguard = _paperguard_dispatch(
+            paperguard_dispatch, paperguard, paperguard_reports, resources
         )
         from research_workbench.workload_release import activate
 
