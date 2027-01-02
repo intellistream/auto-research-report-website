@@ -91,3 +91,68 @@ service-specific readiness checks. On rollback restore the saved script and
 helper together while offline. The original bootstrap can clear the new
 traversal grants, so leave dependent services stopped until verified again.
 Do not downgrade a database or remove any identities as part of this rollback.
+
+## Extra pre-start check for the 9450 PostgreSQL site
+
+Use [the standalone checker](check_paperguard_recovery.py) only for the 9450
+installation with the PostgreSQL ledger selected and the deployed bootstrap
+whose SHA-256 is `04c800fd7d30ae634b9fa5e113fa8ab3db3d1634aaaf34cc0c72f7b8b3f38f75`.
+It recognizes the two paired releases with host `d169c3ca1950` and application
+`4160c7ceeaa7` or `ae0416bbee42`. Other sites keep their existing procedure.
+The checker is separate from bootstrap and the deployment packages. It does
+not change their digests or replace an installation receipt.
+
+The original bootstrap prefers a UID when creating a standard account and
+allocates its group separately. A successful traversal check can still leave
+a recreated account unable to use the persistent volume. The following
+numbers were checked against the site's account directory on 2027-01-03.
+Each primary group has the same name as its account.
+
+| Account | UID | Primary GID |
+| --- | ---: | ---: |
+| workbenchsandbox | 993 | 990 |
+| workbenchapi | 992 | 989 |
+| workbenchengine | 991 | 988 |
+| workbenchtunnel | 990 | 987 |
+| workbenchegress | 989 | 986 |
+| workbenchsync | 988 | 985 |
+| wbpgregistry | 977 | 977 |
+| pgledger | 974 | 974 |
+
+The release's `workbench_rootfs.py` checks the private channel with owner
+991 and group 989. The engine's primary GID remains 988. The registry
+runtime and ledger socket directories use group 989 to allow access from
+the API. Their owners remain 977 and 974 respectively. The PostgreSQL
+data directory belongs to UID and GID 974.
+
+During recovery run this after the approved offline bootstrap and before
+starting services. To check a running site, avoid concurrent changes to
+accounts, configuration or deployments. Use the reviewed checker from a
+trusted bundle on the host or stream the same bytes over the approved
+management channel. Run as root on the host outside the isolated application.
+
+```sh
+/usr/bin/python3 -IBS - --site 9450 --require-postgres < check_paperguard_recovery.py
+```
+
+Require exit zero, `state=identities_verified`, the intended release, eight
+accounts and both services in the order `registry`, `postgres`. The checker
+compares the name and numeric lookups in both directions, validates
+persistent directory metadata, and runs the pinned helper from memory with
+`--bootstrap --require-ready`. It repeats the site checks after the helper.
+It opens no site configuration, database, key or manuscript. The helper
+briefly takes a nonblocking configuration-directory lock.
+
+Without `--require-postgres`, absence of both the PostgreSQL service marker
+and the ledger selection marker reports `not_configured` and skips all
+identity checks. That result cannot qualify the commissioned site. A partial
+configuration, a second SQLite ledger, a changed script or an identity
+mismatch must stop recovery for review. Never remap accounts or change
+volume ownership just to pass this check.
+
+Keep ingress closed through the rest of a recovery. Independently verify
+the same persistent volume and database system identifier, run the pinned
+database operator's `status`, and check the selected ledger, real process
+identities, driver, mounts and service readiness. After a restart, use fresh
+observations for the new process lifetimes. A successful pre-start check
+alone gives no evidence of a successful restart.
