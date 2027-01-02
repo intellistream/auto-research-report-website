@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
 from . import manuscript as originals
-from .catalog import bindings_by_file, stale_bindings
+from .catalog import ORIGINALS_EXCLUDED, bindings_by_file, stale_bindings
 from .content import pdf_segments, segment, text_position
 from .errors import fail
 from .policy import LIVE_FILES, allowed, visible_scope
@@ -308,10 +308,10 @@ class LocalFileService:
             study_id = uuid_value(study_id)
         self.prune_bindings(owner)
         with self.kb.read_snapshot(owner) as db, self.control.connection() as control:
-            where = "f.deleted_at IS NULL"
+            where = "f.deleted_at IS NULL" + ORIGINALS_EXCLUDED
             parameters = ()
             if session_id or study_id:
-                where = LIVE_FILES
+                where = LIVE_FILES + ORIGINALS_EXCLUDED
                 parameters = visible_scope(
                     db, session_id, study_id=study_id, control=control, owner=owner
                 )

@@ -3,7 +3,14 @@
 import json
 
 from .errors import fail
+from .manuscript import FORMATS as ORIGINAL_FORMATS
 from .policy import LIVE_FILES, visible_scope
+
+# PaperGuard originals are private project files addressed by ID. They have no
+# reader projection and never belong in Workbench lists or the composer picker.
+ORIGINALS_EXCLUDED = (
+    " AND f.format NOT IN (" + ",".join(f"'{fmt}'" for fmt in sorted(ORIGINAL_FORMATS)) + ")"
+)
 
 
 def bindings_by_file(db, ids):
@@ -57,7 +64,7 @@ def composer_files(db, control, owner, session_id):
                   json_array_length(f.coverage_json,'$.usablePages') AS usable
            FROM local_files_read f WHERE """
         + LIVE_FILES
-        + " AND f.format NOT IN ('docx', 'tex')"
+        + ORIGINALS_EXCLUDED
         + " ORDER BY f.created_at DESC,f.file_id LIMIT 100",
         scope,
     )

@@ -2,8 +2,12 @@ import { parseComposerFiles } from "./workbench-local-files-types";
 import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
+const SUPPORTED_FORMATS: string[] = ["pdf", "txt", "md", "html"];
+// PaperGuard keeps restricted DOCX/TeX originals outside Workbench lists. Ignore
+// any that a stale backend includes so one manuscript cannot hide other files.
+const MANUSCRIPT_FORMATS = new Set(["docx", "tex"]);
 function fileRecord(value: unknown): LocalFileRecord {
-  if (!agentObject(value) || typeof value.fileId !== "string" || typeof value.filename !== "string" || !["pdf", "txt", "md", "html"].includes(String(value.format))
+  if (!agentObject(value) || typeof value.fileId !== "string" || typeof value.filename !== "string" || !SUPPORTED_FORMATS.includes(String(value.format))
     || typeof value.byteLength !== "number" || !["processing", "ready", "failed", "deleted"].includes(String(value.state)) || !Array.isArray(value.bindings) || !agentObject(value.coverage)
     || ["missing", "issues", "usablePages"].some(key => value.coverage && agentObject(value.coverage) && value.coverage[key] !== undefined && !Array.isArray(value.coverage[key]))) throw new Error("Invalid file");
   // New queue records have no coverage yet; do not require a completed parse to display processing.
@@ -16,7 +20,7 @@ function readerMetadata(value: unknown): LocalFileReaderMetadata {
   if (!agentObject(value) || !agentObject(value.file)) throw new Error("Invalid reader response");
   const file = value.file;
   if (typeof file.fileId !== "string" || !file.fileId || typeof file.filename !== "string" || !file.filename
-    || !["pdf", "txt", "md", "html"].includes(String(file.format))
+    || !SUPPORTED_FORMATS.includes(String(file.format))
     || typeof file.byteLength !== "number" || !Number.isSafeInteger(file.byteLength) || file.byteLength < 0
     || (file.parseVersion !== null && (typeof file.parseVersion !== "string" || !file.parseVersion))
     || typeof file.totalPages !== "number" || !Number.isSafeInteger(file.totalPages) || file.totalPages < 0) throw new Error("Invalid reader metadata");
@@ -24,7 +28,7 @@ function readerMetadata(value: unknown): LocalFileReaderMetadata {
 }
 function wrappedLimits(value: unknown): LocalFileLimits {
   if (!agentObject(value) || !agentObject(value.limits) || !agentObject(value.limits.singleFileBytes)
-    || [value.limits.accountBytes, value.limits.accountFiles, ...["pdf", "txt", "md", "html"].map(key => (value.limits as LocalFileLimits).singleFileBytes[key as keyof LocalFileLimits["singleFileBytes"]])].some(n => !Number.isSafeInteger(n) || Number(n) < 1)) throw new Error("Invalid file limits");
+    || [value.limits.accountBytes, value.limits.accountFiles, ...SUPPORTED_FORMATS.map(key => (value.limits as LocalFileLimits).singleFileBytes[key as keyof LocalFileLimits["singleFileBytes"]])].some(n => !Number.isSafeInteger(n) || Number(n) < 1)) throw new Error("Invalid file limits");
   return value.limits as unknown as LocalFileLimits;
 }
 const root = "/api/agent/local-files";
@@ -39,7 +43,7 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
       return parseComposerFiles(value.files);
     } });
   }
-  list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.map(fileRecord) } as LocalFileList; } }); }
+  list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.filter(item => !(agentObject(item) && MANUSCRIPT_FORMATS.has(String(item.format)))).map(fileRecord) } as LocalFileList; } }); }
   detail(fileId: string, context?: LocalFileContext, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}${agentQuery(context?.manage ? {} : context ?? {})}`, { signal, parse: wrappedFile }); }
   reader(fileId: string, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileReaderMetadata> { return this.request(`${path(fileId)}/reader${agentQuery(context.manage ? {} : context)}`, { signal, parse: readerMetadata }); }
   receipt(target: { sessionId?: string; studyId?: string }, key: string, signal: AbortSignal): Promise<LocalFileRecord | null> {

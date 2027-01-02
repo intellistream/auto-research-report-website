@@ -7,7 +7,7 @@ import WorkbenchLocalFileReader from "./WorkbenchLocalFileReader";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
 import { AgentCitations } from "./WorkbenchAgentMessage";
 import { AgentApiError, type NotesClientLike } from "./workbench-agent-contracts";
-import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
+import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileRecord, LocalFileSegment } from "./workbench-local-files-types";
 const file: LocalFileRecord = { fileId: "f1", filename: "无敏感样例.txt", format: "txt", byteLength: 42, state: "ready", phase: "complete", parseVersion: "v1", error: null, bindings: [], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
 const rawText = "  引言保持缩进\n\n实验😀：甲 12 ms，乙 9 ms。\n\n末尾保留。\n";
@@ -115,6 +115,22 @@ it("keeps a deleted source note available without showing its old excerpt", asyn
   expect(api.listItems).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("文献笔记（含已删除来源）"));
   await screen.findByText("来源已删除"); expect(screen.getByText("保留的自写批注")).toBeTruthy(); expect(screen.queryByText("DO NOT DISPLAY DELETED EXCERPT")).toBeNull(); expect(screen.queryByRole("button", { name: "查看笔记原文" })).toBeNull();
+});
+
+describe("file management with shared PaperGuard manuscripts", () => {
+  it("keeps ordinary files visible when a manuscript entry is present", async () => {
+    const pdf = { fileId: "f1", filename: "paper.pdf", format: "pdf", byteLength: 100, state: "ready", phase: "complete", parseVersion: "v1", error: null, bindings: [], coverage: { totalPages: 1, usablePages: [1], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
+    const manuscript = { ...pdf, fileId: "f2", filename: "main.tex", format: "tex", byteLength: 70, bindings: [{ bindingId: "b2", scope: "study", studyId: "p1" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] } };
+    const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async url => String(url).startsWith("/api/agent/local-files/limits")
+      ? json({ usage: { bytes: 170, files: 2 }, remaining: { bytes: 1000, files: 10 }, limits: { singleFileBytes: { pdf: 1000, txt: 1000, md: 1000, html: 1000 }, accountBytes: 1000, accountFiles: 10 } })
+      : json({ files: [manuscript, pdf], total: 2, limit: 20, offset: 0 }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
+    render(<WorkbenchLocalFilesPanel api={api} context={{ manage: true }} projects={[{ id: "p1", name: "项目 P" }]} sessions={[]} canWrite onChanged={vi.fn()} onOpen={vi.fn()} />);
+    await screen.findByText("paper.pdf");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("main.tex")).toBeNull();
+  });
 });
 
 it("anchors an authored figure annotation without quoting an AI image description", async () => {
