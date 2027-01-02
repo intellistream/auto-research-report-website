@@ -5,7 +5,12 @@
 .wb-file-card h3 { font-size:1rem; margin:0 0 .35rem; }
 .wb-file-bindings label,.wb-file-limits label { display:grid; gap:.3rem; font-size:.85rem; }
 .wb-file-bindings select { max-width:220px; }
-.wb-file-quota { color:#5c697b; font-size:.8rem; line-height:1.6; }
+.wb-file-quota { color:var(--ink-secondary,#5c697b); font-size:.8rem; line-height:1.6; }
+.wb-local-files button { color:var(--ink-primary,inherit); background:var(--bg-surface,#fff); border-color:var(--border-strong,#d4dce6); }
+.wb-local-files .wb-danger-text { color:var(--status-warn-ink,#8f5b0a); }
+.wb-local-files .wb-file-card { border-color:var(--border-default,#dce3ec); }
+.wb-local-files .wb-file-confirm { display:flex; flex-wrap:wrap; gap:.65rem; border-color:var(--status-warn-border,#e5a27e); }
+.wb-local-files .wb-file-confirm p { flex-basis:100%; margin:0; overflow-wrap:anywhere; }
 .wb-file-upload { border-bottom:1px solid #e2e8f0; padding-bottom:.8rem; margin-bottom:.8rem; }
 .wb-file-upload input[type=file] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .wb-file-upload button { display:inline-flex; align-items:center; gap:.4rem; margin-right:.4rem; }
@@ -28,7 +33,7 @@
 @media(max-width:640px) { .wb-file-bindings { align-items:stretch; }.wb-file-bindings label { flex:1 1 100%; }.wb-file-bindings select { max-width:100%; }.wb-agent-heading>.wb-agent-actions { flex-wrap:wrap; justify-content:flex-end; }.wb-agent-dialog:has(.wb-local-reader),.wb-agent-dialog:has(.wb-local-files),.wb-agent-dialog:has(.wb-file-upload-flow) { width:96vw; padding:1rem; } }
 
 .wb-file-summary { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:1rem; align-items:center; }
-.wb-file-summary-title { min-width:0; }.wb-file-scope { font-size:.82rem; line-height:1.5; color:var(--text-secondary,#5c697b); margin:0; }
+.wb-file-summary-title { min-width:0; }.wb-file-scope { font-size:.82rem; line-height:1.5; color:var(--ink-secondary,#5c697b); margin:0; }
 .wb-file-summary .wb-file-state { margin:0; }.wb-file-details { border-top:1px solid #e2e8f0; margin-top:.8rem; padding-top:.5rem; }
 .wb-file-size { font-size:.82rem; color:var(--text-secondary,#5c697b); }
 .wb-file-upload-flow .wb-file-back { display:inline-flex; align-items:center; gap:.4rem; margin:.4rem 0 .8rem; }

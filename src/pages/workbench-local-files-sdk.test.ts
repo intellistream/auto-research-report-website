@@ -10,6 +10,30 @@ const file = { fileId: "f1", filename: "sample.txt", format: "txt", byteLength: 
 const segment: LocalFileSegment = { fileId: "f1", parseVersion: "v1", locationId: "l1", location: { kind: "text", lineStart: 1, lineEnd: 2 }, text: "甲 12 ms，乙 9 ms。", representation: "native" };
 afterEach(() => vi.unstubAllGlobals());
 describe("local file transport contract", () => {
+  it("keeps ordinary files and projects only private manuscript metadata in lists", async () => {
+    const draft = { ...file, format: "tex", fileId: "draft", filename: "A.TEX", sha256: "f".repeat(64),
+      bindings: ["p1", "p2"].map(studyId => ({ bindingId: studyId, scope: "study", studyId })) };
+    const unbound = { ...draft, fileId: "other", format: "docx", filename: "B.docx", bindings: [] };
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () =>
+      json({ files: [draft, file, unbound], total: 23, offset: 20, limit: 20 }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "test" }, { fetchImpl });
+    expect(await api.list({ offset: 20 })).toEqual({ total: 23, offset: 20, limit: 20, files: [
+      { fileId: "draft", format: "tex", filename: "A.TEX", byteLength: 18, studyIds: ["p1", "p2"] },
+      file, { fileId: "other", format: "docx", filename: "B.docx", byteLength: 18, studyIds: [] },
+    ] });
+    expect((await api.list({ studyId: "p2" })).files).toEqual([
+      { fileId: "draft", format: "tex", filename: "A.TEX", byteLength: 18, studyIds: ["p2"] }, file,
+    ]);
+    expect((await api.list({ sessionId: "s1" })).files).toEqual([file]);
+    for (const invalid of [{ format: "zip" }, { byteLength: -1 }, { bindings: [{ scope: "global" }] }]) {
+      fetchImpl.mockResolvedValueOnce(json({ files: [{ ...draft, ...invalid }], total: 1 }));
+      await expect(api.list()).rejects.toMatchObject({ code: "invalid_response" });
+    }
+    fetchImpl.mockResolvedValueOnce(json({ file: draft }));
+    await expect(api.detail("draft", { manage: true })).rejects.toMatchObject({ code: "invalid_response" });
+    fetchImpl.mockResolvedValueOnce(json({ file: draft }));
+    await expect(api.reader("draft", { studyId: "p1" })).rejects.toMatchObject({ code: "invalid_response" });
+  });
   it("uses authenticated JSON routes, actual envelopes and only the supplied read context", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
       const path = String(url);

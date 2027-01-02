@@ -1,6 +1,6 @@
 import WorkbenchLocalNotesLibrary from "./WorkbenchLocalNotesLibrary";
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WorkbenchLocalFilesPanel from "./WorkbenchLocalFilesPanel";
 import WorkbenchLocalFileReader from "./WorkbenchLocalFileReader";
@@ -16,6 +16,60 @@ function filesApi() { return { quota: vi.fn().mockResolvedValue({ usage: { bytes
 function notesApi() { return { listItems: vi.fn().mockResolvedValue({ items: [], hasMore: false, nextCursor: null }), upsertItem: vi.fn().mockResolvedValue({ status: "applied" }), deleteItem: vi.fn(), getItem: vi.fn() }; }
 afterEach(() => cleanup());
 describe("file lifecycle controls", () => {
+  it.each([undefined, { fileId: "other", state: "deleted" }])("keeps the original on an unverified deletion receipt %o", async receipt => {
+    const api = filesApi(), changed = vi.fn();
+    api.list.mockResolvedValue({ files: [{ fileId: "pg", filename: "main.tex", byteLength: 84, format: "tex", studyIds: [] }], total: 1 });
+    api.remove.mockResolvedValue(receipt);
+    render(<WorkbenchLocalFilesPanel api={api as unknown as WorkbenchLocalFilesApi} context={{ manage: true }}
+      projects={[]} sessions={[]} canWrite onChanged={changed} onOpen={vi.fn()} />);
+    const trigger = await screen.findByRole("button", { name: "删除主稿" });
+    fireEvent.click(trigger);
+    const confirm = within(screen.getByRole("alertdialog"));
+    const remove = confirm.getByRole("button", { name: "确认删除文件" });
+    fireEvent.click(remove);
+    expect(await confirm.findByRole("alert")).toBe(document.activeElement);
+    expect(remove.hasAttribute("disabled")).toBe(true);
+    expect(api.quota).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.click(confirm.getByRole("button", { name: "取消" }));
+    expect(document.activeElement).toBe(trigger);
+  });
+  it("allows only confirmed owner cleanup of a manuscript shared by multiple projects", async () => {
+    const api = filesApi(), onOpen = vi.fn(), onSelect = vi.fn(), onChanged = vi.fn();
+    const original = { fileId: "pg", filename: "main.docx", byteLength: 512, format: "docx", studyIds: ["p1", "p2"] };
+    api.list.mockResolvedValue({ files: [original, file], total: 2 });
+    const view = (canWrite: boolean, manage = true) => <WorkbenchLocalFilesPanel
+      api={api as unknown as WorkbenchLocalFilesApi} context={manage ? { manage: true } : { studyId: "p1" }}
+      projects={[{ id: "p1", name: "甲" }, { id: "p2", name: "乙" }]} sessions={[]} canWrite={canWrite}
+      onOpen={onOpen} onSelect={onSelect} onChanged={onChanged} />;
+    const { rerender } = render(view(true));
+    const card = within(await screen.findByRole("article", { name: original.filename }));
+    expect(card.getByText(/甲.*乙/)).toBeTruthy();
+    expect(card.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "引用本文件" })).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: "删除主稿" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain(original.filename);
+    expect(dialog.textContent).toMatch(/2.*项目/);
+    expect(api.remove).not.toHaveBeenCalled();
+    rerender(view(false));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(card.queryByRole("button")).toBeNull();
+    rerender(view(true, false));
+    expect(within(await screen.findByRole("article", { name: original.filename })).queryByRole("button")).toBeNull();
+    rerender(view(true));
+    fireEvent.click(await screen.findByRole("button", { name: "删除主稿" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(api.remove).not.toHaveBeenCalled();
+    api.remove.mockResolvedValue({ fileId: original.fileId, state: "deleted" });
+    fireEvent.click(screen.getByRole("button", { name: "删除主稿" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除文件" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    expect(api.remove).toHaveBeenCalledWith(original.fileId, expect.any(AbortSignal));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(api.bind).not.toHaveBeenCalled();
+  });
   it("separates zero bindings from deleting, and uses the service for scope changes", async () => {
     const api = filesApi(), changed = vi.fn();
     render(<WorkbenchLocalFilesPanel api={api as unknown as WorkbenchLocalFilesApi} context={{ manage: true }} projects={[{ id: "p1", name: "项目 P" }]} sessions={[{ sessionId: "s1", title: "对话 A" }]} canWrite onChanged={changed} onOpen={vi.fn()} />);

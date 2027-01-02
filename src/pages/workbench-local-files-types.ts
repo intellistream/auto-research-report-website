@@ -43,7 +43,15 @@ export function parseComposerFiles(value: unknown): ComposerFile[] {
 
 export interface LocalFileLimits { singleFileBytes: Record<LocalFileFormat, number>; accountBytes: number; accountFiles: number; }
 export interface LocalFileQuota { limits: LocalFileLimits; usage: { bytes: number; files: number }; remaining: { bytes: number; files: number }; }
-export interface LocalFileList { files: LocalFileRecord[]; total: number; limit: number; offset: number; }
+// PaperGuard originals have no reader, attachment or editable binding projection.
+export interface ManuscriptSummary {
+  fileId: string; filename: string; format: "tex" | "docx"; byteLength: number; studyIds: string[];
+}
+export type LocalFileListItem = LocalFileRecord | ManuscriptSummary;
+export function isManuscript(file: LocalFileListItem): file is ManuscriptSummary {
+  return file.format === "tex" || file.format === "docx";
+}
+export interface LocalFileList { files: LocalFileListItem[]; total: number; limit: number; offset: number; }
 export interface LocalFileSegment extends LocalFileAnchor { text: string; title?: string; nodeId?: string; }
 export interface LocalFileContent { fileId: string; parseVersion: string; segments: LocalFileSegment[]; page?: number; coverage?: LocalFileCoverage; total: number; limit?: number; offset?: number; }
 export interface LocalFileNoteTarget {
