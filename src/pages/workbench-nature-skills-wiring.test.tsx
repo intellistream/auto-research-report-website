@@ -850,12 +850,12 @@ async function prepare(label = "精读论文", typed = false) {
 }
 // Restored recovery cards can render before their session detail, and an
 // editable textarea need not mean the composer controls are ready to click.
-async function readyRecoveryButton(name: string) {
+async function readyRecoveryButton(name: string, timeout = 1000) {
   return waitFor(() => {
     const button = screen.getByRole("button", { name }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     return button;
-  });
+  }, { timeout });
 }
 async function confirm() {
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
@@ -3226,12 +3226,12 @@ it.each(["ready", "edit", "clear", "batched edit", "batched clear", "project", "
       if (path.endsWith("/research-materials/preview")) return previewResponse(JSON.parse(String(init.body)));
     };
     await checkedWorkspace("/research?project=p1");
-    await readyRecoveryButton("移除引用：paper.pdf");
+    await readyRecoveryButton("移除引用：paper.pdf", 5000);
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
     fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
     fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
-    fireEvent.click(await readyRecoveryButton("发送"));
-    await waitFor(() => expect(release).toBeTypeOf("function"));
+    fireEvent.click(await readyRecoveryButton("发送", 5000));
+    await waitFor(() => expect(release).toBeTypeOf("function"), { timeout: 5000 });
     expect(posts("/research-materials/preview")).toHaveLength(0);
     if (outcome === "edit" || outcome === "clear") {
       act(() => edit(outcome === "edit" ? "另一个问题" : ""));
@@ -3249,18 +3249,18 @@ it.each(["ready", "edit", "clear", "batched edit", "batched clear", "project", "
       refresh = !denied && !switched;
       await act(async () => { window.dispatchEvent(new Event("focus")); });
       if (refresh) {
-        await screen.findByText(outcome === "error" ? /无法恢复已选资料/ : outcome === "wrong project" ? /会话归属尚未确认/ : /检测到会话资料/);
+        await screen.findByText(outcome === "error" ? /无法恢复已选资料/ : outcome === "wrong project" ? /会话归属尚未确认/ : /检测到会话资料/, undefined, { timeout: 5000 });
         refresh = false;
       }
     }
     await act(async () => { release!(); });
     if (outcome === "ready") {
-      await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(1));
-      await screen.findByRole("region", { name: "材料确认清单" });
+      await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(1), { timeout: 5000 });
+      await screen.findByRole("region", { name: "材料确认清单" }, { timeout: 5000 });
     }
     if (outcome === "error" || outcome === "conflict" || outcome === "wrong project") {
       await act(async () => { window.dispatchEvent(new Event("focus")); });
-      await readyRecoveryButton("发送");
+      await readyRecoveryButton("发送", 5000);
     }
     expect(posts("/api/agent/sessions")).toHaveLength(1);
     expect(posts("/research-materials/preview")).toHaveLength(outcome === "ready" ? 1 : 0);

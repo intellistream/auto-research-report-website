@@ -182,6 +182,49 @@ def test_markdown_table_rows_keep_headers_and_clean_markup():
         )
 
 
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        (
+            "| 甲\\|乙 | 同预算 | 吞吐提升 |",
+            "模型：甲|乙；条件：同预算；结论：吞吐提升",
+        ),
+        (
+            "| `甲\\|乙` | 同预算 | 吞吐提升 |",
+            "模型：甲|乙；条件：同预算；结论：吞吐提升",
+        ),
+        (
+            "| 甲 | 同预算 | 吞吐提升 | 补充条件\\|附加 |",
+            "模型：甲；条件：同预算；结论：吞吐提升；补充条件|附加",
+        ),
+    ],
+)
+def test_markdown_table_escaped_pipe_keeps_columns_and_content(row, expected):
+    source = f"""## 对照表
+| 模型 | 条件 | 结论 |
+|---|---|---|
+{row}
+"""
+    pages = slides.plan(source)
+    assert any(expected in p.claim for p in pages), [p.claim for p in pages]
+    exported = list(exported_pages(source))
+    assert any(expected in body[0] for body, _, _ in exported)
+    for page in pages:
+        assert "\\|" not in page.claim + page.notes
+
+
+def test_markdown_table_plain_pipes_still_split_columns():
+    source = """## 对照表
+| 模型 | 条件 | 结论 |
+|---|---|---|
+| 甲 | 同预算 | 吞吐提升 |
+| 乙 | 同预算 | 延迟下降 |
+"""
+    entries = "\n".join("\n".join([p.claim, *p.bullets]) for p in slides.plan(source))
+    assert "模型：甲；条件：同预算；结论：吞吐提升" in entries
+    assert "模型：乙；条件：同预算；结论：延迟下降" in entries
+
+
 @pytest.mark.parametrize("source", ["", "### 标题\n[sid]\n|---|---|\n123", "[材料:A p.123]"])
 def test_rejects_empty_or_reference_only_slides(source):
     with pytest.raises(ValueError, match="empty_slides"):
