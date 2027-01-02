@@ -11,6 +11,7 @@ import errno
 import inspect
 import json
 import logging
+import re
 import socket
 import ssl
 import time
@@ -818,6 +819,230 @@ class OpenAICompatibleAnswerLLMClient:
         )
 
 
+_REPORT_UUID = re.compile(
+    r"(?<![0-9a-zA-Z_-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-zA-Z_-])"
+)
+_REPORT_KB_NODE = re.compile(r"(?<![0-9a-zA-Z_])kb:[0-9a-fA-F]{8,}(?![0-9a-zA-Z_])")
+_REPORT_MATERIAL = re.compile(r"\[材料[:：]([^\[\]\n]+?)( p\.\d+(?:-\d+)?)?\]")
+
+
+def _report_internal_material(identity):
+    return bool(
+        re.fullmatch(r"[0-9a-fA-F-]{24,}", identity)
+        or len(identity) > 32
+        or ":" in identity
+        or "/" in identity
+    )
+
+
+def _report_known_ids(data, evidence):
+    ids = set()
+
+    def add(value):
+        if isinstance(value, str) and len(value) >= 8:
+            ids.add(value)
+
+    add(data.get("reportId"))
+    for item in data.get("sections", []) or []:
+        if isinstance(item, dict):
+            for key in ("reportId", "nodeId", "resourceId", "sourceId"):
+                add(item.get(key))
+    for item in data.get("comparisons", []) or []:
+        if isinstance(item, dict):
+            for key in ("reportId", "nodeId", "resourceId", "sourceId"):
+                add(item.get(key))
+    for item in data.get("reports", []) or []:
+        if isinstance(item, dict):
+            add(item.get("reportId"))
+    for item in data.get("uniqueThemes", []) or []:
+        if isinstance(item, dict):
+            add(item.get("reportId"))
+    for value in getattr(evidence, "source_refs", ()) or ():
+        add(value)
+    for citation in getattr(evidence, "citations", ()) or ():
+        if isinstance(citation, dict):
+            add(citation.get("resourceId"))
+    return ids
+
+
+def _report_readable_text(text, labels, known_ids):
+    if not isinstance(text, str):
+        return ""
+
+    def material(match):
+        identity = match.group(1).strip()
+        page = match.group(2) or ""
+        if _report_internal_material(identity):
+            label = labels.setdefault(identity, str(len(labels) + 1))
+        else:
+            label = identity[:32]
+        return f"[材料 {label}{page}]"
+
+    text = _REPORT_MATERIAL.sub(material, text)
+    placeholder = "（内部标识已省略）"
+    for identity in sorted((i for i in known_ids if i), key=len, reverse=True):
+        if identity in text:
+            text = text.replace(identity, placeholder)
+    text = _REPORT_KB_NODE.sub(placeholder, text)
+    return _REPORT_UUID.sub(placeholder, text)
+
+
+def _report_label(value, fallback, labels, known_ids):
+    if not isinstance(value, str):
+        return fallback
+    text = _report_readable_text(value, labels, known_ids).replace("（内部标识已省略）", " ")
+    text = " ".join(text.split()).strip(" ·，,;；:：-—")
+    return text[:120] if text else fallback
+
+
+def _report_entries(items, *, text_keys, labels, known_ids):
+    entries, pending = [], ""
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        title = _report_label(item.get("title"), "", labels, known_ids)
+        body = ""
+        for key in text_keys:
+            raw = item.get(key)
+            if isinstance(raw, str) and raw.strip():
+                body = _report_readable_text(raw, labels, known_ids).strip()
+                break
+        if body:
+            entries.append((title or pending or "未命名章节", body, item))
+            pending = ""
+        elif title:
+            pending = title
+    return entries
+
+
+def deterministic_report_answer(evidence, tool):
+    """Deterministic, readable report summaries that never echo internal identifiers."""
+    data = evidence.data if isinstance(evidence.data, dict) else {}
+    labels = {}
+    known_ids = _report_known_ids(data, evidence)
+    sections = data.get("sections", []) or []
+    if tool == "report_section_reader":
+        entries = []
+        archived = bool(data.get("sourceArchived"))
+        for item in sections:
+            if not isinstance(item, dict):
+                continue
+            raw = item.get("text") or item.get("excerpt") or ""
+            body = _report_readable_text(raw, labels, known_ids).strip()
+            if not body:
+                continue
+            entries.append(
+                (body, bool(item.get("sourceArchived")), bool(item.get("textTruncated")))
+            )
+            archived = archived or bool(item.get("sourceArchived"))
+        lines = ["以下是报告章节的读取结果（未调用回答模型）："]
+        if entries:
+            for index, (body, _, clipped) in enumerate(entries, 1):
+                lines.append(f"{index}. {body}" if len(entries) > 1 else body)
+                if clipped:
+                    lines.append("本节内容较长，当前仅展示部分内容。")
+        else:
+            lines.append("当前未读取到可访问的章节内容。")
+        if archived:
+            lines.append("原文已归档，仅显示当前仍可访问的内容。")
+        if data.get("truncated"):
+            lines.append("当前仅展示部分章节，可继续读取下一页。")
+        return "\n\n".join(lines), bool(entries)
+
+    if tool == "decompose_report":
+        header = _report_label(data.get("title"), "未命名报告", labels, known_ids)
+        entries = _report_entries(
+            sections, text_keys=("excerpt", "text"), labels=labels, known_ids=known_ids
+        )
+        lines = ["以下是报告拆解结果（未调用回答模型）：", f"报告：{header}"]
+        if entries:
+            lines.extend(
+                f"{index}. {title}\n{body}" for index, (title, body, _) in enumerate(entries, 1)
+            )
+        else:
+            lines.append("未找到可读的章节内容。")
+        if data.get("truncated") or data.get("hasMore"):
+            lines.append("内容较长或分页受限，当前仅展示部分章节；可继续读取下一页。")
+        return "\n\n".join(lines), bool(data)
+
+    comparisons = data.get("comparisons", []) or []
+    report_names, report_order = {}, []
+
+    def add_report(identity, title):
+        if identity in report_names:
+            return
+        name = _report_label(title, "", labels, known_ids)
+        report_names[identity] = name or f"报告 {len(report_names) + 1}"
+        report_order.append(identity)
+
+    for report in data.get("reports", []) or []:
+        if isinstance(report, dict):
+            add_report(report.get("reportId"), report.get("title"))
+    for item in comparisons:
+        if isinstance(item, dict) and item.get("reportId") not in report_names:
+            add_report(item.get("reportId"), None)
+    for item in data.get("uniqueThemes", []) or []:
+        if isinstance(item, dict) and item.get("reportId") not in report_names:
+            add_report(item.get("reportId"), None)
+
+    entries = []
+    pending = ""
+    for item in comparisons:
+        if not isinstance(item, dict):
+            continue
+        title = _report_label(item.get("title"), "", labels, known_ids)
+        body = ""
+        for key in ("excerpt", "text"):
+            raw = item.get(key)
+            if isinstance(raw, str) and raw.strip():
+                body = _report_readable_text(raw, labels, known_ids).strip()
+                break
+        if body:
+            report_name = report_names.get(item.get("reportId"), "")
+            section = title or pending or "未命名章节"
+            label = f"{report_name} · {section}" if report_name else section
+            entries.append((label, body))
+            pending = ""
+        elif title:
+            pending = title
+
+    lines = ["以下是跨报告对比结果（未调用回答模型）："]
+    if report_order:
+        lines.append("报告：" + "；".join(report_names[identity] for identity in report_order))
+    if entries:
+        lines.extend(f"{index}. {label}\n{body}" for index, (label, body) in enumerate(entries, 1))
+    else:
+        lines.append("未找到可读的对比内容。")
+    shared = list(
+        dict.fromkeys(
+            theme
+            for value in data.get("sharedThemes", []) or []
+            if (theme := _report_label(value, "", labels, known_ids))
+        )
+    )
+    if shared:
+        lines.append("共同主题：" + "、".join(shared))
+    unique = []
+    for item in data.get("uniqueThemes", []) or []:
+        if not isinstance(item, dict):
+            continue
+        themes = list(
+            dict.fromkeys(
+                theme
+                for value in item.get("themes", []) or []
+                if (theme := _report_label(value, "", labels, known_ids))
+            )
+        )
+        if themes:
+            name = report_names.get(item.get("reportId"), "报告")
+            unique.append(f"{name}：" + "、".join(themes))
+    if unique:
+        lines.append("各自特有主题：\n" + "\n".join(unique))
+    if data.get("truncated") or data.get("hasMore"):
+        lines.append("内容较长或分页受限，当前仅展示部分对比内容；可继续读取下一页。")
+    return "\n\n".join(lines), bool(data)
+
+
 def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
     if (
         tool == "auto_retrieval"
@@ -949,11 +1174,8 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
         if evidence.data.get("hasMore"):
             lines.append("仍有更多记录，可继续检索下一页。")
         text = "\n\n".join(lines)
-    elif tool in {"decompose_report", "compare_reports"}:
-        from .sse import json_line
-
-        text = json_line(evidence.data)
-        has_material = bool(evidence.data)
+    elif tool in {"report_section_reader", "decompose_report", "compare_reports"}:
+        text, has_material = deterministic_report_answer(evidence, tool)
     selected = evidence.data.get("selectedContent", {}).get("items", [])
     if selected:
         text = (
