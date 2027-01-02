@@ -7832,22 +7832,49 @@ describe("PR487 Fix2 move conflicts, creation failures and access fences", () =>
     return view;
   }
   it("preserves both drafts on a normal move and through another move, then rechecks the chosen draft", async () => {
+    // The sidebar is already present during moves. Draft switches also
+    // recheck materials without necessarily disabling the text area.
+    const materials = vi.spyOn(WorkbenchAgentApi.prototype, "materials");
+    async function restore(project: string, select: () => void) {
+      materials.mockClear();
+      select();
+      await flush();
+      expect(screen.getByTestId("location").textContent).toBe(`/research?project=${project}&session=solo`);
+      let lastWasRead = false;
+      // A switch can enqueue a PATCH and a confirming read after the GET.
+      for (const [index, result] of materials.mock.results.entries()) {
+        const [id, signal, change] = materials.mock.calls[index];
+        if (signal.aborted) continue; // The previous project was just unmounted.
+        expect(id).toBe("solo");
+        if (result.type !== "return") throw result.value;
+        await act(async () => { expect(await result.value).toMatchObject({ studyId: project, pending: false }); });
+        lastWasRead = !change;
+      }
+      expect(lastWasRead).toBe(true);
+      await ready();
+      expect(previews()).toHaveLength(0);
+      expect(paid()).toHaveLength(0);
+    }
+    const switchDraft = () => fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" }));
     const store = createComposerDraftStore();
     store.save(store.epoch(), { parkedDrafts: [{ projectId: "p2", page: "session:solo", composer: { text: "目标稿", selectedSkill: null, references: [] } }],
       pendingTurns: new Map(), pendingNature: new Map(), unresolved: new Map(), researchSources: {} });
     savedMaterials.solo = [reference]; localFileFixtures = [inlinePaper]; intercept = inlinePreview;
     show("/research?session=solo", { composerDraftStore: store }); await ready(); chooseNatureSkill();
-    fireEvent.change(composer(), { target: { value: "来源稿" } }); chooseInlineProject(); await ready();
-    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿");
+    fireEvent.change(composer(), { target: { value: "来源稿" } });
+    await restore("p2", () => chooseInlineProject());
+    expect(composer().value).toBe("目标稿");
+    await restore("p2", switchDraft); expect(composer().value).toBe("来源稿");
     fireEvent.change(composer(), { target: { value: "来源稿编辑后" } });
-    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("目标稿");
+    await restore("p2", switchDraft); expect(composer().value).toBe("目标稿");
+    expect(savedMaterials.solo).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "对话操作：独立对话" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：独立对话" }));
     fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } });
-    fireEvent.click(screen.getByRole("button", { name: "确认移入" })); await ready();
-    expect(composer().value).toBe("目标稿"); expect(previews()).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "切换保留草稿" })); await ready(); expect(composer().value).toBe("来源稿编辑后");
+    await restore("p1", () => fireEvent.click(screen.getByRole("button", { name: "确认移入" })));
+    expect(composer().value).toBe("目标稿");
+    await restore("p1", switchDraft); expect(composer().value).toBe("来源稿编辑后");
+    expect(savedMaterials.solo).toEqual([reference]);
     fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("region", { name: "材料确认清单" });
     expect(previews()).toHaveLength(1); expect(paid()).toHaveLength(0);
   });
