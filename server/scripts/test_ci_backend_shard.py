@@ -53,6 +53,24 @@ def test_expensive_request_corpus_is_not_packed_with_other_slow_modules():
     }
 
 
+def test_request_modes_share_neither_a_shard_nor_a_split_with_unrelated_modules():
+    corpus = "tests/test_agent_answer_policy.py::"
+    primary = [
+        corpus + name for name in ("test_static", "test_a[legacy]", "test_b[legacy-unified]")
+    ]
+    unified = [corpus + name for name in ("test_a[unified]", "test_b[unified-legacy]")]
+    other = [
+        f"tests/nested/test_agent_answer_policy.py::test_a[{m}]" for m in ("legacy", "unified")
+    ]
+    ids = primary + unified + other + ["tests/test_extra.py::test_a"]
+    shards = partition(ids, 4)
+    assert shards == partition(list(reversed(ids)), 4)
+    assert sorted(primary) in shards
+    assert sorted(unified) in shards
+    assert sorted(other) in shards
+    assert sorted(node for shard in shards for node in shard) == sorted(ids)
+
+
 def test_verify_rejects_invalid_union_and_missing_workers(tmp_path):
     ids = ["tests/test_a.py::test_x", "tests/test_b.py::test_x"]
     for i, selected in enumerate(partition(ids, 2)):
@@ -87,7 +105,8 @@ def test_verify_rejects_invalid_union_and_missing_workers(tmp_path):
 
 
 @pytest.mark.parametrize("count", [2, 4])
-def test_real_xdist_workers_collect_disjoint_shards(tmp_path, count):
+@pytest.mark.parametrize("with_modes", [False, True])
+def test_real_xdist_workers_collect_disjoint_shards(tmp_path, count, with_modes):
     suite = tmp_path / "tests"
     suite.mkdir()
     for i in range(4):
@@ -97,6 +116,14 @@ def test_real_xdist_workers_collect_disjoint_shards(tmp_path, count):
             encoding="utf-8",
         )
     env = dict(os.environ)
+    if with_modes:
+        (suite / "test_agent_answer_policy.py").write_text(
+            "import pytest\n@pytest.fixture(params=['legacy', 'unified'])\n"
+            "def mode(request):\n    return request.param\n"
+            "@pytest.mark.parametrize('x', [0, 1, 2, 3])\n"
+            "def test_request(mode, x):\n    assert mode and x >= 0\n",
+            encoding="utf-8",
+        )
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent)
     manifests = tmp_path / "manifests"
     for index in range(count):
@@ -126,4 +153,17 @@ def test_real_xdist_workers_collect_disjoint_shards(tmp_path, count):
             timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-    assert verify_manifests(manifests, count, 2) == (12, [12 // count] * count)
+    if not with_modes:
+        assert verify_manifests(manifests, count, 2) == (12, [12 // count] * count)
+        return
+    total, sizes = verify_manifests(manifests, count, 2)
+    assert total == sum(sizes) == 20
+    selected = [
+        json.loads(path.read_text(encoding="utf-8"))["selected"]
+        for path in manifests.glob("shard-*-gw0.json")
+    ]
+    assert sorted(sum("test_request" in node for node in shard) for shard in selected) == [
+        *([0] * (count - 2)),
+        4,
+        4,
+    ]
