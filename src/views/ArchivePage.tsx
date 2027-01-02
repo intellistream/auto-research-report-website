@@ -70,6 +70,7 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
   const page = useReaderQuery(reader && isEntryFiltering ? {
     kind: "archive", query: q, stage, month, repo, offset, limit: size,
   } : undefined, attempt);
+  const effectiveOffset = page?.data?.offset ?? offset;
   const flowResult = reader ? page : preview;
   const turnPage = (offset: number) => {
     setCursor({ key, offset });
@@ -118,6 +119,14 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
     [page?.data],
   );
 
+  const matchingPaperOnlyDays = useMemo(() => new Set(days.filter(day => {
+    if (!needle || stage || !day.includes(needle) || (month && !day.startsWith(month))
+      || repo === "vllm" || repo === "ascend") return false;
+    const record = catalog.days[day];
+    const version = record.versions.find(version => version.sha256 === record.current);
+    return version && version.counts.papers > 0 && !version.counts.upstream && !version.counts.ascend;
+  })), [catalog, days, month, needle, repo, stage]);
+
   const filteredIssues = useMemo(() => {
     return days.flatMap((day) => {
       if (month && !day.startsWith(month)) return [];
@@ -139,9 +148,9 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
       });
 
       if (isEntryFiltering) {
-        const dateMatchesDirectly = !offset && needle && day.includes(needle) && !stage;
+        const dateMatchesDirectly = effectiveOffset === 0 && needle && day.includes(needle) && !stage;
         if (pageDaySet) {
-          const paperOnlyDate = dateMatchesDirectly && ver.counts.papers > 0 && !ver.counts.upstream && !ver.counts.ascend;
+          const paperOnlyDate = effectiveOffset === 0 && matchingPaperOnlyDays.has(day);
           if (!pageDaySet.has(day) && !paperOnlyDate) return [];
         } else {
           if (!matchedPRs.length && !dateMatchesDirectly) return [];
@@ -150,7 +159,7 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
 
       return [{ day, record: rec, version: ver, matchedPRs }];
     });
-  }, [catalog, days, entriesByDay, isEntryFiltering, month, needle, pageDaySet, repo, stage, reader, offset]);
+  }, [catalog, days, effectiveOffset, entriesByDay, isEntryFiltering, matchingPaperOnlyDays, month, needle, pageDaySet, repo, stage, reader]);
 
   const groupedByMonth = useMemo(() => {
     const groups = new Map<string, typeof filteredIssues>();
@@ -170,7 +179,7 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
 
   const totalMatchedPRs = page?.data?.total ?? previewTotal;
   const issueCount = page?.data
-    ? new Set([...Object.keys(page.data.totals), ...filteredIssues.map(issue => issue.day)]).size
+    ? new Set([...Object.keys(page.data.totals), ...matchingPaperOnlyDays]).size
     : filteredIssues.length;
   const archivePages = useMemo(() => {
     if (!page?.data) return undefined;
@@ -180,18 +189,19 @@ export default function ArchivePage({ reader, catalog, days }: { reader?: Public
     const lastDay = pageDays.at(-1);
     const start = firstDay ? matchedDays.indexOf(firstDay) : -1;
     const end = lastDay ? matchedDays.indexOf(lastDay) : -1;
-    const range = start >= 0 && end >= start
-      ? `${start + 1}${end > start ? `–${end + 1}` : ""} / ${matchedDays.length} 期`
-      : `${matchedDays.length} 期`;
-    const pageOffset = page.data.offset ?? offset;
+    const range = matchingPaperOnlyDays.size
+      ? `本页 ${filteredIssues.length} 期 · 共 ${issueCount} 期`
+      : start >= 0 && end >= start
+        ? `${start + 1}${end > start ? `–${end + 1}` : ""} / ${matchedDays.length} 期`
+        : `${matchedDays.length} 期`;
     return {
       range,
-      hasPrev: pageOffset > 0,
-      hasNext: pageOffset + page.data.entries.length < page.data.total,
-      prev: Math.max(0, pageOffset - (page.data.days ? 1 : size)),
-      next: pageOffset + page.data.entries.length,
+      hasPrev: effectiveOffset > 0,
+      hasNext: effectiveOffset + page.data.entries.length < page.data.total,
+      prev: Math.max(0, effectiveOffset - (page.data.days ? 1 : size)),
+      next: effectiveOffset + page.data.entries.length,
     };
-  }, [page?.data, offset]);
+  }, [page?.data, effectiveOffset, filteredIssues.length, issueCount, matchingPaperOnlyDays]);
   const filters = ([["month", month], ["repo", sources[repo]], ["stage", stageMap[stage]]] as [string, string][]).filter(([, value]) => value);
   const waiting = (!reader || isEntryFiltering) && !flowResult?.data && !flowResult?.error;
   return (

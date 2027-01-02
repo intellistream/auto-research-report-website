@@ -159,3 +159,117 @@ it.each(["q=Other", "q=KV&stage=decode", "q=KV&repo=vllm", "q=KV&month=2026-12"]
   fireEvent.click(screen.getByRole("link", { name: "恢复筛选" }));
   await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ query: "KV", stage: "", repo: "", month: "", offset: 0 }));
 });
+
+function mixedArchiveFixture() {
+  const fixture = archiveFixture();
+  const paperDay = "2026-12-06";
+  const version = fixture.catalog.days[fixture.days[0]].current;
+  fixture.catalog.days[paperDay] = {
+    current: version,
+    versions: [{ sha256: version, counts: { upstream: 0, ascend: 0, papers: 2 }, path: `${paperDay}/${version}/report.json` }],
+  };
+  fixture.days.unshift(paperDay);
+  return { ...fixture, paperDay };
+}
+
+const visibleDays = () => [...document.querySelectorAll(".archive-story")]
+  .map(element => element.getAttribute("data-directory-item"));
+const resultStatus = () => document.querySelector(".archive-found")?.textContent;
+const pagination = () => document.querySelector(".archive-pages")?.textContent ?? "";
+
+it("restores paper-only dates after a whole-date page round trip and keeps all issue counts stable", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const { reader, catalog, days, entries, totals, paperDay } = mixedArchiveFixture();
+  const engineeringDays = Object.keys(totals);
+  queryReader.mockImplementation((query?: { offset: number }) => query ? { data: {
+    entries: query.offset < 63 ? entries.slice(0, 63) : entries.slice(63),
+    days: query.offset < 63 ? engineeringDays.slice(0, 3) : engineeringDays.slice(3),
+    total: 105, totals, offset: query.offset < 63 ? 0 : 63,
+  }, error: undefined } : undefined);
+  render(<MemoryRouter initialEntries={["/reports?q=2026-12"]}>
+    <ArchivePage reader={reader} catalog={catalog} days={days} />
+  </MemoryRouter>);
+  expect(visibleDays()).toEqual([paperDay, ...engineeringDays.slice(0, 3)]);
+  expect(resultStatus()).toContain("6 期");
+  expect(pagination()).toContain("本页 4 期 · 共 6 期");
+  expect(document.querySelectorAll(".archive-hits li")).toHaveLength(63);
+
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await waitFor(() => expect(visibleDays()).toEqual(engineeringDays.slice(3)));
+  expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 63 });
+  expect(resultStatus()).toContain("6 期");
+  expect(pagination()).toContain("本页 2 期 · 共 6 期");
+  expect(document.querySelectorAll(".archive-hits li")).toHaveLength(42);
+
+  fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+  await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 62 }));
+  expect(visibleDays()).toEqual([paperDay, ...engineeringDays.slice(0, 3)]);
+  expect(resultStatus()).toContain("6 期");
+  expect(pagination()).toContain("本页 4 期 · 共 6 期");
+  expect((screen.getByRole("button", { name: "上一页" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each(["q=KV", "q=2026-12&stage=decode", "q=2026-12&repo=vllm", "q=2026-12&month=2026-11"])("combines legacy responses, paper-only dates and filter resets for %s", async search => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const { reader, catalog, days, entries, totals, paperDay } = mixedArchiveFixture();
+  queryReader.mockImplementation((query?: { offset: number; month: string }) => query ? {
+    data: {
+      entries: query.month === "2026-11" ? [] : entries.slice(query.offset, query.offset + 80),
+      total: query.month === "2026-11" ? 0 : 105,
+      totals: query.month === "2026-11" ? {} : totals,
+    }, error: undefined,
+  } : undefined);
+  render(<MemoryRouter initialEntries={["/reports?q=2026-12"]}>
+    <Link to={"/reports?" + search}>更改筛选</Link>
+    <Link to="/reports?q=2026-12">恢复筛选</Link>
+    <ArchivePage reader={reader} catalog={catalog} days={days} />
+  </MemoryRouter>);
+  expect(visibleDays()).toContain(paperDay);
+  expect(resultStatus()).toContain("6 期");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 80 }));
+  expect(visibleDays()).not.toContain(paperDay);
+  expect(resultStatus()).toContain("6 期");
+  expect(document.querySelectorAll(".archive-hits li")).toHaveLength(25);
+  fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+  await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 0 }));
+  expect(visibleDays()).toContain(paperDay);
+  expect(resultStatus()).toContain("6 期");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  fireEvent.click(screen.getByRole("link", { name: "更改筛选" }));
+  await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 0 }));
+  expect(visibleDays()).not.toContain(paperDay);
+  expect(screen.getByRole("status").textContent).toContain(search.includes("month=") ? "0 期" : "5 期");
+  fireEvent.click(screen.getByRole("link", { name: "恢复筛选" }));
+  await waitFor(() => expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ query: "2026-12", offset: 0 }));
+  expect(visibleDays()).toContain(paperDay);
+  expect(resultStatus()).toContain("6 期");
+});
+
+it("restores the paper-only first page when its normalized response arrives after loading", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const { reader, catalog, days, entries, totals, paperDay } = mixedArchiveFixture();
+  const engineeringDays = Object.keys(totals);
+  let pending = false;
+  queryReader.mockImplementation((query?: { offset: number }) => !query || pending ? undefined : { data: {
+    entries: query.offset < 63 ? entries.slice(0, 63) : entries.slice(63),
+    days: query.offset < 63 ? engineeringDays.slice(0, 3) : engineeringDays.slice(3),
+    total: 105, totals, offset: query.offset < 63 ? 0 : 63,
+  }, error: undefined });
+  const tree = () => <MemoryRouter initialEntries={["/reports?q=2026-12"]}>
+    <ArchivePage reader={reader} catalog={catalog} days={days} />
+  </MemoryRouter>;
+  const view = render(tree());
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(visibleDays()).not.toContain(paperDay);
+  pending = true;
+  fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+  expect(queryReader.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 62 });
+  expect(screen.getByRole("status", { name: "检索日报" })).toBeDefined();
+  pending = false;
+  view.rerender(tree());
+  await waitFor(() => expect(visibleDays()).toEqual([paperDay, ...engineeringDays.slice(0, 3)]));
+  expect(resultStatus()).toContain("6 期");
+  expect(pagination()).toContain("本页 4 期 · 共 6 期");
+  expect((screen.getByRole("button", { name: "上一页" }) as HTMLButtonElement).disabled).toBe(true);
+});
