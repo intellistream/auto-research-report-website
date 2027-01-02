@@ -204,7 +204,8 @@ function SkillMarkdown({ markdown, context }: { markdown: string; context: Citat
   }, [active, context, native, close, id]);
   const blocks = useMemo(() => renderBlocks(markdown, { ...context, citation: (token, key) => {
     const value = citationInfo(token, context);
-    if (!value) return <sup className="wb-citation-ref" key={key}><span className="wb-citation" aria-label="来源不可用">[?]</span></sup>;
+    if (!value) return <sup className="wb-citation-ref" key={key}><span className="wb-citation wb-citation-unavailable"
+      role="note" title="来源待核：无法对应到已授权材料或页码，请核对原文或重新生成" aria-label="来源待核：无法对应到已授权材料或页码，请核对原文或重新生成">[来源待核]</span></sup>;
     const label = `[${value.number}${value.page ? ", p." + value.page : ""}]`;
     const location = value.anchor?.location?.kind === "text" ? "原文段落" : value.noFixedPage || !value.page ? "无固定页码" : "第 " + value.page + " 页";
     return <sup className="wb-citation-ref" key={key}><button type="button" className="wb-citation"

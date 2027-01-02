@@ -82,7 +82,7 @@ it("uses artifact order for historical UUIDs, deduplicates adjacent same pages a
     materials, anchors: new Map([[marker, { anchor, label: "授权原页" }]]), onOriginal,
   })}</>);
   expect(container.querySelectorAll("sup button")).toHaveLength(1);
-  expect(container.textContent).toBe("[4, p.123] [?]");
+  expect(container.textContent).toBe("[4, p.123] [来源待核]");
   fireEvent.mouseMove(screen.getByRole("button"));
   expect(screen.getByRole("dialog").textContent).toContain(materials.get(id)!.displayName);
   expect(screen.getByRole("dialog").textContent).not.toContain("unknown");
@@ -142,7 +142,8 @@ it("keeps a single popup across Markdown bodies and clears metadata immediately 
   view.rerender(<>{renderSafeSkillMarkdown(token, { anchors: new Map(), onOriginal })}</>);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
-  expect(view.container.textContent).toBe("[?]");
+  expect(view.container.textContent).toBe("[来源待核]");
+  expect(view.container.querySelector(".wb-citation-unavailable")?.getAttribute("title")).toContain("无法对应到已授权材料或页码");
 });
 
 it("splits table delimiters around escaped pipes and matched single or multiple backtick spans", () => {
@@ -329,7 +330,7 @@ it.each([false,true])("keeps safe inline citations in lossless table fallback (s
   const onOriginal=vi.fn();const view=render(<>{renderSafeSkillMarkdown(markdown,{anchors,onOriginal})}</>);
   expect(screen.queryByRole("table")).toBeNull();
   const text=view.container.textContent!;
-  expect(text).toBe(markdown.replace(token,"[1, p.123]").replace("[材料:unknown p.4]","[?]"));
+  expect(text).toBe(markdown.replace(token,"[1, p.123]").replace("[材料:unknown p.4]","[来源待核]"));
   expect(text).not.toContain("[材料:");expect(text.split("|")).toHaveLength(markdown.split("|").length);
   expect(view.container.querySelectorAll("sup button.wb-citation")).toHaveLength(1);
   expect(view.container.querySelector("img,script,a,iframe")).toBeNull();
