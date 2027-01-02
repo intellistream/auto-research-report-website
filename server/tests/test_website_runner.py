@@ -4,7 +4,7 @@ import os
 import sys
 from itertools import product
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -106,26 +106,37 @@ def test_http_scheduling_is_explicit_and_private(private_configuration, monkeypa
         assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_paperguard_runner_opt_in(private_configuration, monkeypatch, enabled):
+@pytest.mark.parametrize("mode", ["disabled", "workspace", "registry"])
+def test_paperguard_runner_opt_in(private_configuration, monkeypatch, mode):
     path, settings = private_configuration
     root = path.with_name("review")
     root.mkdir(mode=0o700)
-    key = "WORKBENCH_PAPERGUARD_ROOT"
-    monkeypatch.setattr(os, "environ", {key: "ignored"})
-    provider = Mock()
+    registry = path.with_name("review-registry")
+    registry.mkdir()
+    registry.chmod(0o750)
+    key, option = "WORKBENCH_PAPERGUARD_ROOT", "WORKBENCH_PAPERGUARD_REGISTRY"
+    monkeypatch.setattr(os, "environ", {key: "ignored", option: "ignored"})
+    provider, configured = Mock(), Mock()
     package = SimpleNamespace(WorkbenchProvider=provider)
-    monkeypatch.setitem(sys.modules, "pg_workbench.live", package if enabled else None)
-    if enabled:
+    bridge = SimpleNamespace(configured_provider=configured)
+    monkeypatch.setitem(sys.modules, "pg_workbench.live", package if mode == "workspace" else None)
+    monkeypatch.setitem(
+        sys.modules, "pg_workbench.receipt_bridge", bridge if mode == "registry" else None
+    )
+    if mode != "disabled":
         settings[key] = str(root)
-        path.write_text(json.dumps(settings))
+    if mode == "registry":
+        settings[option] = str(registry)
+    path.write_text(json.dumps(settings))
     argv = ["--config", str(path)]
     runner.main(argv + ["--check"])
-    assert key not in os.environ
-    if enabled:
-        provider.assert_called_once_with(root)
-        provider.return_value.assert_not_called()
+    assert key not in os.environ and option not in os.environ
+    assert provider.call_args_list == ([call(root)] if mode == "workspace" else [])
+    assert configured.call_args_list == ([call(root, registry)] if mode == "registry" else [])
+    provider.return_value.assert_not_called()
+    configured.return_value.assert_not_called()
     assert not path.with_name("data").exists()
+    assert not list(root.iterdir()) and not list(registry.iterdir())
 
     # Stop at the real runner's listener boundary, without touching host state.
     monkeypatch.setattr(os, "umask", lambda _: None)
@@ -137,13 +148,14 @@ def test_paperguard_runner_opt_in(private_configuration, monkeypatch, enabled):
     monkeypatch.setattr("research_workbench.app.create_app", app)
     monkeypatch.setattr("uvicorn.run", serve)
     monkeypatch.setenv(key, "ignored")
+    monkeypatch.setenv(option, "ignored")
     runner.main(argv)
-    assert key not in os.environ
+    assert key not in os.environ and option not in os.environ
     app.assert_called_once()
-    assert app.call_args.kwargs["paperguard_workspace"] is (
-        provider.return_value if enabled else None
-    )
-    assert provider.call_count == (2 if enabled else 0)
+    expected = {"workspace": provider.return_value, "registry": configured.return_value}
+    assert app.call_args.kwargs["paperguard_workspace"] is expected.get(mode)
+    assert provider.call_args_list == ([call(root)] * 2 if mode == "workspace" else [])
+    assert configured.call_args_list == ([call(root, registry)] * 2 if mode == "registry" else [])
     serve.assert_called_once()
     assert serve.call_args.args[0] is app.return_value
     assert serve.call_args.kwargs["host"] == "127.0.0.1"
@@ -185,6 +197,94 @@ def test_paperguard_runner_refuses_invalid_mount(private_configuration, monkeypa
         assert "Startup refused" in output.err
         assert root.name not in output.err + output.out
     assert package.WorkbenchProvider.call_count == (2 if case in ("invalid", "error") else 0)
+    assert not path.with_name("data").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-root",
+        "blank",
+        "relative",
+        "symlink",
+        "absent",
+        "file",
+        "writable",
+        "public",
+        "same",
+        "child",
+        "parent",
+        "data",
+        "web",
+        "reports",
+        "artifacts",
+        "revocations",
+        "missing",
+        "invalid",
+        "error",
+    ],
+)
+def test_paperguard_registry_refuses_fallback(private_configuration, monkeypatch, capsys, case):
+    path, settings = private_configuration
+    registry = path.with_name("registry-path-canary")
+    registry.mkdir(mode=0o700)
+    root = path.with_name("workspace")
+    root.mkdir(mode=0o700)
+    if case == "parent":
+        root = registry / "workspace"
+    if case != "no-root":
+        settings["WORKBENCH_PAPERGUARD_ROOT"] = str(root)
+    alias = path.with_name("alias")
+    alias.symlink_to(registry, target_is_directory=True)
+    if case == "child":
+        registry = root / registry.name
+        registry.mkdir(mode=0o700)
+    if case in ("public", "writable"):
+        registry.chmod(0o755 if case == "public" else 0o770)
+    for name, key in (
+        ("data", "DATA_DIR"),
+        ("reports", "REPORTS_DIR"),
+        ("artifacts", "ARTIFACT_ROOT"),
+        ("revocations", "REVOCATION_DIR"),
+    ):
+        if case == name:
+            settings["WORKBENCH_" + key] = str(registry)
+    if case == "web":
+        path.with_name("web").chmod(0o700)
+    option = "WORKBENCH_PAPERGUARD_REGISTRY"
+    settings[option] = {
+        "blank": "",
+        "relative": registry.name,
+        "symlink": str(alias),
+        "absent": str(registry / "absent"),
+        "file": str(path),
+        "same": str(root),
+        "web": settings["WORKBENCH_WEB_DIR"],
+    }.get(case, str(registry))
+    path.write_text(json.dumps(settings))
+    monkeypatch.setattr(os, "environ", {})
+    fallback, configured = Mock(), Mock()
+    if case == "invalid":
+        configured.return_value = object()
+    if case == "error":
+        configured.side_effect = RuntimeError(registry.name)
+    monkeypatch.setitem(
+        sys.modules, "pg_workbench.live", SimpleNamespace(WorkbenchProvider=fallback)
+    )
+    bridge = SimpleNamespace(configured_provider=configured)
+    monkeypatch.setitem(
+        sys.modules, "pg_workbench.receipt_bridge", None if case == "missing" else bridge
+    )
+    for flags in (["--check"], []):
+        with pytest.raises(SystemExit) as caught:
+            runner.main(["--config", str(path), *flags])
+        assert caught.value.code == 2
+        output = capsys.readouterr()
+        assert "Startup refused" in output.err
+        assert "registry-path-canary" not in output.err + output.out
+        assert option not in os.environ
+    fallback.assert_not_called()
+    assert configured.call_count == (2 if case in ("invalid", "error") else 0)
     assert not path.with_name("data").exists()
 
 
