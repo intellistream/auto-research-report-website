@@ -18,6 +18,7 @@ STATE_PREFIX = "pg."
 DOMAIN = "paperguard:"
 _SCOPE = "workbench.paperguard"
 _MARKER = object()
+MANUSCRIPT = "x-paperguard-manuscript"
 _ALLOWED_HEADERS = {"content-type", "x-csrf-token", "x-workspace-binding", "idempotency-key"}
 _FILE = re.compile(r"/api/agent/local-files/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 _TASKS = re.compile(r"/api/agent/paperguard/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}/tasks(.*)")
@@ -112,12 +113,15 @@ class PaperGuardBoundary:
             methods = headers.getlist("access-control-request-method")
             requested = headers.getlist("access-control-request-headers")
             names = [name.strip().lower() for value in requested for name in value.split(",")]
+            permitted = _ALLOWED_HEADERS
+            if path == "/api/agent/local-files" and methods == ["POST"]:
+                permitted = permitted | {MANUSCRIPT}
             if (
                 len(methods) != 1
                 or not allowed(path, methods[0])
                 or len(requested) > 1
                 or len(names) != len(set(names))
-                or not set(names) <= _ALLOWED_HEADERS
+                or not set(names) <= permitted
                 or "access-control-request-private-network" in headers
             ):
                 return await rejected(scope, receive, send)
@@ -131,7 +135,9 @@ class PaperGuardBoundary:
             if names:
                 cors["Access-Control-Allow-Headers"] = ", ".join(names)
             return await Response(status_code=204, headers=cors)(scope, receive, send)
-        if not allowed(path, method):
+        if not allowed(path, method) or (
+            MANUSCRIPT in headers and (method != "POST" or path != "/api/agent/local-files")
+        ):
             return await rejected(scope, receive, send)
 
         async def reply(message):

@@ -13,6 +13,7 @@ from time import time
 from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
+from . import manuscript as originals
 from .catalog import bindings_by_file, stale_bindings
 from .content import pdf_segments, segment, text_position
 from .errors import fail
@@ -387,7 +388,8 @@ class LocalFileService:
     def bind(self, owner, file_id, value):
         scope, target = self.target(owner, value)
         with self.kb.transaction(owner) as db:
-            self._get(db, file_id)
+            if self._get(db, file_id)["format"] in originals.FORMATS:
+                raise fail("forbidden")
             self._bind(db, file_id, scope, target)
             self.kb._bump(db, generation=True)
         return self.detail(owner, file_id)
@@ -441,7 +443,7 @@ class LocalFileService:
             study_id=target.get("studyId"),
         )
 
-    def begin(self, owner, filename, mime, key, target, length=None):
+    def begin(self, owner, filename, mime, key, target, length=None, *, manuscript=None):
         if (
             not isinstance(filename, str)
             or not 1 <= len(filename) <= 240
@@ -450,15 +452,28 @@ class LocalFileService:
             raise fail("invalid_request")
         fmt = Path(filename).suffix.lower().lstrip(".")
         fmt = "html" if fmt == "htm" else fmt
-        if fmt not in MIMES:
-            raise fail("unsupported_format")
+        formats = originals.FORMATS if manuscript else MIMES
+        if fmt not in formats:
+            raise fail("invalid_content" if manuscript else "unsupported_format")
         mime = mime.split(";", 1)[0].strip().lower()
-        if mime not in MIMES[fmt] | {"application/octet-stream", ""}:
+        if mime not in formats[fmt] | {"application/octet-stream", ""}:
             raise fail("invalid_content")
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
             raise fail("invalid_request")
         scope, target_id = self.target(owner, target)
         limits = self.limits(owner)
+        if manuscript is not None:
+            from ..project_evidence.access import ProjectScope
+
+            if (
+                not isinstance(manuscript, ProjectScope)
+                or scope != "study"
+                or manuscript.owner != owner
+                or manuscript.project != target_id
+            ):
+                raise fail("forbidden")
+            parent, ceiling = originals.LIMITS[fmt]
+            limits["singleFileBytes"][fmt] = min(ceiling, limits["singleFileBytes"][parent])
         descriptor = json_text([filename, fmt, scope, target_id])
         request_key = hashlib.sha256(key.encode()).hexdigest()
         upload_id = uuid4().hex
@@ -552,12 +567,34 @@ class LocalFileService:
                 except FileNotFoundError:
                     pass
 
+    def check_manuscript(self, owner, upload, digest, size):
+        with self.directory(owner) as directory:
+            fd = os.open(
+                upload["uploadId"] + ".part", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+            )
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
+                raise fail("storage_unavailable")
+            raw = source.read(originals.LIMITS[upload["format"]][1] + 1)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+            raise fail("storage_unavailable")
+        originals.validate(raw, upload["format"])
+        upload["validated"] = digest
+
     def finish(self, owner, upload, digest, size):
         fmt = upload["format"]
         limits = upload["limits"]
         file_id = str(uuid4())
         reused = False
         filename, _, scope, target = json.loads(upload["descriptor"])
+        original_only = fmt in originals.FORMATS
+        if original_only and (
+            scope != "study"
+            or upload.get("referenceSessionId") is not None
+            or upload.get("validated") != digest
+        ):
+            raise fail("forbidden")
         if size < 1:
             raise fail("invalid_content")
         with self.kb.transaction(owner) as db:
@@ -625,7 +662,16 @@ class LocalFileService:
                         "INSERT INTO local_files(file_id,filename,format,byte_length,sha256,state,phase,created_at,updated_at) VALUES(?,?,?,?,?,'processing','queued',?,?)",
                         (file_id, filename, fmt, size, digest, now, now),
                     )
-                    self._enqueue(db, file_id)
+                    if original_only:
+                        db.execute(
+                            "INSERT INTO local_file_versions VALUES(?, 'v1', '{}')", (file_id,)
+                        )
+                        db.execute(
+                            "UPDATE local_files SET state='ready',phase='complete',parse_version='v1' WHERE file_id=?",
+                            (file_id,),
+                        )
+                    else:
+                        self._enqueue(db, file_id)
                 db.execute(
                     "UPDATE local_file_uploads SET state='done',reserved_bytes=0,reserved_files=0,file_id=?,sha256=?,updated_at=? WHERE upload_id=?",
                     (file_id, digest, self.clock(), upload["uploadId"]),
@@ -643,7 +689,11 @@ class LocalFileService:
                         )
                         os.fsync(fd)
                         old_file = self._get(db, file_id)
-                        if old_file["state"] == "failed" and old_file["parse_version"] is None:
+                        if (
+                            not original_only
+                            and old_file["state"] == "failed"
+                            and old_file["parse_version"] is None
+                        ):
                             db.execute(
                                 "UPDATE local_files SET state='processing',phase='queued',error_json=NULL WHERE file_id=?",
                                 (file_id,),
@@ -659,7 +709,7 @@ class LocalFileService:
                     db, upload["referenceSessionId"], file_id, target if scope == "study" else None
                 )
             self.kb._bump(db, generation=True)
-        if getattr(self, "worker", None):
+        if not original_only and getattr(self, "worker", None):
             self.worker.notify()
         with self.directory(owner) as fd:
             try:
@@ -688,6 +738,8 @@ class LocalFileService:
     def retry(self, owner, file_id, *, retry_missing=False):
         with self.kb.transaction(owner) as db:
             row = self._get(db, file_id)
+            if row["format"] in originals.FORMATS:
+                raise fail("forbidden")
             # A published parse is immutable. Navigation and retries reuse it.
             coverage = json.loads(row["coverage_json"])
             if row["state"] == "failed" or (

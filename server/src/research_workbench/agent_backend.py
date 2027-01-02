@@ -193,6 +193,8 @@ def _mount_projects(app, runtime, options, config, member_dependency, *, files):
     shared = dict(access=runtime.access, resolver=resolver, member_dependency=member_dependency)
     evidence = build_project_evidence_router(**shared)
     app.include_router(evidence)
+    if options.paperguard_workspace is not None:
+        app.state.paperguard_projects = evidence.service
     _mount_paperguard(
         app,
         options.paperguard_workspace,
