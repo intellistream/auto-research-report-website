@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import passwords
+from . import paperguard, passwords
 from .github import GitHubClient, GitHubUnavailable
 from .models import SECRET, AuthError, CurrentMember, GitHubIdentity, github_login, safe_return_to
 from .passwords import (
@@ -173,7 +173,7 @@ def require_agent_member(request: Request) -> CurrentMember:
 
 
 class AuthService:
-    def __init__(self, config, store, github=None):
+    def __init__(self, config, store, github=None, *, paperguard_site=False):
         self.config = config
         self.store = store
         self.github = github if github is not None else GitHubClient(config)
@@ -200,6 +200,7 @@ class AuthService:
             1, config.rate_limit_window_seconds, max_keys=2, clock=self.store.clock
         )
         self.initialized = False
+        self.paperguard_site = paperguard_site and config.workbench_origin == paperguard.WORKBENCH
         self.router = self._router()
 
     def reset_rate_limits(self):
@@ -270,9 +271,13 @@ class AuthService:
     def _name(self, kind):
         return self.config.cookie_prefix + kind
 
-    def _set_cookie(self, response, kind, value, seconds):
+    def _set_cookie(self, request, response, kind, value, seconds):
+        if paperguard.active(request):
+            if not value.startswith(paperguard.DOMAIN):
+                raise RuntimeError("unexpected cookie audience")
+            value = value.removeprefix(paperguard.DOMAIN)
         response.set_cookie(
-            self._name(kind),
+            paperguard.cookie_name(request, self._name(kind)),
             value,
             max_age=seconds,
             path="/",
@@ -281,9 +286,9 @@ class AuthService:
             samesite="lax",
         )
 
-    def _clear_cookie(self, response, kind):
+    def _clear_cookie(self, request, response, kind):
         response.delete_cookie(
-            self._name(kind),
+            paperguard.cookie_name(request, self._name(kind)),
             path="/",
             secure=not self.config.development_http,
             httponly=True,
@@ -318,14 +323,18 @@ class AuthService:
                 403, "read_only_account", "当前账号仅供浏览验收，不能修改数据或启动任务。"
             )
 
+    def _destination(self, request, return_to):
+        if paperguard.active(request):
+            return paperguard.SITE + "/"
+        return safe_return_to(return_to, self.config.login_return_path)
+
     async def _failure(
         self, request, code, return_to, login=None, *, clear_session=False, diagnostic_id=None
     ):
         self._check_rate_limit("invalid_callback", self._client_key(request))
-        response = RedirectResponse(
-            safe_return_to(return_to, self.config.login_return_path), status_code=303
-        )
+        response = RedirectResponse(self._destination(request, return_to), status_code=303)
         self._set_cookie(
+            request,
             response,
             "notice",
             await asyncio.to_thread(
@@ -334,18 +343,19 @@ class AuthService:
                 login,
                 self.config.notice_seconds,
                 diagnostic_id=diagnostic_id,
+                paperguard=paperguard.active(request),
             ),
             self.config.notice_seconds,
         )
-        self._clear_cookie(response, "oauth")
+        self._clear_cookie(request, response, "oauth")
         if clear_session:
-            self._clear_cookie(response, "session")
+            self._clear_cookie(request, response, "session")
         return response
 
     def _local_boundary(self, request):
         self.ensure_available(request)
         if request.headers.getlist("origin") != [
-            self.config.workbench_origin
+            paperguard.expected_origin(request, self.config)
         ] or "cross-site" in request.headers.getlist("sec-fetch-site"):
             raise AuthError(403, "origin_rejected", "请求来源验证未通过，请通过本站重试。")
 
@@ -372,14 +382,14 @@ class AuthService:
             headers={"Cache-Control": "no-store", "Vary": "Cookie"},
         )
 
-    async def _local_response(self, token, *, status_code=200):
+    async def _local_response(self, request, token, *, status_code=200):
         member, expires_at = await asyncio.to_thread(
             self.store.authenticate, token, self.config.session_idle_seconds, touch=False
         )
         response = self._session_payload(member, expires_at, token, status_code=status_code)
-        self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
-        self._clear_cookie(response, "oauth")
-        self._clear_cookie(response, "notice")
+        self._set_cookie(request, response, "session", token, self.config.session_absolute_seconds)
+        self._clear_cookie(request, response, "oauth")
+        self._clear_cookie(request, response, "notice")
         return response
 
     def _router(self):
@@ -404,6 +414,12 @@ class AuthService:
                 ):
                     destination = "/#" + next_path
             return_to = safe_return_to(destination, self.config.login_return_path)
+            if paperguard.active(request):
+                # The state hash includes the audience. No request parameter can
+                # choose a redirect or convert a workbench pending login.
+                state = paperguard.STATE_PREFIX + state
+                binding = paperguard.DOMAIN + binding
+                return_to = "/"
             await asyncio.to_thread(
                 self.store.begin_oauth,
                 state,
@@ -420,24 +436,49 @@ class AuthService:
             response = RedirectResponse(
                 self.github.authorization_url(state, challenge), status_code=302
             )
-            self._set_cookie(response, "oauth", binding, self.config.oauth_seconds)
-            self._clear_cookie(response, "notice")
+            self._set_cookie(request, response, "oauth", binding, self.config.oauth_seconds)
+            self._clear_cookie(request, response, "notice")
             return response
+
+        if self.paperguard_site:
+
+            @router.get(paperguard.LOGIN, include_in_schema=False)
+            async def site_login(request: Request):
+                if request.headers.get("sec-fetch-site") == "cross-site":
+                    raise AuthError(403, "origin_rejected", "请从论文检测页面重试。")
+                paperguard.mark(request.scope)
+                return await login(request)
+
+            @router.post(paperguard.GRANT, include_in_schema=False)
+            async def site_grant(request: Request, member: CurrentMember = Depends(require_member)):
+                if not paperguard.active(request):
+                    raise AuthError(403, "origin_rejected", "请从论文检测页面重试。")
+                from ..paperguard_grant import issue
+
+                return await issue(request, member)
 
         @router.get("/auth/github/callback")
         async def callback(request: Request):
             self.ensure_available(request)
             self._check_rate_limit("callback", self._client_key(request))
             return_to = self.config.login_return_path
+            states = request.query_params.getlist("state")
+            if self.paperguard_site and any(s.startswith(paperguard.STATE_PREFIX) for s in states):
+                paperguard.mark(request.scope)
             previous = cookie(request, self._name("session"))
             binding = cookie(request, self._name("oauth"))
-            states = request.query_params.getlist("state")
             if not binding and previous:
                 # An unsolicited navigation must not change an existing browser session.
-                return RedirectResponse(
-                    safe_return_to(return_to, self.config.login_return_path), status_code=303
+                return RedirectResponse(self._destination(request, return_to), status_code=303)
+            if (
+                not binding
+                or len(states) != 1
+                or not SECRET.fullmatch(
+                    states[0].removeprefix(paperguard.STATE_PREFIX)
+                    if paperguard.active(request)
+                    else states[0]
                 )
-            if not binding or len(states) != 1 or not SECRET.fullmatch(states[0]):
+            ):
                 return await self._failure(request, "oauth_failed", return_to)
             try:
                 verifier, return_to = await asyncio.to_thread(
@@ -468,6 +509,7 @@ class AuthService:
                     identity,
                     self.config.session_absolute_seconds,
                     previous_token=previous,
+                    paperguard=paperguard.active(request),
                 )
             except AuthError as error:
                 return await self._failure(
@@ -477,10 +519,12 @@ class AuthService:
                     error.detail.get("github_login"),
                     clear_session=True,
                 )
-            response = RedirectResponse(return_to, status_code=303)
-            self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
-            self._clear_cookie(response, "oauth")
-            self._clear_cookie(response, "notice")
+            response = RedirectResponse(self._destination(request, return_to), status_code=303)
+            self._set_cookie(
+                request, response, "session", token, self.config.session_absolute_seconds
+            )
+            self._clear_cookie(request, response, "oauth")
+            self._clear_cookie(request, response, "notice")
             return response
 
         @router.get("/auth/session")
@@ -505,7 +549,7 @@ class AuthService:
                     if login:
                         detail["github_login"] = login
                     response = JSONResponse({"detail": detail}, status_code=status)
-                    self._clear_cookie(response, "notice")
+                    self._clear_cookie(request, response, "notice")
                     return response
             member, expires_at, token = await asyncio.to_thread(self.authenticate_request, request)
             return self._session_payload(member, expires_at, token)
@@ -532,8 +576,9 @@ class AuthService:
                 display_name(body.displayName, body.username),
                 self.config,
                 previous_token=cookie(request, self._name("session")),
+                paperguard=paperguard.active(request),
             )
-            return await self._local_response(token, status_code=201)
+            return await self._local_response(request, token, status_code=201)
 
         @router.post("/auth/local/login")
         async def local_login(request: Request):
@@ -556,6 +601,7 @@ class AuthService:
                     valid,
                     self.config,
                     previous_token=cookie(request, self._name("session")),
+                    paperguard=paperguard.active(request),
                 )
             except AuthError as error:
                 if error.detail["code"] != "member_disabled":
@@ -563,9 +609,9 @@ class AuthService:
                 response = JSONResponse(
                     {"detail": error.detail}, status_code=error.status_code, headers=error.headers
                 )
-                self._clear_cookie(response, "session")
+                self._clear_cookie(request, response, "session")
                 return response
-            return await self._local_response(token)
+            return await self._local_response(request, token)
 
         async def revoke_session(request, member, **options):
             async def revoke():
@@ -582,14 +628,14 @@ class AuthService:
         async def logout(request: Request, member: CurrentMember = Depends(require_member)):
             await revoke_session(request, member)
             response = Response(status_code=204)
-            self._clear_cookie(response, "session")
+            self._clear_cookie(request, response, "session")
             return response
 
         @router.post("/api/session/logout-all", status_code=204)
         async def logout_all(request: Request, member: CurrentMember = Depends(require_member)):
             await revoke_session(request, member, all_sessions=True)
             response = Response(status_code=204)
-            self._clear_cookie(response, "session")
+            self._clear_cookie(request, response, "session")
             return response
 
         @router.get("/api/admin/agent/metrics")

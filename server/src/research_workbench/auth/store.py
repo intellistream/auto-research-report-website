@@ -13,6 +13,7 @@ from uuid import uuid4
 from ..interactive_writes import fenced
 from ..request_timing import measure
 from .models import AuthError, AuthNotice, CurrentMember, safe_diagnostic_id
+from .paperguard import DOMAIN
 from .security import fingerprint
 
 Pathish = str | os.PathLike[str]
@@ -443,7 +444,7 @@ class AuthStore:
             )
             return row[1], row[2]
 
-    def create_session(self, identity, absolute_seconds, *, previous_token=None):
+    def create_session(self, identity, absolute_seconds, *, previous_token=None, paperguard=False):
         now = self.clock()
         with self.transaction() as connection:
             row = connection.execute(
@@ -478,7 +479,9 @@ class AuthStore:
                         row[0],
                     ),
                 )
-                token = self._insert_session(connection, row[0], absolute_seconds)
+                token = self._insert_session(
+                    connection, row[0], absolute_seconds, paperguard=paperguard
+                )
                 self._audit(connection, row[0], "login", row[0])
                 error = None
             if previous_token:
@@ -495,8 +498,10 @@ class AuthStore:
             raise error
         return token
 
-    def _insert_session(self, connection, user_id, absolute_seconds, previous_token=None):
-        token, now = secrets.token_urlsafe(32), self.clock()
+    def _insert_session(
+        self, connection, user_id, absolute_seconds, previous_token=None, *, paperguard=False
+    ):
+        token, now = (DOMAIN if paperguard else "") + secrets.token_urlsafe(32), self.clock()
         connection.execute("DELETE FROM wb_auth_sessions WHERE expires_at<=?", (now,))
         v4 = _has_session_authz(connection)
         epoch = (
@@ -553,7 +558,16 @@ class AuthStore:
                 (user_id, *values, self.clock()),
             )
 
-    def register_local(self, username, password_hash, display_name, config, *, previous_token=None):
+    def register_local(
+        self,
+        username,
+        password_hash,
+        display_name,
+        config,
+        *,
+        previous_token=None,
+        paperguard=False,
+    ):
         try:
             with self.transaction() as connection:
                 if connection.execute(
@@ -586,7 +600,11 @@ class AuthStore:
                     (user_id, username, username.strip().casefold(), password_hash, now, now, now),
                 )
                 token = self._insert_session(
-                    connection, user_id, config.session_absolute_seconds, previous_token
+                    connection,
+                    user_id,
+                    config.session_absolute_seconds,
+                    previous_token,
+                    paperguard=paperguard,
                 )
                 self._seed_agent(connection, user_id)
                 self._audit(connection, user_id, "auth.local.register", user_id)
@@ -610,7 +628,9 @@ class AuthStore:
             ).fetchone()
             return row
 
-    def finish_local_login(self, credential, valid, config, *, previous_token=None):
+    def finish_local_login(
+        self, credential, valid, config, *, previous_token=None, paperguard=False
+    ):
         # Hashing happens outside the write lock. Re-read all mutable facts after it.
         with self.transaction() as connection:
             now = self.clock()
@@ -662,7 +682,11 @@ class AuthStore:
                     "UPDATE wb_auth_members SET last_login_at=? WHERE user_id=?", (now, user_id)
                 )
                 token = self._insert_session(
-                    connection, user_id, config.session_absolute_seconds, previous_token
+                    connection,
+                    user_id,
+                    config.session_absolute_seconds,
+                    previous_token,
+                    paperguard=paperguard,
                 )
                 self._audit(connection, user_id, "auth.local.login", user_id)
                 error = None
@@ -997,7 +1021,7 @@ class AuthStore:
                 ).fetchone()
             )
 
-    def notice(self, code, login, seconds, *, diagnostic_id=None):
+    def notice(self, code, login, seconds, *, diagnostic_id=None, paperguard=False):
         if code not in {
             "oauth_failed",
             "member_not_allowed",
@@ -1012,7 +1036,7 @@ class AuthStore:
         # unavailable message ignores github_login. Never put identity data here.
         if code == "github_unavailable":
             login = safe_diagnostic_id(diagnostic_id)
-        token = secrets.token_urlsafe(32)
+        token = (DOMAIN if paperguard else "") + secrets.token_urlsafe(32)
         with self.transaction() as connection:
             connection.execute("DELETE FROM wb_auth_notices WHERE expires_at<=?", (self.clock(),))
             self._audit(connection, None, "oauth.callback", result=code)
