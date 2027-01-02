@@ -44,10 +44,11 @@ import "./workbench-agent.css";
 const stamp = "2026-12-01T08:00:00Z", future = "2099-01-01T00:00:00Z";
 const project = (id: string, name = id === "p1" ? "Project A" : "Project B"): Study => ({ id, name, description: "", createdAt: stamp, updatedAt: stamp, reportCount: 2, activeJobCount: 0 });
 const thread = (sessionId: string, studyId: string | null = "p1", title = sessionId): AgentSession => ({ sessionId, studyId, title, memoryMode: "confirm_first", createdAt: stamp });
-const login = (userId = "owner-a", version: number | undefined = 2, role: Session["member"]["role"] = "researcher"): Session => ({
+const login = (userId = "owner-a", version: number | undefined = 2, role: Session["member"]["role"] = "researcher", readOnly = false): Session => ({
   authenticated: true, csrf_token: "fixture-csrf", expires_at: future,
   member: { user_id: userId, auth_provider: "local", github_id: null, github_login: null, username: userId,
     display_name: userId, is_admin: false, status: "active", daily_generation_limit: 10, active_job_limit: 2,
+    ...(readOnly ? { read_only: true } : {}),
     ...(version !== undefined ? { authz_version: version, role } : {}) },
 });
 const report = (id = "j1", studyId = "p1", number = 1): Job => ({ id, studyId, number, status: "complete", query: "同名报告", days: 30,
@@ -2440,6 +2441,38 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
     const start = screen.getByRole("button", { name: "开始研究" }); fireEvent.click(start); fireEvent.click(start);
     expect(calls(/\/settings$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+  });
+  it("blocks knowledge writes, sending, research confirmation and file mutations for read-only accounts", async () => {
+    cards = [researchCard()];
+    localFileFixtures = [{ fileId: "ro1", filename: "已有文献.txt", format: "txt", byteLength: 42, state: "ready", phase: "complete", parseVersion: "v1", error: null,
+      bindings: [{ bindingId: "b1", scope: "session", sessionId: "s1" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 }];
+    show(undefined, { session: login("owner-a", 2, "researcher", true) });
+    await screen.findByRole("region", { name: "深度研究确认" }); await waitFor(() => expect(allSourceSwitches()).toHaveLength(4));
+    expect(document.body.textContent).toContain("当前账号仅供浏览验收，不能修改数据或启动任务。");
+    for (const control of allSourceSwitches() as HTMLButtonElement[]) { expect(control.disabled).toBe(true); fireEvent.click(control); }
+    expect(composer().disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "上传文献" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    const start = screen.getByRole("button", { name: "开始研究" }); fireEvent.click(start); fireEvent.click(start);
+    expect(calls(/\/settings$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+    expect((screen.getByRole("button", { name: "重命名当前对话" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    await act(async () => { await import("./WorkbenchLocalFilesPanel"); });
+    const manager = await screen.findByRole("dialog", { name: "文件管理" });
+    const card = await within(manager).findByRole("article", { name: "已有文献.txt" });
+    expect((within(manager).getByRole("button", { name: "上传文献" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
+    expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "撤销关联" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "重试处理" })).toBeNull();
+  });
+  it("keeps write controls enabled for ordinary researchers", async () => {
+    show(); await ready();
+    expect(composer().disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "上传文献" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((sourceSwitch("项目报告") as HTMLButtonElement).disabled).toBe(false);
   });
   it("shows the server quota once in the research confirmation", async () => {
     cards = [researchCard()];

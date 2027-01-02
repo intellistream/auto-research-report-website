@@ -35,7 +35,10 @@ export function ComposerFiles({ dialogs: { fileUpload, filesMode, filesChanged }
               const ids = new Set(state.composer.excludedFileIds); if (event.target.checked) ids.add(file.fileId); else ids.delete(file.fileId);
               dispatch({ type: "COMPOSER", patch: { excludedFileIds: [...ids] } });
             }} />本轮略过</label>}
-            {file.state === "failed" && file.error?.retryable !== false && <button type="button" onClick={() => void localFilesApi.retry(file.fileId).then(filesChanged).catch(() => setComposerNotice("重试处理失败，请从文件管理查看详情。"))}>重试处理</button>}
+            {file.state === "failed" && file.error?.retryable !== false && <button type="button" disabled={prefillDisabled} onClick={() => {
+              if (prefillDisabled) return;
+              void localFilesApi.retry(file.fileId).then(filesChanged).catch(() => setComposerNotice("重试处理失败，请从文件管理查看详情。"));
+            }}>重试处理</button>}
           </article>)}</div>
   </>;
 }

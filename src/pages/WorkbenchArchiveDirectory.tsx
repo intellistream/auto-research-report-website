@@ -7,13 +7,15 @@ export type ArchiveDeletionEntry = {
   id: string; studyId: string; studyName?: string; number: number;
   finishedAt?: string; archivedAt?: string; readableUntil?: string; deleting: boolean; deletionUncertain?: boolean;
 };
-export default function WorkbenchArchiveDirectory({ entries, hasMore, loading, available, error, onRefresh, onMore, onDelete, embedded, filtering }: {
+export default function WorkbenchArchiveDirectory({ entries, hasMore, loading, available, deletable = true, error, onRefresh, onMore, onDelete, embedded, filtering }: {
   embedded?: boolean; filtering?: boolean;
-  entries: ArchiveDeletionEntry[]; hasMore: boolean; loading: boolean; available: boolean; error?: string;
+  entries: ArchiveDeletionEntry[]; hasMore: boolean; loading: boolean; available: boolean; deletable?: boolean; error?: string;
   onRefresh: () => void; onMore: () => void; onDelete: (entry: ArchiveDeletionEntry) => void;
 }) {
   function deleteControl(entry: ArchiveDeletionEntry) {
-    return entry.deleting ? <span role="status">删除已确认，文件清理中</span> : <>
+    if (entry.deleting) return <span role="status">删除已确认，文件清理中</span>;
+    if (!deletable) return null;
+    return <>
       <button className="wb-danger-text" disabled={!available || loading || entry.deletionUncertain}
         onClick={() => onDelete(entry)} aria-label={`删除归档报告 #${entry.number}（${entry.studyName || entry.id}）`}>删除这份报告</button>
       {entry.deletionUncertain && <small className="wb-member-id">删除结果待确认</small>}

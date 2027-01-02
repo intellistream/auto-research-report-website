@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import { ArrowUp, AtSign, Paperclip, Square, BookOpen, ScanSearch, FlaskConical, ClipboardCheck, X } from "lucide-react";
 import { SelectionExcerpts, selectionKey } from "./AgentSelectionContext";
 import type { MemberRole, ProjectKnowledgeSettings, StructuredReferenceChip } from "./workbench-agent-contracts";
+import { READ_ONLY_ACCOUNT_NOTICE } from "./workbench-api";
 import { workbenchActions } from "./workbench-action-menu";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, NATURE_SKILLS, isNatureSkill, type ComposerSkill } from "./workbench-agent-skills";
@@ -22,7 +23,7 @@ export interface WorkbenchAgentComposerProps {
   unverifiedPins?: ReadonlySet<string>;
   floatingMode?: "welcome" | "followUp";
   onAvailableSources?: () => void; sourcesDisabled?: boolean;
-  composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; sendPaused?: boolean; streaming: boolean;
+  composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; readOnly?: boolean; disabled?: boolean; sendPaused?: boolean; streaming: boolean;
   /** Only the local text draft; actions continue to obey disabled. */
   textDisabled?: boolean;
   /** Changes only when source revocation retires the previous input node. */
@@ -47,7 +48,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   const excerpts = useContext(SelectionExcerpts);
   const inlineCount = !!excerpts && !!props.selectionLength && composer.references.length === 1;
   const suggest = props.floatingMode !== "welcome" && !composer.text && !composer.selectedSkill;
-  const readonly = props.memberRole === "viewer", disabled = props.disabled || readonly;
+  const readonly = props.readOnly === true || props.memberRole === "viewer", disabled = props.disabled || readonly;
   const [mention, setMention] = useState<{ start: number; end: number; filter: string } | null>(null), [selected, setSelected] = useState(0), [browsing, setBrowsing] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const mentionOpen = !!mention && !disabled;
@@ -211,5 +212,5 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         {props.streaming ? <button type="button" className="wb-agent-send" aria-label="停止生成" title="停止生成" onClick={props.onCancelTurn}><Square size={14} fill="currentColor" aria-hidden="true" /></button>
           : <button type="submit" className="wb-agent-primary wb-agent-send" title="发送" aria-label="发送" disabled={disabled || props.sendPaused || !composer.text.trim()}><ArrowUp size={20} strokeWidth={2.25} aria-hidden="true" /></button>}
       </div>
-    </form>{readonly && <p className="wb-agent-composer-hint">当前账号仅可浏览和删除自己的内容。</p>}</div>;
+    </form>{readonly && <p className="wb-agent-composer-hint">{props.readOnly === true ? READ_ONLY_ACCOUNT_NOTICE : "当前账号仅可浏览和删除自己的内容。"}</p>}</div>;
 }

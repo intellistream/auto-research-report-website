@@ -71,6 +71,7 @@ export interface WorkbenchNotesPanelProps {
   reportTitle?: string;
   projectId?: string;
   memberRole?: AgentRole;
+  readOnly?: boolean;
   reportArchived: boolean;
   reportDeleted: boolean;
   structuredReport?: StructuredReportDocument | null;
@@ -124,7 +125,7 @@ export default function WorkbenchNotesPanel(props: WorkbenchNotesPanelProps) {
 }
 
 function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
-  const { notesApi, reportId, reportVersion, reportTitle, projectId, memberRole, reportArchived, reportDeleted,
+  const { notesApi, reportId, reportVersion, reportTitle, projectId, memberRole, readOnly, reportArchived, reportDeleted,
     structuredReport, notes, pendingDraft, filterSectionId, activeNoteId, onJumpToNote, onEditorOpenChange } = props;
   const [items, setItems] = useState<UpsertNote[]>(() => reportNotes(notes ?? [], reportId, reportArchived));
   const itemsRef = useRef(items);
@@ -152,7 +153,8 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
   deleted.current = reportDeleted || sourceDeleted;
   archived.current = reportArchived || archivedByApi;
   const effectiveArchived = reportArchived || archivedByApi;
-  const canWrite = memberRole !== "viewer" && !reportDeleted && !sourceDeleted && !authStopped;
+  const readOnlyAccount = readOnly === true;
+  const canWrite = readOnly !== true && memberRole !== "viewer" && !reportDeleted && !sourceDeleted && !authStopped;
   const targetOptions = [{ sectionId: "/", title: "整份报告（不关联章节）" },
     ...(structuredReport?.toc.filter(entry => reportLocationForWrite(entry.sectionId) === entry.sectionId)
       .map(entry => ({ ...entry, title: reportLabel(entry.title) })) ?? [])];
@@ -411,7 +413,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
 
   async function deleteNote(note: UpsertNote) {
     const controller = scope.current;
-    if (!notesApi || !controller || !current(controller) || busyRef.current) return;
+    if (readOnlyAccount || !notesApi || !controller || !current(controller) || busyRef.current) return;
     const retryId = JSON.stringify([note.sourceApp, note.externalNoteId, note.version + 1]);
     const idempotencyKey = deleteRetries.current.get(retryId) ?? identity("note-delete");
     deleteRetries.current.set(retryId, idempotencyKey);
@@ -464,7 +466,8 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
         {props.onRetryStructure && <button type="button" onClick={props.onRetryStructure}>重试加载结构化报告</button>}</Notice>}
       {props.structureState === "missing" && <Notice>本报告没有结构化章节，笔记位置只能选择整份报告。</Notice>}
     </>}
-    {memberRole === "viewer" && <Notice>只读角色 (Viewer)：可查看或删除本人已有笔记，不可新建或编辑</Notice>}
+    {readOnlyAccount ? <Notice>当前账号只读，不能新建或编辑笔记。</Notice>
+      : memberRole === "viewer" && <Notice>只读角色 (Viewer)：可查看或删除本人已有笔记，不可新建或编辑</Notice>}
     {effectiveArchived && <div className="wb-reader-archived" role="status"><strong>原文已归档</strong>
       <p>原文已满 30 天归档，已隐藏原文摘录，保留你的自写笔记。</p></div>}
     {!notesApi && <Notice>笔记服务尚未连接，当前仅可查看已有笔记。</Notice>}
@@ -517,7 +520,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
             onClick={() => beginEdit(note)}>重新关联位置</button>}
           {canWrite && <button type="button" disabled={!notesApi || busy || loading || !!editor}
             onClick={() => beginEdit(note)}>编辑</button>}
-          <button type="button" disabled={!notesApi || busy || loading} onClick={() => setDeleteConfirm(note.externalNoteId)}>删除</button>
+          {!readOnlyAccount && <button type="button" disabled={!notesApi || busy || loading} onClick={() => setDeleteConfirm(note.externalNoteId)}>删除</button>}
         </div>
         {deleteConfirm === note.externalNoteId && <div role="group" aria-label="确认删除笔记">
           <p>确认删除这条本人私有笔记？</p>

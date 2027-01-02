@@ -1,11 +1,16 @@
 import type { WorkbenchSessionState } from "./WorkbenchSession";
-import type { Session } from "./workbench-api";
+import type { Member, Session } from "./workbench-api";
 
 // A routine check does not invalidate the last confirmed session. Transports
 // wait for the result before dispatching work started while it is in flight.
 export function sessionActionsBlocked(state: WorkbenchSessionState | null) {
   return !state?.session || state.checking || !!state.checkError || (state.validating && !state.routineRevalidating)
     || Date.parse(state.session.expires_at) <= Date.now();
+}
+
+/** A viewer role or an acceptance read-only account cannot change workbench data. */
+export function memberWritable(member: Pick<Member, "role" | "read_only"> | undefined) {
+  return !!member && member.role !== "viewer" && !member.read_only;
 }
 
 export function sameAccess(previous: Session, next: Session) {

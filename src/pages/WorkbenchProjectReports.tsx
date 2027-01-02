@@ -7,10 +7,10 @@ import { reportJobTitle } from "./workbench-report-presentation";
 
 const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
 
-export default function WorkbenchProjectReports({ api, projectId, jobs, status, onRetry, available, onOpen, onDeleted, reportFocused = true }: {
+export default function WorkbenchProjectReports({ api, projectId, jobs, status, onRetry, available, readOnly = false, onOpen, onDeleted, reportFocused = true }: {
   reportFocused?: boolean;
   status?: "loading" | "error" | "ready"; onRetry?: () => void;
-  api: WorkbenchApi; projectId: string | null; jobs: Job[]; available: boolean; onOpen: (id: string) => void; onDeleted: (id: string) => void;
+  api: WorkbenchApi; projectId: string | null; jobs: Job[]; available: boolean; readOnly?: boolean; onOpen: (id: string) => void; onDeleted: (id: string) => void;
 }) {
   const [tab, setTab] = useState<"online" | "archived">("online");
   const [filters, setFilters] = useState({ online: "", archived: "" });
@@ -45,7 +45,7 @@ export default function WorkbenchProjectReports({ api, projectId, jobs, status, 
       {tab === "archived" ? <>
         <AsyncLoadBoundary fallback={<PageLoadError siteUnavailable />}>
           <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载归档报告…" />}>
-            <WorkbenchArchives embedded key={projectId || "all"} api={api} available={available} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} />
+            <WorkbenchArchives embedded key={projectId || "all"} api={api} available={available} readOnly={readOnly} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} />
           </Suspense>
         </AsyncLoadBoundary>
       </>

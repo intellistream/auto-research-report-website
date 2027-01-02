@@ -46,6 +46,7 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
   const canReference = (file: LocalFileRecord) => !context.manage || fileBoundTo(file.bindings, selectionScope?.sessionId, selectionScope?.studyId);
   return <section className="wb-local-files" aria-label={context.manage ? "文件管理" : "本地文献资料"}>
     <p>{context.manage ? "管理已上传的文献。撤销关联只影响对应范围；删除文件会清除所有关联并释放额度。" : context.studyId ? "这里上传的文件默认加入当前项目。全局文件也可在本项目使用。" : "已选资料会保留在当前对话。"}</p>
+    {!canWrite && <p role="status">当前账号只读，不能上传或修改文件。</p>}
     {context.manage && quota && <p className="wb-file-quota">已用 {fileBytes(quota.usage.bytes)} / {quota.usage.files} 件；剩余 {fileBytes(quota.remaining.bytes)} / {quota.remaining.files} 件。<br />未关联或处理失败的文件也占用额度。</p>}
     {context.manage && quotaError && <p role="status">无法读取用量：{quotaError}</p>}
     <div className="wb-file-actions">{onUpload && <button type="button" disabled={!canWrite || busy || uploadDisabled} onClick={onUpload}>上传文献</button>}
