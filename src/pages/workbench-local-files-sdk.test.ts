@@ -94,6 +94,21 @@ it("requests supplementary parsing only explicitly and preserves sanitized sourc
 });
 
 
+describe("local file list with original-only manuscripts", () => {
+  const manuscript = { ...file, fileId: "m1", filename: "main.tex", format: "tex" };
+  it("skips manuscript originals without dropping ordinary files", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ files: [manuscript, file], total: 2, offset: 0, limit: 20 }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
+    const listed = await api.list({ studyId: "p1" });
+    expect(listed.files).toEqual([file]);
+  });
+  it("still rejects an unknown format instead of silently accepting the list", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ files: [{ ...file, format: "exe" }], total: 1, offset: 0, limit: 20 }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
+    await expect(api.list()).rejects.toMatchObject({ code: "invalid_response" });
+  });
+});
+
 describe("physical PDF page transport", () => {
   it("fetches only one complete page with the saved version, private credentials and low priority when asked", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response("%PDF-one-page", { headers: { "Content-Type": "application/pdf" } }));

@@ -287,6 +287,75 @@ def test_ordinary_sites_and_session_or_other_project_do_not_gain_upload(account)
     )
 
 
+def test_same_account_workbench_lists_hide_manuscripts_and_keep_ordinary_files(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(
+        sys.modules,
+        "pg_workbench.host",
+        SimpleNamespace(Workspace=object, build_router=lambda **kwargs: APIRouter()),
+    )
+    baseline, _ = _site(tmp_path, enabled=False)
+    with baseline:
+        database = baseline.app.state.workbench_config.database
+    migrate_control_plane_to_v4(database)
+    client, _ = _site(tmp_path)
+    with client:
+        creds = {"username": "SharedListUser", "password": secrets.token_urlsafe(24)}
+        registered = client.post("/auth/local/register", headers=PG, json=creds)
+        assert registered.status_code == 201, registered.text
+        user = registered.json()
+        logged_in = client.post("/auth/local/login", headers=WB, json=creds)
+        assert logged_in.status_code == 200, logged_in.text
+        work = logged_in.json()
+        created = client.post(
+            "/api/research/studies",
+            json={"name": "Shared list study"},
+            headers={**_post(WB, work), "Idempotency-Key": "shared-list-study"},
+        )
+        assert created.status_code == 201, created.text
+        study = created.json()["id"]
+        manuscript_ids = []
+        for fmt, raw in (("tex", TEX), ("docx", word())):
+            uploaded = client.post(
+                FILES,
+                params=dict(studyId=study, filename="main." + fmt),
+                headers=upload_headers(user),
+                content=raw,
+            )
+            assert uploaded.status_code == 202, uploaded.text
+            manuscript_ids.append(uploaded.json()["file"]["fileId"])
+        ordinary = client.post(
+            FILES,
+            params=dict(studyId=study, filename="literature.txt"),
+            headers={
+                **_post(WB, work),
+                "Idempotency-Key": str(uuid4()),
+                "Content-Type": "text/plain",
+            },
+            content=b"ordinary research note\n",
+        )
+        assert ordinary.status_code == 202, ordinary.text
+        ordinary_id = ordinary.json()["file"]["fileId"]
+        read = {**WB, "X-Workspace-Binding": work["read_binding"]}
+        for params in (dict(studyId=study), {}):
+            listed = client.get(FILES, params=params, headers=read)
+            assert listed.status_code == 200, listed.text
+            body = listed.json()
+            assert body["total"] == 1
+            assert [item["fileId"] for item in body["files"]] == [ordinary_id]
+            assert [item["format"] for item in body["files"]] == ["txt"]
+            assert not set(manuscript_ids) & {item["fileId"] for item in body["files"]}
+        paged = client.get(FILES, params=dict(studyId=study, limit=1, offset=1), headers=read)
+        assert paged.status_code == 200, paged.text
+        assert paged.json()["files"] == []
+        assert paged.json()["total"] == 1
+        readable = {**PG, "X-Workspace-Binding": user["read_binding"]}
+        for file_id in manuscript_ids:
+            detail = client.get(FILES + "/" + file_id, params=dict(studyId=study), headers=readable)
+            assert detail.status_code == 200, detail.text
+
+
 def test_authorization_lost_during_validation_never_publishes(account, monkeypatch):
     client, user, study = account
     projects = client.app.state.paperguard_projects
