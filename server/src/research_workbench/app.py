@@ -48,6 +48,7 @@ BACKEND_SOURCE_COMMIT = read_build_commit()
 class _BoundaryFastAPI(FastAPI):
     def __init__(self, *, boundary_config, static_token, **kwargs):
         super().__init__(**kwargs)
+        self.state.paperguard_site = False
         self._boundary_config = boundary_config
         self._static_token = static_token
 
@@ -125,7 +126,7 @@ def _prepare_directory(config):
 
 
 def _services(
-    config, auth_config, github, engine_client, dispatcher_factory, clock, *, paperguard_site=False
+    config, auth_config, github, engine_client, dispatcher_factory, clock, paperguard_site=False
 ):
     from .auth import AuthService, AuthStore, require_admin, require_member
     from .research import RemoteDispatcher, ResearchConfig, ResearchService, ResearchStore
@@ -313,7 +314,7 @@ def create_app(
                 engine_client,
                 dispatcher_factory,
                 clock,
-                paperguard_site=application.state.paperguard_site,
+                application.state.paperguard_site,
             )
             life.close_in_thread(worker.stop)
             descriptor = os.open(
