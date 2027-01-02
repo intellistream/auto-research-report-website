@@ -6047,7 +6047,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     if (timestampCase === "sub-millisecond timestamps") for (const turn of history) turn.createdAt = "2026-12-01T08:00:00.000001Z";
     const pinned = recoveryTurn({ turnId: "page-pinned", createdAt: "2020-01-01T00:00:00Z" });
     serveRefreshHistory(history, pinned);
-    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    show(); await ready(); fireEvent.click(earlierPageButton());
     await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100));
     const previousIds = [...document.querySelectorAll("[data-turn-id]")].map(card => card.getAttribute("data-turn-id")!);
     history.splice(history.findIndex(turn => turn.turnId === "page-202"), 1); delete turns["page-202"];
@@ -6067,7 +6067,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(pageCard(202)).toBeNull(); expect(pageCard(151)).toBeNull();
     for (const id of previousIds.filter(id => id !== "page-202")) expect(document.querySelector(`[data-turn-id="${id}"]`)).toBeTruthy();
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(150);
-    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    const loadEarlier = earlierPageButton();
     expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
     await waitFor(() => expect(pageCard(151)).toBeTruthy());
     expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("149");
