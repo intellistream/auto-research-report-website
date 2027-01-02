@@ -1235,8 +1235,8 @@ class UserKBStore:
             }:
                 source_type, source_id = kind, identity
         if db.execute(
-            _SOURCE_BLOCK.format(kind="?1", identity="?2", key="?3"),
-            (source_type, source_id, source_key),
+            _SOURCE_BLOCK.format(kind=":kind", identity=":identity", key=":key"),
+            {"kind": source_type, "identity": source_id, "key": source_key},
         ).fetchone():
             raise SourceDeletedError("source permanently deleted")
         return UserKBStore._check_live_source(db, source_key, source, source_type, source_id)

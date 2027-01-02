@@ -151,7 +151,9 @@ def file_request(
 
     full_files = files if complete else selection(ranked)
     full = trial(full_files, optional)
-    file_only = trial(full_files, skeleton)
+    # Without optional rows the skeleton still contains the same metadata.
+    # Reuse only provisional sizing within this call, never final validation.
+    file_only = trial(full_files, skeleton) if slots else full
     overflow = not complete or not fits(file_only[2], file_only[4], limit)
     state.selected_context_overflow = overflow
     if fits(full[2], full[4], limit):
@@ -175,6 +177,7 @@ def file_request(
                         ),
                     )
                 )
+            original_history = history
             while True:
                 minimum = trial(selection(minimum_entries), skeleton)
                 if fits(minimum[2], minimum[4], limit):
@@ -192,7 +195,8 @@ def file_request(
                     history, dependencies = history[count:], dependencies[count:]
                 causes.append("history_for_selected_files")
             # Evicting unusably large history may make the complete file fit.
-            file_only = trial(full_files, skeleton)
+            if history is not original_history:
+                file_only = trial(full_files, skeleton)
             if complete and fits(file_only[2], file_only[4], limit):
                 fixed_files = full_files
         else:

@@ -182,14 +182,14 @@ class _PrivateStream:
             denial = (
                 log._FILE_DENIALS.format(file="f.value")
                 if kind == "local_file"
-                else """EXISTS(SELECT 1 FROM kb_tombstones WHERE source_type=?1
-                            AND source_id IN (f.value,?1||':'||f.value) AND permanently_blocked=1)"""
+                else """EXISTS(SELECT 1 FROM kb_tombstones WHERE source_type=:kind
+                            AND source_id IN (f.value,:kind||':'||f.value) AND permanently_blocked=1)"""
             )
             present = log._SURVIVING_PRIVATE[kind].format(target="f.value")
             self.groups.append(
                 (
-                    f"""SELECT 1 FROM json_each(?2) f WHERE NOT ({denial}) OR EXISTS({present}) LIMIT 1""",
-                    (kind, json.dumps(sorted(targets))),
+                    f"""SELECT 1 FROM json_each(:targets) f WHERE NOT ({denial}) OR EXISTS({present}) LIMIT 1""",
+                    {"kind": kind, "targets": json.dumps(sorted(targets))},
                 )
             )
 
