@@ -154,12 +154,119 @@ def test_paperguard_runner_opt_in(private_configuration, monkeypatch, mode):
     app.assert_called_once()
     expected = {"workspace": provider.return_value, "registry": configured.return_value}
     assert app.call_args.kwargs["paperguard_workspace"] is expected.get(mode)
+    assert app.call_args.kwargs["paperguard_reports"] is None
     assert provider.call_args_list == ([call(root)] * 2 if mode == "workspace" else [])
     assert configured.call_args_list == ([call(root, registry)] * 2 if mode == "registry" else [])
     serve.assert_called_once()
     assert serve.call_args.args[0] is app.return_value
     assert serve.call_args.kwargs["host"] == "127.0.0.1"
     assert serve.call_args.kwargs["access_log"] is False
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "enabled",
+        "missing-registry",
+        "relative",
+        "symlink",
+        "hardlink",
+        "public",
+        "parent",
+        "workspace",
+        "registry",
+        "other-key",
+        "appended",
+        "reused",
+        "old-router",
+        "old-provider",
+    ],
+)
+def test_paperguard_signer_is_private_and_explicit(
+    private_configuration, monkeypatch, capsys, case
+):
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    path, settings = private_configuration
+    root, registry = path.with_name("review"), path.with_name("registry")
+    signer = path.with_name("signer")
+    for folder in (root, registry, signer):
+        folder.mkdir(mode=0o700)
+    key_file = {"workspace": root, "registry": registry}.get(case, signer) / "private-canary.pem"
+    key = (X25519PrivateKey if case == "other-key" else Ed25519PrivateKey).generate()
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    key_file.write_bytes(pem * (2 if case == "appended" else 1))
+    key_file.chmod(0o644 if case == "public" else 0o600)
+    if case == "symlink":
+        alias = signer / "alias"
+        alias.symlink_to(key_file)
+        key_file = alias
+    if case == "hardlink":
+        (signer / "alias").hardlink_to(key_file)
+    if case == "parent":
+        signer.chmod(0o750)
+    option = "WORKBENCH_PAPERGUARD_SIGNER"
+    settings[option] = key_file.name if case == "relative" else str(key_file)
+    settings["WORKBENCH_PAPERGUARD_ROOT"] = str(root)
+    if case != "missing-registry":
+        settings["WORKBENCH_PAPERGUARD_REGISTRY"] = str(registry)
+    path.write_text(json.dumps(settings))
+    monkeypatch.setattr(os, "environ", {option: "ignored"})
+    provider, reports, router = Mock(), Mock(), Mock()
+    configured = Mock(return_value=provider)
+    factory = Mock(return_value=reports)
+    if case == "reused":
+        factory.side_effect = ValueError("private-canary.pem")
+    if case == "old-provider":
+        factory.return_value = object()
+    if case == "old-router":
+
+        def router(*, projects, member_dependency, open_workspace):
+            raise AssertionError("check must never mount a router")
+
+    for name, attrs in (
+        ("live", dict(WorkbenchProvider=Mock())),
+        ("receipt_bridge", dict(configured_provider=configured)),
+        ("project_reports", dict(ProjectReports=factory)),
+        ("host", dict(build_router=router)),
+    ):
+        monkeypatch.setitem(sys.modules, "pg_workbench." + name, SimpleNamespace(**attrs))
+    argv = ["--config", str(path)]
+    if case == "enabled":
+        runner.main(argv + ["--check"])
+        assert not path.with_name("data").exists()
+        assert option not in os.environ
+        assert str(key_file) not in os.environ.values()
+        assert factory.call_args.args[0] is provider
+        assert factory.call_args.args[1].public_key() == key.public_key()
+        monkeypatch.setattr(os, "umask", lambda _: None)
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(runner.logging.config, "dictConfig", lambda _: None)
+        monkeypatch.setattr(runner.logging, "captureWarnings", lambda _: None)
+        monkeypatch.setattr("research_workbench.archive_contract.require_archive_schema", Mock())
+        app, serve = Mock(), Mock()
+        monkeypatch.setattr("research_workbench.app.create_app", app)
+        monkeypatch.setattr("uvicorn.run", serve)
+        runner.main(argv)
+        assert app.call_args.kwargs["paperguard_reports"] is reports
+        assert option not in os.environ and str(key_file) not in os.environ.values()
+        reports.summary.assert_not_called()
+        serve.assert_called_once()
+    else:
+        for flags in (["--check"], []):
+            with pytest.raises(SystemExit) as caught:
+                runner.main(argv + flags)
+            assert caught.value.code == 2
+            output = capsys.readouterr()
+            assert "Startup refused" in output.err
+            assert key_file.name not in output.err + output.out
+            assert option not in os.environ and str(key_file) not in os.environ.values()
+    provider.assert_not_called()
 
 
 @pytest.mark.parametrize(
