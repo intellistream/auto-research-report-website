@@ -94,6 +94,25 @@ def test_tex_requires_static_utf8_main_file(data):
         validate(data, "tex")
 
 
+@pytest.mark.parametrize("slashes", [0, 1, 2, 3, 4])
+def test_tex_distinguishes_inline_percentages_from_comments(slashes):
+    body = b"\\documentclass{article}\n\\begin{document}Gain 18" + b"\\" * slashes
+    source = body + b"%. \\end{document}"
+    if slashes % 2:
+        validate(source, "tex")
+    else:
+        with pytest.raises(HTTPException):
+            validate(source, "tex")
+    validate(source + b"\n\\end{document}", "tex")
+
+
+def test_tex_later_comment_still_hides_a_closing_marker():
+    source = b"\\documentclass{article}\r\\begin{document}Gain 18\\% %\\end{document}"
+    with pytest.raises(HTTPException):
+        validate(source, "tex")
+    validate(source + b"\r\\end{document}", "tex")
+
+
 def register(client, origin, username):
     response = client.post(
         "/auth/local/register",
