@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 import test_agent_runtime_and_sse as runtime_tests
-from test_agent_memory_extraction import Extractor, run_turn
+from test_agent_memory_extraction import Extractor, order_memory_io, run_turn
 
 from research_workbench.agent_notes.memories_api import MemoriesService
 from research_workbench.agent_notes.service import NotesService
@@ -32,10 +32,21 @@ def memories(env):
 
 
 def test_new_preference_replaces_old_identity_and_erases_old_indexes(env):
-    run_turn(env, Extractor())
+    def save_preference(**options):
+        # Both turns must reach extraction. Each run_turn starts a fresh event
+        # loop, so its memory/stream handoff needs its own asyncio.Lock.
+        with pytest.MonkeyPatch.context() as patch:
+            order_memory_io(patch)
+            extractor = Extractor()
+            run_turn(env, extractor, **options)
+            assert len(extractor.requests) == 1
+
+    save_preference()
     with env.kb.connection(OWNER) as db:
-        old = dict(db.execute("SELECT * FROM agent_memories WHERE state='committed'").fetchone())
-    run_turn(env, Extractor(), query="从现在我的默认回答改为英文。")
+        (old,) = db.execute(
+            "SELECT memory_id FROM agent_memories WHERE state='committed'"
+        ).fetchall()
+    save_preference(query="从现在我的默认回答改为英文。")
     with env.kb.connection(OWNER) as db:
         current = db.execute("SELECT * FROM agent_memories WHERE state='committed'").fetchall()
         assert len(current) == 1 and current[0]["memory_id"] != old["memory_id"]
