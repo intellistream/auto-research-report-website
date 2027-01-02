@@ -9,6 +9,7 @@
 .wb-judgment-evidence { padding-block: .5rem; border-bottom: 1px solid var(--border, #8884); }
 .wb-falsifiable-card fieldset { min-width: 0; margin-block: .75rem; }
 .wb-falsifiable-card label { display: block; margin-block: .5rem; }
+.wb-falsifiable-card header h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .wb-falsifiable-card textarea, .wb-falsifiable-card input:not([type="checkbox"]), .wb-falsifiable-card select { box-sizing: border-box; width: 100%; max-width: 100%; }
 .wb-falsifiable-card textarea { min-height: 4rem; }
 .wb-falsifiable-card [role="alert"] { display: block; color: #a12626; }

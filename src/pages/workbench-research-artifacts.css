@@ -192,9 +192,10 @@ details[open] > .wb-condition::after { content: " −"; }
   .wb-agent-workspace[data-reader-open=true][data-reader-fullscreen=false] .wb-nature-composer-status:has(.wb-nature-confirmation) {
     position: absolute; inset: 0 0 0 auto; width: var(--wb-reader-width, 42%); max-height: 100%; border-left: 1px solid var(--border-default); background: var(--bg-surface);
   }
-  .wb-nature-confirmation .wb-material-manifest { padding: 20px; }
+  .wb-nature-confirmation .wb-material-manifest { --wb-manifest-pad: 20px; }
   .wb-nature-confirmation .wb-material-groups summary { padding: 16px 0; }
   .wb-nature-confirmation .wb-material-manifest p { margin-block: 14px; }
+  .wb-nature-confirmation .wb-material-manifest .wb-confirm-state { margin-block: 4px 0; }
   .wb-nature-confirmation .wb-material-manifest h2 { font-size: 18px; }
 }
 
@@ -752,6 +753,7 @@ details[open] > .wb-condition::after { content: " −"; }
   flex: none; color: var(--ink-secondary); background: transparent; border: 1px solid var(--border-default);
 }
 .wb-workflow > p { color: var(--ink-secondary); }
+.wb-workflow-pending, .wb-artifact-pending { color: var(--ink-secondary); font-size: 13px; }
 .wb-run-charges { scroll-margin-block: 12px; }
 .wb-run-charges:focus-visible { outline: 2px solid var(--brand-primary); }
 .wb-workflow .wb-steps { display: grid; gap: 24px; padding: 0; margin: 25px 0 0; }

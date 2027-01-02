@@ -198,7 +198,7 @@ function CardEditor({ card, evidence: pins, matrix, onOpenNote, onOriginal, load
   const noteValue = noteChoice.action === "link" ? JSON.stringify([noteChoice.id, noteChoice.version]) : noteChoice.action;
   const knownChoice = noteChoice.action !== "link" || notes.some(note => note.noteId === noteChoice.id && note.version === noteChoice.version);
   return <section className="wb-judgments-panel wb-falsifiable-card" aria-label="探新破局判断卡">
-    <header><h2>探新卡</h2>
+    <header><h2>{card.mechanismKey || "探新卡"}</h2>
       <span className="wb-state" data-state={card.lifecycle === "retracted" ? "retracted" : card.epistemicStatus}>
         {card.lifecycle === "retracted" ? "已科学撤回" : { hypothesis: "待验证", supported_in_scope: "已验证 · 限当前条件", refuted: "已被反证", inconclusive: "尚无定论" }[card.epistemicStatus]}
       </span>

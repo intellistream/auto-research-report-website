@@ -11,6 +11,16 @@ function props(): WorkbenchMaterialManifestCardProps {
 }
 
 describe("material confirmation card", () => {
+  it("keeps the waiting-for-confirmation state sentence prominent above the long material lists", () => {
+    const input = props();
+    const view = render(<WorkbenchMaterialManifestCard {...input} />);
+    const state = screen.getByRole("status");
+    expect(state.textContent).toContain("需要你确认");
+    expect(state.closest(".wb-manifest-heading")).toBeTruthy();
+    expect(state.closest(".wb-manifest-heading")?.contains(screen.getByRole("heading", { name: /确认本次研究材料/ }))).toBe(true);
+    view.rerender(<WorkbenchMaterialManifestCard {...input} view={{ ...input.view, state: "confirmed", canConfirm: false }} />);
+    expect(screen.getByRole("status").textContent).toContain("已确认");
+  });
   it("does not present legacy consumption as a failure or a fresh receipt", () => {
     const input = props();
     input.view.state = "confirmed";

@@ -649,6 +649,50 @@ describe("synthetic owner A / project A golden flow", () => {
     expect(Object.keys(JSON.parse(String(resume[1]?.body))).sort()).toEqual(["expectedRevision", "requestKey"]);
     expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull();
   });
+  it("shows the active step before the first phase and updates completed stages and running outputs from stream events", async () => {
+    const base: SkillRunView = { ...partial, workflowVersion: "research-v2", state: "queued", phase: null,
+      completedStages: [], nextStage: "ingest_evidence", errorCode: null, artifacts: [] };
+    const mock = server({ run: base });
+    const view = render(standalone(mock.api));
+    await waitFor(() => expect(mock.streams.length).toBe(1));
+    const steps = () => screen.getByRole("list", { name: "研究进度" }).querySelectorAll("li");
+    expect(steps()[0].getAttribute("aria-current")).toBe("step");
+    expect(steps()[1].getAttribute("aria-current")).toBeNull();
+    expect(steps()[1].getAttribute("data-done")).toBe("false");
+    expect(screen.getByText("阶段产物生成后会显示在这里。")).toBeTruthy();
+    const live = { ...base, state: "running" as const, phase: "ingest_evidence", revision: 6 };
+    mock.setRun(live);
+    await act(async () => mock.streams[0].send(encode(event("run.phase", { phase: "ingest_evidence" }, 6, 6))));
+    await waitFor(() => expect(steps()[0].getAttribute("aria-current")).toBe("step"));
+    const done = { ...live, revision: 7, completedStages: ["ingest_evidence"],
+      nextStage: "causal_chain_reading", artifacts: [{ id: "reading-A", revision: 1, kind: "reading_note" as const, state: "partial" as const }] };
+    mock.setRun(done);
+    await act(async () => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 1, state: "partial" }, 7, 7))));
+    await screen.findByText(artifact.markdown.split("\n")[1]);
+    expect(view.container.textContent).toContain(artifact.markdown.split("\n")[1]);
+    openRunDetails();
+    await waitFor(() => expect(steps()[0].getAttribute("data-done")).toBe("true"));
+    expect(steps()[0].querySelector("b")?.getAttribute("aria-label")).toBe("已完成");
+    const next = { ...done, revision: 8, phase: "causal_chain_reading" };
+    mock.setRun(next);
+    await act(async () => mock.streams[0].send(encode(event("run.phase", { phase: "causal_chain_reading" }, 8, 8))));
+    await waitFor(() => expect(steps()[1].getAttribute("aria-current")).toBe("step"));
+    expect(steps()[0].getAttribute("data-done")).toBe("true");
+  });
+  it("keeps a running artifact placeholder visible while its body loads", async () => {
+    const run = { ...partial, workflowVersion: "research-v2", state: "running" as const, phase: "causal_chain_reading",
+      artifacts: [{ id: "reading-A", revision: 1, kind: "reading_note" as const, state: "partial" as const }], errorCode: null };
+    const mock = server({ run });
+    let release!: (response: Response) => void;
+    const original = mock.fetchImpl.getMockImplementation()!;
+    mock.fetchImpl.mockImplementation((path, init) => String(path).includes("/artifacts/")
+      ? new Promise<Response>(resolve => { release = resolve; }) : original(path, init));
+    render(standalone(mock.api));
+    await screen.findByText("正在载入阶段产物，完成后会自动显示。");
+    expect(screen.getByText("正在载入阶段产物，完成后会自动显示。").getAttribute("role")).toBe("status");
+    await act(async () => { release(json(artifact)); });
+    await screen.findByText(artifact.markdown.split("\n")[1]);
+  });
   it("heartbeats update only heartbeatAt and preserve phase", async () => {
     const run = { ...partial, state: "running" as const, phase: "causal_chain_reading" };
     const mock = server({ run }); render(standalone(mock.api));

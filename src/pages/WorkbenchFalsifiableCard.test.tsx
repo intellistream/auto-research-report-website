@@ -19,6 +19,11 @@ function setup(patch: Partial<FalsifiableJudgmentCard> = {}, save = vi.fn().mock
   return { ...view, save, remove, props };
 }
 describe("falsifiable judgment card", () => {
+  it("shows the mechanism name as the card title", () => {
+    render(<WorkbenchFalsifiableCard {...{ card: { ...card, mechanismKey: "路由均衡" }, evidence: [evidence], onSave: vi.fn(), onDelete: vi.fn() }} />);
+    expect(screen.getByRole("heading", { name: "路由均衡" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "探新卡" })).toBeNull();
+  });
   it("blocks all missing route fields and experiment requirements with field errors", async () => {
     const { save } = setup({ route: {}, experiment: null, supportingEvidenceIds: [] });
     fireEvent.click(screen.getByRole("button", { name: "提交判断" }));

@@ -79,7 +79,7 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     const active = current.current;
     const show = (target: LocalFileUploadTarget) => {
       localFiles.clearCompletedTransfers();
-      setFilesMode(returnMode); setFileReader(undefined);
+      setFilesMode(returnMode); setFileListOpened(!!returnMode); setFileReader(undefined);
       setFileUpload({ target, returnMode, batchId: crypto.randomUUID() });
     };
     if (targetScope === "study" && active.activeProjectId) {
@@ -93,7 +93,8 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     else await perform(async signal => { const id = await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; show({ sessionId: id }); });
   }
   function returnFromUpload() {
-    setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined);
+    const mode = fileUpload?.returnMode ?? null;
+    setFilesMode(mode); setFileListOpened(!!mode); setFileUpload(undefined);
   }
   function selectLocalFileReference(reference: StructuredReferenceChip) {
     if (!contextCurrent() || !canWrite()) return;
