@@ -1371,7 +1371,8 @@ def _private_effect_present(db, event):
             ).fetchone()
         )
     if kind == "local_file" and _uuid(target):
-        if not db.execute("SELECT " + _FILE_DENIALS.format(file="?1"), (target,)).fetchone()[0]:
+        denied = db.execute("SELECT " + _FILE_DENIALS.format(file=":file"), {"file": target})
+        if not denied.fetchone()[0]:
             return False
     elif not private_identity_denied(db, kind, target):
         return False

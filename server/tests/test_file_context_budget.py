@@ -90,17 +90,21 @@ def test_exact_history_bytes_release_unused_reserve(runtime, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ["legacy", "planned", "compact"])
-def test_unchanged_full_file_is_assembled_once_per_preflight(runtime, monkeypatch, mode):
+def test_unchanged_full_file_trial_is_local_to_one_request(runtime, monkeypatch, mode):
     from research_workbench.agent_runtime import answer_context
 
     monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", mode)
     doc = document(count=80, size=30)
     evidence = activate(runtime, [doc])
+    runtime.state.required_answer_data = dict(selectedMaterials=dict(hits=[], mode="selected"))
     model = client(max_request_bytes=10000)
     catalog = answer_context.catalogued_evidence
     complete = []
+    validations = []
 
     def record(service, state, data, candidates, *, provisional=False):
+        if not provisional:
+            validations.append(data["selectedFiles"])
         if data.get("selectedFiles") == [doc]:
             complete.append(provisional)
         return catalog(service, state, data, candidates, provisional=provisional)
@@ -109,8 +113,11 @@ def test_unchanged_full_file_is_assembled_once_per_preflight(runtime, monkeypatc
     first = request_messages(model, runtime.context, "unmatched", evidence, preflight=True)
     assert 0 < len(sent(*first[:2])) < 80
     assert complete == [True]
-    second = request_messages(model, runtime.context, "unmatched", evidence, preflight=True)
+    assert not validations
+    second = request_messages(model, runtime.context, "unmatched", evidence)
     assert complete == [True, True]
+    assert len(validations) == 1
+    assert len(validations[0][0]["segments"]) == len(sent(*second[:2]))
     assert first == second
 
 

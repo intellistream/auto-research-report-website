@@ -151,10 +151,9 @@ def file_request(
 
     full_files = files if complete else selection(ranked)
     full = trial(full_files, optional)
-    # A file-only preflight has no separate retrieval or selection to resolve.
-    # Reuse this trial locally, never across calls or for final validation.
-    file_preflight = preflight and not optional and not required
-    file_only = full if file_preflight else trial(full_files, skeleton)
+    # Without optional rows the skeleton still contains the same metadata.
+    # Reuse only provisional sizing within this call, never final validation.
+    file_only = trial(full_files, skeleton) if slots else full
     overflow = not complete or not fits(file_only[2], file_only[4], limit)
     state.selected_context_overflow = overflow
     if fits(full[2], full[4], limit):
@@ -196,7 +195,7 @@ def file_request(
                     history, dependencies = history[count:], dependencies[count:]
                 causes.append("history_for_selected_files")
             # Evicting unusably large history may make the complete file fit.
-            if not file_preflight or history is not original_history:
+            if history is not original_history:
                 file_only = trial(full_files, skeleton)
             if complete and fits(file_only[2], file_only[4], limit):
                 fixed_files = full_files
