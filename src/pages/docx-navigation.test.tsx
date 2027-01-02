@@ -56,6 +56,16 @@ describe("persistent report reading navigation", () => {
     expect(html.match(/<a[^>]*href="\/reports"[^>]*>/)?.[0]).toContain('aria-current="page"');
   });
 
+  it("shows a recovery page with home and archive entries for unknown paths", () => {
+    const html = render("/no-such-page");
+    expect(html).toContain("页面不存在");
+    const recovery = html.match(/<section class="page-recovery"[\s\S]*?<\/section>/)?.[0];
+    expect(recovery).toBeDefined();
+    expect(recovery).toContain('href="/"');
+    expect(recovery).toContain('href="/reports"');
+    expect(request.paths).not.toContain("catalog.json");
+  });
+
   it("preserves explicit versions and dated report links", () => {
     request.data["catalog.json"] = catalog;
     render(`/reports/latest?version=${oldVersion}`);

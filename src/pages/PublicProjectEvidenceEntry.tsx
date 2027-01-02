@@ -1,15 +1,15 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { sessionActionsBlocked } from "./workbench-session-access";
 import { loginRouteFor } from "./workbench-navigation";
-import { currentReaderPath } from "../features/reader/links";
 import { WorkbenchProjectEvidenceApi } from "./workbench-project-evidence-api";
 import { preparePublicEvidence, type PublicEvidenceTarget } from "./public-project-evidence";
 import type { Study } from "./workbench-api";
 import "./public-project-evidence.css";
 
 type ProjectSelection = { scope: string; projectId: string };
+const subscribeToHydration = () => () => {};
 const selectedProjects = new WeakMap<object, ProjectSelection>();
 function projectScope(state: WorkbenchSessionState) {
   const member = state.session!.member;
@@ -30,8 +30,12 @@ function preferredProject(state: WorkbenchSessionState) {
 }
 export default function PublicProjectEvidenceEntry({ target }: { target: PublicEvidenceTarget }) {
   const state = useWorkbenchSession();
+  const location = useLocation();
+  // Public shells are rendered by path without the browser's query. Start
+  // hydration with that same link, then restore the live router query.
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   if (import.meta.env.VITE_WORKBENCH_MODE !== "enabled") return null;
-  if (!state?.session) return <Link className="public-evidence-entry" to={loginRouteFor(currentReaderPath())}>登录后加入项目</Link>;
+  if (!state?.session) return <Link className="public-evidence-entry" to={loginRouteFor(location.pathname, hydrated ? location.search : "")}>登录后加入项目</Link>;
   const member = state.session.member;
   if (member.read_only || member.role === "viewer") return <small>当前账号只读</small>;
   return <MemberEntry key={`${member.user_id}:${member.authz_version}:${state.sessionValidation.loginGeneration}:${JSON.stringify(target)}`} state={state} target={target} />;

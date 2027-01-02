@@ -53,8 +53,8 @@
   text-decoration: none;
 }
 .page-recovery .recovery-actions :is(button:enabled, a):hover { background: var(--brand-primary-hover); color: var(--ink-inverse); }
-.page-recovery .recovery-actions button + a { background: transparent; color: var(--brand-primary); padding-inline: .25rem; }
-.page-recovery .recovery-actions button + a:hover { color: var(--brand-primary-hover); background: transparent; text-decoration: underline; }
+.page-recovery .recovery-actions :is(button + a, a + a) { background: transparent; color: var(--brand-primary); padding-inline: .25rem; }
+.page-recovery .recovery-actions :is(button + a, a + a):hover { color: var(--brand-primary-hover); background: transparent; text-decoration: underline; }
 .page-recovery.is-compact {
   grid-template-columns: auto minmax(0, 1fr) auto;
   width: 100%;

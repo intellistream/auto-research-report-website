@@ -151,7 +151,10 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
       return <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>;
     }
     if (!overview && !archive && !daily) {
-      return <Recovery message="页面不存在"><Link to="/">返回优化总览</Link></Recovery>;
+      return <Recovery message="页面不存在">
+        <Link to="/">返回优化总览</Link>
+        <Link to="/reports">返回日报档案</Link>
+      </Recovery>;
     }
     if (result?.error) return (
       <Recovery message={localReports ? "请先导入本地日报。" : "日报目录暂时无法加载"}

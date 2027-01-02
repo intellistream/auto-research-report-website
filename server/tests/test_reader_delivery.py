@@ -22,7 +22,10 @@ from research_workbench.app import _BoundaryFastAPI
 from research_workbench.daily_report_contract import derived_paragraphs
 from research_workbench.public_content_search import PublicationIndex
 from research_workbench.reader_delivery import (
+    BOOTSTRAP,
     END,
+    MOUNT,
+    ROUTES,
     START,
     DocumentPrefix,
     ReaderPublication,
@@ -285,9 +288,14 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
     assert read("page", route="/unknown") == {"version": None}
     rows = read("evidence", day=DAY, limit=8)
     assert rows["total"] == 1 and rows["entries"][0]["stage"] == "decode"
-    a, b = [read("archive", query="Alias", offset=n, limit=80) for n in (0, 80)]
-    assert len(a["entries"]) == 80 and b["total"] == a["total"] == 128
-    assert len({e["workId"] for e in a["entries"] + b["entries"]}) == 128
+    a = read("archive", query="Alias", offset=0, limit=80)
+    assert a["total"] == 128 and a["totals"] == {"2026-11-01": 128}
+    assert a["days"] == ["2026-11-01"] and a["offset"] == 0
+    assert len(a["entries"]) == 128
+    assert len({e["workId"] for e in a["entries"]}) == 128
+    assert read("archive", query="Alias", offset=80, limit=80) == a
+    beyond = read("archive", query="Alias", offset=128, limit=80)
+    assert beyond["entries"] == [] and beyond["days"] == [] and beyond["total"] == 128
     for params in (dict(limit=1000), dict(offset=-1), dict(query="x" * 513), dict(owner="x")):
         assert (
             client.post(
@@ -295,6 +303,56 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
             ).status_code
             == 422
         )
+
+
+def test_archive_pages_keep_dates_whole_and_match_issue_totals():
+    days = ["2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
+    entries = [
+        entry(day, "decode", day_index * 100 + n, "KV match")
+        for day_index, day in enumerate(days)
+        for n in range(1, 22)
+    ]
+    files = {
+        REPORTS[0]: encode(
+            dict(
+                schemaVersion=1,
+                days={
+                    day: dict(
+                        current=VERSION,
+                        versions=[
+                            dict(
+                                counts=dict(upstream=21, ascend=0, papers=0),
+                                path=f"{day}/{VERSION}/report.json",
+                                sha256=VERSION,
+                            )
+                        ],
+                    )
+                    for day in days
+                },
+            )
+        ),
+        REPORTS[1]: encode(dict(schemaVersion=1, entries=entries)),
+        REPORTS[2]: encode(dict(schemaVersion=2, topics=[])),
+        PAGES: encode({"/": VERSION}),
+    }
+    index = ReaderIndex(files.__getitem__, labels={"decode": "D"}, related=[])
+
+    def page(offset):
+        return index.archive(month="", repo="", stage="", query="KV", offset=offset, limit=80)
+
+    first = page(0)
+    assert first["total"] == 105 and first["totals"] == {day: 21 for day in days}
+    # A page may not split a date: three dates use 63 entries and the fourth would exceed 80.
+    assert first["days"] == days[:3] and first["offset"] == 0
+    assert len(first["entries"]) == 63
+    assert {row["day"] for row in first["entries"]} == set(first["days"])
+    second = page(first["offset"] + len(first["entries"]))
+    assert second["offset"] == 63 and second["days"] == days[3:]
+    assert len(second["entries"]) == 42
+    assert not set(first["days"]) & set(second["days"])
+    assert set(first["days"] + second["days"]) == set(first["totals"])
+    assert len({row["workId"] for row in first["entries"] + second["entries"]}) == 105
+    assert page(second["offset"] + len(second["entries"]))["entries"] == []
 
 
 def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reader):
@@ -349,6 +407,103 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
     manager.reload_if_changed()
     assert manager.summary()["degraded"]
     assert client.get("/").content == new.content
+
+
+@pytest.fixture
+def recovery_reader(tmp_path):
+    root = tmp_path / "web"
+    files = fixture()
+    files[REPORTS[0]] = encode(dict(schemaVersion=1, days={}))
+    files[REPORTS[1]] = encode(dict(schemaVersion=1, entries=[]))
+    config = dict(labels={}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["reader/config.json"] = encode(config)
+    files["reader/render.cjs"] = b""
+    files["assets/site-AbCd1234.css"] = b"body{}"
+    files["index.html"] = b"".join(
+        (
+            b"<html lang='zh' data-reader>",
+            BOOTSTRAP,
+            b"void 0",
+            END,
+            ROUTES,
+            encode({"/": ["assets/site-AbCd1234.css"]}),
+            END,
+            b'<link rel="stylesheet" data-site-style crossorigin href="/assets/site-AbCd1234.css">',
+            START,
+            encode(seed),
+            END,
+            MOUNT,
+            b"</html>",
+        )
+    )
+    web_build(root, files)
+    token = StaticCacheToken()
+    static = WorkbenchStaticFiles(root, cache_token=token)
+    app = _BoundaryFastAPI(
+        boundary_config=SimpleNamespace(origin=ORIGIN, host="workbench.example"),
+        static_token=token,
+    )
+    app.include_router(reader_router(static.publication, negotiate_encoding))
+    app.mount("/", static)
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield client
+
+
+def test_unknown_public_paths_get_the_site_404_recovery_document(recovery_reader):
+    client = recovery_reader
+    known = client.get("/reports")
+    assert known.status_code == 200
+    assert known.headers["content-type"].startswith("text/html")
+    for path in ("/no-such-page", "/no-such-page/", "/reports/not-a-date", "/no-such-page?ref=old"):
+        result = client.get(path)
+        assert result.status_code == 404
+        assert result.headers["content-type"].startswith("text/html")
+        assert result.headers["cache-control"] == "no-store"
+        assert result.headers["x-content-type-options"] == "nosniff"
+        assert result.headers["x-frame-options"] == "SAMEORIGIN"
+        assert "sha256-" in result.headers["content-security-policy"]
+        assert b'<div id="root"></div>' in result.content
+        assert b'"detail"' not in result.content
+        assert b"not_found" not in result.content
+    head = client.head("/no-such-page")
+    assert head.status_code == 404 and head.content == b""
+    assert head.headers["content-type"].startswith("text/html")
+    for path in (
+        "/api/unknown",
+        "/auth/unknown",
+        "/research/unknown",
+        "/assets/missing.js",
+        "/assets/missing",
+        "/card-evidence/missing",
+        "/word-reports/missing.json",
+        "/word-reports/missing",
+        "/reader/missing.json",
+    ):
+        missing = client.get(path)
+        assert missing.status_code == 404
+        assert not missing.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.parametrize("etag", ["*", "known"])
+def test_unknown_page_conditional_requests_still_return_404(recovery_reader, method, etag):
+    client = recovery_reader
+    validator = client.get("/reports").headers["etag"] if etag == "known" else etag
+    result = getattr(client, method)("/no-such-page", headers={"If-None-Match": validator})
+    assert result.status_code == 404
+    assert result.headers["content-type"].startswith("text/html")
+    assert result.headers["cache-control"] == "no-store"
+    assert result.content == b"" if method == "head" else b'<div id="root"></div>' in result.content
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+def test_missing_card_evidence_is_not_a_recovery_page_or_304(recovery_reader, method):
+    result = getattr(recovery_reader, method)(
+        "/card-evidence/missing", headers={"If-None-Match": "*"}
+    )
+    assert result.status_code == 404
+    assert not result.headers["content-type"].startswith("text/html")
 
 
 def test_research_entry_serves_a_private_shell_in_one_request(tmp_path, monkeypatch):
