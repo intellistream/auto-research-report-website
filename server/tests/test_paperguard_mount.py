@@ -53,6 +53,7 @@ def test_mount_binds_host_services_and_closes_each_workspace(monkeypatch):
     app.include_router.assert_called_once_with(router.return_value)
     args = router.call_args.kwargs
     assert "signing" not in args
+    assert "history_summary" not in args
     assert args["projects"] is projects
     assert args["member_dependency"] is require_agent_member
     with args["open_workspace"](scope) as current:
@@ -73,6 +74,7 @@ def test_project_reports_only_receive_the_authenticated_host_scope(monkeypatch):
         _mount_paperguard(Mock(), None, reports=reports, **services)
     _mount_paperguard(Mock(), provider, reports=reports, **services)
     signing = router.call_args.kwargs["signing"]
+    assert "history_summary" not in router.call_args.kwargs
     scope = ProjectScope("author", 2, "synthetic", "paper")
     for issue in (False, True):
         result = signing(scope, key="b" * 64, issue=issue)
@@ -81,6 +83,75 @@ def test_project_reports_only_receive_the_authenticated_host_scope(monkeypatch):
             scope, projects=services["projects"], files=services["files"], key="b" * 64, issue=issue
         )
     provider.assert_not_called()
+
+
+def test_report_history_is_scoped_and_cannot_request_signing(monkeypatch):
+    def router(*, history_summary, signing, **services):
+        return history_summary, signing
+
+    host = SimpleNamespace(Workspace=SimpleNamespace, build_router=router)
+    monkeypatch.setitem(sys.modules, "pg_workbench.host", host)
+    app, provider = Mock(), Mock()
+    reports = SimpleNamespace(history=Mock(), summary=Mock())
+    services = dict(projects=object(), files=object(), member_dependency=require_agent_member)
+    _mount_paperguard(app, provider, reports=reports, **services)
+    history, signing = app.include_router.call_args.args[0]
+    scope = ProjectScope("author", 2, "synthetic", "paper")
+    bound = dict(projects=services["projects"], files=services["files"], key="a" * 64)
+    assert history(scope, key=bound["key"]) is reports.history.return_value
+    reports.history.assert_called_once_with(scope, **bound)
+    with pytest.raises(TypeError):
+        history(scope, key=bound["key"], issue=True)
+    reports.history.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        history(scope, key=bound["key"])
+    reports.summary.assert_not_called()
+    provider.assert_not_called()
+    assert signing(scope, key=bound["key"], issue=True) is reports.summary.return_value
+    reports.summary.assert_called_once_with(scope, **bound, issue=True)
+
+
+@pytest.mark.parametrize(
+    "router",
+    [
+        lambda *, projects, member_dependency, open_workspace, signing: {"signing": signing},
+        lambda **options: options,
+        lambda history_summary=None, /, **options: options,
+    ],
+)
+def test_history_requires_explicit_router_keyword(monkeypatch, router):
+    host = SimpleNamespace(Workspace=SimpleNamespace, build_router=router)
+    monkeypatch.setitem(sys.modules, "pg_workbench.host", host)
+    app = Mock()
+    reports = SimpleNamespace(history=Mock(), summary=Mock())
+    services = dict(projects=object(), files=object(), member_dependency=require_agent_member)
+    _mount_paperguard(app, Mock(), reports=reports, **services)
+    options = app.include_router.call_args.args[0]
+    assert callable(options["signing"])
+    assert "history_summary" not in options
+    reports.history.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reports",
+    [
+        SimpleNamespace(summary=Mock()),
+        SimpleNamespace(summary=Mock(), history=False),
+        SimpleNamespace(summary=Mock(), history=lambda scope, *, issue: None),
+        Mock(),
+    ],
+)
+def test_history_requires_explicit_compatible_report_method(monkeypatch, reports):
+    def router(*, history_summary=None, signing, **services):
+        assert history_summary is None
+        return signing
+
+    host = SimpleNamespace(Workspace=SimpleNamespace, build_router=router)
+    monkeypatch.setitem(sys.modules, "pg_workbench.host", host)
+    app = Mock()
+    services = dict(projects=object(), files=object(), member_dependency=require_agent_member)
+    _mount_paperguard(app, Mock(), reports=reports, **services)
+    assert callable(app.include_router.call_args.args[0])
 
 
 def test_project_dispatch_with_paperguard():
