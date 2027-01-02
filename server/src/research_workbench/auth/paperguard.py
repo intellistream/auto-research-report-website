@@ -24,7 +24,7 @@ _FILE = re.compile(r"/api/agent/local-files/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0
 _TASKS = re.compile(r"/api/agent/paperguard/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}/tasks(.*)")
 _KEY = r"[a-f0-9]{64}"
 _READ = re.compile(
-    rf"/{_KEY}(?:/(?:progress|submission|signed|compare/{_KEY}|notes/{_KEY}|"
+    rf"/{_KEY}(?:/(?:progress|submission|signed|history|compare/{_KEY}|notes/{_KEY}|"
     rf"source/{_KEY}(?:/(?:0|[1-9][0-9]{{0,5}}))?))?"
 )
 _WRITE = re.compile(
