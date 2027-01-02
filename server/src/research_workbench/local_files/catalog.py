@@ -57,6 +57,7 @@ def composer_files(db, control, owner, session_id):
                   json_array_length(f.coverage_json,'$.usablePages') AS usable
            FROM local_files_read f WHERE """
         + LIVE_FILES
+        + " AND f.format NOT IN ('docx', 'tex')"
         + " ORDER BY f.created_at DESC,f.file_id LIMIT 100",
         scope,
     )

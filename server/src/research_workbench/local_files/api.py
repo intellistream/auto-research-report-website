@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
+from ..auth import paperguard
 from ..blocking import drain_thread
 from ..service_router import ServiceRouter
 from .catalog import composer_files
@@ -202,6 +203,26 @@ def build_local_files_router(
             if "sessionId" in params
             else dict(scope="study", studyId=params["studyId"])
         )
+        marked = request.headers.getlist(paperguard.MANUSCRIPT)
+        scope = None
+        if marked:
+            projects = getattr(request.app.state, "paperguard_projects", None)
+            if (
+                marked != ["1"]
+                or not paperguard.active(request)
+                or target["scope"] != "study"
+                or reference_session is not None
+                or projects is None
+            ):
+                raise fail("forbidden")
+
+            def current_scope():
+                actor = auth(request, member, write=True)
+                return projects.open_project(actor, target["studyId"], write=True)
+
+            scope = await run_in_threadpool(current_scope)
+            if scope.owner != owner:
+                raise fail("forbidden")
         admission = await run_in_threadpool(
             service.begin,
             owner,
@@ -210,6 +231,7 @@ def build_local_files_router(
             keys[0],
             target,
             length,
+            manuscript=scope,
         )
         admission["referenceSessionId"] = reference_session
         size = 0
@@ -237,7 +259,11 @@ def build_local_files_router(
                 raise fail("invalid_content")
             if admission["format"] == "pdf" and not bytes(first).lstrip().startswith(b"%PDF-"):
                 raise fail("invalid_content")
-            if admission["format"] != "pdf":
+            if scope is not None:
+                await drain_thread(
+                    service.check_manuscript, owner, admission, digest.hexdigest(), size
+                )
+            elif admission["format"] != "pdf":
                 # Full strict validation is performed by the child; reject obvious
                 # binary/mismatched input at admission without decoding a split codepoint.
                 if (
@@ -251,6 +277,8 @@ def build_local_files_router(
             descriptor = None
             await run_in_threadpool(authenticate, request, member)
             await run_in_threadpool(service.target, owner, target)
+            if scope is not None and await run_in_threadpool(current_scope) != scope:
+                raise fail("forbidden")
             return await run_in_threadpool(
                 service.finish, owner, admission, digest.hexdigest(), size
             )
