@@ -153,7 +153,17 @@ Keep this path and the provider's data out of browser settings and release files
 With the root alone, both `--check` and normal startup construct
 `pg_workbench.live.WorkbenchProvider(root)`. For independently signed review receipts,
 install the reviewed PaperGuard package that includes `pg_workbench.receipt_bridge`
-and its `cryptography` dependency. Add `WORKBENCH_PAPERGUARD_REGISTRY` only to the
+and install the server wheel with its `paperguard` extra in the candidate runtime.
+For offline releases, stage the pinned verifier and its transitive wheels for the
+target Python and platform in the approved wheelhouse. A server-only install
+using `--no-deps` does not include that extra. Check the installed candidate before
+switching traffic.
+
+~~~sh
+"$CANDIDATE_PYTHON" -IB -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey; from pg_workbench.receipt_bridge import configured_provider'
+~~~
+
+Add `WORKBENCH_PAPERGUARD_REGISTRY` only to the
 private site JSON alongside the root. Both startup paths will instead construct
 `configured_provider(root, registry_dir)`. This option cannot grant a project role,
 create a receipt or turn an upload into a formal review.
