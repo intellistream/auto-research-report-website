@@ -209,6 +209,22 @@ JSON object with the host CSRF token. Both return a limited summary. No client c
 select a signing key, report ID or project role. Keep the original signer available
 for verification of existing seals when planning a rollback.
 
+To dispatch checks on an authorized start, set `WORKBENCH_PAPERGUARD_DISPATCH`
+to the string `enabled` in the private site JSON. This requires the workspace,
+registry, and separate signer above. The reviewed website installation must
+provide `ops.workbench.dispatch_pool.DispatchPool` and the synchronous, zero-argument
+factory `pg_deployment.detection_runtime`. Preflight and startup reject missing
+components and other flag values. Omit the setting to keep dispatch disabled.
+The runner ignores inherited values and removes the setting from the child environment.
+
+Run `--check` to validate the wiring without calling the factory, submitting any
+work, or signing a report. The host wraps only the request workspace. The signer
+continues to use the original verified provider. The pool accepts one concurrent
+review with an 1800-second timeout and no waiting slots. A busy pool leaves the
+durable job queued for an authorized retry. Check for active work before restarting.
+Preflight, failed startup and normal exit all close the pool. To disable dispatch,
+omit the flag, repeat preflight and restart with the same registry and signer.
+
 A trusted application factory can also pass `create_app(paperguard_workspace=open_workspace)`.
 The callable `open_workspace(scope, *, projects, files)` returns a synchronous
 context manager for one request. It receives the authenticated project scope,
