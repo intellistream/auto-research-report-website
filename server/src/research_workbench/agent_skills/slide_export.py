@@ -190,6 +190,22 @@ def excerpt(text, limit=176):
     return result.rstrip(" ，,；;") + "…"
 
 
+def fit_points(points, total=BODY_WIDTH):
+    """Excerpt long points to share body width; never replace them with redirects."""
+    if sum(map(width, points)) <= total:
+        return points
+    result = [""] * len(points)
+    remaining = total
+    order = sorted(range(len(points)), key=lambda i: (width(points[i]), i))
+    for position, index in enumerate(order):
+        value = points[index]
+        share = remaining // (len(points) - position)
+        fitted = value if width(value) <= share else excerpt(value, share)
+        result[index] = fitted
+        remaining -= width(fitted)
+    return result
+
+
 def page_cell(refs):
     if not refs:
         return "页码待核对"
@@ -656,7 +672,7 @@ def plan(text, *, method_notice="", review_refs=None):
             re.search(r"结论|发现|机制|因果|限制|局限|反证|条件|SLO|baseline", value, re.I)
         ) + 2 * bool(re.search(r"\d+(?:\.\d+)?[%×]|对照|实验|数据|结果", value))
 
-    def page(label, entries, sparse=False):
+    def page(label, entries, sparse=False, show_conditions=True):
         # Full evidence and omitted detail remain editable in speaker notes.
         selected = sorted(
             sorted(
@@ -664,32 +680,19 @@ def plan(text, *, method_notice="", review_refs=None):
                 key=lambda n: (not useful(entries[n][0]), -score(entries[n]), n),
             )[:4]
         )
-        # Use spare body space for complete entries. When even that is not
-        # enough, direct the reader to the intact item rather than asserting
-        # an unqualified fragment of it. Preserve previews of opaque tokens.
-        points = [entries[n][0] for n in selected]
-        if sum(map(width, points)) > BODY_WIDTH:
-            for index in sorted(range(len(points)), key=lambda i: -width(points[i])):
-                value = points[index]
-                if re.fullmatch(r"[A-Za-z0-9_./×%+−–:-]+", value):
-                    points[index] = excerpt(value, min(176, BODY_WIDTH // len(points)))
-                else:
-                    detail = "完整内容" if five_parts else "完整内容及条件"
-                    points[index] = f"第 {selected[index] + 1} 条{detail}见演讲者备注"
-                if sum(map(width, points)) <= BODY_WIDTH:
-                    break
+        # Show readable excerpts in the body and keep complete entries in notes.
+        points = fit_points([entries[n][0] for n in selected])
         refs = tuple(dict.fromkeys(ref for _, citations in entries for ref in citations))
         # Readable Markdown carries no revision-bound per-entry condition
         # field. Keep qualifications with their claims, even on a shared page.
-        if five_parts:
-            conditions = None
-        else:
-            conditions = next(
+        conditions = None
+        if not five_parts and show_conditions:
+            condition = next(
                 (v for v, _ in entries if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
-                "比较条件待核对",
+                None,
             )
-            if width(conditions) > 86:
-                conditions = "完整比较条件见演讲者备注"
+            if condition is not None:
+                conditions = excerpt(condition, 86)
         return SlideSpec(
             excerpt(label, 84),
             points[0],
@@ -747,7 +750,7 @@ def plan(text, *, method_notice="", review_refs=None):
             n
             for n, group in enumerate(groups)
             if len(group) == 1
-            and len(group[0][1]) >= 2
+            and len(group[0][1]) >= 6
             and all(
                 any(useful(v) for v, _ in half)
                 for half in (
@@ -792,11 +795,15 @@ def plan(text, *, method_notice="", review_refs=None):
         if re.search(r"限制|局限|反证|不足|撤回|边界|总结|结论", label)
         for entry in entries
     ]
+    evidence = data or all_entries
     return [
-        page(title, all_entries[:1] + [("章节提炼 · 完整细节与原页依据见演讲者备注", [])]),
-        *([page("议程与核心发现", agenda)] if len(agenda) >= 2 else []),
+        page(title, all_entries[:4]),
+        *([page("议程与核心发现", agenda, show_conditions=False)] if len(agenda) >= 2 else []),
         *core,
-        page("关键数据与实验对照", quantitative or data or all_entries[:4]),
+        page(
+            "关键数据与实验对照",
+            quantitative + [entry for entry in evidence if entry not in quantitative],
+        ),
         page("总结与局限", limits or all_entries[-4:]),
     ]
 
